@@ -224,7 +224,7 @@ def refuse_missing(value):
 
     workspace = identity["namespace"]
     recovery_cfg = credentials(Path(os.environ["RF_M201_TLS_DIRECTORY"]), root / "installed-recovery-tls", 32, ROLES[3:])
-    from tools.deployment_assignment import AssignmentPlan, AssignmentStore
+    from tools.deployment_assignment import AssignmentError, AssignmentPlan, AssignmentStore
 
     recovery_roles = ROLES[3:]
     recovery_passwords = json.loads((recovery_cfg / "credentials.json").read_text())
@@ -314,15 +314,26 @@ def refuse_missing(value):
         installed_replay(1, 0, "produce", pinned, PRODUCED, wrong_attempt=True)
     else:
         transition.binding = assignments.read_binding(0)
+        receipt_path = root / "original-native-receipt"
+        installed_scope(receipt_path, original)
 
         def confirm_channels():
             probe_spent_publisher(ssh, "rf_publisher")
             replace_provider(root)
 
         transition.confirm_channels = confirm_channels
+        old_assignments = assignments
         with transition.port:
             local_run = barrier.maintain(transition, cutoff_ns=monotonic_ns() + 30_000_000_000)
         assert barrier.read_binding(0, 0) == transition.binding
+        try:
+            old_assignments.debit(0, cutoff_ns=monotonic_ns() + 1_000_000_000)
+        except AssignmentError as error:
+            assert "closed for this epoch" in str(error)
+        else:
+            raise RuntimeError("closed producer epoch issued a fresh debit")
+        original_request = json.loads((ssh / "request-rf_publisher").read_text())
+        assert bytes.fromhex(transition.report["prepared"]) == original_request["record"].encode()
         assignments = barrier.current_assignments()
         recovery = transition.assignments(barrier, local_run, root / "fresh-recovery", 3, 2)
         recovery_passwords = transition.report["passwords"]
@@ -336,7 +347,8 @@ def refuse_missing(value):
             "recovery": {"assignment_plan": {"scope_refs": {"server_run": local_run.generation}}},
             "shared": {"postgres_refs": {"allocation": local_run.instance, "cluster": cluster},
                        "object_refs": {"bucket": BUCKET}},
-        }, original, {**fresh, "sql_starts": {"discovery": 1, "replay": 1}, "object_requests": []},
+        }, json.loads(receipt_path.read_text()), {**fresh, "sql_starts": {"discovery": 1, "replay": 1},
+                                                 "object_requests": []},
             durable_binding=transition.binding, fresh_run=local_run)
         installed_replay(1, 0, "produce", pinned, PRODUCED, wrong_attempt=True, original_binding=transition.binding)
     newest = admin.put_object(Bucket=BUCKET, Key=key(workspace, PRODUCED), Body=PRODUCED)["VersionId"]

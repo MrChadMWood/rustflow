@@ -253,9 +253,9 @@ class Supervisor:
         binding = tuple(request["binding"])
         cutoff = request["cutoff_ns"]
         assert monotonic_ns() < cutoff <= monotonic_ns() + 30_000_000_000
-        self.scope_pin = self.scope(cutoff, binding)
-        assert request["previous"] == asdict(self.scope_pin.run)
+        assert request["previous"] == asdict(self.observe(cutoff).run)
         self.prepare_fresh_roles(cutoff)
+        self.scope_pin = self.scope(cutoff, binding)
         control = PostgresMaintenanceControl(self.scope_pin, self)
         previous = self.scope_pin.run
         control.fence(previous, cutoff)
