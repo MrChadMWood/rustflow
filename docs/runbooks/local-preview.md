@@ -334,6 +334,25 @@ restoration. Stopped inspection reads only the stored descriptor and receipt
 metadata, without the package or CAS. PostgreSQL placed JSON byte
 restoration does not restore the database.
 
+For a configured SQLite Python DAG, one scalar-returning consumer of a
+packaged custom-codec object can declare `deferral="checkpoint_v1"`. Add a
+required keyword-only `checkpoint` parameter alongside its bound inputs, for
+example `def consume(value, *, checkpoint)`. The first segment receives
+`None`, uses the decoded input, and can return
+`defer(delay_ms=1000, checkpoint=b'{"stage":1}')`. This commits the checkpoint
+and its wake time without accepting an ordinary result or recording a retry.
+The object-input checkpoint consumer does not declare a retry policy or its
+own `output_codec`.
+
+After stopping, resume with the exact source, original artifact root and a
+compatible replacement policy using the reported placement revision. The
+replacement verifies the installed codec and the required accepted bytes
+before publishing placement. At or after the retained wake, the consumer
+receives the exact checkpoint bytes and decodes the input from the original
+receipt again, on a new fence. The producer is not rerun. Source-free
+inspection needs neither the decoder nor the artifact root; passive copy
+refuses this graph.
+
 ### Pass one slot from two named outputs on SQLite
 
 An unconfigured local SQLite Python run can have one producer with two

@@ -22,6 +22,113 @@ pub(super) struct Retained {
     delay_ms: u32,
     pub(super) checkpoint: Vec<u8>,
     pub(super) next_wake: Option<i64>,
+    pub(super) inputs: Option<Vec<PredecessorEvidence>>,
+}
+
+const MAX_INPUT_PIN_BYTES: usize = 65536;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InputPin {
+    predecessor: PredecessorEvidence,
+    artifact: Option<serde_json::Value>,
+}
+
+/// Resolve only exact commit IDs. The immutable invocation and object plan
+/// bind the producer, consumer and codec independently of the receipt pin.
+fn resolve_inputs(
+    tx: &Connection,
+    fence: &Fence,
+    stored: &StoredInvocation,
+    inputs: &[PredecessorEvidence],
+) -> Result<Vec<InputPin>> {
+    let plan = super::ordinary_object::read(tx)?.ok_or(CommandError::Format)?;
+    require(plan.codec(tx, &fence.invocation)?.is_none())?;
+    let names = serde_json::to_string(&inputs.iter().map(|input| &input.task).collect::<Vec<_>>())
+        .map_err(|_| CommandError::Format)?;
+    let bindings = super::ordinary_inputs::read(tx)?.ok_or(CommandError::Format)?;
+    let bindings = bindings
+        .get(&fence.invocation.task)
+        .ok_or(CommandError::Format)?;
+    require(
+        names == stored.predecessors
+            && inputs.len() <= flow_model::native_task::MAX_PREDECESSORS
+            && bindings.values().any(|upstream| {
+                plan.objects
+                    .outputs
+                    .get(upstream)
+                    .is_some_and(|codec| codec.id == flow_model::ordinary_object::CodecId::Custom)
+            }),
+    )?;
+    inputs
+        .iter()
+        .map(|input| {
+            require(valid_key(&input.commit) && valid_digest(&input.outcome))?;
+            let receipt = lookup(tx, &fence.deployment.namespace, &input.commit)?
+                .ok_or(CommandError::Format)?
+                .completion;
+            let producer = &receipt.fence.invocation;
+            require(
+                receipt.status == OutcomeStatus::Succeeded
+                    && receipt.outcome == input.outcome
+                    && receipt.fence.deployment == fence.deployment
+                    && producer.run == fence.invocation.run
+                    && producer.revision == fence.invocation.revision
+                    && producer.task == input.task,
+            )?;
+            let bundle =
+                SqliteTaskStore::read_bundle_at(tx, &fence.deployment.namespace, &input.commit)?
+                    .ok_or(CommandError::Format)?;
+            require(
+                bundle.outcome_digest() == input.outcome
+                    && super::ordinary_object::matches_success(&bundle, plan.codec(tx, producer)?),
+            )?;
+            Ok(InputPin {
+                predecessor: input.clone(),
+                artifact: super::bundle::artifact_return(&bundle)
+                    .map(|reference| reference.to_value()),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn retain_inputs(
+    tx: &Connection,
+    fence: &Fence,
+    inputs: &[PredecessorEvidence],
+) -> Result<()> {
+    let stored = read_invocation(tx, &fence.invocation)?.ok_or(CommandError::Format)?;
+    require(fence.epoch == 1 && plain_route(tx, &fence.deployment, &stored)?)?;
+    let pins = resolve_inputs(tx, fence, &stored, inputs)?;
+    let bytes = serde_json::to_vec(&pins).map_err(|_| CommandError::Format)?;
+    require(bytes.len() <= MAX_INPUT_PIN_BYTES)?;
+    tx.execute(
+        "INSERT INTO ordinary_deferral_input VALUES (?1, ?2)",
+        params![fence.attempt, bytes],
+    )?;
+    Ok(())
+}
+
+fn retained_inputs(
+    tx: &Connection,
+    fence: &Fence,
+    stored: &StoredInvocation,
+) -> Result<Vec<PredecessorEvidence>> {
+    let bytes: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT CASE WHEN length(pins) <= ?2 THEN pins END
+         FROM ordinary_deferral_input WHERE attempt = ?1",
+            params![fence.attempt, MAX_INPUT_PIN_BYTES as i64],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let bytes = bytes.ok_or(CommandError::Format)?;
+    let pins: Vec<InputPin> = serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
+    let inputs: Vec<_> = pins.iter().map(|pin| pin.predecessor.clone()).collect();
+    let resolved = resolve_inputs(tx, fence, stored, &inputs)?;
+    require(serde_json::to_vec(&resolved).map_err(|_| CommandError::Format)? == bytes)?;
+    Ok(inputs)
 }
 
 pub(super) fn enabled(tx: &Connection) -> Result<bool> {
@@ -44,6 +151,19 @@ pub(super) fn placed_root(tx: &Connection) -> Result<Option<InvocationId>> {
         return Err(CommandError::Format);
     }
     Ok(root)
+}
+
+pub(super) fn replacement_ready(tx: &Connection, id: &InvocationId) -> Result<bool> {
+    if !predecessors::object_graph(tx)? {
+        return Ok(true);
+    }
+    let original: i64 = tx.query_row(
+        "SELECT placement_revision FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, 1)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?;
+    let (_, current) = super::preview_placement::mode(tx)?.ok_or(CommandError::Format)?;
+    Ok(current > original)
 }
 
 /// Enumerate at most two distinct witnesses, including a marker with no row
@@ -140,6 +260,12 @@ impl SqliteTaskStore {
             if !supported {
                 return Err(Rejection::Conflict.into());
             }
+            if predecessors::object_graph(tx)? {
+                let slot = placement::registered_slot(tx, deployment, &fence.worker_incarnation)?;
+                placement::check_claim(tx, &stored.invocation, stored.placement.as_deref(),
+                                       &fence.worker_incarnation, &slot)?;
+                retained_inputs(tx, fence, &stored)?;
+            }
             let eligible_at_ms = now.checked_add(i64::from(delay_ms)).ok_or(Rejection::Invalid)?;
             if lease.cutoff.is_some_and(|cutoff| eligible_at_ms >= cutoff) {
                 return Err(Rejection::Conflict.into());
@@ -224,13 +350,13 @@ fn plain_route(
 ) -> Result<bool> {
     let invocation = &stored.invocation;
     let id = &invocation.id;
+    let objects = super::ordinary_object::read(tx)?;
     if deployment.namespace != preview::NAMESPACE
         || id.run != preview::RUN
         || invocation.definition != id.revision
-        || invocation.output_contract != preview::output_contract()
+        || (objects.is_none() && invocation.output_contract != preview::output_contract())
         || invocation.loss_policy != LossPolicy::Hold
         || stored.all_done
-        || predecessors::object_graph(tx)?
         || super::named_returns::local_graph(tx)?
         || super::preview_rerun_target::read_link(tx)?.is_some()
         || super::executable_origin::guarded(tx, id)?
@@ -239,8 +365,11 @@ fn plain_route(
         return Ok(false);
     }
     let eligible = if stored.placement.is_some() {
-        stored.predecessors == "[]"
-            && placed_root(tx)?.as_ref() == Some(id)
+        (if let Some(plan) = &objects {
+            plan.supports_placement() && stored.retry.is_none() && plan.codec(tx, id)?.is_none()
+        } else {
+            stored.predecessors == "[]"
+        }) && placed_root(tx)?.as_ref() == Some(id)
             && super::preview_placement::mode(tx)?
                 .is_some_and(|(installed, _)| installed.graph_revision == id.revision)
             && !predecessors::control_graph(tx)?
@@ -248,7 +377,8 @@ fn plain_route(
             && !preview::loss_recovery_graph(tx)?
             && stored.retry.is_none_or(|policy| !policy.is_extended())
     } else {
-        placement::head(tx)?.is_none()
+        objects.is_none()
+            && placement::head(tx)?.is_none()
             && super::preview_placement::installed(tx)?.is_none()
             && placed_root(tx)?.is_none()
     };
@@ -385,7 +515,8 @@ pub(super) fn read(
         stored.epoch - i64::from(expected_head.is_some()),
         true,
     )?;
-    validate_attempt_placement(tx, deployment, stored)?;
+    let object_checkpoint = predecessors::object_graph(tx)?;
+    validate_attempt_placement(tx, deployment, stored, object_checkpoint)?;
     let next_wake = if stored.state == "ready" {
         Some(if stored.epoch == 1 {
             eligible_at_ms
@@ -395,6 +526,9 @@ pub(super) fn read(
     } else {
         None
     };
+    let inputs = object_checkpoint
+        .then(|| retained_inputs(tx, &writer, stored))
+        .transpose()?;
     Ok(Some(Retained {
         ack: DeferredOrdinary {
             writer,
@@ -403,6 +537,7 @@ pub(super) fn read(
         delay_ms,
         checkpoint,
         next_wake,
+        inputs,
     }))
 }
 
@@ -412,6 +547,7 @@ fn validate_attempt_placement(
     tx: &Connection,
     deployment: &Deployment,
     stored: &StoredInvocation,
+    object_checkpoint: bool,
 ) -> Result<()> {
     let id = &stored.invocation.id;
     if let Some(binding) = &stored.placement {
@@ -437,6 +573,7 @@ fn validate_attempt_placement(
             let slot: String = row.get(2)?;
             let snapshot: Vec<u8> = row.get(3)?;
             if revision < previous
+                || (object_checkpoint && revision == previous)
                 || flow_core::worker_policy::prebound::check_accepted(
                     &snapshot,
                     Some(binding),

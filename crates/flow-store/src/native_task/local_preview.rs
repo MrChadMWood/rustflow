@@ -203,7 +203,7 @@ impl SqliteTaskStore {
             TaskState::Deferred { eligible_at_ms } | TaskState::RetryWaiting { eligible_at_ms }
                 if bound =>
             {
-                eligible_at_ms <= at
+                eligible_at_ms <= at && super::ordinary_deferral::replacement_ready(&tx, expected)?
             }
             _ => false,
         };
@@ -390,6 +390,10 @@ impl SqliteTaskStore {
         let control = predecessors::control_graph(tx)?;
         let deadlines = predecessors::deadline_graph(tx)?;
         let objects = ordinary_object::read(tx)?;
+        let object_checkpoint = placed_root.is_some()
+            && objects
+                .as_ref()
+                .is_some_and(|plan| plan.supports_placement());
         let named_graph = super::named_returns::local_graph(tx)?;
         let stock_named = if named_graph {
             super::ordinary_inputs::read_named(tx)?
@@ -410,7 +414,7 @@ impl SqliteTaskStore {
         if authored_deferral
             && (control
                 || configured.is_some() != placed_root.is_some()
-                || objects.is_some()
+                || (objects.is_some() && !object_checkpoint)
                 || named_graph
                 || super::preview_rerun_target::read_link(tx)?.is_some())
         {
@@ -592,7 +596,9 @@ impl SqliteTaskStore {
                     || (authored_deferral
                         && (artifacts
                             || !row.get::<_, bool>(20)?
-                            || ((deferred || expected == Some(&id)) && !predecessors.is_empty())
+                            || (!object_checkpoint
+                                && (deferred || expected == Some(&id))
+                                && !predecessors.is_empty())
                             || super::executable_origin::guarded(tx, &id)?
                             || tx.query_row(
                                 "SELECT EXISTS (SELECT 1 FROM attempt
