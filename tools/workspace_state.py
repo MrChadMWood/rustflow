@@ -125,6 +125,28 @@ def validate(path):
                 raise ValueError(f"invalid affected {kind} tasks")
             for key in ("condition", "resolution"):
                 text(item[key], f"{kind} {key}")
+            if "since" in item and datetime.fromisoformat(item["since"]).tzinfo is None:
+                raise ValueError(f"{kind} since must contain a time zone")
+    if pilot := state.get("delivery_pilot"):
+        if pilot["phase"] not in {"shadow", "refill", "paused"}:
+            raise ValueError("unknown delivery pilot phase")
+        text(pilot["authority"], "delivery pilot authority")
+        text(pilot["verification"], "shared delivery verification")
+        seen_outcomes = set()
+        cases = {item["task_id"]: set(item.get("acceptance_ids", ())) for item in plan_record["tasks"]}
+        for item in pilot["outcomes"]:
+            task = item["task_id"]
+            if task in seen_outcomes or item["case"] not in cases.get(task, ()):
+                raise ValueError("duplicate pilot task or unknown acceptance case")
+            seen_outcomes.add(task)
+            if item["state"] not in {"active", "ready", "parked", "evidenced"}:
+                raise ValueError("unknown delivery outcome state")
+            for key in ("assertion", "owner", "next"):
+                text(item[key], f"delivery outcome {key}")
+            if "evidence" in item:
+                relative(item["evidence"], "delivery outcome evidence")
+        if sum(item["state"] == "active" for item in pilot["outcomes"]) > 2:
+            raise ValueError("delivery pilot has more than two active outcomes")
     seen_jobs = set()
     for job in state["jobs"]:
         job_id = job["id"]
@@ -169,12 +191,20 @@ def render(state):
                 else PurePosixPath("..") / history)
         lines += ["", f"[Prior work and worker inventory]({link.as_posix()}). "
                   "Retained job and validation records are indexed in [the ledger](state.json)."]
+    if pilot := state.get("delivery_pilot"):
+        lines += ["", f"## Delivery pilot — {pilot['phase']}", "", pilot["authority"], ""]
+        for item in pilot["outcomes"]:
+            proof = f" [Evidence](../{item['evidence']})" if "evidence" in item else ""
+            lines.append(f"- {item['task_id']} / {item['case']} ({item['state']}, {item['owner']}): "
+                         f"{item['assertion']} Next: {item['next']}{proof}")
+        lines += ["", f"**Shared verification:** {pilot['verification']}"]
     for name in ("blockers", "holds"):
         if state[name]:
             lines += ["", f"## {name.title()}", ""]
             for item in state[name]:
                 tasks = ", ".join(item["tasks"])
-                lines.append(f"- {tasks}: {item['condition']} Resolution: {item['resolution']}")
+                since = f" Recorded since {item['since']}." if "since" in item else ""
+                lines.append(f"- {tasks}: {item['condition']} Resolution: {item['resolution']}{since}")
     current = state.get("authority") == "R32-INITIAL-RELEASE"
     jobs = [job for job in state["jobs"] if not current or job.get("active")]
     if jobs or current:

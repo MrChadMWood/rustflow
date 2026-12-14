@@ -70,5 +70,16 @@ Mark a task DONE only when its concrete exit is demonstrated on integrated sourc
 Update state when work changes; do not append unchanged status. Local integration
 does not authorize remote publication, distribution or external spending.
 
+For a changed installed or native interface, `tools/qualify_local_preview.py
+--list` shows the maintained selectors. On a clean checkout run
+`tools/qualify_local_preview.py <full-commit> --out-dir <external-directory>
+--rehearse <selector>`. An installed rehearsal takes `--wheel`, the independently
+recorded `--wheel-sha256` and a matching `--rehearsal-python`; a native rehearsal
+takes `--cargo-target-dir` and uses a cut-specific build cache. Rehearsals record
+the selector, source cut, wheel digest (when applicable), result and elapsed
+time. A fixture revision can rehearse against an older exact wheel; retain both
+identities. Rehearsals are focused development evidence, not qualification or
+promotion evidence.
+
 For build commands see [build and test](build-and-test.md). For the strict bounded
 documentation corpus and optional retrieval see [public docs](public-docs.md).

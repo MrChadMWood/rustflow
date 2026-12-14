@@ -90,6 +90,19 @@ INSTALLED_CAPTURE = tuple(
         "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
     )
 )
+REHEARSAL_NATIVE = (
+    Check("changed-crate-clippy", words(
+        "cargo clippy -p flow-cli -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
+    )),
+    cargo_test(
+        "managed-catalog-generations",
+        "-p flow-cli --bin flow commands::catalog::managed::private_managed_catalog_formats_and_preserves_exact_same_run_generations -- --exact",
+    ),
+    cargo_test(
+        "native-sealed-json-inbox",
+        "-p flow-cli --test local_capture_inbox sealed_json:: -- --skip wheel_installed",
+    ),
+)
 
 
 def pg_test(name, selection, *, databases, test_args="", completion_fixture=False):
@@ -870,29 +883,21 @@ class Gate:
                 )
             run_case(restored, restored_db)
 
+    def installed_check(self, interpreter, lane, wheel, wheel_digest, spec):
+        script, *args = spec.args
+        if script == "ordinary_postgres_preprovision.py":
+            # This journey is pinned to the measured stock 16.4 fixture.
+            args.extend(("--wheel-sha256", wheel_digest))
+        elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
+            args.extend(("--image", self.args.pg_image))
+        log = lane / f"{spec.name}.log"
+        with timed(f"{lane.name}/{spec.name} ({log})"):
+            self.command((interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)
+
     def installed(self, interpreter, lane, wheel, wheel_digest):
         def run(spec):
-            script, *args = spec.args
-            if script == "ordinary_postgres_preprovision.py":
-                # This journey is pinned to the measured stock 16.4 fixture.
-                args.extend(("--wheel-sha256", wheel_digest))
-            elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
-                args.extend(("--image", self.args.pg_image))
-            log = lane / f"{spec.name}.log"
             try:
-                with timed(f"{lane.name}/{spec.name} ({log})"):
-                    self.command(
-                        (
-                            interpreter,
-                            "-E",
-                            "-s",
-                            "-B",
-                            INSTALLED / script,
-                            wheel,
-                            *args,
-                        ),
-                        log,
-                    )
+                self.installed_check(interpreter, lane, wheel, wheel_digest, spec)
             except (OSError, subprocess.CalledProcessError) as error:
                 print(f"{lane.name}/{spec.name}: {error}", file=sys.stderr, flush=True)
                 return False
@@ -1440,6 +1445,49 @@ def inventory(installed_supplements=False):
         print("installed-supplements/observation (3.13, 3.14):", *OBSERVATION_MODULES)
         print("installed-supplements/deferral-lifecycle (3.13, 3.14):", DEFERRAL_LIFECYCLE)
         print("installed-supplements/paired-exact-resume (3.14):", PAIRED_RESUME, *PAIRED_RESUME_ARGS)
+    for spec in REHEARSAL_NATIVE:
+        print(f"rehearsal/{spec.name}:", *spec.args)
+
+
+def rehearse(args, env, spec):
+    clean_cut(args.commit)
+    wheel = outside(args.wheel) if args.wheel else None
+    if wheel:
+        require(sha256(wheel) == args.wheel_sha256, "rehearsal wheel digest differs")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix=f"rehearsal-{args.commit[:8]}-", dir=args.out_dir))
+    print(f"Focused evidence: {out}", flush=True)
+    gate = Gate(args, out, env)
+    started = time.time()
+    elapsed_start = time.monotonic()
+    record = {
+        "schema_version": 1,
+        "scope": "focused-rehearsal",
+        "selector": spec.name,
+        "source": args.commit,
+        "wheel": wheel.name if wheel else None,
+        "wheel_sha256": args.wheel_sha256,
+        "started_at_unix": started,
+        "status": "incomplete",
+    }
+    manifest = out / "rehearsal.json"
+    manifest.write_text(json.dumps(record, indent=2) + "\n")
+    try:
+        if wheel:
+            gate.installed_check(args.rehearsal_python, out, wheel, args.wheel_sha256, spec)
+            require(sha256(wheel) == args.wheel_sha256, "wheel changed during rehearsal")
+        else:
+            gate.check("rehearsal", spec)
+        clean_cut(args.commit)
+        record["status"] = "passed"
+    except (ValueError, OSError, subprocess.SubprocessError):
+        record["status"] = "failed"
+        raise
+    finally:
+        record["elapsed_seconds"] = round(time.monotonic() - elapsed_start, 3)
+        temporary = manifest.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, indent=2) + "\n")
+        temporary.replace(manifest)
 
 
 def preflight(args, env):
@@ -1538,11 +1586,30 @@ def main(argv=None):
         default=os.environ.get("RUSTFLOW_INSTALLED_JOBS"),
         help="SQLite pool limit per lane (default: 1 with parallel lanes, 2 with serial lanes)",
     )
+    installed_selectors = {spec.name: spec for _, specs in JOURNEYS for spec in specs}
+    native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE}
+    selectors = installed_selectors | native_selectors
+    parser.add_argument("--rehearse", choices=selectors, metavar="SELECTOR",
+                        help="run one selector from --list; yields focused evidence only")
+    parser.add_argument("--wheel", type=Path, help="retained external wheel for an installed rehearsal")
+    parser.add_argument("--wheel-sha256")
+    parser.add_argument("--rehearsal-python", default=sys.executable)
     args = parser.parse_args(argv)
     if args.list:
         inventory(args.installed_supplements)
         return 0
-    if not all((args.commit, args.out_dir, args.cargo_target_dir)):
+    if args.rehearse:
+        if args.release or args.local_hij_browser or args.installed_supplements:
+            parser.error("a rehearsal cannot be combined with qualification options")
+        if args.rehearse in installed_selectors:
+            if not args.wheel or not re.fullmatch(r"[0-9a-f]{64}", args.wheel_sha256 or ""):
+                parser.error("installed rehearsal requires --wheel and its full --wheel-sha256")
+        elif args.wheel or args.wheel_sha256:
+            parser.error("native rehearsal builds the exact checkout and takes no wheel")
+    elif args.wheel or args.wheel_sha256:
+        parser.error("--wheel and --wheel-sha256 are only for an installed rehearsal")
+    builds_native = args.rehearse not in installed_selectors
+    if not args.commit or not args.out_dir or (builds_native and not args.cargo_target_dir):
         parser.error(
             "commit, --out-dir and --cargo-target-dir are required (unless --list)"
         )
@@ -1558,7 +1625,8 @@ def main(argv=None):
             scratch = args.tmp_dir if args.tmp_dir is not None else Path(tempfile.gettempdir())
             args.tmp_dir = outside(scratch)
             args.out_dir = outside(args.out_dir)
-            args.cargo_target_dir = outside(args.cargo_target_dir)
+            if builds_native:
+                args.cargo_target_dir = outside(args.cargo_target_dir)
             require(args.tmp_dir.is_dir(), "fixture scratch directory does not exist")
             env = {
                 key: value
@@ -1579,14 +1647,19 @@ def main(argv=None):
                 RUST_TEST_THREADS="2",
                 RUSTFLOW_QUALIFY_PG_MAJOR=str(args.pg_major),
             )
-            interpreters = preflight(args, env)
+            if not args.rehearse:
+                interpreters = preflight(args, env)
         # A reused Cargo target can retain newer fixtures when an older
         # checkout has earlier source mtimes. Keep cache reuse within one cut.
-        target = args.cargo_target_dir / args.commit
-        env.update(
-            CARGO_TARGET_DIR=str(target),
-            CARGO_BUILD_BUILD_DIR=str(target / "build"),
-        )
+        if builds_native:
+            target = args.cargo_target_dir / args.commit
+            env.update(
+                CARGO_TARGET_DIR=str(target),
+                CARGO_BUILD_BUILD_DIR=str(target / "build"),
+            )
+        if args.rehearse:
+            rehearse(args, env, selectors[args.rehearse])
+            return 0
         args.out_dir.mkdir(parents=True, exist_ok=True)
         out = Path(
             tempfile.mkdtemp(

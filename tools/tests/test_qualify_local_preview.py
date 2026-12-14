@@ -122,6 +122,32 @@ class QualificationTests(unittest.TestCase):
         self.assertIn("installed-supplements/paired-exact-resume (3.14):",
                       qualify.sys.stdout.getvalue())
 
+    def test_installed_rehearsal_records_fixture_and_wheel_without_qualification(self):
+        wheel = self.root / "retained.whl"
+        wheel.write_bytes(b"fixture wheel")
+        digest = qualify.sha256(wheel)
+        args = [
+            self.cut, "--out-dir", str(self.root), "--tmp-dir", str(self.root),
+            "--rehearse", "ordinary_placement", "--wheel", str(wheel),
+            "--wheel-sha256", digest,
+        ]
+        with (
+            patch.object(qualify, "clean_cut") as clean,
+            patch.object(qualify.Gate, "installed_check") as check,
+            patch.object(qualify.Gate, "run", side_effect=AssertionError("full gate")),
+        ):
+            self.assertEqual(qualify.main(args), 0)
+            self.assertEqual(clean.call_count, 2)
+        self.assertEqual(check.call_args.args[-1], qualify.journey("ordinary_placement"))
+        [path] = self.root.glob("rehearsal-*/rehearsal.json")
+        record = json.loads(path.read_text())
+        self.assertEqual(record["status"], "passed")
+        self.assertEqual((record["source"], record["wheel_sha256"]), (self.cut, digest))
+        wheel.write_bytes(b"different wheel")
+        with patch.object(qualify, "clean_cut"), patch.object(qualify.Gate, "installed_check") as check:
+            self.assertEqual(qualify.main(args), 1)
+            check.assert_not_called()
+
     def test_fixture_scratch_uses_system_default_or_explicit_path(self):
         explicit = self.root / "scratch"
         explicit.mkdir()
