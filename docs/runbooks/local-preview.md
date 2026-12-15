@@ -1712,8 +1712,7 @@ original fenced sink accepts the verified bytes. After that it contains the
 native materialization ID, coordinate ID, binding, artifact reference and
 original receipt. A failed input cannot publish; an uncertain sink does not
 automatically rerun. This is one SQLite publication, not a general
-partitioned materialization, restore, or activation route. See the
-[mapped-window contract](../development/mapped-window-publication.md).
+partitioned materialization, restore, or activation route.
 
 ##### Bind a month to registered dynamic membership
 

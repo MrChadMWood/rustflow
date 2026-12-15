@@ -45,7 +45,7 @@ class Fixture(unittest.TestCase):
         self.root = self.tmp / "product"
         self.adr = self.root / "docs/adr/native-acceptance.md"
         self.engine = self.root / "docs/architecture/engine.md"
-        for relative in public_docs.PUBLIC_PAGES.values():
+        for relative in (*public_docs.PUBLIC_PAGES.values(), *public_docs.PUBLIC_ASSETS):
             file = self.root / "docs" / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(public_docs.ROOT / file.relative_to(self.root), file)
@@ -123,7 +123,13 @@ class Site(Fixture):
         canonical_before = public_docs.public_sources(self.root)
         site = public_docs.build_site(self.root, self.run_dir("render"))
         for relative in canonical_before:
-            self.assertTrue((site / Path(relative).with_suffix(".html")).is_file())
+            page = Path(relative)
+            rendered = (
+                page.with_name("index.html")
+                if page.name == "README.md"
+                else page.with_suffix(".html")
+            )
+            self.assertTrue((site / rendered).is_file(), relative)
         home = (site / "index.html").read_text()
         self.assertIn("architecture/initial-release.html", home)
         self.assertIn("reference/current-implementation.html", home)
