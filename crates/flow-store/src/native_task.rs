@@ -183,7 +183,7 @@ pub use trigger::{SensorEvaluationOrigin, sensor_output_contract};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
-const FORMAT_VERSION: i32 = 70;
+const FORMAT_VERSION: i32 = 71;
 #[cfg(target_os = "linux")]
 const ORDINARY_FORMAT_VERSION: i32 = 94;
 #[cfg(target_os = "linux")]

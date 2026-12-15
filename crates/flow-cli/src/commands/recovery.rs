@@ -6,30 +6,22 @@ mod inbox_service;
 use super::{Output, Success};
 #[cfg(target_os = "linux")]
 pub(super) use crate::private_operator_config::{read_private_config, validate_private_database};
+use crate::protected_resolution::{self, details, invocation, number, read_error, stable, summary};
 use flow_model::{
     Error, command,
     native_consumption::ConsumptionReconciliationHistory,
     native_hold::{
-        HeldResolutionAction, HeldResolutionRequest, HoldDetails, HoldPage, HoldReason,
-        HoldReleaseRecord, HoldSummary,
+        HeldResolutionAction, HeldResolutionRequest, HoldDetails, HoldPage, HoldReleaseRecord,
     },
     native_repeat::RepeatRisk,
     native_task::{InvocationId, MAX_DISCOVERY_PAGE},
-    protected_admission::WriteScope,
 };
-use flow_store::native_task::{CommandError, SqliteTaskStore};
+use flow_store::native_task::SqliteTaskStore;
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
 const INVALID: Error = Error("INVALID_ARGUMENTS");
 const OUTPUT_LIMIT: usize = 512 * 1024;
-
-fn read_error(error: CommandError) -> Error {
-    match error {
-        CommandError::Format => Error("CORRUPT_STORE"),
-        _ => Error("READ_FAILED"),
-    }
-}
 
 enum Connection<'a> {
     Sqlite(&'a Path),
@@ -141,17 +133,17 @@ fn connection(args: &[OsString]) -> Result<(Connection<'_>, &[OsString]), Error>
     Ok((Connection::Sqlite(Path::new(first)), rest))
 }
 
-fn stable(raw: &OsString) -> Result<&str, Error> {
-    raw.to_str()
-        .filter(|value| flow_model::native_task::valid_key(value))
-        .ok_or(INVALID)
-}
-
 pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
     let [action, rest @ ..] = args else {
         return Err(INVALID);
     };
     let action = action.to_str().ok_or(INVALID)?;
+    if action == "release-without-repeat" {
+        #[cfg(target_os = "linux")]
+        return protected_resolution::release_without_repeat(rest).map(output);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_EXCLUSION_RELEASE"));
+    }
     if action == "serve-combined-once" {
         #[cfg(target_os = "linux")]
         return combined_service::execute(rest).map(output);
@@ -192,6 +184,16 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
     }
     let (connection, rest) = connection(rest)?;
     let data = match action {
+        "authority" => {
+            if !rest.is_empty() {
+                return Err(INVALID);
+            }
+            match connection {
+                Connection::Sqlite(path) => protected_resolution::local_authority(path)?,
+                #[cfg(unix)]
+                Connection::Postgres(..) => return Err(Error("UNSUPPORTED_EXCLUSION_RELEASE")),
+            }
+        }
         "list" => {
             let (limit, after) = match rest {
                 [flag, limit] if flag == "--limit" => (number(limit)?, None),
@@ -209,6 +211,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         }
         "hold"
         | "release"
+        | "exclusion-release"
         | "reconciliation"
         | "seal"
         | "eligibility"
@@ -219,16 +222,17 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
-            let id = InvocationId {
-                run: stable(run)?.into(),
-                revision: stable(revision)?.into(),
-                task: stable(task)?.into(),
-            };
-            if !id.is_valid() {
-                return Err(INVALID);
-            }
+            let id = invocation(run, revision, task)?;
             if action == "combined-reconciliation" {
                 return combined_history(connection, id);
+            }
+            if action == "exclusion-release" {
+                let path = match connection {
+                    Connection::Sqlite(path) => path,
+                    #[cfg(unix)]
+                    Connection::Postgres(..) => return Err(Error("UNSUPPORTED_EXCLUSION_RELEASE")),
+                };
+                return protected_resolution::exclusion_history(path, &id).map(output);
             }
             let store = connection.open()?;
             if action == "held-resolutions" {
@@ -395,31 +399,4 @@ fn once_recovery(record: flow_model::once_recovery::OnceRecoveryRequest) -> Valu
     json!({"authority":record.authority,"original":details(&record.original),
         "replacement":record.replacement,"actor":record.actor.as_str(),"reason":record.reason.as_str(),
         "action":action,"evidence":evidence})
-}
-
-fn number<T: std::str::FromStr>(raw: &OsString) -> Result<T, Error> {
-    let value = raw.to_str().ok_or(INVALID)?;
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(INVALID);
-    }
-    value.parse().map_err(|_| INVALID)
-}
-
-fn summary(hold: &HoldSummary) -> Value {
-    let reason = match &hold.reason {
-        HoldReason::PriorDispatchUnresolved => json!({"kind":"prior_dispatch_unresolved"}),
-        HoldReason::CancelledAfterAdmission => json!({"kind":"cancelled_after_admission"}),
-        HoldReason::AcceptedFailure { commit } => {
-            json!({"kind":"accepted_failure","commit":commit})
-        }
-    };
-    json!({"invocation":hold.invocation,"attempt":hold.attempt,"epoch":hold.epoch,"generation":hold.generation.to_string(),"reason":reason})
-}
-
-fn details(hold: &HoldDetails) -> Value {
-    let scopes: Vec<_> = hold.writes.scopes().iter().map(|scope| match scope {
-        WriteScope::Resource(key) => json!({"kind":"resource","name":key.as_str()}),
-        WriteScope::Asset { asset, partition } => json!({"kind":"asset","asset":asset.as_str(),"partition":partition.as_ref().map(|key| key.as_str())}),
-    }).collect();
-    json!({"summary":summary(&hold.summary),"namespace":hold.writes.namespace().as_str(),"scopes":scopes})
 }

@@ -198,6 +198,27 @@ pub struct HoldReleaseReceipt {
     pub release_generation: i64,
 }
 
+/// Exact selection by a trusted local deployment operator. This is neither
+/// evidence of stop/non-start nor a request to authorize another attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExclusionReleaseSelection {
+    pub authority: Deployment,
+    pub invocation: InvocationId,
+    pub attempt: StableKey,
+    pub hold_generation: i64,
+    pub actor: StableKey,
+    pub reason: StableKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExclusionReleaseRecord {
+    pub authority: Deployment,
+    pub hold: HoldDetails,
+    pub receipt: HoldReleaseReceipt,
+    pub actor: StableKey,
+    pub reason: StableKey,
+}
+
 /// One retained stopped-and-assessed decision. This is historical evidence,
 /// not current deployment authority, an external proof of stop, or a permit.
 #[derive(Debug, Clone, PartialEq, Eq)]

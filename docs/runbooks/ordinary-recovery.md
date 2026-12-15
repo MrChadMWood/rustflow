@@ -66,6 +66,46 @@ The opt-in covers resuming the original database after runner loss; copy and
 restore with the opt-in are outside this journey. PostgreSQL recovery
 commands refuse opted-in graphs, including activation of an inactive dump/load.
 
+## Release protected exclusion without permission to repeat
+
+On Linux with local SQLite, the deployment owner can release the original
+protected hold without authorizing another attempt. Use this only if it is
+safe for other admitted operations to use the released scopes even if the
+old process or a delayed request could still act. This action does not stop a
+process, assess its effects, prove non-start, accept an outcome, or establish
+that the destination is safe. Keep the hold if releasing exclusion is unsafe.
+
+Use the absolute database path in a trusted owner-controlled directory. The
+database must be owner-private. The database owner's effective Unix UID is
+the authorization boundary; `ACTOR` is that owner's attributable operator
+label, not a separately authenticated username. Use a stable, non-secret
+`REASON` code. Obtain the deployment identity from `flow recovery authority`,
+and copy the exact attempt and hold generation from the original hold:
+
+```sh
+flow recovery authority "$DB" --json
+flow recovery hold "$DB" "$RUN" "$REVISION" "$TASK" --json
+flow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
+  "$RUN" "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" "$ACTOR" "$REASON" --json
+flow recovery exclusion-release "$DB" "$RUN" "$REVISION" "$TASK" --json
+```
+
+The SDK exports `inspect_recovery_hold`, `release_without_repeat`, and
+`exclusion_release_history` through `flow_sdk`. The release records the full
+original hold and scopes, deployment identity, actor, reason and the native
+resolution generation. If a reply is lost (SDK `ExclusionReleaseUnknown`),
+inspect history and compare the original identity, actor and reason before
+acting. An exact replay in the same active deployment returns the same record;
+changing the selector or attribution does not replace it.
+
+Separate operation/application keys or once-only asset/partition guards still
+bar repeats. A fresh operation can use released scopes when its own admission
+allows it. This route supports original operation-keyed ungated and write-once
+holds with durable guards for possible dispatch. It refuses mere reservations,
+sealed non-start, and holds without independent admission guards. Dedicated
+destination-reconciliation recipes, assessed inbox stop, deliberate repeat
+authorization, PostgreSQL mutation and shared operation are separate.
+
 ## SQLite
 
 Use private paths on persistent local storage. Stop the runner and keep the

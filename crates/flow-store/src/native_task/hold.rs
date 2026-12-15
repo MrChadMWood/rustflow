@@ -2,8 +2,8 @@
 use super::*;
 use flow_model::{
     native_hold::{
-        HoldDetails, HoldPage, HoldReason, HoldReleaseReceipt, HoldReleaseRecord, HoldSummary,
-        StoppedAndAssessed,
+        ExclusionReleaseRecord, ExclusionReleaseSelection, HoldDetails, HoldPage, HoldReason,
+        HoldReleaseReceipt, HoldReleaseRecord, HoldSummary, StoppedAndAssessed,
     },
     protected_admission::{MAX_WRITE_SCOPES, StableKey, WriteScope, WriteSet},
 };
@@ -100,6 +100,31 @@ impl SqliteTaskStore {
     /// Matching inactive stores can read history; an old handle cannot read
     /// through a later activation. This does not replay the release command.
     pub fn lookup_hold_release(&self, id: &InvocationId) -> Result<Option<HoldReleaseRecord>> {
+        Ok(self.lookup_release(id)?.and_then(|(record, evidence)| {
+            Some(HoldReleaseRecord {
+                authority: record.authority,
+                hold: record.hold,
+                actor: record.actor,
+                reason: record.reason,
+                evidence: evidence?,
+                receipt: record.receipt,
+            })
+        }))
+    }
+
+    pub fn lookup_exclusion_release(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<ExclusionReleaseRecord>> {
+        Ok(self
+            .lookup_release(id)?
+            .and_then(|(record, evidence)| evidence.is_none().then_some(record)))
+    }
+
+    fn lookup_release(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<(ExclusionReleaseRecord, Option<String>)>> {
         require(id.is_valid())?;
         let tx = self.conn.unchecked_transaction()?;
         let matches: bool = tx.query_row(
@@ -110,30 +135,58 @@ impl SqliteTaskStore {
         if !matches {
             return Err(Rejection::Inactive.into());
         }
-        let result = {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT {AUDIT_COLUMNS} FROM write_reservation r
-                 LEFT JOIN hold_release h ON h.hold_generation = r.generation {JOINS}
-                 WHERE (r.run,r.revision,r.task) = (?1,?2,?3)"
-            ))?;
-            let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
-            match rows.next()? {
-                None => None,
-                Some(row) if row.get::<_, Option<i64>>(10)?.is_some() => {
-                    Some(decode_release(&tx, row, &self.deployment.namespace)?)
-                }
-                Some(row)
-                    if row.get::<_, bool>(17)?
-                        == (row.get::<_, Option<bool>>(8)?.unwrap_or(false)
-                            || row.get::<_, bool>(20)?) =>
-                {
-                    None
-                }
-                Some(_) => return Err(CommandError::Format),
-            }
-        };
+        let result = read_release(&tx, id, &self.deployment.namespace)?;
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Trusted local operator only. Atomically remove exclusion while keeping
+    /// the original attempt, result (if any), and every once-only guard intact.
+    pub fn release_without_repeat(
+        &mut self,
+        request: &ExclusionReleaseSelection,
+    ) -> Result<ExclusionReleaseRecord> {
+        require(request.invocation.is_valid() && request.hold_generation > 0)?;
+        self.write(|tx, authority| {
+            if authority != &request.authority {
+                return Err(Rejection::Stale.into());
+            }
+            let exact = |hold: &HoldDetails| {
+                hold.summary.attempt == request.attempt.as_str()
+                    && hold.summary.generation == request.hold_generation
+            };
+            let id = &request.invocation;
+            if let Some((prior, evidence)) = read_release(tx, id, &authority.namespace)? {
+                return if evidence.is_none()
+                    && prior.authority == *authority
+                    && exact(&prior.hold)
+                    && prior.actor == request.actor
+                    && prior.reason == request.reason
+                {
+                    Ok(prior)
+                } else {
+                    Err(Rejection::Conflict.into())
+                };
+            }
+            let hold = read_details(tx, id, &authority.namespace, false)?
+                .filter(exact)
+                .ok_or(Rejection::Stale)?;
+            if !once_recovery::can_release_without_repeat(tx, &hold)? {
+                return Err(Rejection::Conflict.into());
+            }
+            let record = ExclusionReleaseRecord {
+                authority: authority.clone(),
+                receipt: HoldReleaseReceipt {
+                    hold_generation: hold.summary.generation,
+                    release_generation: write_scope::next_generation(tx)?,
+                },
+                hold,
+                actor: request.actor.clone(),
+                reason: request.reason.clone(),
+            };
+            append_release(tx, &record, None)?;
+            Ok(record)
+        })
     }
 
     /// Release all pinned scopes without accepting an outcome or allowing a
@@ -172,33 +225,71 @@ impl SqliteTaskStore {
             require(authorized)?;
             let hold_generation = request.hold.summary.generation;
             let release_generation = super::write_scope::next_generation(tx)?;
-            let appended = tx.execute(
-                "INSERT INTO hold_release VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![
-                    hold_generation,
-                    release_generation,
-                    request.deployment.incarnation,
-                    request.actor.as_str(),
-                    request.reason.as_str(),
-                    request.evidence,
-                    binding_digest(request, release_generation)
-                ],
-            )?;
-            if appended != 1 {
-                return Err(CommandError::Format);
-            }
-            let changed = tx.execute(
-                "UPDATE write_reservation SET released = 1 WHERE generation = ?1 AND released = 0",
-                [hold_generation],
-            )?;
-            if changed != 1 {
-                return Err(CommandError::Format);
-            }
-            Ok(HoldReleaseReceipt {
+            let receipt = HoldReleaseReceipt {
                 hold_generation,
                 release_generation,
-            })
+            };
+            append_release(
+                tx,
+                &assessed_record(request, receipt),
+                Some(&request.evidence),
+            )?;
+            Ok(receipt)
         })
+    }
+}
+
+fn append_release(
+    conn: &Connection,
+    record: &ExclusionReleaseRecord,
+    evidence: Option<&str>,
+) -> Result<()> {
+    if conn.execute(
+        "INSERT INTO hold_release VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            record.receipt.hold_generation,
+            record.receipt.release_generation,
+            record.authority.incarnation,
+            record.actor.as_str(),
+            record.reason.as_str(),
+            evidence,
+            release_digest(record, evidence),
+        ],
+    )? != 1
+        || conn.execute(
+            "UPDATE write_reservation SET released = 1 WHERE generation = ?1 AND released = 0",
+            [record.receipt.hold_generation],
+        )? != 1
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}
+
+fn read_release(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+) -> Result<Option<(ExclusionReleaseRecord, Option<String>)>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {AUDIT_COLUMNS} FROM write_reservation r
+         LEFT JOIN hold_release h ON h.hold_generation = r.generation {JOINS}
+         WHERE (r.run,r.revision,r.task) = (?1,?2,?3)"
+    ))?;
+    let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
+    match rows.next()? {
+        None => Ok(None),
+        Some(row) if row.get::<_, Option<i64>>(10)?.is_some() => {
+            decode_release(conn, row, namespace).map(Some)
+        }
+        Some(row)
+            if row.get::<_, bool>(17)?
+                == (row.get::<_, Option<bool>>(8)?.unwrap_or(false)
+                    || row.get::<_, bool>(20)?) =>
+        {
+            Ok(None)
+        }
+        Some(_) => Err(CommandError::Format),
     }
 }
 
@@ -255,7 +346,7 @@ fn match_release(
     let audit: Option<(i64, String, bool, bool)> = conn
         .query_row(
             "SELECT release_generation,binding_digest,r.released,
-            authority = ?2 AND actor = ?3 AND reason = ?4 AND evidence = ?5
+            authority = ?2 AND actor = ?3 AND reason = ?4 AND evidence IS ?5
          FROM hold_release h JOIN write_reservation r ON r.generation = h.hold_generation
          WHERE h.hold_generation = ?1",
             params![
@@ -296,7 +387,11 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     Ok(())
 }
 
-fn decode_release(conn: &Connection, row: &Row<'_>, namespace: &str) -> Result<HoldReleaseRecord> {
+fn decode_release(
+    conn: &Connection,
+    row: &Row<'_>,
+    namespace: &str,
+) -> Result<(ExclusionReleaseRecord, Option<String>)> {
     if !row.get::<_, bool>(17)?
         || !row.get::<_, bool>(18)?
         || !row.get::<_, bool>(19)?
@@ -305,37 +400,35 @@ fn decode_release(conn: &Connection, row: &Row<'_>, namespace: &str) -> Result<H
         return Err(CommandError::Format);
     }
     let hold = details(conn, row, namespace, 16)?.ok_or(CommandError::Format)?;
-    if super::protected::gated_route(conn, &hold.summary.invocation)? {
-        return Err(CommandError::Format);
-    }
     let receipt = HoldReleaseReceipt {
         hold_generation: hold.summary.generation,
         release_generation: row.get(10)?,
     };
-    let request = StoppedAndAssessed {
-        deployment: Deployment {
+    let evidence: Option<String> = row.get(14)?;
+    let record = ExclusionReleaseRecord {
+        authority: Deployment {
             namespace: namespace.to_owned(),
             incarnation: row.get(11)?,
         },
         hold,
         actor: StableKey::new(&row.get::<_, String>(12)?).map_err(|_| CommandError::Format)?,
         reason: StableKey::new(&row.get::<_, String>(13)?).map_err(|_| CommandError::Format)?,
-        evidence: row.get(14)?,
+        receipt,
     };
-    if !request.is_valid()
+    let admissible = match evidence.as_deref() {
+        Some(digest) => {
+            valid_digest(digest) && !protected::gated_route(conn, &record.hold.summary.invocation)?
+        }
+        None => once_recovery::can_release_without_repeat(conn, &record.hold)?,
+    };
+    if !valid_key(&record.authority.incarnation)
+        || !admissible
         || receipt.release_generation <= receipt.hold_generation
-        || binding_digest(&request, receipt.release_generation) != row.get::<_, String>(15)?
+        || release_digest(&record, evidence.as_deref()) != row.get::<_, String>(15)?
     {
         return Err(CommandError::Format);
     }
-    Ok(HoldReleaseRecord {
-        authority: request.deployment,
-        hold: request.hold,
-        actor: request.actor,
-        reason: request.reason,
-        evidence: request.evidence,
-        receipt,
-    })
+    Ok((record, evidence))
 }
 
 pub(super) fn read_details(
@@ -419,29 +512,56 @@ fn details(
 // All variable identifiers are validated and cannot contain NUL. Each scope
 // has a fixed-width tuple, in canonical WriteSet order, with empty = whole asset.
 fn binding_digest(request: &StoppedAndAssessed, release_generation: i64) -> String {
+    let receipt = HoldReleaseReceipt {
+        hold_generation: request.hold.summary.generation,
+        release_generation,
+    };
+    release_digest(&assessed_record(request, receipt), Some(&request.evidence))
+}
+
+fn assessed_record(
+    request: &StoppedAndAssessed,
+    receipt: HoldReleaseReceipt,
+) -> ExclusionReleaseRecord {
+    ExclusionReleaseRecord {
+        authority: request.deployment.clone(),
+        hold: request.hold.clone(),
+        actor: request.actor.clone(),
+        reason: request.reason.clone(),
+        receipt,
+    }
+}
+
+fn release_digest(record: &ExclusionReleaseRecord, evidence: Option<&str>) -> String {
     use std::fmt::Write as _;
-    let hold = &request.hold.summary;
+    let hold = &record.hold.summary;
     let (state, commit) = match &hold.reason {
         HoldReason::PriorDispatchUnresolved => ("held", ""),
         HoldReason::CancelledAfterAdmission => ("cancel_held", ""),
         HoldReason::AcceptedFailure { commit } => ("accepted_failure", commit.as_str()),
     };
+    let domain = if evidence.is_some() {
+        "rustflow/sqlite-hold-release/v1"
+    } else {
+        "rustflow/sqlite-release-without-repeat/v1"
+    };
     let mut binding = format!(
-        "rustflow/sqlite-hold-release/v1\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{release_generation}\0{state}\0{commit}\0{}\0{}\0{}",
-        request.deployment.namespace,
-        request.deployment.incarnation,
+        "{domain}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{state}\0{commit}\0{}\0{}\0{}",
+        record.authority.namespace,
+        record.authority.incarnation,
         hold.invocation.run,
         hold.invocation.revision,
         hold.invocation.task,
         hold.attempt,
         hold.epoch,
         hold.generation,
-        request.hold.writes.namespace().as_str(),
-        request.actor.as_str(),
-        request.reason.as_str(),
-        request.evidence,
+        record.hold.writes.namespace().as_str(),
+        record.receipt.release_generation,
+        record.actor.as_str(),
+        record.reason.as_str(),
+        evidence.unwrap_or(""),
     );
-    for scope in request.hold.writes.scopes() {
+    for scope in record.hold.writes.scopes() {
         match scope {
             WriteScope::Asset { asset, partition } => write!(
                 binding,

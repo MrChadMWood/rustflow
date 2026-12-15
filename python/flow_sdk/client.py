@@ -88,6 +88,13 @@ class InboxReleaseUnknown(NativeCommandError):
         super().__init__({"error": {"code": "INBOX_RELEASE_UNKNOWN_CHECK_HISTORY"}})
 
 
+class ExclusionReleaseUnknown(NativeCommandError):
+    """Release may have committed. Inspect the original exclusion-release history."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY"}})
+
+
 class InboxDeliveryWon(NativeCommandError):
     """Delivery already committed. Use a separate reconciliation grant."""
 
@@ -170,9 +177,11 @@ def _reject_json_constant(_: str) -> Any:
 
 
 def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
-    strict_mutation = action in ("record-once-recovery", "reconcile-combined")
+    strict_mutation = action in ("record-once-recovery", "reconcile-combined", "release-without-repeat")
 
     def unknown() -> Exception:
+        if action == "release-without-repeat":
+            return ExclusionReleaseUnknown()
         if action == "reconcile-combined":
             return CombinedReconciliationUnknown()
         if action == "record-once-recovery":
@@ -208,13 +217,15 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
         result = json.loads(
             completed.stdout,
             parse_constant=(
-                _reject_json_constant if strict_mutation or action == "combined-reconciliation" else None
+                _reject_json_constant
+                if strict_mutation or action in ("combined-reconciliation", "exclusion-release")
+                else None
             ),
             object_pairs_hook=(
                 _unique_json_object
                 if strict_mutation or action in (
                     "list", "hold", "held-resolutions", "record-held-resolution", "once-recovery",
-                    "combined-reconciliation",
+                    "combined-reconciliation", "exclusion-release",
                 )
                 else None
             ),
@@ -239,7 +250,15 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     if completed.returncode > 0 and type(error) is dict and type(error.get("code")) is str:
         code = error["code"]
         known = {"INVALID_ARGUMENTS"}
-        if action == "reconcile-combined":
+        if action == "release-without-repeat":
+            unsupported = "UNSUPPORTED_EXCLUSION_RELEASE"
+            expected = (3, "UNSUPPORTED") if code == unsupported else (2, "INVALID")
+            if (completed.returncode, result.get("operation_status")) != expected or (
+                "data" not in result or result["data"] is not None
+            ):
+                raise unknown()
+            known.update({"EXCLUSION_RELEASE_DENIED", unsupported})
+        elif action == "reconcile-combined":
             unsupported = "UNSUPPORTED_COMBINED_RECONCILIATION"
             expected = (3, "UNSUPPORTED") if code == unsupported else (2, "INVALID")
             if (
@@ -373,6 +392,86 @@ def inbox_release_history(
 ) -> dict[str, Any] | None:
     """Read an audited exclusion release from an authorized SQLite read path."""
     return _inbox_history("release", native_db, run, revision, task, native_executable)
+
+
+def release_without_repeat(
+    native_db: str | os.PathLike[str],
+    *,
+    namespace: str,
+    incarnation: str,
+    run: str,
+    revision: str,
+    task: str,
+    attempt: str,
+    hold_generation: int,
+    actor: str,
+    reason: str,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any]:
+    """Release only native exclusion on an exact protected hold (owner-private Linux SQLite).
+
+    No stop, non-start, or repeat is established. An exact replay returns the
+    original record. On ExclusionReleaseUnknown, inspect history before acting.
+    """
+    path = _recovery_path(native_db)
+    if not os.path.isabs(path) or type(hold_generation) is not int or not 0 < hold_generation < 2**63:
+        raise ValueError("INVALID_ARGUMENTS")
+    invocation = {"run": _recovery_key(run), "revision": _recovery_key(revision), "task": _recovery_key(task)}
+    authority = {"namespace": _recovery_key(namespace), "incarnation": _recovery_key(incarnation)}
+    data = _recovery_response(
+        _recovery_path(native_executable), "release-without-repeat",
+        [path, *authority.values(), *invocation.values(), _recovery_key(attempt),
+         str(hold_generation), _recovery_key(actor), _recovery_key(reason)],
+    )
+    if (
+        _valid_exclusion_release(data, invocation)
+        and data["authority"] == authority
+        and data["original"]["summary"]["attempt"] == attempt
+        and _history_generation(data["original"]["summary"]["generation"]) == hold_generation
+        and data["actor"] == actor and data["reason"] == reason
+    ):
+        return data
+    raise ExclusionReleaseUnknown()
+
+
+def exclusion_release_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Inspect the exact exclusion-only release, not an assessed stop or repeat audit."""
+    invocation = {"run": _recovery_key(run), "revision": _recovery_key(revision), "task": _recovery_key(task)}
+    data = _recovery_response(
+        _recovery_path(native_executable), "exclusion-release",
+        [_recovery_path(native_db), *invocation.values()],
+    )
+    if _has_fields(data, "invocation", "found", "record") and data["invocation"] == invocation:
+        if data["found"] is True and _valid_exclusion_release(data["record"], invocation):
+            return data["record"]
+        if data["found"] is False and data["record"] is None:
+            return None
+    raise ValueError("INVALID_NATIVE_RESPONSE")
+
+
+def _valid_exclusion_release(record: Any, invocation: dict[str, str]) -> bool:
+    if (
+        not _has_fields(record, "action", "authority", "original", "actor", "reason", "resolution_generation")
+        or record["action"] != "release_without_repeat"
+        or not _has_fields(record["authority"], "namespace", "incarnation")
+        or not all(_is_recovery_key(key) for key in record["authority"].values())
+        or not _is_recovery_key(record["actor"])
+        or not _is_recovery_key(record["reason"])
+    ):
+        return False
+    hold = record["original"]
+    generation = _hold_details_generation(hold, invocation, record["authority"]["namespace"])
+    return (
+        0 < generation < _history_generation(record["resolution_generation"])
+        and hold["summary"]["epoch"] == 1
+    )
 
 
 def inbox_reconciliation_history(

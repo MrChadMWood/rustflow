@@ -49,6 +49,9 @@ mod private_operator_config;
 #[cfg(target_os = "linux")]
 #[path = "../private_postgres_reader.rs"]
 mod private_postgres_reader;
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "../protected_resolution.rs"]
+mod protected_resolution;
 #[cfg(target_os = "linux")]
 #[cfg_attr(
     feature = "operator-shared-worker",
@@ -74,6 +77,10 @@ fn main() -> std::process::ExitCode {
     use std::io::Write;
     let mut args = std::env::args_os().skip(1);
     let kind = args.next();
+    #[cfg(not(test))]
+    if kind.as_deref().is_some_and(|verb| verb == "recovery") {
+        return protected_resolution::installed(args);
+    }
     let limit = if kind
         .as_deref()
         .is_some_and(|verb| verb == "__catalog_export_sqlite")

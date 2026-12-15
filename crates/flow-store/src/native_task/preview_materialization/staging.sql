@@ -1,4 +1,4 @@
--- Stock Linux format only. No commit, artifact, or lifecycle authority.
+-- Stock Linux staging evidence. No commit, artifact, or lifecycle authority.
 CREATE TABLE preview_cas_staging_observation (
     attempt TEXT PRIMARY KEY REFERENCES attempt (id),
     kind TEXT NOT NULL CHECK (kind = 'cas_staging_install_error')

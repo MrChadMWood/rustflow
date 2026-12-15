@@ -53,6 +53,95 @@ fn request(store: &SqliteTaskStore, id: &InvocationId) -> StoppedAndAssessed {
 }
 
 #[test]
+fn exclusion_only_release_rolls_back_and_preserves_original_application_key() {
+    let scratch = Scratch::new("exclusion-only");
+    let path = scratch.path().join("source");
+    let mut store = SqliteTaskStore::initialize(&path, "workspace").unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let original = invocation("original");
+    let regrouped = invocation("regrouped");
+    let binding = |operation| {
+        ProtectedAdmission::new(
+            OperationBinding {
+                namespace: key("workspace"),
+                operation: key(operation),
+            },
+            &[ApplicationBinding {
+                namespace: key("workspace"),
+                consumer: key("loader"),
+                processing_generation: std::num::NonZeroU64::MIN,
+                input: ExactInputVersion::new(InputVersionKind::AcceptedBatch, "batch1").unwrap(),
+            }],
+            writes(&["destination"]),
+        )
+        .unwrap()
+    };
+    let initial = binding("initial-operation");
+    let replacement = binding("regrouped-operation");
+    store.submit_protected(&original, &initial).unwrap();
+    store.submit_protected(&regrouped, &replacement).unwrap();
+    let fence = store
+        .claim_protected(&original.id, &worker, 60_000, &initial)
+        .unwrap()
+        .unwrap()
+        .fence;
+    assert_eq!(
+        store.cancel(&original.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let hold = store.inspect_hold(&original.id).unwrap().unwrap();
+    let assessment = request(&store, &original.id);
+    let selection = ExclusionReleaseSelection {
+        authority: fence.deployment,
+        invocation: original.id.clone(),
+        attempt: key(&fence.attempt),
+        hold_generation: hold.summary.generation,
+        actor: key("operator"),
+        reason: key("release"),
+    };
+    store.conn.execute_batch("CREATE TEMP TRIGGER fail_release BEFORE UPDATE OF released ON write_reservation BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    assert!(matches!(
+        store.release_without_repeat(&selection),
+        Err(CommandError::Sqlite(_))
+    ));
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fail_release")
+        .unwrap();
+    assert_eq!(
+        store.inspect_hold(&original.id).unwrap(),
+        Some(hold.clone())
+    );
+    assert!(
+        store
+            .lookup_exclusion_release(&original.id)
+            .unwrap()
+            .is_none()
+    );
+    let recorded = store.release_without_repeat(&selection).unwrap();
+    assert_eq!(recorded.hold, hold);
+    assert_eq!(
+        recorded.receipt.release_generation,
+        selection.hold_generation + 1
+    );
+    assert!(matches!(
+        store.release_stopped_and_assessed(&assessment, |_| panic!("not the same decision")),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(
+        store
+            .claim_protected(&regrouped.id, &worker, 60_000, &replacement)
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.lookup_hold_release(&original.id).unwrap().is_none());
+    assert_eq!(
+        store.lookup_exclusion_release(&original.id).unwrap(),
+        Some(recorded)
+    );
+}
+
+#[test]
 fn bounded_inspection_distinguishes_uncertainty_from_active_and_released() {
     let scratch = Scratch::new("inspect-hold");
     let path = scratch.path().join("source");
