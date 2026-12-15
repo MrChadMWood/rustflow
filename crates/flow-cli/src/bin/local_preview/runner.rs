@@ -1379,7 +1379,7 @@ fn command() -> Result<u8> {
                     graph.stop_after_attempt = stop_after_attempt;
                     graph.entries[*graph
                         .by_name
-                        .get(request.sink.as_str())
+                        .get(pin.invocation.task.as_str())
                         .ok_or(Error::Contract)?]
                     .invocation
                     .output_contract = pin.output_contract.clone();

@@ -362,6 +362,25 @@ pub(super) struct MonthlyWindowProfile {
         deserialize_with = "present_publication"
     )]
     pub(super) selected_publication: Option<MonthlyPublication>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_mixed_publication"
+    )]
+    pub(super) selected_mixed_publication: Option<MonthlyMixedPublication>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthlyMixedPublication {
+    pub(super) civil: MonthlyPublication,
+    pub(super) unpartitioned_asset: String,
+}
+
+fn present_mixed_publication<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<MonthlyMixedPublication>, D::Error> {
+    Object::deserialize(d).map(|Object(publication)| Some(publication))
 }
 
 #[derive(Deserialize, Serialize)]

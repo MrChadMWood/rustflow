@@ -24,7 +24,9 @@ use flow_model::{
 use flow_store::native_task::{
     CommandError, SqliteTaskStore,
     local_preview::MAX_TASKS,
-    mapped_window_sink::{MappedWindowSink, MappedWindowSinkEvidence, MappedWindowSinkPin},
+    mapped_window_sink::{
+        MappedWindowMixedSink, MappedWindowSink, MappedWindowSinkEvidence, MappedWindowSinkPin,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -51,6 +53,13 @@ struct Prepared {
     report: Value,
 }
 
+pub(in crate::runner) enum Publication {
+    Single(MappedWindowSink),
+    Mixed(MappedWindowMixedSink),
+}
+
+type BoundPublication = (Publication, MappedWindowSinkPin);
+
 fn check_exact_pin(expected: Option<&str>, args: &[OsString]) -> Result<(), Error> {
     match (expected, args) {
         (None, []) => Ok(()),
@@ -63,7 +72,7 @@ impl BoundWindow {
     pub(in crate::runner) fn validate(
         &self,
         plan: &Plan,
-    ) -> Result<Option<(MappedWindowSink, MappedWindowSinkPin)>, Error> {
+    ) -> Result<Option<BoundPublication>, Error> {
         let prepared = self.profile.prepare()?;
         self.profile.verify_inputs(plan, &prepared.inputs)?;
         let graph_revision = plan.graph_revision().map_err(|_| INVALID)?;
@@ -99,8 +108,13 @@ impl Prepared {
         &self,
         profile: &Profile,
         graph_revision: &str,
-    ) -> Result<Option<(MappedWindowSink, MappedWindowSinkPin)>, Error> {
-        let Some(selection) = &profile.selected_publication else {
+    ) -> Result<Option<BoundPublication>, Error> {
+        let mixed = profile.selected_mixed_publication.as_ref();
+        let Some(selection) = profile
+            .selected_publication
+            .as_ref()
+            .or(mixed.map(|s| &s.civil))
+        else {
             return Ok(None);
         };
         if profile.registered_source.is_some()
@@ -125,15 +139,20 @@ impl Prepared {
             horizon_start_utc: profile.horizon_start_utc,
             horizon_end_utc: profile.horizon_end_utc,
         };
-        let pin = request.requested_pin().map_err(command_error)?;
-        Ok(Some((request, pin)))
+        Ok(Some(if let Some(mixed) = mixed {
+            let request = MappedWindowMixedSink {
+                civil: request,
+                unpartitioned_asset: mixed.unpartitioned_asset.clone(),
+            };
+            let pin = request.requested_pin().map_err(command_error)?;
+            (Publication::Mixed(request), pin)
+        } else {
+            let pin = request.requested_pin().map_err(command_error)?;
+            (Publication::Single(request), pin)
+        }))
     }
 
-    fn revision(
-        &self,
-        graph_revision: &str,
-        publication: Option<&(MappedWindowSink, MappedWindowSinkPin)>,
-    ) -> String {
+    fn revision(&self, graph_revision: &str, publication: Option<&BoundPublication>) -> String {
         publication.map_or_else(
             || {
                 monthly_window_revision(
@@ -158,24 +177,50 @@ pub(in crate::runner) fn add_publication_evidence(
     report: &mut Value,
     evidence: &MappedWindowSinkEvidence,
 ) {
-    report["requested_coverage"] = json!([evidence.requested_coverage]);
-    report["accepted_coverage"] = json!(
-        evidence
-            .accepted_coverage
-            .iter()
-            .map(|accepted| {
-                let row = &accepted.materialization;
-                json!({
-                    "receipt": accepted.receipt,
-                    "materialization_id": row.id,
-                    "coordinate": row.coordinate,
-                    "binding": row.binding,
-                    "artifact": row.artifact.to_value(),
-                })
+    let pin = &evidence.requested_coverage;
+    report["requested_coverage"] = requested_coverage(pin);
+    let mut rows = Vec::new();
+    if let Some(accepted) = &evidence.accepted_coverage {
+        let row = |materialization: &flow_model::result_bundle::NativeMaterialization| {
+            json!({
+                "receipt": accepted.receipt,
+                "materialization_id": materialization.id,
+                "coordinate": materialization.coordinate,
+                "binding": materialization.binding,
+                "artifact": materialization.artifact.to_value(),
             })
-            .collect::<Vec<_>>()
-    );
+        };
+        let mut civil = row(&accepted.materialization);
+        if let (Some(mixed), Some(sibling)) = (&pin.mixed, &accepted.unpartitioned) {
+            civil["asset"] = json!(mixed.civil_asset);
+            let mut sibling = row(sibling);
+            sibling["asset"] = json!(mixed.unpartitioned_asset);
+            rows.extend([civil, sibling]);
+        } else {
+            rows.push(civil);
+        }
+    }
+    report["accepted_coverage"] = json!(rows);
     report["output_evidence"] = json!(evidence.inputs);
+}
+
+fn requested_coverage(pin: &MappedWindowSinkPin) -> Value {
+    let Some(mixed) = &pin.mixed else {
+        return json!([pin]);
+    };
+    let mut civil = json!(pin);
+    civil
+        .as_object_mut()
+        .expect("pin serializes as an object")
+        .remove("mixed");
+    civil["asset"] = json!(mixed.civil_asset);
+    json!([civil, {
+        "asset": mixed.unpartitioned_asset,
+        "invocation": pin.invocation,
+        "coordinate": mixed.coordinate,
+        "slot": mixed.slot,
+        "output_contract": pin.output_contract,
+    }])
 }
 
 pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, Error> {
@@ -219,7 +264,10 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             report["graph_revision"] = json!(graph_revision);
             report["plan_revision"] = json!(plan_revision);
             if let Some((_, pin)) = publication {
-                report["requested_coverage"] = json!([pin]);
+                report["requested_coverage"] = requested_coverage(&pin);
+                if pin.mixed.is_some() {
+                    report["version"] = json!(2);
+                }
             }
         }
         (
@@ -254,6 +302,9 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
                     return Err(BINDING);
                 }
                 add_publication_evidence(&mut report, &evidence);
+                if pin.mixed.is_some() {
+                    report["version"] = json!(2);
+                }
             } else {
                 let evidence = store
                     .read_ordinary_window_inputs(
@@ -277,6 +328,19 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
 impl Profile {
     fn verify_inputs(&self, plan: &Plan, expected: &BTreeMap<String, String>) -> Result<(), Error> {
         let sources: BTreeSet<_> = expected.values().collect();
+        let assets = if let Some(mixed) = &self.selected_mixed_publication {
+            let mut pair = vec![
+                mixed.civil.asset.as_str(),
+                mixed.unpartitioned_asset.as_str(),
+            ];
+            pair.sort_unstable();
+            pair
+        } else {
+            self.selected_publication
+                .iter()
+                .map(|s| s.asset.as_str())
+                .collect()
+        };
         if plan.artifacts
             || plan.has_objects()
             || plan.has_named()
@@ -293,18 +357,17 @@ impl Profile {
                     || task.deadline_at_ms.is_some()
                     || task.trigger_rule.is_some()
                     || !task.after.is_empty()
-                    || (match (&self.selected_publication, task.name == self.consumer) {
-                        (Some(selection), true) => {
-                            task.assets.as_slice() != [selection.asset.as_str()]
-                        }
-                        _ => !task.assets.is_empty(),
+                    || (if task.name == self.consumer {
+                        task.assets.as_slice() != assets.as_slice()
+                    } else {
+                        !task.assets.is_empty()
                     })
-                    || (self.selected_publication.is_some()
+                    || (!assets.is_empty()
                         && (task.subsettable
                             || (task.name != self.consumer
                                 && (!task.inputs.is_empty() || !sources.contains(&task.name)))))
             })
-            || (self.selected_publication.is_some() && plan.tasks.len() != sources.len() + 1)
+            || (!assets.is_empty() && plan.tasks.len() != sources.len() + 1)
             || !plan
                 .tasks
                 .iter()
@@ -320,8 +383,14 @@ impl Profile {
     }
 
     fn prepare(&self) -> Result<Prepared, Error> {
-        if self.version != 1
-            || !identifier(&self.consumer)
+        if !matches!(
+            (
+                self.version,
+                &self.selected_publication,
+                &self.selected_mixed_publication
+            ),
+            (1, _, None) | (2, None, Some(_))
+        ) || !identifier(&self.consumer)
             || self.members.len() > MAX_MEMBERS
             || !self
                 .members
@@ -454,10 +523,14 @@ impl Profile {
         }
         // Keep the original window pin stable when a separate input is added.
         let mut window_profile = serde_json::to_value(self).map_err(|_| INVALID)?;
-        window_profile
-            .as_object_mut()
-            .ok_or(INVALID)?
-            .remove("exact_input");
+        let fields = window_profile.as_object_mut().ok_or(INVALID)?;
+        fields.remove("exact_input");
+        if self.version == 2 {
+            // Publication is independently bound by its v2 native envelope.
+            // The selected input window is exactly the v1 scalar projection.
+            fields.remove("selected_mixed_publication");
+            fields.insert("version".into(), json!(1));
+        }
         let window_pin = blob_digest(&flow_model::identity::canonical(
             &json!({
                 "format": "rustflow/ordinary-monthly-window/v1", "profile": window_profile, "selection": report,

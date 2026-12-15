@@ -1,4 +1,4 @@
-//! One exact SQLite civil sink and its inline scalar DATA roots.
+//! Exact SQLite civil and mixed sinks and their inline scalar DATA roots.
 use super::*;
 use flow_model::{
     Limits,
@@ -19,6 +19,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PREFIX: &[u8] = br#"{"mapped_window_sink_v1":"#;
+const MIXED_PREFIX: &[u8] = br#"{"mapped_window_sink_v2":"#;
 const LIMITS: Limits = Limits {
     bytes: 64 * 1024,
     depth: 16,
@@ -67,6 +68,20 @@ struct Retained<T> {
     mapped_window_sink_v1: T,
 }
 
+/// One indivisible civil + whole-asset result on the same mapped invocation.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MappedWindowMixedSink {
+    pub civil: MappedWindowSink,
+    pub unpartitioned_asset: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedMixed<T> {
+    mapped_window_sink_v2: T,
+}
+
 /// Requested slot projection, not a receipt, coverage result, or dispatch grant.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct MappedWindowSinkPin {
@@ -77,6 +92,16 @@ pub struct MappedWindowSinkPin {
     pub calendar_contract_id: String,
     pub utc_intervals: Vec<OffsetInterval>,
     pub output_contract: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mixed: Option<MappedWindowMixedSlots>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct MappedWindowMixedSlots {
+    pub civil_asset: String,
+    pub unpartitioned_asset: String,
+    pub coordinate: AssetCoordinate,
+    pub slot: ScopedOutputSlot,
 }
 
 /// Passive native evidence; a request is never used as acceptance evidence.
@@ -91,6 +116,7 @@ pub struct MappedWindowSinkEvidence {
 pub struct MappedWindowSinkAcceptance {
     pub receipt: Receipt,
     pub materialization: NativeMaterialization,
+    pub unpartitioned: Option<NativeMaterialization>,
 }
 
 struct Prepared {
@@ -126,6 +152,19 @@ impl MappedWindowSink {
     }
 
     fn prepare(&self) -> Result<Prepared> {
+        self.prepare_outputs(
+            None,
+            &json!(Retained {
+                mapped_window_sink_v1: self
+            }),
+        )
+    }
+
+    fn prepare_outputs(
+        &self,
+        sibling: Option<&str>,
+        declaration: &serde_json::Value,
+    ) -> Result<Prepared> {
         require(
             valid_digest(&self.graph_revision)
                 && valid_digest(&self.window_pin)
@@ -172,14 +211,6 @@ impl MappedWindowSink {
             .resolve_local_window_unique_boundaries(day, LIMITS, &mut charge)
             .map_err(invalid)?;
 
-        let (namespace, path) = self.asset.split_once(':').ok_or(Rejection::Invalid)?;
-        let asset = AssetKey::new(
-            namespace,
-            &path.split('/').map(str::to_owned).collect::<Vec<_>>(),
-            LIMITS,
-        )
-        .map_err(invalid)?;
-        let asset_id = content_id("asset_key", &json!(asset), LIMITS).map_err(invalid)?;
         let values: BTreeMap<String, _> = BTreeMap::from([
             (
                 "calendar_digest".into(),
@@ -197,45 +228,34 @@ impl MappedWindowSink {
         })
         .record(LIMITS)
         .map_err(invalid)?;
-        let coordinate = AssetCoordinate {
-            asset_key_id: asset_id.clone(),
-            scope: DeploymentScope {
-                name: vec!["local_preview".into()],
-                account_scope: "local".into(),
-                resource_scope: "preview".into(),
-            },
-            partition: Some(PartitionCoordinate {
+        let revision = blob_digest(&canonical(declaration, LIMITS).map_err(invalid)?);
+        let (coordinate, slot) = self.output(
+            &self.asset,
+            Some(PartitionCoordinate {
                 space_revision_id: space["record_id"]
                     .as_str()
                     .ok_or(CommandError::Format)?
                     .into(),
                 values,
             }),
+            Some(StableKey::new(&format!("civil-day:{}", day.start())).map_err(invalid)?),
+            &revision,
+        )?;
+        let mut slots = vec![slot.clone()];
+        let mixed = if let Some(asset) = sibling {
+            let (coordinate, sibling_slot) = self.output(asset, None, None, &revision)?;
+            require(slot.scope.asset != sibling_slot.scope.asset)?;
+            slots.push(sibling_slot.clone());
+            Some(MappedWindowMixedSlots {
+                civil_asset: self.asset.clone(),
+                unpartitioned_asset: asset.into(),
+                coordinate,
+                slot: sibling_slot,
+            })
+        } else {
+            None
         };
-        let declaration = json!(Retained {
-            mapped_window_sink_v1: self
-        });
-        let revision = blob_digest(&canonical(&declaration, LIMITS).map_err(invalid)?);
-        let coord_id = coordinate.id(LIMITS).map_err(invalid)?;
-        let binding = content_id(
-            "asset_binding",
-            &json!({"mapped_window_sink": RUN, "coordinate": coord_id,
-                    "revision": revision, "task": self.sink}),
-            LIMITS,
-        )
-        .map_err(invalid)?;
-        let slot = ScopedOutputSlot {
-            coordinate: coord_id,
-            binding,
-            scope: AssetWriteScope {
-                asset: StableKey::new(&asset_id).map_err(invalid)?,
-                partition: Some(
-                    StableKey::new(&format!("civil-day:{}", day.start())).map_err(invalid)?,
-                ),
-            },
-        };
-        let contract =
-            MaterializedOutputContract::new_scoped(vec![slot.clone()]).map_err(invalid)?;
+        let contract = MaterializedOutputContract::new_scoped(slots).map_err(invalid)?;
         let writes = contract.writes(NAMESPACE).map_err(invalid)?;
         let make = |task, inputs, output_contract| Invocation {
             id: InvocationId {
@@ -272,6 +292,7 @@ impl MappedWindowSink {
             calendar_contract_id: calendar.contract_id().into(),
             utc_intervals,
             output_contract: sink.output_contract.clone(),
+            mixed,
         };
         Ok(Prepared {
             pin,
@@ -281,6 +302,68 @@ impl MappedWindowSink {
             contract,
             writes,
         })
+    }
+
+    fn output(
+        &self,
+        key: &str,
+        partition: Option<PartitionCoordinate>,
+        slice: Option<StableKey>,
+        revision: &str,
+    ) -> Result<(AssetCoordinate, ScopedOutputSlot)> {
+        require(local_preview::valid_preview_asset_key(key))?;
+        let (namespace, path) = key.split_once(':').ok_or(Rejection::Invalid)?;
+        let asset = AssetKey::new(
+            namespace,
+            &path.split('/').map(str::to_owned).collect::<Vec<_>>(),
+            LIMITS,
+        )
+        .map_err(invalid)?;
+        let asset_id = content_id("asset_key", &json!(asset), LIMITS).map_err(invalid)?;
+        let coordinate = AssetCoordinate {
+            asset_key_id: asset_id.clone(),
+            scope: DeploymentScope {
+                name: vec!["local_preview".into()],
+                account_scope: "local".into(),
+                resource_scope: "preview".into(),
+            },
+            partition,
+        };
+        let coord_id = coordinate.id(LIMITS).map_err(invalid)?;
+        let binding = content_id(
+            "asset_binding",
+            &json!({"mapped_window_sink": RUN, "coordinate": coord_id,
+                    "revision": revision, "task": self.sink}),
+            LIMITS,
+        )
+        .map_err(invalid)?;
+        Ok((
+            coordinate,
+            ScopedOutputSlot {
+                coordinate: coord_id,
+                binding,
+                scope: AssetWriteScope {
+                    asset: StableKey::new(&asset_id).map_err(invalid)?,
+                    partition: slice,
+                },
+            },
+        ))
+    }
+}
+
+impl MappedWindowMixedSink {
+    pub fn requested_pin(&self) -> Result<MappedWindowSinkPin> {
+        Ok(self.prepare()?.pin)
+    }
+
+    fn prepare(&self) -> Result<Prepared> {
+        require(self.civil.inputs.len() >= 2 && self.civil.exact_input_pin.is_some())?;
+        self.civil.prepare_outputs(
+            Some(&self.unpartitioned_asset),
+            &json!(RetainedMixed {
+                mapped_window_sink_v2: self
+            }),
+        )
     }
 }
 
@@ -292,9 +375,10 @@ pub(super) fn present(tx: &Connection) -> Result<bool> {
         return Ok(false);
     }
     Ok(tx.query_row(
-        "SELECT coalesce(substr(ordinary_input_bindings, 1, length(?1)) = ?1, 0)
+        "SELECT coalesce(substr(ordinary_input_bindings, 1, length(?1)) = ?1
+                 OR substr(ordinary_input_bindings, 1, length(?2)) = ?2, 0)
          FROM deployment WHERE singleton = 1",
-        [PREFIX],
+        [PREFIX, MIXED_PREFIX],
         |row| row.get(0),
     )?)
 }
@@ -316,13 +400,13 @@ impl Prepared {
         let expected =
             serde_json::to_string(&self.predecessors).map_err(|_| CommandError::Format)?;
         let scoped = tx.query_row(
-            "SELECT scope_count = 1 AND capture_contract IS NULL AND consumption_contract IS NULL
+            "SELECT scope_count = ?4 AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_binding IS NULL AND protected_consumption IS NULL
                 AND once_only = 0 AND gated_dispatch = 0 AND gated_recipe IS NULL
                 AND named_returns IS NULL AND named_only = 0 AND combined_plan IS NULL
                 AND preview_materialization_assets IS NULL
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-            params![id.run, id.revision, id.task],
+            params![id.run, id.revision, id.task, self.slot_count() as i64],
             |row| row.get::<_, bool>(0),
         )?;
         require(
@@ -402,10 +486,25 @@ impl Prepared {
         require(
             bundle.workspace() == NAMESPACE
                 && self.contract.matches(bundle)
-                && matches!(materialization::local_outputs(bundle), Some([output])
-                    if matches!(&output.coverage, Coverage::Materialized(reference)
-                        if reference.byte_count() <= MAX_OUTPUT_BYTES)),
+                && materialization::local_outputs(bundle).is_some_and(|outputs| {
+                    outputs.len() == self.slot_count()
+                        && outputs
+                            .iter()
+                            .try_fold(MAX_OUTPUT_BYTES, |remaining, output| {
+                                match &output.coverage {
+                                    Coverage::Materialized(reference) => {
+                                        remaining.checked_sub(reference.byte_count())
+                                    }
+                                    _ => None,
+                                }
+                            })
+                            .is_some()
+                }),
         )
+    }
+
+    fn slot_count(&self) -> usize {
+        1 + usize::from(self.pin.mixed.is_some())
     }
 }
 
@@ -414,10 +513,20 @@ fn retained(tx: &Connection, deployment: &Deployment, revision: Option<&str>) ->
     require_active(tx, deployment)?;
     let raw = ordinary_inputs::read_bytes(tx)?.ok_or(CommandError::Format)?;
     require(raw.len() <= LIMITS.bytes)?;
-    let retained: Retained<MappedWindowSink> =
-        serde_json::from_slice(&raw).map_err(|_| CommandError::Format)?;
-    require(serde_json::to_vec(&retained).map_err(|_| CommandError::Format)? == raw)?;
-    let plan = retained.mapped_window_sink_v1.prepare()?;
+    fn decode<T: serde::de::DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
+        let retained = serde_json::from_slice(&raw).map_err(|_| CommandError::Format)?;
+        require(serde_json::to_vec(&retained).map_err(|_| CommandError::Format)? == raw)?;
+        Ok(retained)
+    }
+    let plan = if raw.starts_with(MIXED_PREFIX) {
+        decode::<RetainedMixed<MappedWindowMixedSink>>(&raw)?
+            .mapped_window_sink_v2
+            .prepare()?
+    } else {
+        decode::<Retained<MappedWindowSink>>(&raw)?
+            .mapped_window_sink_v1
+            .prepare()?
+    };
     require(revision.is_none_or(|rev| plan.sink.id.revision == rev))?;
     plan.verify(tx)?;
     Ok(plan)
@@ -536,10 +645,10 @@ pub(super) fn validate_completion(
     }
     match completion.status {
         OutcomeStatus::Succeeded => plan.check_output(bundle.ok_or(Rejection::Conflict)?)?,
-        OutcomeStatus::Failed => require(bundle.is_none())?,
+        OutcomeStatus::Failed => require(bundle.is_none() && plan.pin.mixed.is_none())?,
     }
-    // Failed completion leaves the exclusion held. Its exact replay publishes
-    // nothing, and is checked by the ordinary full command comparison.
+    // A v1 failed completion leaves the exclusion held. Its exact replay
+    // publishes nothing and is checked by the ordinary full command comparison.
     if !replay || completion.status == OutcomeStatus::Succeeded {
         verify_claim(tx, &plan, fence, replay)?;
     }
@@ -553,11 +662,35 @@ impl SqliteTaskStore {
         &mut self,
         request: &MappedWindowSink,
     ) -> Result<MappedWindowSinkPin> {
+        self.submit_mapped_window_plan(
+            request.prepare()?,
+            &Retained {
+                mapped_window_sink_v1: request,
+            },
+        )
+    }
+
+    pub fn submit_mapped_window_mixed_sink(
+        &mut self,
+        request: &MappedWindowMixedSink,
+    ) -> Result<MappedWindowSinkPin> {
+        self.submit_mapped_window_plan(
+            request.prepare()?,
+            &RetainedMixed {
+                mapped_window_sink_v2: request,
+            },
+        )
+    }
+
+    fn submit_mapped_window_plan(
+        &mut self,
+        plan: Prepared,
+        request: &impl Serialize,
+    ) -> Result<MappedWindowSinkPin> {
         require(
             self.deployment.namespace == NAMESPACE
                 && matches!(self.schema, NativeSchema::Configured),
         )?;
-        let plan = request.prepare()?;
         let contract = plan.contract.canonical_json();
         self.write(|tx, deployment| {
             require_fresh(tx)?;
@@ -577,12 +710,7 @@ impl SqliteTaskStore {
                 Some(&contract),
                 None,
             )?(tx, deployment)?;
-            ordinary_inputs::write(
-                tx,
-                &Retained {
-                    mapped_window_sink_v1: request,
-                },
-            )?;
+            ordinary_inputs::write(tx, request)?;
             tx.execute_batch(CLAIM_SCHEMA)?;
             plan.verify(tx)
         })?;
@@ -677,12 +805,28 @@ impl SqliteTaskStore {
             )?;
             plan.check_output(&bundle)?;
             verify_claim(&tx, &plan, &receipt.completion.fence, true)?;
-            let [materialization] = NativeMaterialization::from_accepted_bundle(&commit, &bundle)
-                .try_into()
-                .map_err(|_| CommandError::Format)?;
+            let mut outputs = NativeMaterialization::from_accepted_bundle(&commit, &bundle);
+            let mut take = |slot: &ScopedOutputSlot| {
+                let index = outputs
+                    .iter()
+                    .position(|row| {
+                        row.coordinate == slot.coordinate && row.binding == slot.binding
+                    })
+                    .ok_or(CommandError::Format)?;
+                Ok::<_, CommandError>(outputs.remove(index))
+            };
+            let materialization = take(&plan.pin.slot)?;
+            let unpartitioned = plan
+                .pin
+                .mixed
+                .as_ref()
+                .map(|mixed| take(&mixed.slot))
+                .transpose()?;
+            require(outputs.is_empty())?;
             Some(MappedWindowSinkAcceptance {
                 receipt,
                 materialization,
+                unpartitioned,
             })
         } else {
             None
