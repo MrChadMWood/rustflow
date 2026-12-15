@@ -523,15 +523,26 @@ fn pending_raw_before(
     p: &OperationalProfile,
     birth: i64,
 ) -> Result<Option<String>, Error> {
-    let ack = lookup_key(object!(["indexed-raw-ack"]), p)?;
-    let applied = lookup_key(object!(["indexed-raw-applied"]), p)?;
-    let latest: Option<(String, String)> = c.query_row(
-        "SELECT k.entity_id,f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence
-         WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id IN (?1,?2) AND f.sequence<?3
-         ORDER BY k.sequence DESC LIMIT 1",
-        params![ack, applied, birth], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional().map_err(db_error)?;
-    Ok(latest.filter(|(key, _)| *key == ack).map(|(_, id)| id))
+    // Key facts are appended with their owner in the same transaction, before
+    // any next record can be born. Two bounded backwards index seeks avoid
+    // sorting/scanning the whole acknowledgement history at each cut.
+    let latest = |label| -> Result<Option<(i64, String)>, Error> {
+        let key = lookup_key(object!([label]), p)?;
+        c.query_row(
+            "SELECT k.sequence,f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence
+             WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND k.sequence<?2
+             ORDER BY k.sequence DESC LIMIT 1",
+            params![key, birth],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(db_error)
+    };
+    let Some((sequence, id)) = latest("indexed-raw-ack")? else {
+        return Ok(None);
+    };
+    let applied = latest("indexed-raw-applied")?;
+    Ok(applied
+        .is_none_or(|(applied, _)| applied < sequence)
+        .then_some(id))
 }
 
 // Runtime continuation needs positions, not another owned copy of the preceding
