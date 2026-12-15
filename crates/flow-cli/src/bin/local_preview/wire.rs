@@ -3,6 +3,7 @@ use flow_model::{
     identity::{blob_digest, hex},
     native_task::{MAX_PREDECESSORS, valid_digest},
     ordinary_retry::RetryPolicy,
+    partition::window::WeekStart,
     release::decode_hex,
     result_bundle::{NamedReturnContract, ProposedOutcome, ResultBundle, ReturnValue},
 };
@@ -327,12 +328,12 @@ pub struct Plan {
     pub empty_asset: Option<String>,
 }
 
-/// The monthly selection is parsed by the shared wire; only the SQLite
+/// The mapped selection is parsed by the shared wire; only the SQLite
 /// execution route can admit it and validate its mapping.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BoundWindow {
-    pub(super) profile: MonthlyWindowProfile,
+    pub(super) profile: MappedWindowProfile,
     pub(super) window_pin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) exact_input_pin: Option<String>,
@@ -343,14 +344,25 @@ pub(super) struct BoundWindow {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct MonthlyWindowProfile {
+pub(super) struct MappedWindowProfile {
     pub(super) version: u8,
     pub(super) consumer: String,
     pub(super) tzif_hex: String,
     pub(super) horizon_start_utc: i64,
     pub(super) horizon_end_utc: i64,
     pub(super) anchor_local_seconds: i64,
-    pub(super) preceding_months: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(super) preceding_months: Option<i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(super) week_start: Option<WeekStart>,
     pub(super) members: Vec<MonthlyWindowMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) registered_source: Option<MonthlyRegisteredSource>,
@@ -374,6 +386,12 @@ pub(super) struct MonthlyWindowProfile {
         deserialize_with = "present_two_day_publication"
     )]
     pub(super) selected_two_day_publication: Option<MonthlyTwoDayPublication>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -454,18 +472,26 @@ pub(super) struct MonthlyWindowMember {
     pub(super) input: String,
 }
 
-pub(super) fn monthly_window_revision(
-    graph_revision: &str,
-    window_pin: &str,
-    exact_input_pin: Option<&str>,
-) -> String {
-    let declaration = match exact_input_pin {
-        Some(pin) => format!(
-            "rustflow/ordinary-monthly-with-exact-input-plan/v1\0{graph_revision}\0{window_pin}\0{pin}"
-        ),
-        None => format!("rustflow/ordinary-monthly-plan/v1\0{graph_revision}\0{window_pin}"),
-    };
-    blob_digest(declaration.as_bytes())
+impl MappedWindowProfile {
+    pub(super) fn scalar_revision(
+        &self,
+        graph_revision: &str,
+        window_pin: &str,
+        exact_input_pin: Option<&str>,
+    ) -> String {
+        let grain = if self.week_start.is_some() {
+            "weekly"
+        } else {
+            "monthly"
+        };
+        let declaration = match exact_input_pin {
+            Some(pin) => format!(
+                "rustflow/ordinary-{grain}-with-exact-input-plan/v1\0{graph_revision}\0{window_pin}\0{pin}"
+            ),
+            None => format!("rustflow/ordinary-{grain}-plan/v1\0{graph_revision}\0{window_pin}"),
+        };
+        blob_digest(declaration.as_bytes())
+    }
 }
 
 fn present_monthly_window<'de, D: Deserializer<'de>>(
@@ -908,7 +934,7 @@ impl Plan {
     pub fn digest(&self) -> Result<String> {
         let graph_revision = self.graph_revision()?;
         Ok(match &self.monthly_window {
-            Some(window) => monthly_window_revision(
+            Some(window) => window.profile.scalar_revision(
                 &graph_revision,
                 &window.window_pin,
                 window.exact_input_pin.as_deref(),

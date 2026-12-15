@@ -9,7 +9,7 @@ pub enum LocalGrain {
 }
 
 /// The local midnight that starts a week. No implicit ISO default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WeekStart {
     Monday,

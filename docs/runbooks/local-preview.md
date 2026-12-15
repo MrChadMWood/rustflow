@@ -1688,6 +1688,39 @@ unconfigured inline-scalar SQLite DAG unless the owner selects the civil
 publication below. Stopped `output_evidence` names original producer task
 receipts, not accepted output-partition coverage.
 
+##### Bind a sparse civil week with an unpartitioned input
+
+For an ordinary SQLite scalar DAG, use profile `version: 1` and replace
+`preceding_months` with an explicit `week_start` (`"monday"` through
+`"sunday"`). Set `anchor_local_seconds` to the local epoch seconds of a
+midnight on that weekday. For example, `"week_start": "wednesday"` and
+`"anchor_local_seconds": 1730246400` select October 30 through November 6,
+2024 (end excluded). With the pinned `America/New_York` calendar, that week
+spans 169 UTC hours; `1730610000` and `1730613600` are the two distinct
+local 01:00 slots on November 3. The opening slot is eligible and a slot
+starting at the closing boundary is not.
+
+List the sparse hourly producer starts as UTC seconds in `members`. Selected
+members must start on a local clock hour. Both week boundaries must resolve
+uniquely within the pinned calendar; internal gaps do not synthesize
+members, and folds do not collapse distinct UTC starts. If using
+[`registered_source`](#bind-a-month-to-registered-dynamic-membership), keep the
+exact registered space and membership available, including during stopped
+inspection. An active axis value without a registered tuple is not an input.
+
+Declare the `unpartitioned` `exact_input` shown above for the independent
+whole input. Bind and keep all the original pins, including
+`--exact-input-pin` on run, resume and inspection. Stopped inspection needs
+the profile and database, not the source graph or a CAS. A different week
+does not resume the original run, even if it selects the same named edges.
+
+Weekly input binding does not select civil output publication; do not set any
+`selected_*publication` fields. The native v3 publication envelope checks both
+output days against its own month-start anchor. Its opaque input pin can
+commit to exact membership, but reusing a weekly anchor would either fail the
+month-start check or continue to validate the days against a month, not a
+week. Keep weekly scalar inputs and monthly publication separate.
+
 ##### Publish one mapped civil day on SQLite
 
 With inline sparse monthly members and one `unpartitioned` side input, add

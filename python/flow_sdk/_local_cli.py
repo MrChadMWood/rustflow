@@ -724,11 +724,11 @@ def main(argv=None):
         command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         command.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
     mapped_explain = mapped_commands.add_parser(
-        "explain", help="read one retained monthly input window", allow_abbrev=False
+        "explain", help="read one retained monthly or weekly input window", allow_abbrev=False
     )
     mapped_explain.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
     bind_window = mapped_commands.add_parser(
-        "bind-window", help="check ordinary DAG inputs against a pinned monthly window",
+        "bind-window", help="check ordinary DAG inputs against a pinned monthly or weekly window",
         allow_abbrev=False,
     )
     bind_window.add_argument("profile", metavar="PROFILE")
