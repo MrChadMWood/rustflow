@@ -341,15 +341,26 @@ fn races_recovery_and_replay_on_postgres() {
     wait_until_expired(&mut observer, hold_claim.lease_until_ms);
     assert_eq!(reopened.recover_expired(&held.id).unwrap(), Recovery::Held);
     drop(reopened);
-    let (mut worker, owner, pid) = worker(url);
+    let (mut interrupted, owner, pid) = worker(url);
     assert_eq!(
-        worker.ready(None, 32).unwrap().ready,
+        interrupted.ready(None, 32).unwrap().ready,
         std::slice::from_ref(&ready.id)
     );
-    assert_eq!(worker.recover_expired(&held.id).unwrap(), Recovery::Held);
-    assert!(worker.claim(&held.id, &owner, 60_000).unwrap().is_none());
-    let progress = worker.claim(&ready.id, &owner, 60_000).unwrap().unwrap();
-    worker
+    assert_eq!(
+        interrupted.recover_expired(&held.id).unwrap(),
+        Recovery::Held
+    );
+    assert!(
+        interrupted
+            .claim(&held.id, &owner, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let progress = interrupted
+        .claim(&ready.id, &owner, 60_000)
+        .unwrap()
+        .unwrap();
+    interrupted
         .complete(&completion(&progress, "unrelated-result"))
         .unwrap();
 
@@ -362,7 +373,7 @@ fn races_recovery_and_replay_on_postgres() {
     );
     let unavailable = invocation("backend-unavailable", LossPolicy::RetrySafe);
     assert!(matches!(
-        worker.submit(&unavailable),
+        interrupted.submit(&unavailable),
         Err(Error::Database(_))
     ));
     let (mut replacement_client, replacement_owner, _) = worker(url);
