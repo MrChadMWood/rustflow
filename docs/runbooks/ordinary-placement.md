@@ -123,7 +123,8 @@ replacement before the consumer runs. `flow discover-placement` can show why
 the retained task has compatible offline capacity even when the placement
 file is unavailable.
 
-On **local SQLite**, an exact configured scalar resume can also use
+On **local SQLite or dedicated local PostgreSQL over a Unix socket**, an exact
+configured ordinary scalar resume can also use
 `"retain_offline": true` when changing group membership, routes or profile
 capabilities leaves a queued task with only compatible offline profiles.
 The revised policy governs new claims immediately. A queued task with no
@@ -132,9 +133,8 @@ admitted), while an active attempt can complete on its original fence.
 Use the new revision for the next exact replacement; accepted producers do
 not rerun. An impossible policy, stale `expected_revision`, or a change to the
 original per-task `requires` is refused without installing a policy or
-dispatching work. This resume option does not cover PostgreSQL, objects or
-named outputs, checkpoints, or assets. Those configured routes still require
-online coverage on replacement where supported.
+dispatching work. This resume option does not cover shared deployments, owned
+task domains, objects or named outputs, checkpoints, mapped runs, or assets.
 
 For a stock local named JSON graph, give the producer and sibling an online
 route and the other consumer a compatible offline route. The producer can

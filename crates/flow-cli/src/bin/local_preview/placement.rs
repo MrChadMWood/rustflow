@@ -276,7 +276,6 @@ impl Config {
         &self,
         graph: &Graph<'_>,
         mode: Mode,
-        sqlite: bool,
         placed_objects: bool,
     ) -> Result<Prepared> {
         if matches!(mode, Mode::Run) != self.expected_revision.is_none()
@@ -285,7 +284,7 @@ impl Config {
             return Err(Error::PlacementConfig);
         }
         if self.retain_offline
-            && ((matches!(mode, Mode::Resume) && (!sqlite || placed_objects))
+            && ((matches!(mode, Mode::Resume) && (placed_objects || self.domains.is_some()))
                 || (!placed_objects && (graph.artifacts || graph.objects.is_some()))
                 || graph.deferral_root().is_some()
                 || graph
@@ -392,11 +391,11 @@ mod tests {
         plan.placement
             .as_ref()
             .unwrap()
-            .prepare(&graph, mode, true, false)
+            .prepare(&graph, mode, false)
     }
 
     #[test]
-    fn exact_sqlite_scalar_replacement_can_retain_offline_coverage() {
+    fn exact_scalar_replacement_can_retain_offline_coverage() {
         let json = r#"{
             "expected_revision": 1, "retain_offline": true, "requires": {"a": ["write"]},
             "profiles": {"peer": {}, "writer": {"online": false, "capabilities": ["write"]}}
@@ -404,7 +403,7 @@ mod tests {
         let plan = plan(json);
         let graph = Graph::new(&plan).unwrap();
         let config = plan.placement.as_ref().unwrap();
-        let prepared = config.prepare(&graph, Mode::Resume, true, false).unwrap();
+        let prepared = config.prepare(&graph, Mode::Resume, false).unwrap();
         assert_eq!(prepared.expected, Some(1));
         assert_eq!(prepared.offline_only, BTreeSet::from(["a".into()]));
         assert_eq!(
@@ -414,12 +413,16 @@ mod tests {
         assert!(prepared.eligible["peer"].is_empty());
         assert!(prepared.snapshot.offline_profiles.contains_key("writer"));
         assert!(!prepared.snapshot.workers.contains_key("writer"));
-        for (sqlite, objects) in [(false, false), (true, true), (false, true)] {
-            assert!(matches!(
-                config.prepare(&graph, Mode::Resume, sqlite, objects),
-                Err(Error::PlacementRetentionUnsupported)
-            ));
-        }
+        assert!(matches!(
+            config.prepare(&graph, Mode::Resume, true),
+            Err(Error::PlacementRetentionUnsupported)
+        ));
+        let mut owned: Config = serde_json::from_str(json).unwrap();
+        owned.domains = Some(BTreeMap::new());
+        assert!(matches!(
+            owned.prepare(&graph, Mode::Resume, false),
+            Err(Error::PlacementRetentionUnsupported)
+        ));
     }
 
     fn explain(
@@ -525,7 +528,7 @@ mod tests {
         .unwrap();
         let graph = Graph::new(&plan).unwrap();
         let config = plan.placement.as_ref().unwrap();
-        let launch = config.prepare(&graph, Mode::Run, true, false).unwrap();
+        let launch = config.prepare(&graph, Mode::Run, false).unwrap();
         let for_task = config.explain(&graph, Some("a"), None).unwrap();
         let for_worker = config.explain(&graph, None, Some("regular")).unwrap();
         let incompatible = json!({"task":"a","worker":"regular","online":true,"compatible":false,

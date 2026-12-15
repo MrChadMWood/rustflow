@@ -3970,7 +3970,8 @@ def resume(
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
-    For an exact configured SQLite scalar run without checkpoints or assets,
+    For an exact configured ordinary scalar run on SQLite or a dedicated local
+    PostgreSQL socket, without owned domains, checkpoints or assets,
     ``placement["retain_offline"] = True`` allows a revision to leave queued
     tasks pending for compatible offline profiles. Keep the original per-task
     capability requirements. Neither impossible coverage nor a stale

@@ -197,7 +197,7 @@ impl Error {
             Self::DomainConflict => "placement domain operation not confirmed; inspect the current domain, token and eligible workers",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
-            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run, or an exact configured SQLite scalar resume; checkpoints and assets are unsupported",
+            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run, or an exact configured non-owned scalar resume on SQLite or dedicated local PostgreSQL; checkpoints and assets are unsupported",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, built-in JSON and stock named JSON on local SQLite or dedicated-socket PostgreSQL, and trusted pickle on local SQLite",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
@@ -1479,7 +1479,7 @@ fn command() -> Result<u8> {
                     {
                         return Err(Error::PlacementUnsupported);
                     }
-                    config.prepare(&graph, mode, sqlite, placed_objects)
+                    config.prepare(&graph, mode, placed_objects)
                 })
                 .transpose()?;
             match backend {
