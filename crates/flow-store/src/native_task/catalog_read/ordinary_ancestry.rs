@@ -10,6 +10,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_EDGES: usize = 512;
 
+/// Original per-parameter DATA bindings selected alongside exact receipts.
+#[doc(hidden)]
+pub struct CatalogReceiptLineage {
+    pub revision: String,
+    pub inputs: OrdinaryInputBindings,
+}
+
 #[derive(Serialize)]
 pub struct OrdinaryAncestry {
     deployment: Deployment,
@@ -112,6 +119,80 @@ enum GraphScope<'a> {
 }
 
 impl SqliteTaskStore {
+    /// Select one settled stock ordinary revision, not adjacent runs or asset
+    /// versions. Read original input bindings and accepted receipts at one cut.
+    #[doc(hidden)]
+    pub fn read_catalog_receipt_lineage(
+        &self,
+        run: &str,
+        incarnation: &str,
+        revision: &str,
+    ) -> Result<(CatalogAcceptedRun, CatalogReceiptLineage)> {
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && self.deployment.namespace == NAMESPACE
+                && self.deployment.incarnation == incarnation
+                && run == RUN
+                && valid_digest(revision),
+        )?;
+        let (read, _, inputs) =
+            self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
+                require(
+                    preview_placement::mode(tx)?.is_none()
+                        && preview_rerun_target::read_validated_link(tx)?.is_none()
+                        && preview_retry::unconfigured_route(tx)?
+                        && !predecessors::control_graph(tx)?
+                        && !predecessors::deadline_graph(tx)?
+                        && !local_preview::loss_recovery_graph(tx)?,
+                )?;
+                let snapshot = Self::read_preview_with_inputs(tx, None, now(tx)?)?;
+                let inputs = snapshot.inputs.ok_or(Rejection::Conflict)?;
+                require(
+                    snapshot.revision.as_deref() == Some(revision)
+                        && snapshot.stock_named.is_none()
+                        && snapshot.tasks.len() == read.tasks.len()
+                        && inputs.len() == read.tasks.len()
+                        && inputs.values().map(BTreeMap::len).sum::<usize>() <= MAX_EDGES,
+                )?;
+                let accepted_tasks: BTreeSet<_> = read
+                    .tasks
+                    .iter()
+                    .map(|row| row.receipt.completion.fence.invocation.task.as_str())
+                    .collect();
+                for (task, row) in snapshot.tasks.iter().zip(&read.tasks) {
+                    let completion = &row.receipt.completion;
+                    let fence = &completion.fence;
+                    let id = &fence.invocation;
+                    require(
+                        succeeded(task, None)
+                            && id.task == task.name
+                            && id.revision == revision
+                            && id.run == run
+                            && fence.deployment == read.deployment
+                            && fence.epoch == 1
+                            && completion.status == OutcomeStatus::Succeeded
+                            && completion.commit == format!("local:{}", fence.attempt)
+                            && accepted(tx, &read.deployment, id, None, None)?.0 == *completion,
+                    )?;
+                    let bindings = inputs.get(&id.task).ok_or(Rejection::Conflict)?;
+                    require(bindings.iter().all(|(input, upstream)| {
+                        valid_key(input)
+                            && upstream != &id.task
+                            && accepted_tasks.contains(upstream.as_str())
+                            && task.predecessors.contains(upstream)
+                    }))?;
+                }
+                Ok(inputs)
+            })?;
+        Ok((
+            read,
+            CatalogReceiptLineage {
+                revision: revision.into(),
+                inputs,
+            },
+        ))
+    }
+
     /// Reopen the exact same-run ordinary DATA inputs for a stopped window
     /// explanation. Matching a declaration is not an execution grant.
     pub fn read_ordinary_window_inputs(

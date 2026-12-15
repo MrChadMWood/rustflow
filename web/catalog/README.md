@@ -998,6 +998,53 @@ The browser reads that root and its run index and detail only when followed.
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/retained_ancestry_browser_test.py "$PREVIEW_WHEEL"
 ```
 
+### Browse exact SQLite task receipt lineage and impact (Linux)
+
+For one settled, unconfigured ordinary SQLite DAG, pass the exact original
+deployment incarnation and graph revision. A plain run export shows the
+incarnation under `native.incarnation` and the exact accepted attempt IDs.
+Use `flow catalog ordinary-upstream "$DB" "$TASK" "$ATTEMPT"` for the
+revision (`ancestry.root.revision`).
+
+```sh
+mkdir -m 700 "$HTTP_ROOT/catalog"
+flow catalog export-sqlite "$DB" "$HTTP_ROOT/catalog" local-preview-v1 \
+  --receipt-lineage "$INCARNATION" "$REVISION"
+python3 -m http.server --bind 127.0.0.1 --directory "$HTTP_ROOT" 8765
+```
+
+Open `/catalog/`, find the exact run `local-preview-v1`, and start at a task in
+**Task receipt lineage and impact**. Labels are for display; pick by the exact
+case-sensitive task key. Each hop resolves one immutable receipt page from
+the directory in that run detail. The reader checks the generation, invocation,
+attempt, commit and outcome pins, and requires the same parameter binding
+at both ends of a followed edge. A missing page from the pinned generation
+never falls back to the head or a live source.
+
+The original native acceptance identifies each endpoint. A supplied binding
+does not establish an actual code read, an observed transformation, or
+scheduling authority. Control-only predecessors, equal outcomes, colliding
+labels and same-named assets are not DATA edges. This view does not infer
+asset-version lineage or aliases, join observed reports, follow linked or
+configured graphs, or query archives. Export checks the original bindings and
+attempts in one read-only snapshot, capped at 64 accepted receipts and 512
+bindings, with the standard 64 KiB page cap. The browser limits a
+single path to 16 receipts; select a new start to inspect a different path.
+Only requested pages are fetched, using GET. No source, CAS or database is
+needed on the static server.
+
+```sh
+python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/stopped_transitive_browser_test.py "$INSTALLED_FLOW"
+```
+
+The second selector checks the native export against six accepted receipts
+and four supplied DATA pairs, then browses the files with the database,
+source, and CAS offline. The fixture crosses control dependencies and
+duplicates byte outputs and display labels without crossing the two DATA
+paths. Run the browser selector without `INSTALLED_FLOW` for its synthetic
+wire-only checks.
+
 ### Export exact SQLite named-output ancestry (Linux)
 
 Use the stock Linux wheel with the original SQLite named pair or fanout, or

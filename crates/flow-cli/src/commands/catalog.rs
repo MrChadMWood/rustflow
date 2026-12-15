@@ -4,8 +4,8 @@ use flow_model::{Error, identity, native_history::OutcomeBatch, native_task::Inv
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
-        CatalogAcceptedRun, CatalogAncestryScope, CatalogSuppliedInputs, MAX_CATALOG_BATCHES,
-        OrdinaryAncestry, SqliteTaskStore,
+        CatalogAcceptedRun, CatalogAncestryScope, CatalogReceiptLineage, CatalogSuppliedInputs,
+        MAX_CATALOG_BATCHES, OrdinaryAncestry, SqliteTaskStore,
         history_scope::{CatalogFrontend, UnregisteredGuard},
     },
 };
@@ -62,6 +62,7 @@ mod observed;
 pub(crate) mod postgres_archive_retention;
 #[cfg(test)]
 mod postgres_fixture;
+mod receipt_lineage;
 #[cfg(all(
     test,
     target_os = "linux",
@@ -133,7 +134,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    if verb == "export-sqlite" && has_ordinary_ancestry(rest) {
+    if verb == "export-sqlite"
+        && (has_ordinary_ancestry(rest) || rest.iter().any(|arg| arg == "--receipt-lineage"))
+    {
         return export_sqlite(Path::new(db), Path::new(destination), run, rest, false);
     }
     if verb == "export-sqlite"
@@ -277,6 +280,21 @@ fn export_sqlite(
     rest: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
+    if rest.iter().any(|arg| arg == "--receipt-lineage") {
+        let [flag, incarnation, revision] = rest else {
+            return Err(Error("INVALID_ARGUMENTS"));
+        };
+        if flag != "--receipt-lineage" {
+            return Err(Error("INVALID_ARGUMENTS"));
+        }
+        return receipt_lineage::export(
+            db,
+            destination,
+            run.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+            incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+            revision.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+        );
+    }
     #[cfg(target_os = "linux")]
     if installed && rest.iter().any(|arg| arg == INACTIVE_ATTESTED_CAPTURE) {
         return export_inactive_attested_capture(db, destination, run, rest);
@@ -553,6 +571,7 @@ pub(crate) struct Details {
     capture_lineage: Option<Value>,
     supplied_inputs: Option<CatalogSuppliedInputs>,
     ordinary_ancestry: Option<OrdinaryAncestry>,
+    receipt_lineage: Option<CatalogReceiptLineage>,
     retained_upstream: Option<Value>,
     attested_capture: Option<Value>,
     inactive_attested_capture: bool,
@@ -827,6 +846,7 @@ fn project_with_invocations(
         run_detail["attested_capture"] = point;
     }
     let exact_ancestry = details.ordinary_ancestry.is_some();
+    let exact_receipt_lineage = details.receipt_lineage.is_some();
     if let Some(ancestry) = details.ordinary_ancestry {
         let mut ancestry =
             serde_json::to_value(ancestry).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
@@ -851,6 +871,12 @@ fn project_with_invocations(
                 .collect::<Vec<_>>()
         ),
     ];
+    if let Some(graph) = details.receipt_lineage {
+        let (directory, pinned_graph) =
+            receipt_lineage::seal_graph(&mut pages, generation, read, graph)?;
+        run_detail["receipt_lineage"] = directory;
+        selection.push(pinned_graph);
+    }
     let exact_check = details.exact_check.is_some();
     if let Some(check) = &details.exact_check {
         selection.push(json!([
@@ -932,6 +958,8 @@ fn project_with_invocations(
             "Exact local merge and audit attempts. Only retained native consumption, effect and hold evidence is shown."
         } else if supplied_inputs.is_some() {
             "Two verified supplied execution inputs for one exact materialization. General native lineage, checks and schemas not evaluated."
+        } else if exact_receipt_lineage {
+            "Exact accepted task receipts and supplied DATA bindings for one ordinary revision. Actual reads, asset-version lineage, checks and schemas not evaluated."
         } else if exact_ancestry {
             "Supplied DATA ancestry for one exact ordinary attempt. Actual reads, general lineage, checks and schemas not evaluated."
         } else {
@@ -956,6 +984,7 @@ fn project_with_invocations(
             || exact_capture_window
             || exact_attested_capture
             || exact_ancestry
+            || exact_receipt_lineage
             || independent_delivery
         {
             ""

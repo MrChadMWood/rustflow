@@ -196,6 +196,10 @@ def main(argv=None):
         "--ordinary-ancestry", action="append", nargs=3, metavar=("REVISION", "TASK", "ATTEMPT"),
         help="select exact supplied DATA ancestry for one accepted SQLite named-output consumer",
     )
+    export_sqlite.add_argument(
+        "--receipt-lineage", action="append", nargs=2, metavar=("INCARNATION", "REVISION"),
+        help="select supplied DATA lineage and impact for one settled ordinary SQLite revision",
+    )
     inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
     inactive_ancestry.add_argument(
         "--retained-upstream", action="append", nargs=2, metavar=("INPUT", "ROOT_PIN"),
@@ -1317,7 +1321,8 @@ def main(argv=None):
             # The native argument stream uses section markers. A literal after
             # argparse's '--' must not turn into a section the caller did not select.
             if any(asset in ("--archive", "--invocations", "--observation",
-                             "--supplied-inputs", "--ordinary-ancestry", "--retained-upstream", "--inactive-linked-incarnation",
+                             "--supplied-inputs", "--ordinary-ancestry", "--receipt-lineage",
+                             "--retained-upstream", "--inactive-linked-incarnation",
                              "--inactive-placed-named-incarnation", "--inactive-attested-capture",
                              "--attested-capture-pins")
                    for asset in options.assets):
@@ -1326,6 +1331,15 @@ def main(argv=None):
                 "__catalog_export_sqlite", os.path.abspath(options.db),
                 os.path.abspath(options.directory), options.run, *options.assets,
             ]
+            if options.receipt_lineage is not None:
+                if (len(options.receipt_lineage) != 1 or options.assets or options.observation
+                        or options.invocations or options.ordinary_ancestry or options.supplied_inputs
+                        or options.retained_upstream or options.inactive_linked_incarnation
+                        or options.inactive_placed_named_incarnation or options.inactive_attested_capture
+                        or options.attested_capture_pins):
+                    export_sqlite.error("--receipt-lineage requires one exact selection without other selectors")
+                [pins] = options.receipt_lineage
+                args.extend(("--receipt-lineage", *pins))
             if options.inactive_attested_capture is not None or options.attested_capture_pins is not None:
                 if (options.inactive_attested_capture is None or len(options.inactive_attested_capture) != 1
                         or options.attested_capture_pins is None or len(options.attested_capture_pins) != 1
