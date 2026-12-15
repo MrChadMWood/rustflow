@@ -267,8 +267,11 @@ class LocalPlacement(unittest.TestCase):
             "group_routes": {"all": ["worker-a"]},
             "requires": {"source": ["feature.one"]},
             "profiles": {
-                "worker-a": {"capabilities": ["feature.one"]},
-                "worker-b": {"online": False},
+                "worker-a": {
+                    "capabilities": ["feature.one"],
+                    "supported": {"source": "sha256:" + "a" * 64},
+                },
+                "worker-b": {"online": False, "supported": {}},
             },
         }
 
@@ -357,6 +360,10 @@ class LocalPlacement(unittest.TestCase):
                 {"profiles": {"one": {"capabilities": ["a"] * 33}}},
                 {"profiles": {"one": {"capabilities": ["a" * 129]}}},
                 {"profiles": {"one": {"capabilities": ("a",)}}},
+                {"profiles": {"one": {"supported": None}}},
+                {"profiles": {"one": {"supported": ["source"]}}},
+                {"profiles": {"one": {"supported": {"source": "r1"}}}},
+                {"profiles": {"one": {"supported": {"bad name": "sha256:" + "a" * 64}}}},
                 {"profiles": {str(i): {} for i in range(33)}},
                 {**self.placement, "groups": {"all": {"members": ["source"]}}},
                 {**self.placement, "group_routes": {"all": "one"}},

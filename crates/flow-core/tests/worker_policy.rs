@@ -177,6 +177,53 @@ fn default_shared_requires_exact_supported_revision_and_all_capabilities() {
 }
 
 #[test]
+fn retained_offline_support_can_be_partial_but_cannot_cross_graphs() {
+    use flow_core::worker_policy::prebound::{CompatibilityReason, PolicySnapshot, TaskPlacement};
+    use flow_model::identity::blob_digest;
+
+    let pin = blob_digest(b"configured graph");
+    let mut policy = PolicySnapshot {
+        tasks: names(["extract", "load"]),
+        offline_profiles: BTreeMap::from([(
+            "reader".into(),
+            WorkerFacts {
+                slot: "reader".into(),
+                supported: BTreeSet::from([revision("extract", &pin)]),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    let retained = policy.encode_for_activation().unwrap();
+    let decoded = PolicySnapshot::decode_retained(&retained).unwrap();
+    for (task, expected) in [("extract", true), ("load", false)] {
+        let binding = TaskPlacement {
+            task: task.into(),
+            capabilities: BTreeSet::new(),
+        }
+        .encode_for_submit()
+        .unwrap();
+        let report = decoded.discover_task(task, &pin, Some(&binding)).unwrap();
+        assert!(report.compatible_registered_workers.is_empty());
+        let [reader] = report.offline_profiles.as_slice() else {
+            panic!("expected one offline declaration");
+        };
+        assert_eq!(reader.compatible, expected);
+        if expected {
+            assert!(reader.reasons.is_empty());
+        } else {
+            assert_eq!(reader.reasons, [CompatibilityReason::UnsupportedRevision]);
+        }
+    }
+    let reader = policy.offline_profiles.get_mut("reader").unwrap();
+    reader.supported = BTreeSet::from([revision("extract", &blob_digest(b"older graph"))]);
+    assert!(policy.verify_offline_definitions(&pin).is_err());
+    policy.offline_profiles.get_mut("reader").unwrap().supported =
+        BTreeSet::from([revision("unknown", &pin)]);
+    assert!(policy.verify_offline_definitions(&pin).is_err());
+}
+
+#[test]
 fn group_allow_union_is_narrowed_by_exclusion_routes_and_installed_support() {
     let policy = HardPolicy::compile(
         graph(),

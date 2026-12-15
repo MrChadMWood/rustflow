@@ -1,5 +1,5 @@
-//! Local profile configuration. Executable support is derived from the exact
-//! graph; neither user-supplied support digests nor claim-time facts are accepted.
+//! Local profile configuration. A declaration can narrow executable support
+//! from the exact graph; it cannot add trusted executable or claim-time facts.
 
 use super::{Error, Graph, Mode, Result};
 use flow_core::worker_policy::{
@@ -7,6 +7,7 @@ use flow_core::worker_policy::{
     WorkerEligibility, WorkerFacts,
     prebound::{CompatibilityReason, PlacementDenial, PolicySnapshot, TaskPlacement},
 };
+use flow_model::native_task::valid_digest;
 use flow_store::native_task::{
     RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
 };
@@ -132,6 +133,14 @@ impl Config {
             .count();
         if online_count > 2
             || (!self.prefer.is_empty() && self.domains.is_some())
+            || self.profiles.values().any(|profile| {
+                profile.supported.as_ref().is_some_and(|declared| {
+                    self.domains.is_some()
+                        || declared.iter().any(|(task, revision)| {
+                            !graph.by_name.contains_key(task.as_str()) || !valid_digest(revision)
+                        })
+                })
+            })
             || self.prefer.iter().any(|(name, slot)| {
                 !graph.by_name.contains_key(name.as_str()) || !self.profiles.contains_key(slot)
             })
@@ -194,7 +203,15 @@ impl Config {
                         slot.clone(),
                         WorkerFacts {
                             slot: slot.clone(),
-                            supported: definitions.clone(),
+                            supported: definitions
+                                .iter()
+                                .filter(|definition| {
+                                    profile.supported.as_ref().is_none_or(|declared| {
+                                        declared.get(&definition.task) == Some(&definition.revision)
+                                    })
+                                })
+                                .cloned()
+                                .collect(),
                             capabilities: profile.capabilities.clone(),
                             allow: profile.allow.clone(),
                             exclude: profile.exclude.clone(),
@@ -457,6 +474,9 @@ mod tests {
             r#"{"profiles":{"local":{}},"groups":{"all":[["a"],[]]}}"#,
             r#"{"profiles":{"local":{}},"requires":{"a":[],"a":[]}}"#,
             r#"{"profiles":{"local":{}},"group_routes":{"all":[],"all":[]}}"#,
+            r#"{"profiles":{"local":{"supported":null}}}"#,
+            r#"{"profiles":{"local":{"supported":["a"]}}}"#,
+            r#"{"profiles":{"local":{"supported":{"a":"first","a":"second"}}}}"#,
             r#"{"profiles":{"local":{"allow":null}}}"#,
             r#"{"profiles":{"local":{"exclude":[[],[]]}}}"#,
             r#"{"profiles":{"local":{"allow":{"groups":[["all","direct"]]}}}}"#,
@@ -469,6 +489,39 @@ mod tests {
                 r#"{{"version":1,"source":"...","tasks":[{{"name":"a","inputs":{{}}}}],"placement":{placement}}}"#
             );
             assert!(Plan::read(request.as_bytes()).is_err(), "{placement}");
+        }
+    }
+
+    #[test]
+    fn exact_support_is_optional_and_cannot_expand_the_graph() {
+        let revision = plan("").digest().unwrap();
+        let stale = flow_model::identity::blob_digest(b"prior source");
+        let config = json!({"retain_offline":true,"profiles":{
+            "stale":{"supported":{"a":stale}},
+            "empty":{"supported":{}},
+            "exact":{"online":false,"supported":{"a":revision}}
+        }});
+        let prepared = prepare(&config.to_string(), Mode::Run).unwrap();
+        assert!(prepared.eligible.values().all(BTreeSet::is_empty));
+        assert_eq!(prepared.offline_only, BTreeSet::from(["a".into()]));
+        assert!(prepared.snapshot.workers["stale"].supported.is_empty());
+        assert!(prepared.snapshot.workers["empty"].supported.is_empty());
+        assert_eq!(
+            prepared.snapshot.offline_profiles["exact"].supported,
+            BTreeSet::from([DefinitionRevision {
+                task: "a".into(),
+                revision: revision.clone(),
+            }])
+        );
+        for config in [
+            json!({"profiles":{"local":{"supported":{"absent":revision}}}}),
+            json!({"profiles":{"local":{"supported":{"a":"not a digest"}}}}),
+            json!({"profiles":{"local":{"supported":{"a":revision}}},"domains":{}}),
+        ] {
+            assert!(matches!(
+                explain(&config.to_string(), Some("a"), None),
+                Err(Error::PlacementConfig)
+            ));
         }
     }
 

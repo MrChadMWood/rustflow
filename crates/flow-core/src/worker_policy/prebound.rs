@@ -214,14 +214,13 @@ impl PolicySnapshot {
         Ok(bytes)
     }
 
-    /// Local offline profiles describe the exact executable graph from which
-    /// the trusted launcher derived them.
+    /// Offline profiles may support a subset of the exact executable graph.
+    /// A mismatching declaration contributes no support for that task.
     pub fn verify_offline_definitions(&self, revision: &str) -> Result<(), Rejection> {
         require(self.offline_profiles.values().all(|profile| {
-            profile.supported.len() == self.tasks.len()
-                && profile.supported.iter().all(|definition| {
-                    definition.revision == revision && self.tasks.contains(&definition.task)
-                })
+            profile.supported.iter().all(|definition| {
+                definition.revision == revision && self.tasks.contains(&definition.task)
+            })
         }))
     }
 
