@@ -37,6 +37,10 @@ const SOURCES: &[(&str, &[u8])] = &[
         "flow_sdk/_prepared.py",
         include_bytes!("../../../python/flow_sdk/_prepared.py"),
     ),
+    (
+        "flow_sdk/_protected_recovery.py",
+        include_bytes!("../../../python/flow_sdk/_protected_recovery.py"),
+    ),
     ("flow_sdk/authoring.py", AUTHORING_SOURCE.as_bytes()),
     (
         "flow_sdk/blueprint.py",

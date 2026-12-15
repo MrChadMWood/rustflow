@@ -33,6 +33,7 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
             "flow_sdk/_manifest.py",
             "flow_sdk/_native.py",
             "flow_sdk/_prepared.py",
+            "flow_sdk/_protected_recovery.py",
             "flow_sdk/authoring.py",
             "flow_sdk/blueprint.py",
             "flow_sdk/client.py",
@@ -79,6 +80,10 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
             "flow_sdk/_manifest.py" => {
                 assert_eq!(raw, include_bytes!("../../../python/flow_sdk/_manifest.py"))
             }
+            "flow_sdk/_protected_recovery.py" => assert_eq!(
+                raw,
+                include_bytes!("../../../python/flow_sdk/_protected_recovery.py")
+            ),
             "flow_sdk/authoring.py" => {
                 assert_eq!(raw, include_bytes!("../../../python/flow_sdk/authoring.py"))
             }
