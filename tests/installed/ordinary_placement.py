@@ -1290,9 +1290,13 @@ def check_offline_policy_update(case):
     receipt_sql = "SELECT * FROM accepted WHERE task IN ('a_held', 'd_peer') ORDER BY task"
     receipts = case.rows(receipt_sql)
 
+    # Enable the replacement in place of primary to stay within two online slots.
     online = offline | {
         "expected_revision": 2,
-        "profiles": offline["profiles"] | {"replacement": {"capabilities": ["write"]}},
+        "profiles": offline["profiles"] | {
+            "primary": offline["profiles"]["primary"] | {"online": False},
+            "replacement": {"capabilities": ["write"]},
+        },
     }
     del online["retain_offline"]
     case.set_policy(online)
