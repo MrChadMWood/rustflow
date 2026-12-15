@@ -1037,11 +1037,13 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
         self.assertTrue(any(p.get("raw") == extension.decode() for p in payloads))
         self.assertTrue(any(p.get("event_type") == "OTHER" and
                             p.get("event_time") == "2024-01-01T00:00:00Z" for p in payloads))
-        complete_state, = [a for group in view["projection"] if group["context"][0] == "openlineage-run-state"
-                           for a in group["alternatives"] if a["payload"]["event_type"] == "COMPLETE"]
+        complete_witnesses = [physical for group in view["projection"]
+                              if group["context"][0] == "openlineage-run-state"
+                              for a in group["alternatives"] if a["payload"]["event_type"] == "COMPLETE"
+                              for physical in a["physical_witnesses"]]
         expected_witnesses = [first["record"]["payload"]["data"]["occurrences"][0]["physical"],
                               d["occurrences"][0]["physical"], d["occurrences"][-1]["physical"]]
-        self.assertEqual(sorted(complete_state["physical_witnesses"]), sorted(expected_witnesses))
+        self.assertEqual(sorted(complete_witnesses), sorted(expected_witnesses))
         self.assertEqual(self.step(5)["turn"], turn)
         self.assert_same_inspection(view)
         self.assertEqual(self.step(6)["turn"]["record"]["payload"]["data"]["status"], "CLOSED")
