@@ -841,6 +841,179 @@ def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None, 
             inspect_placed(db)
 
 
+def check_preferred_named_fallback(root, flow, env, *, scenario):
+    """Use the existing stock configured fanout without any task-source edits."""
+    root.mkdir()
+    source, db, config, cas = (root / name for name in ("tasks.py", "run.sqlite", "placement.json", "cas"))
+    cas.mkdir(mode=0o700)
+    _, decorated, _ = fanout_sources(mixed=False)
+    source.write_text(decorated, encoding="utf-8")
+    (root / "mode").write_text("ok", encoding="utf-8")
+    waiting = scenario == "epoch-zero"
+    ranked = scenario == "eligible-preferred"
+    preferred = {"eligible-preferred": "replacement", "hard-ineligible": "writer"}.get(scenario, "reader")
+    policy = {
+        "groups": {"left": {"tasks": ["a_left"]}},
+        "group_routes": {"left": ["writer", "reader", "replacement"]},
+        "requires": {"a_left": ["decode"]},
+        "prefer": {"a_left": preferred},
+        "profiles": {
+            "writer": {"capabilities": ["decode"]} if ranked else {},
+            "reader": {"online": False, "capabilities": ["decode"], "allow": {"tasks": ["a_left"]}},
+            "replacement": {"online": not waiting, "capabilities": ["decode"], "allow": {"tasks": ["a_left"]}},
+        },
+    }
+
+    def emit(label, **facts):
+        print(json.dumps({"scenario": scenario, "cut": label, **facts}, sort_keys=True), flush=True)
+
+    def invoke(verb, *args, code=0, error=None):
+        raw = command(f"{scenario}: {verb}", [flow, verb, *args, "--db", db], root, env,
+                      code=code, error=error)
+        if code == 2:
+            require(not raw, "refused placement returned a report")
+            return None
+        return json.loads(raw)
+
+    def execute(verb, candidate, *, code=0, error=None):
+        emit(verb, policy=candidate, expected_exit=code,
+             source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+        config.write_text(json.dumps(candidate), encoding="utf-8")
+        return invoke(verb, source, "--artifact-root", cas, "--placement", config, code=code, error=error)
+
+    def read_cut(label, report, *, revision, left_revision):
+        require(report["placement_revision"] == revision, "wrong placement policy head")
+        producer = report["tasks"]["producer"]
+        named = producer["named_outputs"]
+        require(producer["status"] == "succeeded" and named.keys() == {"left", "right"},
+                "producer did not accept the compound JSON slots")
+        blobs = {}
+        for slot, exact, limit in (("left", b"false", 8), ("right", b'{"numbers":[19,23]}', 48)):
+            output = named[slot]
+            ref = output["artifact"]
+            digest = ref["blob_digest"].removeprefix("sha256:")
+            blob = cas / ref["workspace_id"] / ("blob-" + digest)
+            data = blob.read_bytes()
+            require(output["codec"] == {"id": "json", "version": 1, "max_bytes": limit}
+                    and data == exact and ref["byte_count"] == str(len(data))
+                    and hashlib.sha256(data).hexdigest() == digest,
+                    f"{slot} object does not match its accepted reference")
+            blobs[slot] = (blob.stat().st_ino, data)
+
+        # Public discovery supplies the accepted policy; stopped read-only
+        # SQLite joins each exact receipt to the original native fence.
+        found = invoke("discover-placement", "a_left")
+        current = {w["worker_slot"]: w["worker_incarnation"] for w in found["current_workers"]}
+        slots = {"writer", "replacement"} if left_revision else {"writer"}
+        offline = {"reader"} if left_revision else {"reader", "replacement"}
+        compatible = slots if ranked else slots - {"writer"}
+        require(found["placement_revision"] == revision and current.keys() == slots
+                and set(found["compatible_registered_workers"]) == {current[slot] for slot in compatible}
+                and {p["worker_slot"] for p in found["offline_profiles"]} == offline
+                and all(p["compatible"] and not p["reasons"] for p in found["offline_profiles"]),
+                f"wrong hard eligibility or offline registration: {found}")
+        identity = found["invocation"]
+        writer = invoke("inspect-placement", identity["run"], identity["revision"], "a_left", current["writer"])
+        writer_policy = {"status": "compatible"} if ranked else {
+            "status": "denied", "code": "incompatible",
+            "reasons": [{"code": "missing_capability", "capability": "decode"}],
+        }
+        require(writer["policy"] == writer_policy, f"wrong hard policy for the writer: {writer}")
+
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+            reader.row_factory = sqlite3.Row
+            rows = {
+                table: {row["task"]: dict(row) for row in reader.execute(f"SELECT * FROM {table}")}
+                for table in ("invocation", "attempt", "accepted")
+            }
+            epochs = dict(reader.execute("SELECT task, epoch FROM invocation"))
+            claim_counts = dict(reader.execute("SELECT task, count(*) FROM attempt GROUP BY task"))
+            workers = dict(reader.execute("SELECT incarnation, logical_id FROM worker"))
+        expected = {"producer": ("writer", 1), "consumer": ("writer", 1)}
+        if left_revision:
+            expected["a_left"] = ("replacement", left_revision)
+        require(epochs == {"producer": 1, "consumer": 1, "a_left": int(bool(left_revision))}
+                and claim_counts == dict.fromkeys(expected, 1) and rows["accepted"].keys() == expected.keys()
+                and set(workers.values()) == slots, "unexpected native claim, registration, epoch or receipt")
+        check_effects(root, dict.fromkeys(expected, 1))
+
+        completions = {}
+        for task, (slot, admitted) in expected.items():
+            attempt, receipt = rows["attempt"][task], rows["accepted"][task]
+            require(attempt["epoch"] == receipt["epoch"] == 1 and attempt["placement_revision"] == admitted
+                    and workers[attempt["worker"]] == slot and attempt["state"] == "accepted"
+                    and (admitted != revision or attempt["worker"] == current[slot])
+                    and attempt["deployment"] == found["deployment"]["incarnation"]
+                    and receipt["succeeded"] == 1 and receipt["commit_id"] == "local:" + attempt["id"],
+                    f"{task} did not keep its exact native admission and acceptance")
+            completions[task] = {
+                "commit": receipt["commit_id"], "outcome": receipt["digest"], "status": "Succeeded",
+                "fence": {
+                    "attempt": attempt["id"], "epoch": 1, "worker_incarnation": attempt["worker"],
+                    "invocation": {"run": attempt["run"], "revision": attempt["revision"], "task": task},
+                    "deployment": found["deployment"],
+                },
+            }
+        require(rows["accepted"]["producer"]["named_bundle"] == 1, "producer receipt is not a named bundle")
+        links = {}
+        for task, slot, parameter, value in (("a_left", "left", "label", 17), ("consumer", "right", "value", 42)):
+            if task not in expected:
+                require(report["tasks"][task] == {"status": "pending"} and found["attempts"] == [],
+                        "the consumer did not stay pending and unclaimed without eligible online workers")
+                continue
+            result = report["tasks"][task]
+            link = links[slot] = json.loads(rows["accepted"][task]["named_input"])
+            require(result["status"] == "succeeded" and result["value"] == value
+                    and link["port"]["kind"] == "named_output" and link["port"]["name"] == slot
+                    and link["parameter"] == parameter and link["reference"] == named[slot]["artifact"]
+                    and link["producer"] == {"completion": completions["producer"]}
+                    and link["consumer"] == completions[task],
+                    f"{task} receipt lost its exact {slot} slot or fence: {link}")
+        if left_revision:
+            fence = completions["a_left"]["fence"]
+            require(found["attempts"] == [{
+                "attempt": fence["attempt"], "attempt_epoch": 1, "placement_revision": left_revision,
+                "worker_slot": "replacement", "worker_incarnation": fence["worker_incarnation"],
+            }], "discovery did not report the only exact left admission")
+
+        emit(label, report=report, epochs=epochs, discovery=found, writer_policy=writer["policy"],
+             workers=workers, completions=completions, named_input_links=links,
+             attempt_placements={task: rows["attempt"][task]["placement_revision"] for task in expected},
+             bundle_sha256={task: hashlib.sha256(row["bundle"]).hexdigest()
+                            for task, row in rows["accepted"].items()},
+             slot_inodes={slot: ino for slot, (ino, _) in blobs.items()})
+        return rows, blobs, found
+
+    if waiting:
+        execute("run", policy, code=2, error="offline capacity")
+        require(not db.exists() and not list(cas.iterdir()), "offline refusal created a target")
+        check_effects(root, {})
+    initial = execute("run", policy | ({"retain_offline": True} if waiting else {}), code=int(waiting))
+    before, original_blobs, discovery = read_cut("original", initial, revision=1, left_revision=0 if waiting else 1)
+
+    # Reuse the exact source and artifact root. Only the waiting case needs
+    # a newly online eligible slot; the preferred one stays offline.
+    replacement = policy | {
+        "expected_revision": discovery["placement_revision"],
+        "profiles": policy["profiles"] | {
+            "replacement": policy["profiles"]["replacement"] | {"online": True},
+        },
+    }
+    final = execute("resume", replacement)
+    after, blobs, final_discovery = read_cut("replacement", final, revision=2, left_revision=2 if waiting else 1)
+    require(final_discovery["invocation"] == discovery["invocation"]
+            and final_discovery["definition"] == discovery["definition"]
+            and blobs == original_blobs, "replacement changed the invocation or named CAS objects")
+    require({w["worker_incarnation"] for w in final_discovery["current_workers"]}.isdisjoint(
+        w["worker_incarnation"] for w in discovery["current_workers"]
+    ), "replacement reused an original worker incarnation")
+    for task in before["accepted"]:
+        require(final["tasks"][task] == initial["tasks"][task]
+                and all(after[table][task] == before[table][task] for table in before),
+                f"replacement rewrote the original {task} invocation, attempt or receipt")
+    emit("verified", original_fences_and_receipts_unchanged=True, original_slot_artifacts_unchanged=True)
+
+
 def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, passive=None, inspect_copy=None):
     root.mkdir()
     source, manifest, config, cas = (root / name for name in (
@@ -1003,12 +1176,19 @@ def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, p
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--eligible-fallback", action="store_true", help="only run configured named JSON preference cases")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     require(wheel.is_file() and not wheel.is_relative_to(ROOT), "provide a wheel outside the checkout")
     with tempfile.TemporaryDirectory(prefix="rf-named-fanout-") as temp:
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
+        if args.eligible_fallback:
+            for scenario in ("eligible-preferred", "hard-ineligible", "offline-preferred", "epoch-zero"):
+                check_preferred_named_fallback(root / scenario, flow, env, scenario=scenario)
+            print(f"PASS installed SQLite configured named JSON eligible fallback and exact replacement: {wheel}")
+            return
         for mixed in (False, True):
             for yaml in (False, True):
                 for mode in ("fresh", "ok", "missing", "corrupt", "producer-failure"):

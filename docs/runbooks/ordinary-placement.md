@@ -85,6 +85,15 @@ active attempt. The same native eligibility, readiness and fence checks apply
 to every claim. Specify preferences again in a replacement configuration if
 wanted. Nonempty preferences cannot be combined with owned domains.
 
+For a stock named JSON fanout on local SQLite, `prefer` selects a slot for the
+**consumer task**, not for an individual output of the producer. If the
+preferred consumer slot lacks a required capability or is offline, only a
+hard-eligible online worker can claim the consumer and receive its selected
+object. The producer still accepts both output slots together. With no eligible
+online consumer and `retain_offline` enabled, the consumer remains pending at
+epoch zero. An exact replacement can then deliver the original selected slot
+without rerunning the producer or changing the sibling's receipt.
+
 ### Retain work for offline profiles
 
 For a fresh ordinary Python or YAML DAG with scalar outputs or supported
@@ -282,7 +291,7 @@ Settled SQLite JSON and trusted pickle placement support
 also applies to configured JSON on SQLite and dedicated local PostgreSQL;
 replacement preserves the cancellation.
 Other artifact modes, linked execution, activation of a copied configured
-run, cross-host workers and soft ranking are outside configured placement.
+run, and cross-host workers are outside configured placement.
 A configured run cannot be resumed without a placement configuration.
 [Ordinary unconfigured execution](ordinary-resume.md)
 retains its existing behavior.
@@ -291,6 +300,9 @@ Installed verification: `python3 -B tests/installed/ordinary_placement.py
 /absolute/path/to/preview.whl` (use `--postgres` for the local PostgreSQL fixture).
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
+For the focused stock SQLite named JSON preference, epoch-zero and exact
+replacement cases, use the wheel's matching CPython:
+`python3 -B tests/installed/ordinary_named_fanout.py /absolute/path/to/preview.whl --eligible-fallback`.
 Run the SQLite retry composition with
 `python3 -B tests/installed/ordinary_placed_json_retry.py /absolute/path/to/preview.whl`.
 Run the PostgreSQL retry composition with
