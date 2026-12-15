@@ -258,7 +258,8 @@ fn refuses_unproved_catalog_switches_and_incomplete_old_generation() {
     assert!(s.read().is_err());
     assert!(saved.is_file());
     fs::rename(saved, old_parquet).unwrap();
-    assert!(s.read().is_ok());
+    s.read()
+        .expect("retention report must reopen after restoring the exact predecessor Parquet");
 
     let head_path = f.paths.destination.join("catalog-v1.json");
     let saved = f.root.path().join("saved-head");
