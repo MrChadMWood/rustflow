@@ -64,8 +64,9 @@ def scalar(value):
     return {"tag": "int", "decimal": str(value)}
 
 
-def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, monthly,
-                       call, write, refuse, register_space, native, environment):
+def publication_checks(root, graph, profile, weekly_v3, scalar_bind, control,
+                       call, write, refuse, native, environment, *,
+                       region_keys=("membership_revision",), invalid_profiles=(), alternative_profiles=()):
     def bind():
         return json.loads(call("bind-window", profile, graph).stdout)
 
@@ -100,15 +101,23 @@ def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, m
     month = weekly_v3["publication_month_start_local_seconds"]
     require(bound["version"] == 3 and bound["publication_month_start_local_seconds"] == month
             and not bound["execution_authorized"] and "accepted_coverage" not in bound, bound)
-    for key in ("window_pin", "exact_input_pin", "required_inputs", "utc_intervals",
-                "membership_revision", "source_space_revision", "mapping_relation_revision"):
+    window_keys = ("window_pin", "exact_input_pin", "required_inputs", "utc_intervals",
+                   "source_space_revision", "mapping_relation_revision", "time_axis_binding_id",
+                   "calendar_contract_id", "source_digest", "week_start",
+                   "window_start_local", "window_end_local", *region_keys)
+    for key in window_keys:
         require(bound[key] == scalar_bind[key], key)
     require(len({bound[key] for key in ("window_pin", "exact_input_pin", "publication_pin", "plan_revision")}) == 4,
             bound)
+    if "publication_pin" in control:
+        for key in ("publication_pin", "exact_input_pin", "graph_revision"):
+            require(bound[key] == control[key], key)
+        require(bound["window_pin"] != control["window_pin"]
+                and bound["plan_revision"] != control["plan_revision"], control)
     requested = bound["requested_coverage"]
     keys = ["civil-day:1730592000", "civil-day:1730764800", "whole-asset"]
     require([row["slot_key"] for row in requested] == keys, requested)
-    for day, old in zip(requested, monthly["requested_coverage"], strict=True):
+    for day, old in zip(requested, control["requested_coverage"], strict=True):
         for key in ("slot_key", "asset", "coordinate", "utc_intervals"):
             require(day.get(key) == old.get(key), (key, day, old))
         require(day["slot"]["scope"] == old["slot"]["scope"]
@@ -145,7 +154,22 @@ def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, m
     target, cas = root / "original.sqlite", root / "cas"
     cas.mkdir(mode=0o700)
     absent = root / "must-not-create.sqlite"
+    alternatives = []
+    for label, alternative in alternative_profiles:
+        write(profile, alternative)
+        fresh = bind()
+        for key in ("required_inputs", "exact_input_pin", "publication_pin", "graph_revision"):
+            require(fresh[key] == bound[key], (label, key))
+        for key in ("window_pin", "plan_revision"):
+            require(fresh[key] != bound[key], (label, key))
+        for a, b in zip(fresh["requested_coverage"], requested, strict=True):
+            require(a["slot"]["scope"] == b["slot"]["scope"]
+                    and a["slot"]["binding"] != b["slot"]["binding"], (label, a, b))
+        print(f"alternative {label} pins:", json.dumps(fresh, sort_keys=True), flush=True)
+        refuse(f"crossed {label} pins", run("run-window", absent, cas, bound, status=None), BINDING)
+        alternatives.append((label, alternative, fresh))
     for label, invalid in (
+        *invalid_profiles,
         ("wrong month for both days", weekly_v3 | {"publication_month_start_local_seconds": seconds(2024, 10, 1)}),
         ("non-month-start bound", weekly_v3 | {"publication_month_start_local_seconds": seconds(2024, 11, 2)}),
         ("day in the input week but outside publication month", weekly_v3 | {
@@ -160,6 +184,7 @@ def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, m
         ("inline weekly publication", weekly_v3 | {"registered_source": None}),
     ):
         write(profile, invalid)
+        refuse(f"bind: {label}", call("bind-window", profile, graph, status=None), BINDING)
         refuse(label, run("run-window", absent, cas, bound, status=None), BINDING)
     write(profile, weekly_v3)
     invalid_pins = (
@@ -187,9 +212,17 @@ def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, m
         stopped = json.loads(inspect(target, identity, bound).stdout)
         require(stopped["requested_coverage"] == requested and stopped["accepted_coverage"] == []
                 and all(stopped["output_evidence"].values()) and sink_rows(target) == [], stopped)
+        for key in window_keys:
+            require(stopped[key] == bound[key], key)
+        with sqlite3.connect(target.as_uri() + "?mode=ro", uri=True) as conn:
+            commits = dict(conn.execute("SELECT task, commit_id FROM accepted WHERE succeeded"))
+        require(commits == {row["producer"]: stopped["output_evidence"][row["input"]]["commit"]
+                            for row in bound["required_inputs"]}, stopped)
         return identity, stopped
 
     identity, stopped = prime(target, cas)
+    print("original producer receipts before publication:", json.dumps(stopped["output_evidence"], sort_keys=True),
+          flush=True)
     # The bounded native dispatcher must not truncate an overlong request
     # into a valid inspection with the exact preceding pins.
     extra_arg = subprocess.run(
@@ -201,21 +234,12 @@ def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, m
     require(extra_arg.returncode != 0, extra_arg)
     refuse("extra operand on exact native inspection", extra_arg, BINDING)
     saved = state(target)
-    more = [*original["members"], {
-        "utc_seconds": seconds(2024, 11, 7, 5), "input": "later", "producer": "later_root",
-    }]
-    membership, space = register_space(4, more, previous=bound["membership_revision"])
-    write(profile, weekly_v3 | {
-        "members": more, "registered_source": original["registered_source"] | {"space_revision": space},
-    })
-    fresh = bind()
-    require(fresh["membership_revision"] == membership and fresh["window_pin"] != bound["window_pin"]
-            and fresh["plan_revision"] != bound["plan_revision"]
-            and fresh["publication_pin"] == bound["publication_pin"]
-            and fresh["exact_input_pin"] == bound["exact_input_pin"], fresh)
-    refuse("new registered membership cannot resume original week",
-           run("resume-window", target, cas, fresh, "--incarnation", identity, status=None),
-           RETAINED)
+    for label, alternative, fresh in alternatives:
+        write(profile, alternative)
+        refuse(f"valid alternative {label} cannot resume original week",
+               run("resume-window", target, cas, fresh, "--incarnation", identity, status=None), RETAINED)
+        refuse(f"valid alternative {label} cannot inspect original week",
+               inspect(target, identity, fresh, status=None), BINDING)
     write(profile, weekly_v3)
     require(state(target) == saved and not calls.exists()
             and json.loads(inspect(target, identity, bound).stdout) == stopped, stopped)
@@ -225,6 +249,8 @@ def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, m
     actual = after["accepted_coverage"]
     require(after["requested_coverage"] == requested and after["output_evidence"] == stopped["output_evidence"]
             and after["publication_pin"] == bound["publication_pin"] and len(actual) == 3, after)
+    for key in window_keys:
+        require(after[key] == bound[key], key)
     receipt = actual[0]["receipt"]
     completion = receipt["completion"]
     require(completion["fence"]["invocation"] == first["invocation"]
@@ -259,7 +285,7 @@ def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, m
     offline = graph.with_name("offline.py")
     graph.rename(offline)
     require(json.loads(inspect(target, identity, bound).stdout) == after, after)
-    registry = Path(original["registered_source"]["registry"])
+    registry = Path(weekly_v3["registered_source"]["registry"])
     offline_registry = registry.rename(root / "offline-registry")
     refuse("settled inspect still requires exact registry", inspect(target, identity, bound, status=None),
            "STORAGE_IO")
@@ -448,8 +474,16 @@ def exercise(root, flow, environment, *, baseline=False, publication=None):
             [flow.with_name("python"), "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
             cwd=root, env=environment, text=True,
         ).strip()
-        publication_checks(root, graph, profile, original, weekly_v3, bound, monthly,
-                           call, write, refuse, register_space, native, environment)
+        more = [*original["members"], {
+            "utc_seconds": seconds(2024, 11, 7, 5), "input": "later", "producer": "later_root",
+        }]
+        _, fresh_space = register_space(4, more, previous=bound["membership_revision"])
+        fresh = weekly_v3 | {
+            "members": more, "registered_source": original["registered_source"] | {"space_revision": fresh_space},
+        }
+        publication_checks(root, graph, profile, weekly_v3, bound, monthly,
+                           call, write, refuse, native, environment,
+                           alternative_profiles=(("registered membership", fresh),))
         return
 
     for change, diagnostic in (

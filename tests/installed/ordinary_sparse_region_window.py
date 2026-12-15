@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from local_preview import ROOT, check_report, require
 from ordinary_retry import install_sqlite_venv
-from ordinary_weekly_window import BINDING, RETAINED, scalar, seconds
+from ordinary_weekly_window import BINDING, RETAINED, publication_checks, scalar, seconds
 
 SOURCE = """\
 from pathlib import Path
@@ -35,13 +35,29 @@ def total(opening, fold, reference):
         log.write("once\\n")
     return fold + reference
 """
+PUBLICATION_SOURCE = SOURCE.replace(
+    '@task(inputs={"opening"', '@task(assets=["daily:total", "summary:total"], inputs={"opening"'
+).replace(
+    "    return fold + reference\n",
+    '''    return {
+        "civil-day:1730592000": b"week:Nov3",
+        "civil-day:1730764800": b"week:Nov5",
+        "whole-asset": b"week:whole",
+    }
+''',
+)
+SELECTION = {
+    "civil": {"asset": "daily:total", "day_start_local_seconds": seconds(2024, 11, 3)},
+    "second_day_start_local_seconds": seconds(2024, 11, 5),
+    "unpartitioned_asset": "summary:total",
+}
 
 
 def text(value):
     return {"tag": "text", "value": value}
 
 
-def exercise(root, flow, env, *, baseline=False):
+def exercise(root, flow, env, *, baseline=False, publication=None):
     graph, profile = root / "graph.py", root / "window.json"
     registry, declaration = root / "partitions", root / "record.json"
     db, absent, effects = root / "run.sqlite", root / "absent.sqlite", root / "consumer-calls"
@@ -173,6 +189,76 @@ def exercise(root, flow, env, *, baseline=False):
     require(required == [opening | {"source_member": 1}, fold | {"source_member": 2}, side]
             and not bound["execution_authorized"] and "requested_coverage" not in bound, bound)
 
+    if publication:
+        graph.write_text(PUBLICATION_SOURCE, encoding="utf-8")
+        publish = original | {
+            "version": 3, "selected_two_day_publication": SELECTION,
+            "publication_month_start_local_seconds": seconds(2024, 11, 1),
+        }
+        write(profile, publish)
+        if publication == "baseline":
+            refuse("exact sparse tuples and independent month cannot bind together on predecessor",
+                   call("bind-window", profile, graph, status=None))
+            require(not list(root.glob("*.sqlite*")) and not effects.exists(), root)
+            return
+        # Compare the same v3 slots against the existing registered 1D route
+        # with identical graph edges and a different input authority.
+        one_axis = register(7, "partition_space", {
+            "axes": ["utc_seconds"],
+            "members": [{"utc_seconds": scalar(row["utc_seconds"])} for row in (opening, fold)],
+            "axis_definitions": {"utc_seconds": {"kind": "DYNAMIC", "membership_revision_id": membership}},
+        })
+        one_dimensional = {k: v for k, v in publish.items() if k != "registered_region_mapping"} | {
+            "registered_source": registered | {"space_revision": one_axis},
+            "members": [{k: v for k, v in row.items() if k != "region"}
+                        for row in (opening, fold)],
+        }
+        write(profile, one_dimensional)
+        control = bind()
+
+        different_rename = rename(8, chosen, "service-docks")
+        wrong = rename(11, other, "service-coast")
+        changed_rows = [*members, member(end, other, "later", "later_root")]
+        changed_space = register_space(14, changed_rows)
+        invalid = (
+            ("wrong region for these DATA edges", publish | {"registered_region_mapping": wrong}),
+            ("missing rename", {k: v for k, v in publish.items() if k != "registered_region_mapping"}),
+            ("invented same-hour tuple", publish | {"members": [*members, missing_fold]}),
+            ("missing registered tuple", publish | {"members": members[1:]}),
+            ("crossed source space", publish | {"registered_source": registered | {"space_revision": changed_space}}),
+            ("crossed week anchor", publish | {"anchor_local_seconds": seconds(2024, 11, 6)}),
+            ("missing independent month",
+             {k: v for k, v in publish.items() if k != "publication_month_start_local_seconds"}),
+            ("missing whole DATA binding", publish | {"exact_input": None}),
+        )
+        alternatives = (
+            ("registered rename", publish | {"registered_region_mapping": different_rename}),
+            ("registered week evidence", publish | {
+                "members": changed_rows, "registered_source": registered | {"space_revision": changed_space},
+            }),
+        )
+        write(profile, publish)
+        for label, changed in (
+            ("other-region DATA at the same hour", PUBLICATION_SOURCE.replace('"opening": "a_open"',
+             '"opening": "other_opening"').replace("def a_open():", "def other_opening():")),
+            ("invented DATA at the early fold", PUBLICATION_SOURCE.replace('"fold": "b_fold"',
+             '"fold": "invented_fold"').replace("def b_fold():", "def invented_fold():")),
+        ):
+            graph.write_text(changed, encoding="utf-8")
+            refuse(label, call("bind-window", profile, graph, status=None))
+        graph.write_text(PUBLICATION_SOURCE, encoding="utf-8")
+        native = subprocess.check_output(
+            [flow.with_name("python"), "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            cwd=root, env=env, text=True,
+        ).strip()
+        publication_checks(
+            root, graph, profile, publish, bound, control, call, write, refuse, native, env,
+            region_keys=("membership_revisions", "registered_region_mapping", "source_region",
+                         "target_region", "target_space_revision"),
+            invalid_profiles=invalid, alternative_profiles=alternatives,
+        )
+        return
+
     alternate = original | {"registered_region_mapping": rename(7, chosen, "service-docks")}
     write(profile, alternate)
     crossed = bind()
@@ -204,12 +290,12 @@ def exercise(root, flow, env, *, baseline=False):
         ("missing exact registered tuple", original | {"members": members[1:]}, BINDING),
         ("missing combination cannot be synthesized", original | {"members": [*members, missing_fold]}, BINDING),
         ("missing whole input", original | {"exact_input": None}, BINDING),
-        ("sparse input does not open native publication",
-         original | {"version": 3, "selected_two_day_publication": {
-             "civil": {"asset": "daily:total", "day_start_local_seconds": seconds(2024, 11, 3)},
-             "second_day_start_local_seconds": seconds(2024, 11, 5),
-             "unpartitioned_asset": "summary:total",
-         }, "publication_month_start_local_seconds": seconds(2024, 11, 1)}, BINDING),
+        ("sparse v3 requires a publication month",
+         original | {"version": 3, "selected_two_day_publication": SELECTION}, BINDING),
+        ("legacy mixed publication cannot take sparse input",
+         original | {"version": 2, "selected_mixed_publication": {
+             "civil": SELECTION["civil"], "unpartitioned_asset": SELECTION["unpartitioned_asset"],
+         }}, BINDING),
     ):
         write(profile, invalid)
         refuse(label, run("run-window", absent, bound, status=None), diagnostic)
@@ -278,9 +364,11 @@ def exercise(root, flow, env, *, baseline=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    parser.add_argument("--baseline", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baseline", action="store_true")
+    mode.add_argument("--publication", choices=("baseline", "candidate"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="rf-ordinary-sparse-") as temp:
         root = Path(temp)
         flow, environment = install_sqlite_venv(root, args.wheel.resolve(strict=True))
-        exercise(root, flow, environment, baseline=args.baseline)
+        exercise(root, flow, environment, baseline=args.baseline, publication=args.publication)

@@ -674,12 +674,15 @@ impl Profile {
             return Err(INVALID);
         }
         let sparse = self.registered_region_mapping.is_some();
+        // Sparse input is weekly-only. `civil_window` enforces the distinct
+        // weekly v3 publication month; the selected input still takes the
+        // same bounded registry/rename path and v1 window pin as scalar runs.
         if self
             .members
             .iter()
             .any(|row| row.region.is_some() != sparse)
             || (sparse
-                && (self.version != 1
+                && (!matches!(self.version, 1 | 3)
                     || self.selected_publication.is_some()
                     || self.week_start.is_none()))
         {
@@ -799,7 +802,8 @@ impl Profile {
         fields.remove("exact_input");
         if matches!(self.version, 2 | 3) {
             // Publication is independently bound by its versioned native envelope.
-            // The selected input window is exactly the v1 scalar projection.
+            // The selected input window is exactly the corresponding v1
+            // projection, including the registered region binding if present.
             fields.remove("selected_mixed_publication");
             fields.remove("selected_two_day_publication");
             fields.remove("publication_month_start_local_seconds");

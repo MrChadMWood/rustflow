@@ -1757,8 +1757,10 @@ matches the source label of the rename. It refuses an empty window-region
 intersection; the whole side input alone does not authorize this run. The DAG
 must contain only the selected scalar producers, the whole input producer,
 and their consumer with exactly those DATA edges. It must not contain the
-unselected producers, even as disconnected tasks. This profile does not
-publish assets or support codecs, configured placement or PostgreSQL.
+unselected producers, even as disconnected tasks. Version 1 of this weekly
+profile runs without publishing. Only version 3 can publish with these
+inputs, as described below. Neither supports codecs, configured placement or
+PostgreSQL.
 
 Use `bind-window`, `run-window`, `resume-window` and `inspect-window` with the
 same pins as the scalar weekly route. `bind-window` reports the mapping
@@ -1847,6 +1849,15 @@ when the input week crosses a month boundary. Use the returned
 original window and exact input pins. Monthly profiles do not set the extra
 field or pin. Changing the month requires a new bind and a new run; it cannot
 relocate or replay the retained receipt.
+
+For a [registered hourly week with a region rename](#bind-a-registered-hourly-week-for-one-renamed-region),
+keep the exact `registered_source`, `registered_region_mapping`, tuple rows
+and whole input when switching to v3. The regional window pin and exact-input
+pin do not change. Declare the two output assets on the sink and re-bind to
+get the new graph and plan revisions and the independent publication pin.
+Another region at the same hour cannot replace selected DATA. Changing the
+week or rename cannot reopen the original run, even when the requested output
+coordinates are unchanged. Inspection still needs the original registry.
 
 ##### Bind a month to registered dynamic membership
 
