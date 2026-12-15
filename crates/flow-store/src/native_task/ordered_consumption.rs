@@ -7,6 +7,7 @@ use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
 };
 use flow_model::{
+    identity::blob_digest,
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
     native_selection::ExactCaptureRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
