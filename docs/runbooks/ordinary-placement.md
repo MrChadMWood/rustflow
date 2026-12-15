@@ -134,14 +134,23 @@ Use the new revision for the next exact replacement; accepted producers do
 not rerun. An impossible policy, stale `expected_revision`, or a change to the
 original per-task `requires` is refused without installing a policy or
 dispatching work. This resume option does not cover shared deployments, owned
-task domains, objects or named outputs, checkpoints, mapped runs, or assets.
+task domains, general object handoffs, checkpoints, mapped runs, or assets.
 
-For a stock local named JSON graph, give the producer and sibling an online
+For a stock named JSON graph on **local SQLite**, give the producer and sibling an online
 route and the other consumer a compatible offline route. The producer can
 accept both slots and the online sibling can finish while the offline consumer
-remains pending at epoch zero. Use the exact source (and YAML, if used), the
-original artifact root, and a replacement policy with the inspected
-`expected_revision` to start the pending consumer. If its selected object is
+remains pending at epoch zero. To revise group routes or profile capabilities
+without starting the pending consumer, use the exact source (and YAML, if
+used), the original artifact root, and a complete replacement policy with the
+inspected `expected_revision` and `"retain_offline": true`. Keep the original
+`requires` and at least one compatible offline profile. The command installs a
+new policy revision and returns exit status 1 while the consumer is still
+pending. The producer's accepted bundle and the sibling's receipt do not
+change. This offline-only named policy update is not supported on PostgreSQL.
+
+To start the pending consumer, resume again using the new `expected_revision`
+and a compatible online profile. Preference cannot override a hard route or
+capability requirement. If its selected object is
 missing, [restore just that slot from an exact backup](ordinary-rerun.md#restore-one-named-output-slot)
 before replacement. Repair works with the source and placement file offline
 and leaves the consumer pending. At admission it resolves only its pinned slot

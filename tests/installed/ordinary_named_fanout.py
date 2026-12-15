@@ -849,7 +849,8 @@ def check_preferred_named_fallback(root, flow, env, *, scenario):
     _, decorated, _ = fanout_sources(mixed=False)
     source.write_text(decorated, encoding="utf-8")
     (root / "mode").write_text("ok", encoding="utf-8")
-    waiting = scenario == "epoch-zero"
+    revising = scenario == "offline-policy-update"
+    waiting = scenario == "epoch-zero" or revising
     ranked = scenario == "eligible-preferred"
     preferred = {"eligible-preferred": "replacement", "hard-ineligible": "writer"}.get(scenario, "reader")
     policy = {
@@ -863,6 +864,10 @@ def check_preferred_named_fallback(root, flow, env, *, scenario):
             "replacement": {"online": not waiting, "capabilities": ["decode"], "allow": {"tasks": ["a_left"]}},
         },
     }
+    if revising:
+        policy["group_routes"]["left"] = ["writer", "reader"]
+        policy["profiles"]["replacement"]["capabilities"] = []
+        policy["prefer"]["a_left"] = "writer"
 
     def emit(label, **facts):
         print(json.dumps({"scenario": scenario, "cut": label, **facts}, sort_keys=True), flush=True)
@@ -907,10 +912,18 @@ def check_preferred_named_fallback(root, flow, env, *, scenario):
         slots = {"writer", "replacement"} if left_revision else {"writer"}
         offline = {"reader"} if left_revision else {"reader", "replacement"}
         compatible = slots if ranked else slots - {"writer"}
+        offline_reasons = dict.fromkeys(offline, [])
+        if revising:
+            if revision == 1:
+                offline_reasons["replacement"] = [
+                    {"code": "slot_mismatch"}, {"code": "missing_capability", "capability": "decode"},
+                ]
+            else:
+                offline_reasons["reader"] = [{"code": "slot_mismatch"}]
         require(found["placement_revision"] == revision and current.keys() == slots
                 and set(found["compatible_registered_workers"]) == {current[slot] for slot in compatible}
-                and {p["worker_slot"] for p in found["offline_profiles"]} == offline
-                and all(p["compatible"] and not p["reasons"] for p in found["offline_profiles"]),
+                and {p["worker_slot"]: (p["compatible"], p["reasons"]) for p in found["offline_profiles"]}
+                == {slot: (not reasons, reasons) for slot, reasons in offline_reasons.items()},
                 f"wrong hard eligibility or offline registration: {found}")
         identity = found["invocation"]
         writer = invoke("inspect-placement", identity["run"], identity["revision"], "a_left", current["writer"])
@@ -991,26 +1004,81 @@ def check_preferred_named_fallback(root, flow, env, *, scenario):
     initial = execute("run", policy | ({"retain_offline": True} if waiting else {}), code=int(waiting))
     before, original_blobs, discovery = read_cut("original", initial, revision=1, left_revision=0 if waiting else 1)
 
-    # Reuse the exact source and artifact root. Only the waiting case needs
-    # a newly online eligible slot; the preferred one stays offline.
+    def verify_originals(report, cut, *, previous_discovery):
+        rows, blobs, found = cut
+        require(found["invocation"] == discovery["invocation"] and found["definition"] == discovery["definition"]
+                and blobs == original_blobs, "replacement changed the invocation or named CAS objects")
+        require({w["worker_incarnation"] for w in found["current_workers"]}.isdisjoint(
+            w["worker_incarnation"] for w in previous_discovery["current_workers"]
+        ), "replacement reused an earlier worker incarnation")
+        for task in before["accepted"]:
+            require(report["tasks"][task] == initial["tasks"][task]
+                    and all(rows[table][task] == before[table][task] for table in before),
+                    f"replacement rewrote the original {task} invocation, attempt or receipt")
+
+    def refuse(candidate, error, *, queued_report, queued_discovery):
+        durable = history(db)
+        artifacts = {path: (path.stat().st_ino, path.read_bytes()) for path in cas.rglob("blob-*")}
+        execute("resume", candidate, code=2, error=error)
+        require(history(db) == durable
+                and invoke("inspect") == queued_report
+                and invoke("discover-placement", "a_left") == queued_discovery
+                and {path: (path.stat().st_ino, path.read_bytes()) for path in cas.rglob("blob-*")} == artifacts,
+                "refused proposal changed the policy, registrations, history, or objects")
+        check_effects(root, {"producer": 1, "consumer": 1})
+        emit("refusal-verified", diagnostic=error)
+
+    previous = discovery
+    if revising:
+        routed = policy | {
+            "expected_revision": 1,
+            "group_routes": {"left": ["writer", "replacement"]},
+            "profiles": policy["profiles"] | {
+                "replacement": policy["profiles"]["replacement"] | {"capabilities": ["decode"]},
+            },
+        }
+        refuse(routed, "offline capacity", queued_report=initial, queued_discovery=discovery)
+        queued = execute("resume", routed | {"retain_offline": True}, code=1)
+        queued_cut = read_cut("offline-policy-revision", queued, revision=2, left_revision=0)
+        verify_originals(queued, queued_cut, previous_discovery=discovery)
+        previous = queued_cut[2]
+        retained = routed | {"retain_offline": True, "expected_revision": 2}
+        refuse(retained | {"expected_revision": 1}, "could not confirm placement activation",
+               queued_report=queued, queued_discovery=previous)
+        refuse(retained | {"profiles": policy["profiles"]}, "impossible configuration",
+               queued_report=queued, queued_discovery=previous)
+        refuse(retained | {
+            "requires": {"a_left": ["audit", "decode"]},
+            "profiles": routed["profiles"] | {
+                "replacement": routed["profiles"]["replacement"] | {"capabilities": ["audit", "decode"]},
+            },
+        }, "could not confirm placement activation", queued_report=queued, queued_discovery=previous)
+        policy = routed
+
+    # Reuse the exact source and artifact root; hard eligibility is evaluated
+    # before preferences, including the preference for the online writer.
     replacement = policy | {
-        "expected_revision": discovery["placement_revision"],
+        "expected_revision": previous["placement_revision"],
         "profiles": policy["profiles"] | {
             "replacement": policy["profiles"]["replacement"] | {"online": True},
         },
     }
-    final = execute("resume", replacement)
-    after, blobs, final_discovery = read_cut("replacement", final, revision=2, left_revision=2 if waiting else 1)
-    require(final_discovery["invocation"] == discovery["invocation"]
-            and final_discovery["definition"] == discovery["definition"]
-            and blobs == original_blobs, "replacement changed the invocation or named CAS objects")
-    require({w["worker_incarnation"] for w in final_discovery["current_workers"]}.isdisjoint(
-        w["worker_incarnation"] for w in discovery["current_workers"]
-    ), "replacement reused an original worker incarnation")
-    for task in before["accepted"]:
-        require(final["tasks"][task] == initial["tasks"][task]
-                and all(after[table][task] == before[table][task] for table in before),
-                f"replacement rewrote the original {task} invocation, attempt or receipt")
+    if revising:
+        # The settled sibling's bytes must not be read by the waiting task.
+        right = initial["tasks"]["producer"]["named_outputs"]["right"]["artifact"]
+        blob = cas / right["workspace_id"] / ("blob-" + right["blob_digest"].removeprefix("sha256:"))
+        parked = root / "settled-sibling-blob"
+        blob.rename(parked)
+        try:
+            final = execute("resume", replacement)
+            require(not blob.exists(), "replacement recreated the sibling's object")
+        finally:
+            parked.rename(blob)
+    else:
+        final = execute("resume", replacement)
+    revision = previous["placement_revision"] + 1
+    final_cut = read_cut("replacement", final, revision=revision, left_revision=revision if waiting else 1)
+    verify_originals(final, final_cut, previous_discovery=previous)
     emit("verified", original_fences_and_receipts_unchanged=True, original_slot_artifacts_unchanged=True)
 
 
@@ -1185,7 +1253,8 @@ def main():
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
         if args.eligible_fallback:
-            for scenario in ("eligible-preferred", "hard-ineligible", "offline-preferred", "epoch-zero"):
+            for scenario in ("eligible-preferred", "hard-ineligible", "offline-preferred", "epoch-zero",
+                             "offline-policy-update"):
                 check_preferred_named_fallback(root / scenario, flow, env, scenario=scenario)
             print(f"PASS installed SQLite configured named JSON eligible fallback and exact replacement: {wheel}")
             return
