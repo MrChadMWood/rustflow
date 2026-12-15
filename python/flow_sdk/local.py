@@ -2802,8 +2802,9 @@ def run(
     supported object run without checkpoints or assets to retain tasks that have
     only offline compatible profiles. Online workers drain eligible work before
     reporting incomplete. Resume the exact plan with a compatible online
-    replacement and the inspected placement revision. Exact SQLite scalar
-    replacements can also retain compatible offline profiles (see resume).
+    replacement and the inspected placement revision. Exact ordinary scalar
+    replacements on SQLite and dedicated local PostgreSQL can also retain
+    compatible offline profiles (see resume).
     Object resume requires the original accepted bytes in the same artifact
     root and does not support ``retain_offline``.
     In a scalar Python SQLite DAG, with or without placement, one root can
