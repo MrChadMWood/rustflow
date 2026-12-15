@@ -326,6 +326,32 @@ linked rerun/resume do not support `all_done`. Other non-default trigger
 rules are not supported. `flow plan --json` and `flow list --json` show
 `all_done` without running the implementation.
 
+### Run an ordinary follow-up
+
+On unconfigured scalar SQLite, use `on_success` or `on_failure` with exactly
+one `after` parent. The entries name separate ordinary Python functions in
+the implementation file:
+
+```yaml
+schema_version: 1
+dag_id: load_with_notifications
+producers:
+  load: {callable: tasks.load}
+  notify_loaded:
+    callable: tasks.notify_loaded
+    after: [load]
+    trigger_rule: on_success
+  notify_failed:
+    callable: tasks.notify_failed
+    after: [load]
+    trigger_rule: on_failure
+```
+
+Omit `inputs` and `retry` on the hooks. The normal `flow run` and `flow resume`
+commands use the same [accepted-result semantics](control-dag.md#run-a-follow-up-on-one-tasks-accepted-outcome)
+as the Python form. PostgreSQL hooks use Python declarations on the
+dedicated socket-only scalar route.
+
 ### Opt in to ordinary retry
 
 On `flow run` / `flow resume`, add a literal policy under the producer that can

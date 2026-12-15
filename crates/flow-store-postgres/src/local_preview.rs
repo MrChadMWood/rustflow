@@ -1,7 +1,9 @@
 //! Stable local-preview projection over the ordinary native task schema.
 
 use super::*;
-use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
+use flow_model::preview_submission::{
+    PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan,
+};
 use flow_store::native_task::local_preview::{
     MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState,
     artifact_output_contract, failed_outcome, input_bindings_digest, output_contract,
@@ -160,7 +162,7 @@ impl PostgresTasks {
                 inputs,
                 &BTreeMap::new(),
                 None,
-                &[],
+                &TerminalRules::new(),
             )
         })
     }
@@ -185,7 +187,7 @@ impl PostgresTasks {
                 inputs,
                 &BTreeMap::new(),
                 None,
-                &[],
+                &TerminalRules::new(),
             )
         })
     }
@@ -261,7 +263,7 @@ pub(super) fn submit_plan_in(
     inputs: Option<&OrdinaryInputBindings>,
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
-    all_done: &[String],
+    rules: &TerminalRules,
 ) -> Result<(), Error> {
     prepare_fresh_plan(tx, deployment)?;
     insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
@@ -277,14 +279,19 @@ pub(super) fn submit_plan_in(
     })?;
     let revision = &tasks[0].invocation.id.revision;
     ordinary_inputs::pin(tx, deployment, revision, inputs)?;
-    if !all_done.is_empty()
-        && tx.execute(
-            "INSERT INTO flow_native_v1.preview_all_done (run, revision, task)
-             SELECT $1, $2, task FROM unnest($3::text[]) AS task",
-            &[&RUN, revision, &all_done],
-        )? != all_done.len() as u64
-    {
-        return Err(Error::Invariant);
+    if !rules.is_empty() {
+        let (names, codes): (Vec<_>, Vec<_>) = rules
+            .iter()
+            .map(|(name, &rule)| (name.as_str(), rule as i32))
+            .unzip();
+        if tx.execute(
+            "INSERT INTO flow_native_v1.preview_all_done (run, revision, task, rule)
+             SELECT $1, $2, task, rule FROM unnest($3::text[], $4::integer[]) AS p(task, rule)",
+            &[&RUN, revision, &names, &codes],
+        )? != rules.len() as u64
+        {
+            return Err(Error::Invariant);
+        }
     }
     Ok(())
 }
@@ -296,7 +303,7 @@ pub(super) fn verify_plan_in(
     inputs: Option<&OrdinaryInputBindings>,
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
-    all_done: &[String],
+    rules: &TerminalRules,
 ) -> Result<(), Error> {
     if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
@@ -309,9 +316,8 @@ pub(super) fn verify_plan_in(
     if snapshots.len() != tasks.len()
         || !snapshots
             .iter()
-            .filter(|task| task.all_done)
-            .map(|task| &task.name)
-            .eq(all_done)
+            .filter_map(|task| task.terminal_rule.map(|rule| (&task.name, rule)))
+            .eq(rules.iter().map(|(name, &rule)| (name, rule)))
     {
         return Err(Rejection::Conflict.into());
     }
@@ -354,21 +360,20 @@ fn empty_control_input_pin() -> Result<String, Error> {
 ))]
 pub(super) fn validate_control_plan(
     tasks: &[PreviewSubmission<'_>],
-    all_done: &[String],
+    rules: &TerminalRules,
 ) -> Result<(), Error> {
     validate_preview_plan(tasks)?;
     let empty = empty_control_input_pin()?;
     validate(
-        all_done.len() <= tasks.len()
-            && all_done.windows(2).all(|pair| pair[0] < pair[1])
+        rules.len() <= tasks.len()
             && !tasks
                 .iter()
                 .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
-            && all_done.iter().all(|join| {
+            && rules.iter().all(|(join, rule)| {
                 tasks.iter().any(|task| {
                     task.invocation.id.task == *join
                         && task.invocation.inputs == empty
-                        && !task.predecessors.is_empty()
+                        && rule.valid_parent_count(task.predecessors.len())
                         && task.retry.is_none()
                 })
             }),
@@ -398,7 +403,7 @@ pub(super) fn claim_control(
     {
         return Err(Rejection::Conflict.into());
     }
-    predecessors::all_done(tx, &child.invocation.id, &child.predecessors)
+    predecessors::terminal(tx, &child.invocation.id, &child.predecessors)
 }
 
 /// Prove the dedicated scalar route when a deadline has no retained object
@@ -793,7 +798,10 @@ fn read_tasks_at(
         let has_prepared: bool = row.try_get("prepared_completion")?;
         let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
         let retry_safe: bool = row.try_get("retry_safe")?;
-        let all_done: bool = row.try_get("all_done")?;
+        let terminal_rule = row
+            .try_get::<_, Option<i32>>("terminal_rule")?
+            .map(|code| TerminalRule::from_code(code).ok_or(Error::Invariant))
+            .transpose()?;
         if control_graph
             && (artifacts
                 || checkpoint
@@ -803,12 +811,12 @@ fn read_tasks_at(
         {
             return Err(Error::Invariant);
         }
-        if all_done
+        if let Some(rule) = terminal_rule
             && (empty_control_inputs.as_deref() != Some(inputs)
-                || predecessors.is_empty()
+                || !rule.valid_parent_count(predecessors.len())
                 || policy.is_some()
                 || epoch > 1
-                || (epoch > 0 && predecessors::all_done(tx, &id, &predecessors)?.is_none()))
+                || (epoch > 0 && predecessors::terminal(tx, &id, &predecessors)?.is_none()))
         {
             return Err(Error::Invariant);
         }
@@ -971,7 +979,7 @@ fn read_tasks_at(
         tasks.push(TaskSnapshot {
             name: id.task,
             predecessors,
-            all_done,
+            terminal_rule,
             state,
         });
     }
@@ -1016,13 +1024,17 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
             if !matches!(
                 task.state,
                 TaskState::Queued | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
-            ) && !matches!(
-                state,
+            ) && !match state {
                 TaskState::Succeeded { .. }
-                    | TaskState::ObjectSucceeded { .. }
-                    | TaskState::StockNamedSucceeded { .. }
-            ) && !(task.all_done && matches!(state, TaskState::Failed { .. }))
-            {
+                | TaskState::ObjectSucceeded { .. }
+                | TaskState::StockNamedSucceeded { .. } => {
+                    task.terminal_rule.is_none_or(|rule| rule.accepts(true))
+                }
+                TaskState::Failed { .. } => {
+                    task.terminal_rule.is_some_and(|rule| rule.accepts(false))
+                }
+                _ => false,
+            } {
                 return Err(Error::Invariant);
             }
         }

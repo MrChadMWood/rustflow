@@ -1,7 +1,9 @@
 //! Owned SQL for installed ordinary scalar and placed previews.
 
 use super::*;
-use flow_model::preview_submission::{PreviewSubmission, validate_scalar_preview_plan};
+use flow_model::preview_submission::{
+    PreviewSubmission, TerminalRules, validate_scalar_preview_plan,
+};
 use flow_store::native_task::local_preview::{
     DeferralWork, MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
 };
@@ -10,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct PreviewSchedule<'a> {
     pub deadlines: &'a BTreeMap<String, i64>,
     pub checkpoint_root: Option<&'a InvocationId>,
-    pub all_done: &'a [String],
+    pub terminal_rules: &'a TerminalRules,
 }
 
 fn require_placed_scalar(
@@ -94,11 +96,11 @@ impl Control {
         let PreviewSchedule {
             deadlines,
             checkpoint_root,
-            all_done,
+            terminal_rules,
         } = schedule;
-        if !all_done.is_empty() {
-            validate(deadlines.is_empty() && checkpoint_root.is_none())?;
-            local_preview::validate_control_plan(tasks, all_done)?;
+        if !terminal_rules.is_empty() {
+            validate(deadlines.is_empty() && checkpoint_root.is_none() && inputs.is_none())?;
+            local_preview::validate_control_plan(tasks, terminal_rules)?;
         } else if let Some(root) = checkpoint_root {
             validate(inputs.is_none())?;
             ordinary_deferral::validate_plan(tasks, deadlines, root)?;
@@ -137,7 +139,7 @@ impl Control {
                         inputs,
                         deadlines,
                         checkpoint_root,
-                        all_done,
+                        terminal_rules,
                     )?;
                     Ok(deployment)
                 },
@@ -158,7 +160,7 @@ impl Control {
                         inputs,
                         deadlines,
                         checkpoint_root,
-                        all_done,
+                        terminal_rules,
                     )?;
                     Ok(deployment)
                 },

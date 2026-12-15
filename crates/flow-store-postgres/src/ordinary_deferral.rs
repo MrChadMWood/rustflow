@@ -33,7 +33,7 @@ impl PostgresTasks {
                 None,
                 deadlines,
                 Some(root),
-                &[],
+                &Default::default(),
             )
         })
     }

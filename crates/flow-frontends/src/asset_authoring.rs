@@ -481,22 +481,26 @@ pub(crate) fn render(
             .get("trigger_rule")
             .map(|entry| {
                 let rule = text(&entry.node)?;
+                let hook = matches!(rule, "on_success" | "on_failure");
                 if ordinary
-                    && !(rule == "all_success" || !(named || stock_named) && rule == "all_done")
+                    && !(rule == "all_success"
+                        || !(named || stock_named) && (rule == "all_done" || hook))
                 {
                     return Err(fail(&entry.node, "UNSUPPORTED_YAML_IMPLEMENTATION"));
                 }
-                if !matches!(
-                    rule,
-                    "all_success"
-                        | "all_failed"
-                        | "all_done"
-                        | "all_done_min_one_success"
-                        | "one_failed"
-                        | "one_success"
-                        | "one_done"
-                        | "none_failed_min_one_success"
-                ) {
+                if !(ordinary && hook)
+                    && !matches!(
+                        rule,
+                        "all_success"
+                            | "all_failed"
+                            | "all_done"
+                            | "all_done_min_one_success"
+                            | "one_failed"
+                            | "one_success"
+                            | "one_done"
+                            | "none_failed_min_one_success"
+                    )
+                {
                     return Err(fail(&entry.node, "INVALID_CONTROL_RULE"));
                 }
                 Ok(rule)
@@ -515,14 +519,19 @@ pub(crate) fn render(
             .map(|entry| texts(&entry.node))
             .transpose()?
             .unwrap_or_default();
-        if ordinary && !named && trigger_rule == Some("all_done") {
+        if ordinary && let Some(rule @ ("all_done" | "on_success" | "on_failure")) = trigger_rule {
             if after.is_empty()
+                || (rule != "all_done" && after.len() != 1)
                 || properties.contains_key("inputs")
                 || properties.contains_key("retry")
             {
                 return Err(fail(
                     &properties["trigger_rule"].node,
-                    "YAML_INVALID_ALL_DONE",
+                    if rule == "all_done" {
+                        "YAML_INVALID_ALL_DONE"
+                    } else {
+                        "YAML_INVALID_HOOK"
+                    },
                 ));
             }
             scalar_all_done = true;

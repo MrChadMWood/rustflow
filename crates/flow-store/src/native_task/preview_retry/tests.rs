@@ -367,8 +367,11 @@ fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work
     let mut restored = SqliteTaskStore::open(&copy).unwrap();
     assert_eq!(restored.local_preview_environment().unwrap(), Some(report));
     let snapshot = restored.local_preview_snapshot().unwrap();
-    assert!(snapshot[2].all_done && matches!(snapshot[2].state, TaskState::Failed { .. }));
-    assert!(!snapshot[3].all_done && matches!(snapshot[3].state, TaskState::Queued));
+    assert!(
+        snapshot[2].terminal_rule == Some(TerminalRule::AllDone)
+            && matches!(snapshot[2].state, TaskState::Failed { .. })
+    );
+    assert!(snapshot[3].terminal_rule.is_none() && matches!(snapshot[3].state, TaskState::Queued));
     // A retained control pin cannot be attributed to a now-open graph.
     restored
         .conn
@@ -480,6 +483,122 @@ fn all_done_does_not_admit_from_retry_wait_hold_cancel_or_blocked_work() {
                 .is_none(),
             "{barrier}"
         );
+    }
+}
+
+#[test]
+fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
+    let scratch = Scratch::new("preview-hooks");
+    for succeeds in [false, true] {
+        let path = scratch
+            .path()
+            .join(if succeeds { "success" } else { "failure" });
+        let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+        let parent = invocation("parent");
+        let mut success = invocation("success");
+        let mut failure = invocation("failure");
+        success.inputs = input_bindings_digest(&BTreeMap::new()).unwrap();
+        failure.inputs = success.inputs.clone();
+        let parents = std::slice::from_ref(&parent.id.task);
+        let plan = [
+            PreviewSubmission {
+                invocation: &parent,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &success,
+                predecessors: parents,
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &failure,
+                predecessors: parents,
+                retry: None,
+            },
+        ];
+        let rules = TerminalRules::from([
+            (success.id.task.clone(), TerminalRule::OnSuccess),
+            (failure.id.task.clone(), TerminalRule::OnFailure),
+        ]);
+        let deadlines = BTreeMap::new();
+        store
+            .submit_local_preview_rules(&plan, None, &rules, &deadlines, None)
+            .unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let fence = claim(&mut store, &parent, &worker).fence;
+        assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        for hook in [&success, &failure] {
+            assert!(
+                store
+                    .claim(&hook.id, &worker, MAX_LEASE_MS)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let mut parent_result = failed(&fence);
+        if succeeds {
+            let value = flow_model::result_bundle::ResultBundle::new(
+                NAMESPACE,
+                ProposedOutcome::Succeeded {
+                    returned: Some(ReturnValue::Null),
+                    outputs: vec![],
+                    checks: vec![],
+                },
+            )
+            .unwrap();
+            parent_result.status = OutcomeStatus::Succeeded;
+            parent_result.outcome = value.outcome_digest();
+            store.complete_bundle(&parent_result, &value).unwrap();
+        } else {
+            store.complete(&parent_result).unwrap();
+        }
+        let (chosen, opposite) = if succeeds {
+            (&success, &failure)
+        } else {
+            (&failure, &success)
+        };
+        assert_eq!(
+            store.ready(None, MAX_TASKS).unwrap().ready,
+            [chosen.id.clone()]
+        );
+        assert!(
+            store
+                .claim(&opposite.id, &worker, MAX_LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+        let admission = claim(&mut store, chosen, &worker);
+        assert_eq!(
+            admission.predecessors,
+            [PredecessorEvidence {
+                task: parent.id.task.clone(),
+                commit: parent_result.commit.clone(),
+                outcome: parent_result.outcome.clone(),
+            }]
+        );
+        let hook_result = failed(&admission.fence);
+        store.complete(&hook_result).unwrap();
+        drop(store);
+
+        let store = SqliteTaskStore::open(&path).unwrap();
+        let mut changed = rules.clone();
+        changed.insert(success.id.task.clone(), TerminalRule::OnFailure);
+        assert!(
+            store
+                .verify_local_preview_rules(&plan, &changed, &deadlines, None)
+                .is_err()
+        );
+        store
+            .verify_local_preview_rules(&plan, &rules, &deadlines, None)
+            .unwrap();
+        assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        for result in [parent_result, hook_result] {
+            assert_eq!(
+                store.lookup(&result.commit).unwrap().unwrap().completion,
+                result
+            );
+        }
     }
 }
 

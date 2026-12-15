@@ -4,7 +4,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
        CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL AND NOT a.named_bundle THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
-       i.output_contract = $5 AS artifacts, i.checkpoint_v1, j.task IS NOT NULL AS all_done,
+       i.output_contract = $5 AS artifacts, i.checkpoint_v1, j.rule AS terminal_rule,
        t.preview_completion IS NOT NULL AS prepared_completion,
        (f.state IS NOT DISTINCT FROM 'deferred' OR EXISTS (
             SELECT 1 FROM flow_native_v1.ordinary_deferral d

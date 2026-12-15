@@ -87,10 +87,12 @@ _OBJECT_FAILURE_STAGES = ("input_read", "decode", "encode", "size_limit", "outpu
 _STATUSES = frozenset(
     {
         "succeeded", "failed", "blocked", "pending", "held", "retry_waiting",
-        "cancelled", "deadline_expired",
+        "cancelled", "deadline_expired", "not_applicable",
     }
 )
 _DEADLINE_OMITTED = object()
+_HOOK_RULES = ("on_success", "on_failure")
+_TERMINAL_RULES = ("all_done", *_HOOK_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
@@ -334,6 +336,11 @@ def task(
     subsettable. A parent that is waiting to retry, held, cancelled, or has
     never run does not satisfy the rule.
 
+    Use ``trigger_rule="on_success"`` or ``"on_failure"`` and exactly one
+    ``after`` parent for an independent follow-up task on that same route.
+    Only the matching accepted outcome releases the hook; the other outcome
+    reports ``not_applicable``. A failed hook does not change its parent's receipt.
+
     For assets, use a literal list of keys of the form namespace:path[/part...]. Each
     segment is an ASCII identifier of at most 64 characters and a key is at
     most 128 characters. Declare at most 16 keys per task and 64 per plan,
@@ -369,6 +376,8 @@ def task(
         raise ValueError(_DEADLINE_VALUE_ERROR)
     if deferral is not None and (type(deferral) is not str or deferral != "checkpoint_v1"):
         raise ValueError("invalid deferral contract")
+    if trigger_rule is not None and trigger_rule not in _TERMINAL_RULES:
+        raise ValueError("invalid trigger_rule")
     if semantic_yield is not None and (
         type(semantic_yield) is not str or semantic_yield != _SEMANTIC_YIELD_BYTES
     ):
@@ -461,9 +470,11 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             options[option] = value.value
             continue
         if option == "trigger_rule":
-            if not isinstance(value, ast.Constant) or value.value != "all_done":
-                raise _declaration_error(value, 'trigger_rule must be literal "all_done"')
-            options[option] = "all_done"
+            if not isinstance(value, ast.Constant) or value.value not in _TERMINAL_RULES:
+                raise _declaration_error(
+                    value, 'trigger_rule must be literal "all_done", "on_success", or "on_failure"'
+                )
+            options[option] = value.value
             continue
         if option == "after":
             after = _task_after(value, direct_references)
@@ -499,10 +510,13 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
         )
     if "trigger_rule" in options and (
         not options.get("after")
+        or (options["trigger_rule"] in _HOOK_RULES and len(options["after"]) != 1)
         or not seen.isdisjoint(("inputs", "retry", "assets", "subsettable"))
     ):
+        rule = options["trigger_rule"]
+        parents = "nonempty after" if rule == "all_done" else "exactly one after parent"
         raise _declaration_error(
-            node, "all_done requires nonempty after and no inputs, retry, assets, or subsettable"
+            node, f"{rule} requires {parents} and no inputs, retry, assets, or subsettable"
         )
     if "subsettable" in options and (
         not 2 <= len(options.get("assets", ())) <= _MATERIALIZATION_ASSET_LIMIT
@@ -934,6 +948,10 @@ def _plan(
         )
     ):
         raise ValueError("output_codec cannot share a plan with assets, all_done or deadlines")
+    if has_asset_declaration and any(
+        options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
+    ):
+        raise ValueError("ordinary hooks require a plan without asset declarations")
     if has_asset_declaration or any("trigger_rule" in options for options in tasks.values()):
         _reject_deadlines(
             tasks.values(), reason="plans with asset declarations or all_done are unsupported"
@@ -1155,11 +1173,13 @@ def _yaml_projection(report, raw, digest):
                 raise invalid
             tasks[name]["deferral"] = "checkpoint_v1"
         if "trigger_rule" in entry:
+            rule = entry["trigger_rule"]
             if (
-                entry["trigger_rule"] != "all_done" or inputs or not after or "retry" in entry
+                rule not in _TERMINAL_RULES or inputs or not after or "retry" in entry
+                or (rule in _HOOK_RULES and len(after) != 1)
             ):
                 raise invalid
-            tasks[name]["trigger_rule"] = "all_done"
+            tasks[name]["trigger_rule"] = rule
     if any("trigger_rule" in task for task in tasks.values()) and any(
         "deadline_at_ms" in task or "loss_policy" in task for task in tasks.values()
     ):
@@ -1297,8 +1317,7 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
                 inserts.extend((f"# RustFlow YAML source {digest}", "from flow_sdk.local import task"))
             options = by_line[number]
             arguments = []
-            # Preserve established after-only lowering. The Python all_done
-            # declaration forbids even an explicit empty inputs argument.
+            # Terminal-control declarations forbid even explicit empty inputs.
             if options["inputs"] or ("after" in options and "trigger_rule" not in options):
                 slots = options.get("input_slots", {})
                 inputs = {
@@ -1311,7 +1330,7 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
             if "infer_inputs" in options:
                 arguments.append(f"infer_inputs={options['infer_inputs']!r}")
             if "trigger_rule" in options:
-                arguments.append('trigger_rule="all_done"')
+                arguments.append(f"trigger_rule={json.dumps(options['trigger_rule'])}")
             if "retry" in options:
                 arguments.append(f"retry={options['retry']!r}")
             if "loss_policy" in options:
@@ -1508,9 +1527,11 @@ def _reject_subsettable(tasks):
 
 
 def _reject_all_done(tasks):
-    if any("trigger_rule" in entry for entry in tasks):
+    rules = {entry["trigger_rule"] for entry in tasks if "trigger_rule" in entry}
+    if rules:
+        subject = "ordinary hooks" if rules.intersection(_HOOK_RULES) else "all_done"
         raise ValueError(
-            "all_done execution requires unconfigured scalar run or resume "
+            f"{subject} execution requires unconfigured scalar run or resume "
             "on SQLite or dedicated-socket PostgreSQL (Python without asset declarations)"
         )
 
@@ -2629,6 +2650,8 @@ def _report(
             )
             return report
         fields = {"version", "tasks"}
+        if "follow_ups" in report:
+            fields.add("follow_ups")
         if require_rerun or (allow_rerun and "rerun" in report):
             fields.add("rerun")
         if allow_placement and "placement_revision" in report:
@@ -2642,6 +2665,14 @@ def _report(
             type(tasks) is not dict
             or len(tasks) > _TASK_LIMIT
             or (running and not tasks)
+        ):
+            raise ValueError
+        follow_ups = report.get("follow_ups", {})
+        if "follow_ups" in fields and (
+            not fields.isdisjoint(("rerun", "placement_revision"))
+            or type(follow_ups) is not dict or not follow_ups
+            or not follow_ups.keys() <= tasks.keys()
+            or any(rule not in _HOOK_RULES for rule in follow_ups.values())
         ):
             raise ValueError
         linked_codecs = None
@@ -2683,6 +2714,8 @@ def _report(
             if type(status) is not str or status not in _STATUSES:
                 raise ValueError
             if status == "cancelled" and info.keys() != {"status"}:
+                raise ValueError
+            if status == "not_applicable" and (name not in follow_ups or info.keys() != {"status"}):
                 raise ValueError
             if status == "deadline_expired":
                 if info.keys() != {"status", "deadline_at_ms"} or not _positive_i64(
@@ -2742,7 +2775,9 @@ def _report(
             elif "eligible_at_ms" in info:
                 raise ValueError
         if running and (result.returncode == 0) != all(
-            info["status"] == "succeeded" for info in tasks.values()
+            info["status"] == "succeeded"
+            or (name in follow_ups and info["status"] in ("failed", "not_applicable", "blocked"))
+            for name, info in tasks.items()
         ):
             raise ValueError
     except (ValueError, RecursionError):

@@ -516,7 +516,7 @@ impl SqliteTaskStore {
                 {
                     return Err(CommandError::Format);
                 }
-                predecessors::all_done(tx, id, &predecessors)?
+                predecessors::terminal(tx, id, &predecessors)?
             } else {
                 predecessors::successful(tx, id, &predecessors)?
             };

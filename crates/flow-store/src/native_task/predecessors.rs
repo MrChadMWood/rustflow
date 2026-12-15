@@ -95,15 +95,23 @@ pub(super) fn successful(
 /// Only a current, accepted ordinary scalar receipt can count as a completed
 /// parent here. Negative terminal-looking states do not substitute for it.
 #[cfg(target_os = "linux")]
-pub(super) fn all_done(
+pub(super) fn terminal(
     tx: &Connection,
     id: &InvocationId,
     keys: &str,
 ) -> Result<Option<Vec<PredecessorEvidence>>> {
-    use flow_model::control::{ControlDecision, ControlRule, ParentState, evaluate};
+    use flow_model::preview_submission::TerminalRule;
 
+    let rule = tx.query_row(
+        "SELECT rule FROM preview_all_done WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?;
+    let rule = TerminalRule::from_code(rule).ok_or(CommandError::Format)?;
     let tasks: Vec<String> = serde_json::from_str(keys).map_err(|_| CommandError::Format)?;
-    if tasks.is_empty() || canonical_predecessors(id, &tasks).as_deref() != Some(&tasks) {
+    if !rule.valid_parent_count(tasks.len())
+        || canonical_predecessors(id, &tasks).as_deref() != Some(&tasks)
+    {
         return Err(CommandError::Format);
     }
     let mut query = tx.prepare(
@@ -127,16 +135,14 @@ pub(super) fn all_done(
         local_preview::output_contract()
     ])?;
     let mut evidence = Vec::with_capacity(tasks.len());
-    let mut states = Vec::with_capacity(tasks.len());
+    let mut matched = true;
     let mut parents = tasks.iter().peekable();
     while let Some(row) = rows.next()? {
         let task: String = row.get(0)?;
         while parents
             .next_if(|key| key.as_str() < task.as_str())
             .is_some()
-        {
-            states.push(ParentState::Waiting);
-        }
+        {}
         if parents.next() != Some(&task) {
             return Err(CommandError::Format);
         }
@@ -152,7 +158,7 @@ pub(super) fn all_done(
         {
             return Err(CommandError::Format);
         }
-        let state = match (row.get::<_, bool>(3)?, row.get::<_, bool>(5)?) {
+        let succeeded = match (row.get::<_, bool>(3)?, row.get::<_, bool>(5)?) {
             (true, true)
                 if bundle::decode_retained_bundle(
                     row.get_ref(4)?
@@ -164,25 +170,23 @@ pub(super) fn all_done(
                 )?
                 .is_inline_ordinary() =>
             {
-                ParentState::Succeeded
+                true
             }
-            (false, false) if outcome == local_preview::failed_outcome() => ParentState::Failed,
+            (false, false) if outcome == local_preview::failed_outcome() => false,
             _ => return Err(CommandError::Format),
         };
-        states.push(state);
+        matched &= rule.accepts(succeeded);
         evidence.push(PredecessorEvidence {
             task,
             commit,
             outcome,
         });
     }
-    states.extend(parents.map(|_| ParentState::Waiting));
-    let decision = evaluate(ControlRule::AllDone, &states).map_err(|_| CommandError::Format)?;
-    Ok((decision == ControlDecision::Satisfied).then_some(evidence))
+    Ok((matched && evidence.len() == tasks.len()).then_some(evidence))
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn all_done(
+pub(super) fn terminal(
     _: &Connection,
     _: &InvocationId,
     _: &str,

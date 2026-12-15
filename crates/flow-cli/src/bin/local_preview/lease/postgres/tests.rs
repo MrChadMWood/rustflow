@@ -233,7 +233,7 @@ fn reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack() {
         &mut work,
         &graph.submissions(),
         None,
-        &[],
+        &BTreeMap::new(),
         &BTreeMap::new(),
         None,
         None,

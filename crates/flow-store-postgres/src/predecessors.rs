@@ -1,7 +1,7 @@
 //! Same-revision control gates over immutable acceptance records.
 
 use super::*;
-use flow_model::control::{ControlDecision, ControlRule, ParentState, evaluate};
+use flow_model::preview_submission::TerminalRule;
 use flow_store::native_task::local_preview::{NAMESPACE, output_contract};
 
 impl PostgresTasks {
@@ -68,12 +68,19 @@ pub(super) fn has_controls(tx: &mut impl TransactionSql) -> Result<bool, Error> 
         .try_get(0)?)
 }
 
-pub(super) fn all_done(
+pub(super) fn terminal(
     tx: &mut impl TransactionSql,
     id: &InvocationId,
     tasks: &[String],
 ) -> Result<Option<Vec<PredecessorEvidence>>, Error> {
-    if tasks.is_empty() || canonical_predecessors(id, tasks).as_deref() != Some(tasks) {
+    let rule = tx.query_one(
+        "SELECT rule FROM flow_native_v1.preview_all_done WHERE (run, revision, task) = ($1, $2, $3)",
+        &[&id.run, &id.revision, &id.task],
+    )?.try_get(0)?;
+    let rule = TerminalRule::from_code(rule).ok_or(Error::Invariant)?;
+    if !rule.valid_parent_count(tasks.len())
+        || canonical_predecessors(id, tasks).as_deref() != Some(tasks)
+    {
         return Err(Error::Invariant);
     }
     let rows = tx.query(
@@ -81,11 +88,10 @@ pub(super) fn all_done(
         &[&id.run, &id.revision, &tasks, &output_contract()],
     )?;
     let mut evidence = Vec::with_capacity(tasks.len());
-    let mut states = Vec::with_capacity(tasks.len());
+    let mut matched = true;
     let mut parents = rows.into_iter().peekable();
     for task in tasks {
         let Some(row) = parents.next_if(|row| row.get::<_, &str>(2) == task) else {
-            states.push(ParentState::Waiting);
             continue;
         };
         let bytes: Option<&[u8]> = row.try_get(10)?;
@@ -103,10 +109,7 @@ pub(super) fn all_done(
             bundle.as_ref(),
         )
         .map_err(|_| Error::Invariant)?;
-        states.push(match completion.status {
-            OutcomeStatus::Succeeded => ParentState::Succeeded,
-            OutcomeStatus::Failed => ParentState::Failed,
-        });
+        matched &= rule.accepts(completion.status == OutcomeStatus::Succeeded);
         evidence.push(PredecessorEvidence {
             task: task.clone(),
             commit: completion.commit,
@@ -116,6 +119,5 @@ pub(super) fn all_done(
     if parents.next().is_some() {
         return Err(Error::Invariant);
     }
-    let decision = evaluate(ControlRule::AllDone, &states).map_err(|_| Error::Invariant)?;
-    Ok((decision == ControlDecision::Satisfied).then_some(evidence))
+    Ok((matched && evidence.len() == tasks.len()).then_some(evidence))
 }

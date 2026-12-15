@@ -2,9 +2,19 @@
 
 use super::{local_preview::*, ordinary_object::RetainedPlan, *};
 use flow_model::preview_submission::{
-    PreviewSubmission, validate_preview_plan, validate_scalar_preview_plan,
+    PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan,
+    validate_scalar_preview_plan,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+fn all_done_rules(tasks: &[String]) -> Result<TerminalRules> {
+    let rules: TerminalRules = tasks
+        .iter()
+        .map(|name| (name.clone(), TerminalRule::AllDone))
+        .collect();
+    require(rules.len() == tasks.len())?;
+    Ok(rules)
+}
 
 pub(super) fn stock_schema(schema: String) -> Result<String> {
     // Private SQLite schemas keep their original retry constraint. The stock
@@ -52,7 +62,18 @@ impl SqliteTaskStore {
         deadlines: &BTreeMap<String, i64>,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<()> {
-        self.verify_projected_plan(tasks, all_done, deadlines, None, inputs)
+        self.verify_local_preview_rules(tasks, &all_done_rules(all_done)?, deadlines, inputs)
+    }
+
+    #[doc(hidden)]
+    pub fn verify_local_preview_rules(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<()> {
+        self.verify_projected_plan(tasks, rules, deadlines, None, inputs)
     }
 
     #[doc(hidden)]
@@ -69,7 +90,7 @@ impl SqliteTaskStore {
         )?;
         self.verify_projected_plan(
             tasks,
-            &[],
+            &TerminalRules::new(),
             deadlines,
             Some((&self.deployment, Some(expected))),
             None,
@@ -79,14 +100,13 @@ impl SqliteTaskStore {
     fn verify_projected_plan(
         &self,
         tasks: &[PreviewSubmission<'_>],
-        all_done: &[String],
+        rules: &TerminalRules,
         deadlines: &BTreeMap<String, i64>,
         deferral_scope: DeferralScope<'_>,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<()> {
-        let joins =
-            validate_control_plan(&self.deployment, tasks, all_done, deferral_scope.is_none())?;
-        validate_deadline_plan(tasks, all_done, deadlines)?;
+        validate_control_plan(&self.deployment, tasks, rules, deferral_scope.is_none())?;
+        validate_deadline_plan(tasks, rules, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let placed: bool =
@@ -98,6 +118,11 @@ impl SqliteTaskStore {
             || super::preview_rerun_target::read_link(&tx)?.is_some()
             || read.tasks.len() != tasks.len()
             || read.inputs.as_ref() != inputs
+            || !read
+                .tasks
+                .iter()
+                .filter_map(|task| task.terminal_rule.map(|rule| (&task.name, rule)))
+                .eq(rules.iter().map(|(name, &rule)| (name, rule)))
         {
             return Err(Rejection::Conflict.into());
         }
@@ -108,7 +133,7 @@ impl SqliteTaskStore {
                 task.predecessors,
                 task.retry,
                 None,
-                joins.contains(task.invocation.id.task.as_str()),
+                rules.contains_key(&task.invocation.id.task),
                 deadlines.get(&task.invocation.id.task).copied(),
             )?;
         }
@@ -174,11 +199,29 @@ impl SqliteTaskStore {
         deadlines: &BTreeMap<String, i64>,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<()> {
-        let joins = validate_control_plan(&self.deployment, tasks, all_done, true)?;
-        validate_deadline_plan(tasks, all_done, deadlines)?;
+        self.submit_local_preview_rules(
+            tasks,
+            environment,
+            &all_done_rules(all_done)?,
+            deadlines,
+            inputs,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn submit_local_preview_rules(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<()> {
+        validate_control_plan(&self.deployment, tasks, rules, true)?;
+        validate_deadline_plan(tasks, rules, deadlines)?;
         self.write(|tx, deployment| {
             if environment.is_some()
-                || !joins.is_empty()
+                || !rules.is_empty()
                 || !deadlines.is_empty()
                 || tasks.iter().any(|task| {
                     task.invocation.loss_policy == LossPolicy::RetrySafe
@@ -206,10 +249,10 @@ impl SqliteTaskStore {
                     Some(placement::CompletionPin::FreshPreview(task.retry)),
                 )?(tx, deployment)?;
             }
-            for task in joins {
+            for (task, rule) in rules {
                 tx.execute(
-                    "INSERT INTO preview_all_done (run, revision, task) VALUES (?1, ?2, ?3)",
-                    params![RUN, tasks[0].invocation.id.revision, task],
+                    "INSERT INTO preview_all_done (run, revision, task, rule) VALUES (?1, ?2, ?3, ?4)",
+                    params![RUN, tasks[0].invocation.id.revision, task, *rule as i32],
                 )?;
             }
             for (task, deadline) in deadlines {
@@ -346,27 +389,27 @@ impl SqliteTaskStore {
     }
 }
 
-fn validate_control_plan<'a>(
+fn validate_control_plan(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
-    all_done: &'a [String],
+    rules: &TerminalRules,
     ordinary: bool,
-) -> Result<BTreeSet<&'a str>> {
-    let allow_loss_recovery = ordinary && all_done.is_empty();
+) -> Result<()> {
+    let allow_loss_recovery = ordinary && rules.is_empty();
     if allow_loss_recovery {
         validate_scalar_preview_plan(tasks)?;
     } else {
         validate_preview_plan(tasks)?;
     }
-    require(all_done.len() <= tasks.len())?;
-    let joins: BTreeSet<_> = all_done.iter().map(String::as_str).collect();
-    require(joins.len() == all_done.len())?;
-    if !joins.is_empty() {
+    require(rules.len() <= tasks.len())?;
+    if !rules.is_empty() {
         require(tasks[0].invocation.output_contract == output_contract())?;
-        for join in &joins {
+        let empty = input_bindings_digest(&BTreeMap::new())?;
+        for (join, rule) in rules {
             require(tasks.iter().any(|task| {
                 task.invocation.id.task == *join
-                    && !task.predecessors.is_empty()
+                    && rule.valid_parent_count(task.predecessors.len())
+                    && (!rule.is_hook() || task.invocation.inputs == empty)
                     && task.retry.is_none()
             }))?;
         }
@@ -380,18 +423,18 @@ fn validate_control_plan<'a>(
             allow_loss_recovery,
         )?;
     }
-    Ok(joins)
+    Ok(())
 }
 
 fn validate_deadline_plan(
     tasks: &[PreviewSubmission<'_>],
-    all_done: &[String],
+    rules: &TerminalRules,
     deadlines: &BTreeMap<String, i64>,
 ) -> Result<()> {
     if deadlines.is_empty() {
         return Ok(());
     }
-    require(all_done.is_empty() && deadlines.len() <= tasks.len())?;
+    require(rules.is_empty() && deadlines.len() <= tasks.len())?;
     require(
         tasks
             .iter()

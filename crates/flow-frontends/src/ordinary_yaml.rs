@@ -331,8 +331,10 @@ pub(crate) fn project(
             task["deferral"] = deferral.clone();
         }
         // Omit the established default, including explicit YAML all_success.
-        if producer["trigger_rule"] == "all_done" {
-            task["trigger_rule"] = json!("all_done");
+        if let Some(rule @ ("all_done" | "on_success" | "on_failure")) =
+            producer["trigger_rule"].as_str()
+        {
+            task["trigger_rule"] = json!(rule);
         }
         let after = producer["after"].as_array().ok_or_else(invalid)?;
         if !after.is_empty() {
