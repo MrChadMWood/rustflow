@@ -743,6 +743,7 @@ def main(argv=None):
         for flag in ("db", "window-pin", "plan-revision"):
             command.add_argument(f"--{flag}", required=True)
         command.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
+        command.add_argument("--publication-pin", help="required for an independently selected publication month")
         command.add_argument("--max-attempts", type=int, choices=(1,))
         command.add_argument("--artifact-root", help="existing private CAS root for a selected civil publication")
         if verb == "resume-window":
@@ -755,6 +756,7 @@ def main(argv=None):
     for flag in ("db", "window-pin", "graph-revision", "incarnation"):
         inspect_window.add_argument(f"--{flag}", required=True)
     inspect_window.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
+    inspect_window.add_argument("--publication-pin", help="required for an independently selected publication month")
     for verb, help_text in (
         ("init-partitions", "initialize an owner-private partition registry"),
         ("register-partition", "register one immutable partition membership or sparse space"),
@@ -1100,6 +1102,8 @@ def main(argv=None):
             prepare = ["mapped", "run-window", options.profile, options.window_pin, options.plan_revision]
             if options.exact_input_pin is not None:
                 prepare.append(options.exact_input_pin)
+            if options.publication_pin is not None:
+                prepare.extend(("--publication-pin", options.publication_pin))
             checked = local._native((prepare, frame), capture=True, diagnostic=True)
             if checked.returncode != 0:
                 sys.stderr.write(checked.stderr.decode("utf-8", errors="replace"))
@@ -1129,6 +1133,8 @@ def main(argv=None):
             ]
             if options.exact_input_pin is not None:
                 args.append(options.exact_input_pin)
+            if options.publication_pin is not None:
+                args.extend(("--publication-pin", options.publication_pin))
             request = args, None
         elif options.command == "mapped" and options.operation in ("init-partitions", "register-partition"):
             args = ["mapped", options.operation, os.path.abspath(options.registry)]

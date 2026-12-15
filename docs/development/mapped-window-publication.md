@@ -229,12 +229,43 @@ including malformed-slot and partial-staging controls and all earlier routes.
 Use `--registered-v3 candidate` to exercise the registered version, including
 addition/retirement, a fresh selection, and crossed and unavailable evidence.
 
+### Registered weekly input and an independent publication month
+
+For v3 only, use the registered weekly scalar input profile (including the
+unpartitioned `exact_input`). Keep the week anchor and `week_start`, omit
+`preceding_months`, set `version: 3`, add the same
+`selected_two_day_publication` shown above, and set
+`"publication_month_start_local_seconds": 1730419200` for November 2024.
+This is a separate local midnight on the first of the publication month. The
+week can straddle months, and the output dates need not belong to the week.
+The native month, not the input membership, bounds both output days, using
+the exact TZif and horizon already pinned in the profile. Inline weekly
+publication is not supported.
+
+In addition to the unchanged weekly `window_pin` and independent
+`exact_input_pin`, the bind emits `publication_pin`. It commits to the
+validated month, calendar and three coordinates, independently of the inputs.
+Supply `--publication-pin` on `run-window`, `resume-window` and
+`inspect-window` as well as the usual pins. The native v3 plan still binds
+both inputs and the full publication together. A different valid month or
+registered space does not reopen the retained invocation. A missing or
+crossed pin, an invalid month start or an out-of-month day does not admit a
+write. Monthly profiles do not use the extra field or pin.
+
+Run `tests/installed/ordinary_weekly_window.py <exact-wheel> --publication candidate`
+for the registered New York 169-hour fall-fold week, unchanged v3 slot
+identities, original stopped and accepted receipts, and the partial-staging
+hold. The November v3 outputs are the same two slots and whole sibling as
+above, not a new output contract.
+
 ### Native authority for version 3
 
 The trusted Rust planner can use `MappedWindowTwoDaySink` with the first
 `MappedWindowSink` declaration in `civil`, an explicit
-`second_day_start_local_seconds`, and one `unpartitioned_asset`. The two days
-must be strictly increasing local midnights in the same anchor month. They
+`second_day_start_local_seconds`, and one `unpartitioned_asset`. The native
+`civil.anchor_local_seconds` is the publication month start; for installed
+weekly v3 it is not the input week start. The two days must be strictly
+increasing local midnights in that month. They
 share the civil asset and the exact TZif and horizon proof; both day boundaries
 must resolve uniquely. The sibling must be a different asset. This route still
 requires the pinned mapped inputs and independent exact side edge under the

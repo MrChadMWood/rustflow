@@ -65,8 +65,21 @@ pub(in crate::runner) enum PublicationPin {
 
 type BoundPublication = (Publication, PublicationPin);
 
-fn check_exact_pin(expected: Option<&str>, args: &[OsString]) -> Result<(), Error> {
-    match (expected, args) {
+fn check_pins(
+    exact: Option<&str>,
+    publication: Option<&str>,
+    args: &[OsString],
+) -> Result<(), Error> {
+    let args = match (publication, args) {
+        (None, _) => args,
+        (Some(pin), [exact_args @ .., flag, arg])
+            if flag == "--publication-pin" && arg.to_str() == Some(pin) =>
+        {
+            exact_args
+        }
+        _ => return Err(BINDING),
+    };
+    match (exact, args) {
         (None, []) => Ok(()),
         (Some(pin), [arg]) if arg.to_str() == Some(pin) => Ok(()),
         _ => Err(BINDING),
@@ -100,6 +113,7 @@ impl BoundWindow {
         }
         if prepared.window_pin != self.window_pin
             || prepared.exact_input_pin != self.exact_input_pin
+            || self.profile.publication_pin(publication.as_ref())? != self.publication_pin
             || prepared.revision(&self.profile, &graph_revision, publication.as_ref())
                 != self.plan_revision
         {
@@ -144,7 +158,9 @@ impl Prepared {
             sink: profile.consumer.clone(),
             inputs: self.inputs.clone(),
             asset: selection.asset.clone(),
-            anchor_local_seconds: profile.anchor_local_seconds,
+            anchor_local_seconds: profile
+                .publication_month_start_local_seconds
+                .unwrap_or(profile.anchor_local_seconds),
             day_start_local_seconds: selection.day_start_local_seconds,
             tzif_hex: profile.tzif_hex.clone(),
             horizon_start_utc: profile.horizon_start_utc,
@@ -401,18 +417,20 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             profile.verify_inputs(&plan, &prepared.inputs)?;
             let graph_revision = plan.graph_revision().map_err(|_| INVALID)?;
             let publication = prepared.publication(&profile, &graph_revision)?;
+            let publication_pin = profile.publication_pin(publication.as_ref())?;
             let plan_revision = prepared.revision(&profile, &graph_revision, publication.as_ref());
             match (verb, operands) {
                 ("bind-window", []) => {}
-                ("run-window", [expected_pin, expected_revision, exact_pin @ ..])
+                ("run-window", [expected_pin, expected_revision, pins @ ..])
                     if expected_pin.to_str() == Some(window_pin)
                         && expected_revision.to_str() == Some(&plan_revision) =>
                 {
-                    check_exact_pin(exact_input_pin.as_deref(), exact_pin)?;
+                    check_pins(exact_input_pin.as_deref(), publication_pin.as_deref(), pins)?;
                     return Ok(json!(BoundWindow {
                         profile,
                         window_pin: window_pin.clone(),
                         exact_input_pin: exact_input_pin.clone(),
+                        publication_pin,
                         plan_revision,
                         publication_profile: publication
                             .is_some()
@@ -423,30 +441,24 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             }
             report["graph_revision"] = json!(graph_revision);
             report["plan_revision"] = json!(plan_revision);
+            profile.report_publication_month(&mut report, publication_pin);
             if let Some((_, pin)) = publication {
                 report["requested_coverage"] = pin.requested();
                 report["version"] = json!(pin.version());
             }
         }
-        (
-            "inspect-window",
-            [
-                db,
-                expected_pin,
-                graph_revision,
-                incarnation,
-                exact_pin @ ..,
-            ],
-        ) => {
+        ("inspect-window", [db, expected_pin, graph_revision, incarnation, pins @ ..]) => {
             if expected_pin.to_str() != Some(window_pin) {
                 return Err(BINDING);
             }
-            check_exact_pin(exact_input_pin.as_deref(), exact_pin)?;
             let graph_revision = graph_revision
                 .to_str()
                 .filter(|v| valid_digest(v))
                 .ok_or(INVALID)?;
             let publication = prepared.publication(&profile, graph_revision)?;
+            let publication_pin = profile.publication_pin(publication.as_ref())?;
+            check_pins(exact_input_pin.as_deref(), publication_pin.as_deref(), pins)?;
+            profile.report_publication_month(&mut report, publication_pin);
             let plan_revision = prepared.revision(&profile, graph_revision, publication.as_ref());
             let incarnation = incarnation.to_str().ok_or(INVALID)?;
             let db = Path::new(db);
@@ -475,13 +487,52 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
 }
 
 impl Profile {
+    fn publication_pin(
+        &self,
+        publication: Option<&BoundPublication>,
+    ) -> Result<Option<String>, Error> {
+        let Some(month) = self.publication_month_start_local_seconds else {
+            return Ok(None);
+        };
+        let Some((_, PublicationPin::TwoDay(pin))) = publication else {
+            return Err(BINDING);
+        };
+        // Use only the validated output month, calendar and coordinates.
+        // Slot bindings and invocation revision also commit to the exact
+        // inputs, and are checked separately against the retained v3 plan.
+        Ok(Some(blob_digest(&flow_model::identity::canonical(
+            &json!({
+                "format": "rustflow/ordinary-publication-month/v1",
+                "month_start_local_seconds": month,
+                "calendar_contract_id": pin.calendar_contract_id,
+                "coordinates": [
+                    &pin.days[0].slot.coordinate,
+                    &pin.days[1].slot.coordinate,
+                    &pin.unpartitioned_slot.coordinate,
+                ],
+            }),
+            LIMITS,
+        )?)))
+    }
+
+    fn report_publication_month(&self, report: &mut Value, pin: Option<String>) {
+        if let Some(pin) = pin {
+            report["publication_month_start_local_seconds"] =
+                json!(self.publication_month_start_local_seconds);
+            report["publication_pin"] = json!(pin);
+        }
+    }
+
     fn civil_window(&self) -> Result<(LocalWindow, &str, &str), Error> {
         match (self.week_start, self.preceding_months) {
             (Some(start), None) => {
-                // Native civil publication currently validates its day slots
-                // against a month-start anchor. A weekly input is scalar only.
-                if self.version != 1
-                    || self.selected_publication.is_some()
+                let scalar = self.version == 1
+                    && self.selected_publication.is_none()
+                    && self.publication_month_start_local_seconds.is_none();
+                let publication = self.version == 3
+                    && self.registered_source.is_some()
+                    && self.publication_month_start_local_seconds.is_some();
+                if !(scalar || publication)
                     || !matches!(
                         self.exact_input,
                         Some(MonthlyExactInput::Unpartitioned { .. })
@@ -500,6 +551,9 @@ impl Profile {
                 ))
             }
             (None, Some(preceding)) => {
+                if self.publication_month_start_local_seconds.is_some() {
+                    return Err(BINDING);
+                }
                 let month =
                     LocalWindow::containing(LocalGrain::Month, self.anchor_local_seconds, 0)?;
                 if month.start() != self.anchor_local_seconds {
@@ -736,6 +790,7 @@ impl Profile {
             // The selected input window is exactly the v1 scalar projection.
             fields.remove("selected_mixed_publication");
             fields.remove("selected_two_day_publication");
+            fields.remove("publication_month_start_local_seconds");
             fields.insert("version".into(), json!(1));
         }
         let window_pin = blob_digest(&flow_model::identity::canonical(

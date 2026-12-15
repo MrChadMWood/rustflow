@@ -337,6 +337,8 @@ pub(super) struct BoundWindow {
     pub(super) window_pin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) exact_input_pin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) publication_pin: Option<String>,
     pub(super) plan_revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) publication_profile: Option<std::path::PathBuf>,
@@ -386,6 +388,12 @@ pub(super) struct MappedWindowProfile {
         deserialize_with = "present_two_day_publication"
     )]
     pub(super) selected_two_day_publication: Option<MonthlyTwoDayPublication>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(super) publication_month_start_local_seconds: Option<i64>,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(

@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -41,6 +42,18 @@ def total(opening, early, late, reference):
     return early + late + reference
 """
 BINDING = "ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH"
+RETAINED = "resume plan does not match the retained ordinary DAG"
+PUBLICATION_SOURCE = SOURCE.replace(
+    '@task(inputs={"opening"', '@task(assets=["daily:total", "summary:total"], inputs={"opening"'
+).replace(
+    "    return early + late + reference\n",
+    '''    return {
+        "civil-day:1730592000": b"week:Nov3",
+        "civil-day:1730764800": b"week:Nov5",
+        "whole-asset": b"week:whole",
+    }
+''',
+)
 
 
 def seconds(year, month, day, hour=0):
@@ -51,7 +64,239 @@ def scalar(value):
     return {"tag": "int", "decimal": str(value)}
 
 
-def exercise(root, flow, environment, *, baseline=False):
+def publication_checks(root, graph, profile, original, weekly_v3, scalar_bind, monthly,
+                       call, write, refuse, register_space, native, environment):
+    def bind():
+        return json.loads(call("bind-window", profile, graph).stdout)
+
+    def state(target):
+        with sqlite3.connect(target.as_uri() + "?mode=ro", uri=True) as conn:
+            return tuple(conn.iterdump())
+
+    def sink_rows(target):
+        with sqlite3.connect(target.as_uri() + "?mode=ro", uri=True) as conn:
+            return conn.execute("""
+                SELECT t.id, t.epoch, t.state, r.generation, r.released, a.commit_id, o.commit_id
+                FROM attempt t JOIN mapped_window_sink_claim c ON c.attempt = t.id
+                JOIN write_reservation r USING (generation)
+                LEFT JOIN accepted a ON (a.run, a.revision, a.task, a.epoch)
+                    = (t.run, t.revision, t.task, t.epoch)
+                LEFT JOIN outcome_outbox o USING (commit_id)
+            """).fetchall()
+
+    def pins(bound, *fields):
+        return [arg for field in (*fields, "exact_input_pin", "publication_pin") if field in bound
+                for arg in ("--" + field.replace("_", "-"), bound[field])]
+
+    def run(verb, target, cas, bound, *args, status=0):
+        return call(verb, profile, graph, "--db", target, "--artifact-root", cas,
+                    *pins(bound, "window_pin", "plan_revision"), *args, status=status)
+
+    def inspect(target, identity, bound, *, status=0):
+        return call("inspect-window", profile, "--db", target, "--incarnation", identity,
+                    *pins(bound, "window_pin", "graph_revision"), status=status)
+
+    bound = bind()
+    month = weekly_v3["publication_month_start_local_seconds"]
+    require(bound["version"] == 3 and bound["publication_month_start_local_seconds"] == month
+            and not bound["execution_authorized"] and "accepted_coverage" not in bound, bound)
+    for key in ("window_pin", "exact_input_pin", "required_inputs", "utc_intervals",
+                "membership_revision", "source_space_revision", "mapping_relation_revision"):
+        require(bound[key] == scalar_bind[key], key)
+    require(len({bound[key] for key in ("window_pin", "exact_input_pin", "publication_pin", "plan_revision")}) == 4,
+            bound)
+    requested = bound["requested_coverage"]
+    keys = ["civil-day:1730592000", "civil-day:1730764800", "whole-asset"]
+    require([row["slot_key"] for row in requested] == keys, requested)
+    for day, old in zip(requested, monthly["requested_coverage"], strict=True):
+        for key in ("slot_key", "asset", "coordinate", "utc_intervals"):
+            require(day.get(key) == old.get(key), (key, day, old))
+        require(day["slot"]["scope"] == old["slot"]["scope"]
+                and day["slot"]["binding"] != old["slot"]["binding"], (day, old))
+    first, second, _ = requested
+    require(first["utc_intervals"] == [
+        {"start_utc": seconds(2024, 11, 3, 4), "end_utc": seconds(2024, 11, 3, 6), "offset_seconds": -14400},
+        {"start_utc": seconds(2024, 11, 3, 6), "end_utc": seconds(2024, 11, 4, 5), "offset_seconds": -18000},
+    ], first)
+    require(second["utc_intervals"] == [
+        {"start_utc": seconds(2024, 11, 5, 5), "end_utc": seconds(2024, 11, 6, 5), "offset_seconds": -18000},
+    ], second)
+    print("independent November publication:", json.dumps(bound, sort_keys=True), flush=True)
+
+    # An October publication is valid even when its first day is outside
+    # the input week. Its requested output pins cannot open the November run.
+    selection = weekly_v3["selected_two_day_publication"]
+    october_profile = weekly_v3 | {
+        "publication_month_start_local_seconds": seconds(2024, 10, 1),
+        "selected_two_day_publication": selection | {
+            "civil": selection["civil"] | {"day_start_local_seconds": seconds(2024, 10, 28)},
+            "second_day_start_local_seconds": seconds(2024, 10, 31),
+        },
+    }
+    write(profile, october_profile)
+    october = bind()
+    require(october["requested_coverage"][0]["day_start_local_seconds"] < bound["window_start_local"], october)
+    for key in ("window_pin", "exact_input_pin", "graph_revision"):
+        require(october[key] == bound[key], key)
+    for key in ("publication_pin", "plan_revision"):
+        require(october[key] != bound[key], key)
+    print("independent October alternative:", json.dumps(october, sort_keys=True), flush=True)
+
+    target, cas = root / "original.sqlite", root / "cas"
+    cas.mkdir(mode=0o700)
+    absent = root / "must-not-create.sqlite"
+    for label, invalid in (
+        ("wrong month for both days", weekly_v3 | {"publication_month_start_local_seconds": seconds(2024, 10, 1)}),
+        ("non-month-start bound", weekly_v3 | {"publication_month_start_local_seconds": seconds(2024, 11, 2)}),
+        ("day in the input week but outside publication month", weekly_v3 | {
+            "selected_two_day_publication": selection | {
+                "civil": selection["civil"] | {"day_start_local_seconds": seconds(2024, 10, 31)},
+            },
+        }),
+        ("in-month day outside the proven calendar horizon", weekly_v3 | {
+            "horizon_end_utc": seconds(2024, 11, 10),
+            "selected_two_day_publication": selection | {"second_day_start_local_seconds": seconds(2024, 11, 30)},
+        }),
+        ("inline weekly publication", weekly_v3 | {"registered_source": None}),
+    ):
+        write(profile, invalid)
+        refuse(label, run("run-window", absent, cas, bound, status=None), BINDING)
+    write(profile, weekly_v3)
+    invalid_pins = (
+        ("missing publication pin", {k: v for k, v in bound.items() if k != "publication_pin"}),
+        ("missing exact input pin", {k: v for k, v in bound.items() if k != "exact_input_pin"}),
+        ("swapped exact input and publication pins", bound | {
+            "exact_input_pin": bound["publication_pin"], "publication_pin": bound["exact_input_pin"],
+        }),
+        ("crossed publication pin", bound | {"publication_pin": october["publication_pin"]}),
+    )
+    for label, invalid in invalid_pins:
+        refuse(label, run("run-window", absent, cas, invalid, status=None), BINDING)
+    calls = root / "consumer-calls"
+    require(not absent.exists() and not list(cas.iterdir()) and not calls.exists(), root)
+
+    def prime(target, cas):
+        steps = [run("run-window", target, cas, bound, "--max-attempts", 1, status=1)]
+        with sqlite3.connect(target.as_uri() + "?mode=ro", uri=True) as conn:
+            identity, = conn.execute("SELECT incarnation FROM deployment").fetchone()
+        for _ in range(len(bound["required_inputs"]) - 1):
+            steps.append(run("resume-window", target, cas, bound, "--incarnation", identity,
+                             "--max-attempts", 1, status=1))
+        require(all(step.stdout and not step.stderr for step in steps),
+                [(step.stdout, step.stderr) for step in steps])
+        stopped = json.loads(inspect(target, identity, bound).stdout)
+        require(stopped["requested_coverage"] == requested and stopped["accepted_coverage"] == []
+                and all(stopped["output_evidence"].values()) and sink_rows(target) == [], stopped)
+        return identity, stopped
+
+    identity, stopped = prime(target, cas)
+    # The bounded native dispatcher must not truncate an overlong request
+    # into a valid inspection with the exact preceding pins.
+    extra_arg = subprocess.run(
+        [native, "mapped", "inspect-window", profile, target,
+         bound["window_pin"], bound["graph_revision"], identity, bound["exact_input_pin"],
+         "--publication-pin", bound["publication_pin"], "unexpected"],
+        cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
+    )
+    require(extra_arg.returncode != 0, extra_arg)
+    refuse("extra operand on exact native inspection", extra_arg, BINDING)
+    saved = state(target)
+    more = [*original["members"], {
+        "utc_seconds": seconds(2024, 11, 7, 5), "input": "later", "producer": "later_root",
+    }]
+    membership, space = register_space(4, more, previous=bound["membership_revision"])
+    write(profile, weekly_v3 | {
+        "members": more, "registered_source": original["registered_source"] | {"space_revision": space},
+    })
+    fresh = bind()
+    require(fresh["membership_revision"] == membership and fresh["window_pin"] != bound["window_pin"]
+            and fresh["plan_revision"] != bound["plan_revision"]
+            and fresh["publication_pin"] == bound["publication_pin"]
+            and fresh["exact_input_pin"] == bound["exact_input_pin"], fresh)
+    refuse("new registered membership cannot resume original week",
+           run("resume-window", target, cas, fresh, "--incarnation", identity, status=None),
+           RETAINED)
+    write(profile, weekly_v3)
+    require(state(target) == saved and not calls.exists()
+            and json.loads(inspect(target, identity, bound).stdout) == stopped, stopped)
+
+    done = run("resume-window", target, cas, bound, "--incarnation", identity)
+    after = json.loads(inspect(target, identity, bound).stdout)
+    actual = after["accepted_coverage"]
+    require(after["requested_coverage"] == requested and after["output_evidence"] == stopped["output_evidence"]
+            and after["publication_pin"] == bound["publication_pin"] and len(actual) == 3, after)
+    receipt = actual[0]["receipt"]
+    completion = receipt["completion"]
+    require(completion["fence"]["invocation"] == first["invocation"]
+            and completion["fence"]["deployment"]["incarnation"] == identity, receipt)
+    attempt, commit = completion["fence"]["attempt"], completion["commit"]
+    require(sink_rows(target) == [(attempt, 1, "accepted", 1, 1, commit, commit)], receipt)
+    namespace = completion["fence"]["deployment"]["namespace"]
+
+    def blob_at(cas, data):
+        return cas / namespace / f"blob-{sha256(data).hexdigest()}"
+
+    for got, wanted, data in zip(actual, requested, (b"week:Nov3", b"week:Nov5", b"week:whole"), strict=True):
+        require(got["slot_key"] == wanted["slot_key"] and got["coordinate"] == wanted["slot"]["coordinate"]
+                and got["binding"] == wanted["slot"]["binding"] and got["receipt"] == receipt, got)
+        require(got["artifact"]["blob_digest"] == f"sha256:{sha256(data).hexdigest()}"
+                and blob_at(cas, data).read_bytes() == data, got)
+    require(len({row["materialization_id"] for row in actual}) == 3, actual)
+    saved = state(target), calls.read_bytes()
+    require(saved[1] == b"once\n", saved[1])
+    cas.rename(root / "offline-cas")
+    for label, invalid in invalid_pins:
+        refuse(f"settled resume: {label}",
+               run("resume-window", target, cas, invalid, "--incarnation", identity, status=None), BINDING)
+        refuse(f"settled inspect: {label}", inspect(target, identity, invalid, status=None), BINDING)
+    write(profile, october_profile)
+    refuse("valid October request cannot replay November",
+           run("resume-window", target, cas, october, "--incarnation", identity, status=None), RETAINED)
+    refuse("valid October request cannot read November",
+           inspect(target, identity, october, status=None), BINDING)
+    write(profile, weekly_v3)
+    require(run("resume-window", target, cas, bound, "--incarnation", identity).stdout == done.stdout, done)
+    offline = graph.with_name("offline.py")
+    graph.rename(offline)
+    require(json.loads(inspect(target, identity, bound).stdout) == after, after)
+    registry = Path(original["registered_source"]["registry"])
+    offline_registry = registry.rename(root / "offline-registry")
+    refuse("settled inspect still requires exact registry", inspect(target, identity, bound, status=None),
+           "STORAGE_IO")
+    offline_registry.rename(registry)
+    require((state(target), calls.read_bytes()) == saved and not cas.exists(), target)
+    offline.rename(graph)
+    print("offline November receipt:", json.dumps(after, sort_keys=True), flush=True)
+
+    partial, cas = root / "partial.sqlite", root / "partial-cas"
+    cas.mkdir(mode=0o700)
+    identity, stopped = prime(partial, cas)
+    first_blob, obstructed, whole = [blob_at(cas, data) for data in (b"week:Nov3", b"week:Nov5", b"week:whole")]
+    obstructed.parent.mkdir(mode=0o700, exist_ok=True)
+    obstructed.mkdir()
+    refuse("partial staging", run("resume-window", partial, cas, bound, "--incarnation", identity, status=None),
+           "materialization output staging failed")
+    require(first_blob.read_bytes() == b"week:Nov3" and not whole.exists(), cas)
+    obstructed.rmdir()
+    rows = sink_rows(partial)
+    require(len(rows) == 1 and rows[0][1:] == (1, "dispatch", 1, 0, None, None), rows)
+    with sqlite3.connect(partial) as conn:
+        require(conn.execute("SELECT scope_count FROM invocation WHERE task='total'").fetchone() == (3,), rows)
+        # Exercise the existing expiry transition on the original fence,
+        # without a timing sleep or modifying the reservation/authority.
+        conn.execute("UPDATE attempt SET deadline = 0 WHERE id = ?", (rows[0][0],))
+    run("resume-window", partial, cas, bound, "--incarnation", identity, status=1)
+    require(sink_rows(partial) == [(rows[0][0], 1, "held", 1, 0, None, None)], sink_rows(partial))
+    held = state(partial)
+    run("resume-window", partial, cas, bound, "--incarnation", identity, status=1)
+    require(state(partial) == held, "repeated resume changed the original staging hold")
+    require(json.loads(inspect(partial, identity, bound).stdout) == stopped, stopped)
+    require(calls.read_bytes() == b"once\nonce\n" and not obstructed.exists() and not whole.exists(), cas)
+    print(f"partial staging retained original three-scope hold: {rows[0][0]}", flush=True)
+    print("registered weekly DATA and independent month on stock SQLite v3 passed", flush=True)
+
+
+def exercise(root, flow, environment, *, baseline=False, publication=None):
     graph = root / "graph.py"
     profile = root / "window.json"
     declaration = root / "registry.json"
@@ -169,6 +414,44 @@ def exercise(root, flow, environment, *, baseline=False):
     require(bound["membership_revision"] == membership and bound["source_space_revision"] == space, bound)
     print("weekly bind:", json.dumps(bound, sort_keys=True), flush=True)
 
+    if publication:
+        graph.write_text(PUBLICATION_SOURCE, encoding="utf-8")
+        selection = {
+            "civil": {"asset": "daily:total", "day_start_local_seconds": seconds(2024, 11, 3)},
+            "second_day_start_local_seconds": seconds(2024, 11, 5),
+            "unpartitioned_asset": "summary:total",
+        }
+        weekly_v3 = original | {"version": 3, "selected_two_day_publication": selection}
+        # Show the same stock v3 sink and day slots are valid with a month
+        # anchor, before isolating refusal of the verified weekly selection.
+        monthly_v3 = {
+            key: value for key, value in weekly_v3.items() if key not in ("week_start", "registered_source")
+        } | {
+            "preceding_months": 1, "anchor_local_seconds": seconds(2024, 11, 1),
+            "horizon_start_utc": seconds(2024, 9, 30), "horizon_end_utc": seconds(2024, 12, 2),
+            "members": members[1:-1],
+        }
+        write(profile, monthly_v3)
+        monthly = json.loads(call("bind-window", profile, graph).stdout)
+        write(profile, weekly_v3)
+        refuse("weekly v3 without a publication month",
+               call("bind-window", profile, graph, status=None), BINDING)
+        weekly_v3["publication_month_start_local_seconds"] = seconds(2024, 11, 1)
+        write(profile, weekly_v3)
+        if publication == "baseline":
+            refuse("baseline has no separate publication month",
+                   call("bind-window", profile, graph, status=None), "INVALID_RECOVERY_CONFIG")
+            require(not db.exists() and not absent.exists() and not (root / "consumer-calls").exists(), root)
+            print("baseline bound the exact registered week and monthly v3 separately; weekly v3 refused", flush=True)
+            return
+        native = subprocess.check_output(
+            [flow.with_name("python"), "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            cwd=root, env=environment, text=True,
+        ).strip()
+        publication_checks(root, graph, profile, original, weekly_v3, bound, monthly,
+                           call, write, refuse, register_space, native, environment)
+        return
+
     for change, diagnostic in (
         ({"week_start": "monday"}, "INVALID_ORDINARY_MONTHLY_WINDOW"),
         ({"preceding_months": 0}, "INVALID_ORDINARY_MONTHLY_WINDOW"),
@@ -225,7 +508,7 @@ def exercise(root, flow, environment, *, baseline=False):
     refuse("crossed plan pin", run("run-window", absent,
                                    next_bound | {"plan_revision": bound["plan_revision"]}, status=None), BINDING)
     refuse("successor resume on original DB", run("resume-window", db, next_bound, status=None),
-           "resume plan does not match the retained ordinary DAG")
+           RETAINED)
     refuse("successor stopped read on original DB", inspect(next_bound, status=None), BINDING)
     require(state() == (identity, first_attempts, first_commits) and not absent.exists(), state())
 
@@ -255,9 +538,11 @@ def exercise(root, flow, environment, *, baseline=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    parser.add_argument("--baseline", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baseline", action="store_true")
+    mode.add_argument("--publication", choices=("baseline", "candidate"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="rf-ordinary-week-") as temp:
         root = Path(temp)
         flow, env = install_sqlite_venv(root, args.wheel.resolve(strict=True))
-        exercise(root, flow, env, baseline=args.baseline)
+        exercise(root, flow, env, baseline=args.baseline, publication=args.publication)

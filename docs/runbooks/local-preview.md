@@ -1714,12 +1714,9 @@ whole input. Bind and keep all the original pins, including
 the profile and database, not the source graph or a CAS. A different week
 does not resume the original run, even if it selects the same named edges.
 
-Weekly input binding does not select civil output publication; do not set any
-`selected_*publication` fields. The native v3 publication envelope checks both
-output days against its own month-start anchor. Its opaque input pin can
-commit to exact membership, but reusing a weekly anchor would either fail the
-month-start check or continue to validate the days against a month, not a
-week. Keep weekly scalar inputs and monthly publication separate.
+For scalar execution do not set any `selected_*publication` fields. To publish
+with a registered weekly input, use the v3 route below and explicitly select
+the publication month separately from the input week.
 
 ##### Publish one mapped civil day on SQLite
 
@@ -1790,6 +1787,16 @@ staging, resume cannot publish a subset or repeat an unresolved sink.
 This profile accepts either inline membership or an exact registered sparse
 UTC space as described below. Versions 1 and 2 of publication still use
 inline membership only.
+
+For a **registered weekly** input, keep `week_start` and the week anchor,
+omit `preceding_months`, and add
+`"publication_month_start_local_seconds": 1730419200` to the v3 profile for
+November 2024. Both day slots must fall within that native civil month, even
+when the input week crosses a month boundary. Use the returned
+`--publication-pin` with run, resume and inspection, in addition to the
+original window and exact input pins. Monthly profiles do not set the extra
+field or pin. Changing the month requires a new bind and a new run; it cannot
+relocate or replay the retained receipt.
 
 ##### Bind a month to registered dynamic membership
 
