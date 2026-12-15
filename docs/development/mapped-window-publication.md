@@ -9,11 +9,11 @@ projections. `flow materialize` is not a substitute for the mapped civil
 output coordinate.
 
 The [registered sparse time×region input](../runbooks/local-preview.md#bind-a-registered-hourly-week-for-one-renamed-region)
-uses the ordinary scalar route only. It composes native sparse TimeWindow
-selection with an exact registered singleton static rename. The existing
-publication versions, their input pins and their native claim boundary do
-not change. `tests/installed/ordinary_sparse_region_window.py <exact-wheel>`
-exercises the scalar journey.
+composes native sparse TimeWindow selection with an exact registered
+singleton static rename. It can run without publication or feed the existing
+v3 slots with the independent publication month below. It does not open
+legacy publication versions. The output contracts and native claim
+boundary do not change.
 
 ## Implemented native boundary
 
@@ -249,6 +249,12 @@ The native month, not the input membership, bounds both output days, using
 the exact TZif and horizon already pinned in the profile. Inline weekly
 publication is not supported.
 
+The registered weekly selection may be one-dimensional or use the registered
+sparse time×region projection. For the latter, the unchanged window pin
+includes the exact tuples, source and target regions, registered rename and
+composed relation. The same exact named scalar roots, including the whole
+side, feed the v3 claim; the region selects inputs, not output coordinates.
+
 In addition to the unchanged weekly `window_pin` and independent
 `exact_input_pin`, the bind emits `publication_pin`. It commits to the
 validated month, calendar and three coordinates, independently of the inputs.
@@ -263,7 +269,11 @@ Run `tests/installed/ordinary_weekly_window.py <exact-wheel> --publication candi
 for the registered New York 169-hour fall-fold week, unchanged v3 slot
 identities, original stopped and accepted receipts, and the partial-staging
 hold. The November v3 outputs are the same two slots and whole sibling as
-above, not a new output contract.
+above, not a new output contract. Use
+`tests/installed/ordinary_sparse_region_window.py <exact-wheel> --publication candidate`
+to exercise the same v3 slots with the exact sparse time×region inputs,
+including the same-hour wrong-region, crossed-rename and partial-staging
+controls. Omit `--publication candidate` for the sparse scalar journey.
 
 ### Native authority for version 3
 
