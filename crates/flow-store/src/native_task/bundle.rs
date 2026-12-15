@@ -419,12 +419,12 @@ impl SqliteTaskStore {
         )?;
         #[cfg(all(test, target_os = "linux"))]
         require(
-            (freshness.is_none()
+            freshness.is_none()
                 || (freshness_fixture
                     && bundle.is_some()
                     && confirmation.is_none()
                     && named.is_none()
-                    && private.is_none())),
+                    && private.is_none()),
         )?;
         #[cfg(target_os = "linux")]
         require(

@@ -10,12 +10,12 @@ use crate::private_operator_config::{
 use flow_model::{
     Error,
     identity::{blob_digest, is_event_id},
-    native_task::{Completion, Invocation, OutcomeStatus, TaskCommands},
+    native_task::{Completion, Invocation, OutcomeStatus, Rejection, TaskCommands},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
-    native_task::{CommandError, Rejection, SensorEvaluationOrigin, SqliteTaskStore},
+    native_task::{CommandError, SensorEvaluationOrigin, SqliteTaskStore},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,11 +89,12 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
     }
     validate_private_database(&config.database, uid).map_err(|_| CONFIG)?;
     let read = |path: &Path, cap| read_private_file(path, uid, cap).map_err(|_| CONFIG);
-    let evaluator = Plan::read(&read(&config.evaluator_plan, PLAN_BYTES)?).map_err(|_| BINDING)?;
+    let evaluator =
+        Plan::read(read(&config.evaluator_plan, PLAN_BYTES)?.as_slice()).map_err(|_| BINDING)?;
     let graph = Graph::new(&evaluator).map_err(|_| BINDING)?;
     let entry = graph
         .by_name
-        .get(&config.evaluator_task)
+        .get(config.evaluator_task.as_str())
         .map(|index| &graph.entries[*index])
         .ok_or(BINDING)?;
     // One virtual upstream transports the poll bytes. The worker invokes
