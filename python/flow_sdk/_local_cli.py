@@ -744,6 +744,9 @@ def main(argv=None):
             command.add_argument(f"--{flag}", required=True)
         command.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
         command.add_argument("--max-attempts", type=int, choices=(1,))
+        command.add_argument("--artifact-root", help="existing private CAS root for a selected civil publication")
+        if verb == "resume-window":
+            command.add_argument("--incarnation", help="original incarnation; required for civil publication")
     inspect_window = mapped_commands.add_parser(
         "inspect-window", help="read exact ordinary SQLite input receipts for a checked window",
         allow_abbrev=False,
@@ -1089,7 +1092,7 @@ def main(argv=None):
         if options.command == "mapped" and options.operation == "explain":
             request = ["mapped", "explain", options.profile], None
         elif options.command == "mapped" and options.operation == "bind-window":
-            graph = local._execution_plan(options.graph, allow_assets=False)
+            graph = local._execution_plan(options.graph)
             request = ["mapped", "bind-window", options.profile], local._encode(graph)
         elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
             mode = "run" if options.operation == "run-window" else "resume"
@@ -1102,7 +1105,20 @@ def main(argv=None):
                 sys.stderr.write(checked.stderr.decode("utf-8", errors="replace"))
                 return checked.returncode if checked.returncode > 0 else 128 - checked.returncode
             graph = json.loads(frame)
-            graph["monthly_window"] = json.loads(checked.stdout)
+            bound = json.loads(checked.stdout)
+            graph["monthly_window"] = bound
+            publication = "publication_profile" in bound
+            incarnation = getattr(options, "incarnation", None)
+            if publication != (options.artifact_root is not None) or (
+                mode == "resume" and publication != (incarnation is not None)
+            ):
+                raise ValueError("selected civil publication requires --artifact-root and, on resume, --incarnation")
+            if publication:
+                args.extend(("--artifact-root", local._absolute_path(
+                    options.artifact_root, "--artifact-root requires a nonempty path",
+                )))
+            if incarnation is not None:
+                args.extend(("--expect-incarnation", incarnation))
             if options.max_attempts is not None:
                 args.extend(("--max-attempts", str(options.max_attempts)))
             request = args, local._encode(graph)

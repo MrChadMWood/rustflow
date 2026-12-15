@@ -49,6 +49,8 @@ mod inbox_delivery;
 mod lease;
 #[path = "port_origin/mapped.rs"]
 pub(crate) mod mapped;
+#[path = "mapped_window.rs"]
+mod mapped_window;
 #[path = "materialize.rs"]
 mod materialize;
 #[path = "named.rs"]
@@ -420,7 +422,8 @@ impl Args {
             };
             match flag.to_str() {
                 Some("--expect-incarnation")
-                    if matches!(mode, Some(Mode::Run)) && expected_incarnation.is_none() =>
+                    if matches!(mode, Some(Mode::Run | Mode::Resume))
+                        && expected_incarnation.is_none() =>
                 {
                     expected_incarnation = Some(
                         value()?
@@ -493,9 +496,10 @@ impl Args {
             return Err(Error::Usage);
         }
         if expected_incarnation.is_some()
-            && (!matches!(backend, Backend::Postgres)
-                || artifact_root.is_none()
-                || stop_after_attempt)
+            && !(artifact_root.is_some()
+                && (matches!((&backend, mode), (Backend::Sqlite(_), Some(Mode::Resume)))
+                    || (matches!((&backend, mode), (Backend::Postgres, Some(Mode::Run)))
+                        && !stop_after_attempt)))
         {
             return Err(Error::Usage);
         }
@@ -1364,10 +1368,35 @@ fn command() -> Result<u8> {
                 Plan::read(input)?
             };
             if let Some(window) = &plan.monthly_window {
+                if let Some((request, pin)) = window.validate(&plan).map_err(|_| Error::Contract)? {
+                    let Backend::Sqlite(db) = backend else {
+                        return Err(Error::Contract);
+                    };
+                    if workers != 1 {
+                        return Err(Error::Contract);
+                    }
+                    let mut graph = Graph::build(&plan, pin.invocation.revision.clone())?;
+                    graph.stop_after_attempt = stop_after_attempt;
+                    graph.entries[*graph
+                        .by_name
+                        .get(request.sink.as_str())
+                        .ok_or(Error::Contract)?]
+                    .invocation
+                    .output_contract = pin.output_contract.clone();
+                    graph.mapped_sink = Some(pin);
+                    child::verify_declarations(&python, &plan)?;
+                    return mapped_window::run(
+                        (&db, artifact_root.as_deref().ok_or(Error::Artifact)?),
+                        mode,
+                        expected_incarnation.as_deref(),
+                        &python,
+                        &graph,
+                        &request,
+                    );
+                }
                 if artifact_root.is_some() {
                     return Err(Error::Contract);
                 }
-                window.validate(&plan).map_err(|_| Error::Contract)?;
             }
             let pg_local_json = matches!(backend, Backend::Postgres) && plan.has_objects();
             if expected_incarnation.is_some()
@@ -2327,7 +2356,11 @@ where
         },
         |_| true,
     );
-    if (configured || graph.objects.is_some() || graph.named.is_some() || deferral.is_some())
+    if (configured
+        || graph.objects.is_some()
+        || graph.named.is_some()
+        || deferral.is_some()
+        || graph.mapped_sink.is_some())
         && let Some(cause) = worker_error
     {
         // The cohort stopped on an uncertain exchange or authority failure.
@@ -2340,6 +2373,9 @@ where
             None,
             store.local_preview_placement_revision()?,
         )?));
+    }
+    if let Some(pin) = &graph.mapped_sink {
+        return mapped_window::report(store.sqlite()?, pin);
     }
     let all_succeeded = report_run(store, link)?;
     if let Some(cause) = worker_error {
@@ -2531,6 +2567,7 @@ struct Graph<'a> {
     artifacts: bool,
     objects: Option<ObjectPlan>,
     named: Option<named::Graph>,
+    mapped_sink: Option<flow_store::native_task::mapped_window_sink::MappedWindowSinkPin>,
     stop_after_attempt: bool,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
@@ -2595,6 +2632,7 @@ impl<'a> Graph<'a> {
             artifacts: plan.artifacts,
             objects,
             named,
+            mapped_sink: None,
             stop_after_attempt: false,
             entries,
             by_name,
@@ -2741,6 +2779,7 @@ impl<'a> Graph<'a> {
             artifacts: self.artifacts,
             objects: link.objects.clone(),
             named: None,
+            mapped_sink: None,
             stop_after_attempt: false,
             entries,
             by_name,
@@ -3112,7 +3151,7 @@ where
             rank,
         ),
     };
-    let managed = graph.objects.is_some() || graph.named.is_some();
+    let managed = graph.objects.is_some() || graph.named.is_some() || graph.mapped_sink.is_some();
     let postgres = matches!(store, WorkerDb::Postgres(_));
     let renewable = control.is_some() || postgres;
     let deferral = graph.deferral_root();
@@ -3181,7 +3220,31 @@ where
                 None
             };
             let started = Instant::now();
-            let result = if let Some(named) = &graph.named {
+            let result = if let Some(pin) = graph
+                .mapped_sink
+                .as_ref()
+                .filter(|pin| pin.invocation == id)
+            {
+                let WorkerDb::Standard(store) = &mut store else {
+                    return Err(Error::Contract);
+                };
+                let store = store.sqlite_mut()?;
+                let incarnation = store.deployment().incarnation.clone();
+                let Some(claim) =
+                    store.claim_mapped_window_sink(&incarnation, pin, &worker, child::LEASE_MS)?
+                else {
+                    continue;
+                };
+                ran = true;
+                mapped_window::publish(
+                    store,
+                    control.as_mut().ok_or(Error::Contract)?,
+                    entry,
+                    &claim,
+                    (python, cas.ok_or(Error::Artifact)?),
+                    (pin, started),
+                )
+            } else if let Some(named) = &graph.named {
                 let WorkerDb::Standard(store) = &mut store else {
                     return Err(Error::Contract);
                 };
@@ -3359,14 +3422,21 @@ where
             break; // consult native readiness again after every attempt
         }
         if !ran {
-            let has_work = match deferred_graph_has_work {
-                Some(has_work) => has_work,
-                None => match (named_revision, &mut store) {
-                    (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => store
-                        .sqlite()?
-                        .local_named_has_work_except(revision, offline_only)?,
-                    (_, store) => store.has_work(offline_only)?,
-                },
+            let has_work = if let Some(pin) = &graph.mapped_sink {
+                let WorkerDb::Standard(store) = &store else {
+                    return Err(Error::Contract);
+                };
+                store.sqlite()?.mapped_window_sink_has_work(pin)?
+            } else {
+                match deferred_graph_has_work {
+                    Some(has_work) => has_work,
+                    None => match (named_revision, &mut store) {
+                        (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => store
+                            .sqlite()?
+                            .local_named_has_work_except(revision, offline_only)?,
+                        (_, store) => store.has_work(offline_only)?,
+                    },
+                }
             };
             if !has_work {
                 return Ok(exchange_error);

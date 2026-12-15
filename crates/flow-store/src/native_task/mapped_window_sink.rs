@@ -26,7 +26,7 @@ const LIMITS: Limits = Limits {
     integer_digits: 20,
 };
 const MAX_TZIF: usize = 16 * 1024;
-pub(super) const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
 // Only a newly submitted mapped graph installs this extension, in its pin
 // transaction. Older pin-only graphs remain readable but cannot claim a sink.
 pub(super) const CLAIM_SCHEMA: &str = "
@@ -84,6 +84,7 @@ pub struct MappedWindowSinkPin {
 pub struct MappedWindowSinkEvidence {
     pub requested_coverage: MappedWindowSinkPin,
     pub accepted_coverage: Option<MappedWindowSinkAcceptance>,
+    pub inputs: BTreeMap<String, Option<Completion>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -119,6 +120,11 @@ fn tzif(hex: &str) -> Result<Vec<u8>> {
 }
 
 impl MappedWindowSink {
+    /// Resolve a declaration without creating a deployment or granting a fence.
+    pub fn requested_pin(&self) -> Result<MappedWindowSinkPin> {
+        Ok(self.prepare()?.pin)
+    }
+
     fn prepare(&self) -> Result<Prepared> {
         require(
             valid_digest(&self.graph_revision)
@@ -339,10 +345,19 @@ impl Prepared {
         tx: &Connection,
         deployment: &Deployment,
     ) -> Result<Option<Vec<Receipt>>> {
-        let mut receipts = Vec::with_capacity(self.roots.len());
-        for root in &self.roots {
-            let id = &root.id;
-            let row = tx.query_row(
+        self.roots
+            .iter()
+            .map(|root| Self::data_receipt(tx, deployment, &root.id))
+            .collect::<Result<Vec<_>>>()
+            .map(|receipts| receipts.into_iter().collect())
+    }
+
+    fn data_receipt(
+        tx: &Connection,
+        deployment: &Deployment,
+        id: &InvocationId,
+    ) -> Result<Option<Receipt>> {
+        let row = tx.query_row(
                 "SELECT a.commit_id, a.digest, a.bundle, t.id, t.worker
                  FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
                  JOIN attempt t USING (run, revision, task, epoch)
@@ -357,32 +372,30 @@ impl Prepared {
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?,
                          r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
             ).optional()?;
-            let Some((commit, outcome, bytes, attempt, worker_incarnation)) = row else {
-                return Ok(None);
-            };
-            let fence = Fence {
-                deployment: deployment.clone(),
-                invocation: id.clone(),
-                epoch: 1,
-                attempt,
-                worker_incarnation,
-            };
-            require(
-                valid_fence(&fence)
-                    && valid_key(&commit)
-                    && bundle::decode_retained_bundle(&bytes, true, &outcome, NAMESPACE)?
-                        .is_inline_ordinary(),
-            )?;
-            receipts.push(Receipt {
-                completion: Completion {
-                    fence,
-                    commit,
-                    outcome,
-                    status: OutcomeStatus::Succeeded,
-                },
-            });
-        }
-        Ok(Some(receipts))
+        let Some((commit, outcome, bytes, attempt, worker_incarnation)) = row else {
+            return Ok(None);
+        };
+        let fence = Fence {
+            deployment: deployment.clone(),
+            invocation: id.clone(),
+            epoch: 1,
+            attempt,
+            worker_incarnation,
+        };
+        require(
+            valid_fence(&fence)
+                && valid_key(&commit)
+                && bundle::decode_retained_bundle(&bytes, true, &outcome, NAMESPACE)?
+                    .is_inline_ordinary(),
+        )?;
+        Ok(Some(Receipt {
+            completion: Completion {
+                fence,
+                commit,
+                outcome,
+                status: OutcomeStatus::Succeeded,
+            },
+        }))
     }
 
     fn check_output(&self, bundle: &ResultBundle) -> Result<()> {
@@ -614,6 +627,27 @@ impl SqliteTaskStore {
         )
     }
 
+    /// For the exact mapped cohort only: wait for original dispatches to
+    /// settle or recover, or for claimable work. Generic preview stays closed.
+    pub fn mapped_window_sink_has_work(&self, expected: &MappedWindowSinkPin) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let plan = retained(&tx, &self.deployment, Some(&expected.invocation.revision))?;
+        require(&plan.pin == expected)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch')",
+            [],
+            |row| row.get(0),
+        )?;
+        let page = ready_page(&tx, ORDINARY_READY_SQL, None, MAX_TASKS)?;
+        let ready = if !active && page.ready == std::slice::from_ref(&plan.sink.id) {
+            plan.data_receipts(&tx, &self.deployment)?.is_some()
+        } else {
+            !page.ready.is_empty()
+        };
+        tx.commit()?;
+        Ok(active || ready)
+    }
+
     /// Resolve request and actual accepted output in the same snapshot. No CAS
     /// access, task code, or latest-materialization lookup is performed.
     pub fn read_mapped_window_sink_evidence(
@@ -653,10 +687,27 @@ impl SqliteTaskStore {
         } else {
             None
         };
+        let inputs = plan
+            .pin
+            .inputs
+            .iter()
+            .map(|(input, producer)| {
+                let id = InvocationId {
+                    task: producer.clone(),
+                    ..id.clone()
+                };
+                Ok((
+                    input.clone(),
+                    Prepared::data_receipt(&tx, &self.deployment, &id)?
+                        .map(|receipt| receipt.completion),
+                ))
+            })
+            .collect::<Result<_>>()?;
         tx.commit()?;
         Ok(MappedWindowSinkEvidence {
             requested_coverage: plan.pin,
             accepted_coverage,
+            inputs,
         })
     }
 }

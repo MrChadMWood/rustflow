@@ -21,7 +21,11 @@ use flow_model::{
         window::{LocalGrain, LocalWindow},
     },
 };
-use flow_store::native_task::{CommandError, SqliteTaskStore, local_preview::MAX_TASKS};
+use flow_store::native_task::{
+    CommandError, SqliteTaskStore,
+    local_preview::MAX_TASKS,
+    mapped_window_sink::{MappedWindowSink, MappedWindowSinkEvidence, MappedWindowSinkPin},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,17 +60,122 @@ fn check_exact_pin(expected: Option<&str>, args: &[OsString]) -> Result<(), Erro
 }
 
 impl BoundWindow {
-    pub(in crate::runner) fn validate(&self, plan: &Plan) -> Result<(), Error> {
+    pub(in crate::runner) fn validate(
+        &self,
+        plan: &Plan,
+    ) -> Result<Option<(MappedWindowSink, MappedWindowSinkPin)>, Error> {
         let prepared = self.profile.prepare()?;
         self.profile.verify_inputs(plan, &prepared.inputs)?;
+        let graph_revision = plan.graph_revision().map_err(|_| INVALID)?;
+        let publication = prepared.publication(&self.profile, &graph_revision)?;
+        match (&publication, &self.publication_profile) {
+            (None, None) => {}
+            (Some(_), Some(path)) => {
+                let uid = rustix::process::getuid();
+                if uid != rustix::process::geteuid() {
+                    return Err(BINDING);
+                }
+                let owner: Profile = read_private_config(path, uid.as_raw(), 64 * 1024)?;
+                if serde_json::to_vec(&owner).map_err(|_| INVALID)?
+                    != serde_json::to_vec(&self.profile).map_err(|_| INVALID)?
+                {
+                    return Err(BINDING);
+                }
+            }
+            _ => return Err(BINDING),
+        }
         if prepared.window_pin != self.window_pin
             || prepared.exact_input_pin != self.exact_input_pin
-            || plan.digest().map_err(|_| INVALID)? != self.plan_revision
+            || prepared.revision(&graph_revision, publication.as_ref()) != self.plan_revision
         {
             return Err(BINDING);
         }
-        Ok(())
+        Ok(publication)
     }
+}
+
+impl Prepared {
+    fn publication(
+        &self,
+        profile: &Profile,
+        graph_revision: &str,
+    ) -> Result<Option<(MappedWindowSink, MappedWindowSinkPin)>, Error> {
+        let Some(selection) = &profile.selected_publication else {
+            return Ok(None);
+        };
+        if profile.registered_source.is_some()
+            || !matches!(
+                &profile.exact_input,
+                Some(MonthlyExactInput::Unpartitioned { .. })
+            )
+            || self.inputs.len() < 2
+        {
+            return Err(BINDING);
+        }
+        let request = MappedWindowSink {
+            graph_revision: graph_revision.into(),
+            window_pin: self.window_pin.clone(),
+            exact_input_pin: self.exact_input_pin.clone(),
+            sink: profile.consumer.clone(),
+            inputs: self.inputs.clone(),
+            asset: selection.asset.clone(),
+            anchor_local_seconds: profile.anchor_local_seconds,
+            day_start_local_seconds: selection.day_start_local_seconds,
+            tzif_hex: profile.tzif_hex.clone(),
+            horizon_start_utc: profile.horizon_start_utc,
+            horizon_end_utc: profile.horizon_end_utc,
+        };
+        let pin = request.requested_pin().map_err(command_error)?;
+        Ok(Some((request, pin)))
+    }
+
+    fn revision(
+        &self,
+        graph_revision: &str,
+        publication: Option<&(MappedWindowSink, MappedWindowSinkPin)>,
+    ) -> String {
+        publication.map_or_else(
+            || {
+                monthly_window_revision(
+                    graph_revision,
+                    &self.window_pin,
+                    self.exact_input_pin.as_deref(),
+                )
+            },
+            |(_, pin)| pin.invocation.revision.clone(),
+        )
+    }
+}
+
+fn command_error(error: CommandError) -> Error {
+    match error {
+        CommandError::Rejected(_) => BINDING,
+        _ => NATIVE,
+    }
+}
+
+pub(in crate::runner) fn add_publication_evidence(
+    report: &mut Value,
+    evidence: &MappedWindowSinkEvidence,
+) {
+    report["requested_coverage"] = json!([evidence.requested_coverage]);
+    report["accepted_coverage"] = json!(
+        evidence
+            .accepted_coverage
+            .iter()
+            .map(|accepted| {
+                let row = &accepted.materialization;
+                json!({
+                    "receipt": accepted.receipt,
+                    "materialization_id": row.id,
+                    "coordinate": row.coordinate,
+                    "binding": row.binding,
+                    "artifact": row.artifact.to_value(),
+                })
+            })
+            .collect::<Vec<_>>()
+    );
+    report["output_evidence"] = json!(evidence.inputs);
 }
 
 pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, Error> {
@@ -77,37 +186,41 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
         return Err(INVALID);
     };
     let profile: Profile = read_private_config(Path::new(path), uid, 64 * 1024)?;
-    let Prepared {
-        window_pin,
-        exact_input_pin,
-        inputs,
-        mut report,
-    } = profile.prepare()?;
+    let prepared = profile.prepare()?;
+    let mut report = prepared.report.clone();
+    let window_pin = &prepared.window_pin;
+    let exact_input_pin = &prepared.exact_input_pin;
     match (verb, operands) {
         ("bind-window" | "run-window", _) => {
             let plan = Plan::read(std::io::stdin().lock()).map_err(|_| INVALID)?;
-            profile.verify_inputs(&plan, &inputs)?;
+            profile.verify_inputs(&plan, &prepared.inputs)?;
             let graph_revision = plan.graph_revision().map_err(|_| INVALID)?;
-            let plan_revision =
-                monthly_window_revision(&graph_revision, &window_pin, exact_input_pin.as_deref());
+            let publication = prepared.publication(&profile, &graph_revision)?;
+            let plan_revision = prepared.revision(&graph_revision, publication.as_ref());
             match (verb, operands) {
                 ("bind-window", []) => {}
                 ("run-window", [expected_pin, expected_revision, exact_pin @ ..])
-                    if expected_pin.to_str() == Some(&window_pin)
+                    if expected_pin.to_str() == Some(window_pin)
                         && expected_revision.to_str() == Some(&plan_revision) =>
                 {
                     check_exact_pin(exact_input_pin.as_deref(), exact_pin)?;
                     return Ok(json!(BoundWindow {
                         profile,
-                        window_pin,
-                        exact_input_pin,
-                        plan_revision
+                        window_pin: window_pin.clone(),
+                        exact_input_pin: exact_input_pin.clone(),
+                        plan_revision,
+                        publication_profile: publication
+                            .is_some()
+                            .then(|| Path::new(path).to_owned()),
                     }));
                 }
                 _ => return Err(BINDING),
             }
             report["graph_revision"] = json!(graph_revision);
             report["plan_revision"] = json!(plan_revision);
+            if let Some((_, pin)) = publication {
+                report["requested_coverage"] = json!([pin]);
+            }
         }
         (
             "inspect-window",
@@ -119,7 +232,7 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
                 exact_pin @ ..,
             ],
         ) => {
-            if expected_pin.to_str() != Some(&window_pin) {
+            if expected_pin.to_str() != Some(window_pin) {
                 return Err(BINDING);
             }
             check_exact_pin(exact_input_pin.as_deref(), exact_pin)?;
@@ -127,27 +240,34 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
                 .to_str()
                 .filter(|v| valid_digest(v))
                 .ok_or(INVALID)?;
-            let plan_revision =
-                monthly_window_revision(graph_revision, &window_pin, exact_input_pin.as_deref());
+            let publication = prepared.publication(&profile, graph_revision)?;
+            let plan_revision = prepared.revision(graph_revision, publication.as_ref());
             let incarnation = incarnation.to_str().ok_or(INVALID)?;
             let db = Path::new(db);
             validate_private_database(db, uid)?;
             let store = SqliteTaskStore::open_read_only(db).map_err(|_| NATIVE)?;
-            let evidence = store
-                .read_ordinary_window_inputs(
-                    incarnation,
-                    &plan_revision,
-                    &profile.consumer,
-                    &inputs,
-                )
-                .map_err(|error| match error {
-                    CommandError::Rejected(_) => BINDING,
-                    _ => NATIVE,
-                })?;
+            if let Some((_, pin)) = publication {
+                let evidence = store
+                    .read_mapped_window_sink_evidence(incarnation, &plan_revision)
+                    .map_err(command_error)?;
+                if evidence.requested_coverage != pin {
+                    return Err(BINDING);
+                }
+                add_publication_evidence(&mut report, &evidence);
+            } else {
+                let evidence = store
+                    .read_ordinary_window_inputs(
+                        incarnation,
+                        &plan_revision,
+                        &profile.consumer,
+                        &prepared.inputs,
+                    )
+                    .map_err(command_error)?;
+                report["output_evidence"] = json!(evidence);
+            }
             report["graph_revision"] = json!(graph_revision);
             report["plan_revision"] = json!(plan_revision);
             report["incarnation"] = json!(incarnation);
-            report["output_evidence"] = json!(evidence);
         }
         _ => return Err(INVALID),
     }
@@ -156,25 +276,44 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
 
 impl Profile {
     fn verify_inputs(&self, plan: &Plan, expected: &BTreeMap<String, String>) -> Result<(), Error> {
+        let sources: BTreeSet<_> = expected.values().collect();
         if plan.artifacts
             || plan.has_objects()
             || plan.has_named()
             || plan.has_deferral()
             || plan.placement.is_some()
             || plan.repair_source.is_some()
+            || plan.requested_asset.is_some()
+            || plan.requested_assets.is_some()
+            || plan.completed_empty
+            || plan.empty_asset.is_some()
             || plan.tasks.iter().any(|task| {
                 task.retry.is_some()
                     || task.loss_policy.is_some()
                     || task.deadline_at_ms.is_some()
                     || task.trigger_rule.is_some()
                     || !task.after.is_empty()
-                    || !task.assets.is_empty()
+                    || (match (&self.selected_publication, task.name == self.consumer) {
+                        (Some(selection), true) => {
+                            task.assets.as_slice() != [selection.asset.as_str()]
+                        }
+                        _ => !task.assets.is_empty(),
+                    })
+                    || (self.selected_publication.is_some()
+                        && (task.subsettable
+                            || (task.name != self.consumer
+                                && (!task.inputs.is_empty() || !sources.contains(&task.name)))))
             })
+            || (self.selected_publication.is_some() && plan.tasks.len() != sources.len() + 1)
             || !plan
                 .tasks
                 .iter()
                 .any(|task| task.name == self.consumer && &task.inputs == expected)
         {
+            return Err(BINDING);
+        }
+        #[cfg(feature = "sqlite-semantic-yield-candidate")]
+        if plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
             return Err(BINDING);
         }
         Ok(())

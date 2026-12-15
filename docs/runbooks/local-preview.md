@@ -1677,12 +1677,36 @@ accepted receipt separately from the window receipts. Changing between
 partitioned and unpartitioned side inputs changes the exact-input and plan pins
 even when the graph and window are identical. An unsuccessful side producer
 leaves its required receipt absent and blocks the consumer. This still runs an
-unconfigured inline-scalar SQLite DAG; the window and side bindings do not
-establish asset materialization. Asset declarations on this route are refused
-before admission, even when every input matches. Stopped `output_evidence`
-names producer task receipts, not accepted output-partition coverage. The
-[publication design](../development/mapped-window-publication.md) describes
-the missing native admission and receipt boundary.
+unconfigured inline-scalar SQLite DAG unless the owner selects the civil
+publication below. Stopped `output_evidence` names original producer task
+receipts, not accepted output-partition coverage.
+
+##### Publish one mapped civil day on SQLite
+
+With inline sparse monthly members and one `unpartitioned` side input, add
+`"selected_publication":{"asset":"daily:total","day_start_local_seconds":1730592000}`
+to the owner-private window profile. The integer denotes local midnight
+(November 3, 2024 in the example), not UTC midnight of the output interval.
+The sink must declare just `assets=["daily:total"]` and return one `bytes`
+value of at most 2,048 bytes. The graph must consist of that sink and the exact
+inline scalar roots in the bound inputs. An asset declaration alone cannot
+publish.
+
+Run `bind-window` again and retain its `window_pin`, `graph_revision`,
+`plan_revision` and `exact_input_pin`. Use those pins as above, adding
+`--artifact-root "$private_cas"` to `run-window` and `resume-window`. The root
+must already be a private local directory suitable for the managed CAS. Keep
+the original database and root; for resume also pass `--incarnation` from
+the run response. `--max-attempts 1` can stop before the sink runs. Use
+`inspect-window` with the original profile and pins; it needs neither the
+graph nor the CAS. Its `requested_coverage` describes the exact day and UTC
+intervals even if the sink cannot run. `accepted_coverage` is empty until the
+original fenced sink accepts the verified bytes. After that it contains the
+native materialization ID, coordinate ID, binding, artifact reference and
+original receipt. A failed input cannot publish; an uncertain sink does not
+automatically rerun. This is one SQLite publication, not a general
+partitioned materialization, restore, or activation route. See the
+[mapped-window contract](../development/mapped-window-publication.md).
 
 ##### Bind a month to registered dynamic membership
 

@@ -1,6 +1,7 @@
 """Check and run a monthly window with stock SQLite, then read its exact inputs."""
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -111,7 +112,11 @@ def exercise(root, flow, environment):
         return result
 
     def bind():
-        return json.loads(call("mapped", "bind-window", profile, source).stdout)
+        response = call("mapped", "bind-window", profile, source).stdout
+        report = json.loads(response)
+        if "requested_coverage" not in report:
+            print("scalar bind sha256:", sha256(response.encode()).hexdigest(), flush=True)
+        return report
 
     write(declaration | {
         "anchor_local_seconds": 1730419200, "preceding_months": 0,
@@ -527,10 +532,8 @@ def exercise(root, flow, environment):
     failed_evidence = failed["output_evidence"]
     require(failed_evidence["first"] and failed_evidence["second"] and failed_evidence["reference"] is None, failed)
 
-    # A successful scalar consumer is not an asset publication. Rehearse the
-    # current refusal using the exact same fold inputs and unpartitioned side.
-    # Replace this refusal check with the positive publication case when a
-    # mapped sliced-output contract is admitted natively.
+    # A successful scalar consumer is not an asset publication. Neither the
+    # asset declaration alone nor the owner selection alone grants authority.
     source.write_text(UNPARTITIONED_SOURCE, encoding="utf-8")
     proposed_output = {
         "asset": "daily:total",
@@ -547,15 +550,16 @@ def exercise(root, flow, environment):
         lambda: inspect(db, incarnation, status=None, expected=side_binding),
     ):
         refused = operation()
-        require("INVALID_RECOVERY_CONFIG" in refused.stderr and not refused.stdout, refused)
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in refused.stderr and not refused.stdout, refused)
     require(not absent.exists() and (state(db), attempts(db)) == saved, "refusal changed native state")
 
     write(side_profile)
-    source.write_text(UNPARTITIONED_SOURCE.replace(
+    publication_source = UNPARTITIONED_SOURCE.replace(
         '"reference": "side"})', '"reference": "side"}, assets=["daily:total"])',
-    ), encoding="utf-8")
+    ).replace('return 7', 'return b"folds=False,15;side=None\\n"')
+    source.write_text(publication_source, encoding="utf-8")
     refused = call("mapped", "bind-window", profile, source, status=None)
-    require("does not support assets" in refused.stderr and not refused.stdout, refused)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in refused.stderr and not refused.stdout, refused)
     for verb, target in (("run-window", absent), ("resume-window", db)):
         refused = mixed_run(verb, target, status=None, expected=side_binding)
         require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in refused.stderr and not refused.stdout, refused)
@@ -568,7 +572,140 @@ def exercise(root, flow, environment):
             "SELECT required_outputs, scope_count FROM invocation WHERE task = 'total'"
         ).fetchall()
     require(contracts == [(None, 0)], contracts)
-    print("mapped civil output refused before admission; scalar consumer has no output contract or scope")
+    print("scalar consumer retains original receipts and has no output contract or scope")
+
+    source.write_text(publication_source, encoding="utf-8")
+    write(publication_profile)
+    publication = bind()
+    requested, = publication["requested_coverage"]
+    require(not publication["execution_authorized"] and "accepted_coverage" not in publication, publication)
+    require(publication["required_inputs"] == side_binding["required_inputs"], publication)
+    require(publication["exact_input_pin"] == side_binding["exact_input_pin"], publication)
+    require(requested["utc_intervals"] == [
+        {"start_utc": 1730606400, "end_utc": 1730613600, "offset_seconds": -14400},
+        {"start_utc": 1730613600, "end_utc": 1730696400, "offset_seconds": -18000},
+    ], requested)
+    require(sum(r["end_utc"] - r["start_utc"] for r in requested["utc_intervals"]) == 25 * 3600, requested)
+    require(requested["coordinate"]["partition"]["values"]["day_start_local"] == {
+        "tag": "int", "decimal": "1730592000",
+    }, requested)
+    require(requested["slot"]["scope"]["partition"] == "civil-day:1730592000", requested)
+
+    cas = root / "civil-cas"
+    cas.mkdir(mode=0o700)
+    civil = root / "civil.sqlite"
+    wrong_side = publication | {"exact_input_pin": mapped["exact_input_pin"]}
+
+    def publish(verb, target, *args, expected=publication, status=0):
+        return mixed_run(
+            verb, target, "--artifact-root", cas, *args, expected=expected, status=status,
+        )
+
+    wrong = publish("run-window", civil, expected=wrong_side, status=None)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr and not civil.exists(), wrong)
+    for invalid_day in (1730592001, 1733011200):  # non-midnight, then outside November
+        write(publication_profile | {
+            "selected_publication": proposed_output | {"day_start_local_seconds": invalid_day},
+        })
+        wrong = call("mapped", "bind-window", profile, source, status=None)
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr and not civil.exists(), wrong)
+
+    write(publication_profile)
+    (root / "fail-side").unlink()
+    publish("run-window", civil, "--max-attempts", 1, status=1)
+    civil_incarnation, _ = state(civil)
+    for _ in range(2):
+        publish("resume-window", civil, "--incarnation", civil_incarnation, "--max-attempts", 1, status=1)
+    stopped = json.loads(inspect(civil, civil_incarnation, expected=publication).stdout)
+    root_attempts = attempts(civil)
+    require([row[0] for row in root_attempts] == ["first_hour", "second_hour", "side"], root_attempts)
+    require(stopped["requested_coverage"] == [requested] and stopped["accepted_coverage"] == [], stopped)
+    require(all(stopped["output_evidence"].values()) and not (root / "ran-with-side").exists(), stopped)
+    require(not any(path.is_file() for path in cas.rglob("*")), "artifact created before sink attempt")
+
+    # The alternate day has a valid pin of its own, but not for this run.
+    write(publication_profile | {
+        "selected_publication": proposed_output | {"day_start_local_seconds": 1730678400},
+    })
+    alternate_day = bind()
+    require(alternate_day["plan_revision"] != publication["plan_revision"], alternate_day)
+    wrong = publish("resume-window", civil, "--incarnation", civil_incarnation,
+                    expected=alternate_day, status=None)
+    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong)
+    wrong = inspect(civil, civil_incarnation, expected=alternate_day, status=None)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong)
+    write(publication_profile)
+    wrong = publish("resume-window", civil, "--incarnation", incarnation, status=None)
+    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong)
+    require(attempts(civil) == root_attempts, "crossed resume changed attempts")
+    require(json.loads(inspect(civil, civil_incarnation, expected=publication).stdout) == stopped, stopped)
+
+    done = publish("resume-window", civil, "--incarnation", civil_incarnation)
+    finished = attempts(civil)
+    require(finished[:3] == root_attempts and len(finished) == 4, finished)
+    name, attempt, revision, epoch, attempt_state = finished[-1]
+    require((name, revision, epoch, attempt_state) == ("total", publication["plan_revision"], 1, "accepted"), finished)
+    accepted = json.loads(inspect(civil, civil_incarnation, expected=publication).stdout)
+    require(accepted["output_evidence"] == stopped["output_evidence"], accepted)
+    require(accepted["requested_coverage"] == stopped["requested_coverage"], accepted)
+    output, = accepted["accepted_coverage"]
+    require(output["binding"] == requested["slot"]["binding"], output)
+    require(output["coordinate"] == requested["slot"]["coordinate"], output)
+    require(output["materialization_id"].startswith("materialization:sha256:"), output)
+    receipt = output["receipt"]["completion"]
+    require(receipt["fence"]["invocation"] == requested["invocation"], receipt)
+    require(receipt["fence"]["deployment"]["incarnation"] == civil_incarnation, receipt)
+    require(receipt["fence"]["attempt"] == attempt and receipt["fence"]["epoch"] == epoch, receipt)
+    require(receipt["commit"] == f"local:{attempt}" and ("total", receipt["commit"], 1) in state(civil)[1], receipt)
+    identity = "\0".join((
+        "rustflow/native-materialization/v1", receipt["fence"]["deployment"]["namespace"],
+        receipt["commit"], output["coordinate"],
+    ))
+    require(output["materialization_id"] == f"materialization:sha256:{sha256(identity.encode()).hexdigest()}", output)
+    with sqlite3.connect(civil.as_uri() + "?mode=ro", uri=True) as conn:
+        claim_row = conn.execute(
+            """SELECT c.attempt, r.task, r.epoch, r.released, o.commit_id
+               FROM mapped_window_sink_claim c JOIN write_reservation r USING (generation)
+               JOIN attempt t ON t.id = c.attempt
+               JOIN accepted a ON (a.run, a.revision, a.task, a.epoch)
+                   = (t.run, t.revision, t.task, t.epoch)
+               JOIN outcome_outbox o USING (commit_id)"""
+        ).fetchall()
+    require(claim_row == [(attempt, "total", 1, 1, receipt["commit"])], claim_row)
+    artifact = output["artifact"]
+    exact = b"folds=False,15;side=None\n"
+    digest = sha256(exact).hexdigest()
+    require(artifact["blob_digest"] == f"sha256:{digest}" and int(artifact["byte_count"]) == len(exact), artifact)
+    blob, = (path for path in cas.rglob("*") if path.is_file())
+    require(blob.read_bytes() == exact, blob)
+
+    cas.rename(root / "offline-civil-cas")
+    require(publish("resume-window", civil, "--incarnation", civil_incarnation).stdout == done.stdout,
+            "settled resume changed the accepted evidence")
+    source.rename(root / "offline-civil-source")
+    offline = inspect(civil, civil_incarnation, expected=publication).stdout
+    require(json.loads(offline) == accepted, offline)
+    require(inspect(civil, civil_incarnation, expected=publication).stdout == offline, offline)
+    require(attempts(civil) == finished, "offline replay changed attempts")
+
+    (root / "offline-civil-source").rename(source)
+    (root / "ran-with-side").unlink()
+    (root / "fail-side").touch()
+    failed_civil = root / "failed-civil.sqlite"
+    publish("run-window", failed_civil, status=1)
+    failed_incarnation, failed_rows = state(failed_civil)
+    failed_cut = json.loads(inspect(failed_civil, failed_incarnation, expected=publication).stdout)
+    require(failed_cut["requested_coverage"] == [requested] and failed_cut["accepted_coverage"] == [], failed_cut)
+    require(failed_cut["output_evidence"]["reference"] is None and ("side", 0) in {
+        (task, succeeded) for task, _, succeeded in failed_rows
+    }, failed_cut)
+    require(not (root / "ran-with-side").exists() and not any(path.is_file() for path in cas.rglob("*")), failed_cut)
+    require([row[0] for row in attempts(failed_civil)] == ["first_hour", "second_hour", "side"], failed_cut)
+    wrong = publish("resume-window", failed_civil, "--incarnation", civil_incarnation, status=None)
+    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong)
+    print("mapped civil stopped:", json.dumps(stopped, sort_keys=True))
+    print("mapped civil accepted, verified bytes and source/CAS-offline replay:", offline.strip())
+    print("mapped civil failed input:", json.dumps(failed_cut, sort_keys=True))
     print("stock SQLite monthly DATA window passed")
 
 

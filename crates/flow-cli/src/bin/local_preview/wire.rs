@@ -337,6 +337,8 @@ pub(super) struct BoundWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) exact_input_pin: Option<String>,
     pub(super) plan_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) publication_profile: Option<std::path::PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -354,6 +356,25 @@ pub(super) struct MonthlyWindowProfile {
     pub(super) registered_source: Option<MonthlyRegisteredSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) exact_input: Option<MonthlyExactInput>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_publication"
+    )]
+    pub(super) selected_publication: Option<MonthlyPublication>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthlyPublication {
+    pub(super) asset: String,
+    pub(super) day_start_local_seconds: i64,
+}
+
+fn present_publication<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<MonthlyPublication>, D::Error> {
+    Object::deserialize(d).map(|Object(publication)| Some(publication))
 }
 
 #[derive(Deserialize, Serialize)]

@@ -1,9 +1,10 @@
 # SQLite mapped-window publication
 
-The native store can retain, claim and accept one mapped sink. There is no installed
-publication API yet: the existing mapped-window commands run and inspect scalar
-DATA edges only. `flow materialize` is not a substitute for a civil output
-coordinate.
+The installed `flow mapped` window commands support one explicitly selected
+civil-day output in a fresh ordinary Linux SQLite deployment. They continue
+to run and inspect the existing scalar-only profile without changing its
+pins or receipt projection. `flow materialize` is not a substitute for the
+mapped civil output coordinate.
 
 ## Implemented native boundary
 
@@ -46,42 +47,21 @@ create coverage. An exact successful replay compares the original receipt and
 bundle without reading the CAS. Generic sliced output, protected, restore and
 activation restrictions remain unchanged.
 
-`read_mapped_window_sink_evidence` reads the requested slot and only the actual
-accepted materialization, with its original fence and commit, in one native
-snapshot without CAS access. This is a development library path, not an
-installed `inspect-window` integration. The remaining integration must bind
-the owner profile's mapped edges and calendar proof to the native declaration,
-invoke the authorized bytes sink, and expose its verified history. The public
-mapped publication commands remain disabled.
+`read_mapped_window_sink_evidence` reads the requested slot, named scalar
+input receipts and only the actual accepted materialization, with its original
+fence and commit, in one native snapshot without CAS access. `inspect-window`
+checks the exact profile/graph pins and incarnation against this cut.
 
-## Current limiter
-
-- `ordinary_window::Profile::verify_inputs` excludes asset declarations.
-  `Graph::build_with` in the ordinary runner installs one scalar/object return
-  contract for the graph. `submit_local_preview_plan_with_inputs` retains its
-  DATA edges, but submits no `required_outputs` or write set. Its verification
-  requires `preview_retry::ordinary_route`, which rejects either one.
-- `MaterializedOutputContract::new_scoped` can describe a sliced coordinate
-  and write reservation. But SQLite `submit_materialized_outputs` only admits
-  a sliced **standalone** output, excluding `local-preview-v1`,
-  `local-materialization-v1` and trigger runs. `coverage::check_pin` repeats
-  this restriction at acceptance and retained-history validation and also
-  excludes predecessors. `submit_protected_materialized_outputs` explicitly
-  rejects sliced contracts in production. An SQL scope insert or a scalar
-  receipt relabelled with the requested partition would not be a valid
-  publication.
-- Existing installed `PreviewMaterialization::slot` creates coordinates with
-  `partition: None`. Its graph submission also refuses asset subset
-  selection with prerequisites. Changing that constructor or running an
-  independent unpartitioned publisher after the consumer would not pin the
-  selected coordinate and its exact DATA receipts to one native attempt.
-
-## Prepared boundary
+## Installed boundary
 
 1. **Plan one slot.** Add an opt-in publication to the owner-private window
    profile: one asset key and a local epoch-second at midnight for one
    selected day in the anchor month. Require that the consumer declares
-   exactly that asset. Resolve the day against the same pinned TZif, using the
+   exactly that asset and consumes only the selected inline scalar roots,
+   including one unpartitioned side. This preview takes inline sparse
+   membership (no live registry dependency) and does not admit added tasks,
+   control edges, subsettable tasks, codecs, configured placement or retries.
+   Resolve the day against the same pinned TZif, using the
    native unique-boundary resolver and its horizon check. Keep the current
    selected sparse input slots and the independent unpartitioned side edge.
    A day outside the anchor month, a non-midnight, or an unproven or ambiguous
@@ -109,8 +89,8 @@ mapped publication commands remain disabled.
    its standalone/protected restrictions closed. Inactive copy and activation
    remain refused.
 4. **Accept on the original attempt.** Let the ordinary worker deliver the
-   pinned scalar arguments as today and the sink return one bounded local
-   bytes output under the explicitly selected output contract. Stage bytes
+   pinned scalar arguments as today and the sink return one `bytes` value
+   (up to 2,048 bytes on the installed inline wire). Stage bytes
    outside the transaction. Use `complete_local_materializations` with the
    same live fence and exact slot to verify bytes and atomically accept the
    receipt, coverage and outbox. Missing/foreign coordinates or a stale fence
@@ -126,7 +106,7 @@ mapped publication commands remain disabled.
    derived from the accepted bundle, not from task success or the request.
    No graph, worker, CAS read, or latest-materialization lookup is necessary.
 
-First qualification: use the two distinct New York fall-fold instants and a
+The focused `ordinary_monthly_window` installed selector uses two distinct New York fall-fold instants and a
 scalar unpartitioned side input in the existing installed monthly fixture.
 Select November 3, 2024 as the one civil output day and assert its exact
 25-hour UTC span. Stop before the sink acceptance and inspect one requested
@@ -134,6 +114,7 @@ slot and no accepted coverage. Resume and inspect the accepted slot with graph
 and CAS offline; repeat inspection and verify receipt identity. A terminal
 input failure keeps actual coverage empty. A different day/profile/revision,
 stale fence, and a whole-asset or same-day conflicting writer must fail
-without granting a second publication or changing the original history.
+without granting a second publication or changing the original history
+(stale fence and conflicting writer controls are exercised natively).
 Other days, multiple/mixed outputs, PostgreSQL and broader R32-D are not
 covered by that first proof.
