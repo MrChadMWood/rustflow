@@ -99,7 +99,10 @@ impl Control {
             terminal_rules,
         } = schedule;
         if !terminal_rules.is_empty() {
-            validate(deadlines.is_empty() && checkpoint_root.is_none() && inputs.is_none())?;
+            // The scalar launcher still seals DATA bindings for the graph as a
+            // whole. Validation below requires each terminal task's own input
+            // digest to be empty; ordinary siblings may still have inputs.
+            validate(deadlines.is_empty() && checkpoint_root.is_none())?;
             local_preview::validate_control_plan(tasks, terminal_rules)?;
         } else if let Some(root) = checkpoint_root {
             validate(inputs.is_none())?;

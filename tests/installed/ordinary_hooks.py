@@ -66,7 +66,7 @@ class Graph:
         self.yaml = "schema_version: 1\ndag_id: ordinary_hooks\nproducers:\n"
         self.hooks = {}
 
-    def task(self, name, body="return None", *, parent=None, rule=None, retry_ms=None):
+    def task(self, name, body="return None", *, parent=None, rule=None, retry_ms=None, data_from=None):
         options = {}
         if parent:
             options["after"] = [parent]
@@ -75,13 +75,18 @@ class Graph:
             options["trigger_rule"] = rule
         if retry_ms is not None:
             options["retry"] = {"delay_ms": retry_ms}
+        if data_from is not None:
+            options["inputs"] = {"value": data_from}
         self.python += "\n\n"
         if self.manifest is None:
             arguments = ", ".join(f"{key}={value!r}" for key, value in options.items())
             self.python += f"@task({arguments})\n" if arguments else "@task\n"
-        self.python += f"def {name}():\n    record({name!r})\n"
+        signature = "value" if data_from is not None else ""
+        self.python += f"def {name}({signature}):\n    record({name!r})\n"
         self.python += "".join(f"    {line}\n" for line in body.splitlines())
         self.yaml += f"  {name}:\n    callable: tasks.{name}\n"
+        if data_from is not None:
+            options["inputs"] = {"value": {"task": data_from, "output": "result"}}
         self.yaml += "".join(f"    {key}: {json.dumps(value)}\n" for key, value in options.items())
 
     def write(self):
@@ -131,7 +136,7 @@ def successful_parent(journey, postgres, yaml):
     graph.task("notify", 'raise ValueError("notification failed")', parent="parent", rule="on_success")
     graph.task("z_audit", "return 7", parent="parent", rule="on_success")
     graph.task("other_hook", parent="parent", rule="on_failure")
-    graph.task("ordinary", "return 42", parent="parent")
+    graph.task("ordinary", "assert value is False\nreturn 42", data_from="parent")
     graph.write()
     result = graph.run("run", code=0, sdk=True)
     graph.check_report(result, {
