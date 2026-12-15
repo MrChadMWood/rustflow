@@ -112,16 +112,29 @@ without an attempt. The command returns the incomplete report with exit status
 1 (`LocalRunIncomplete.report` in the SDK). An entirely offline compatible
 cohort retains the run without registering any workers.
 
-To continue, use the exact source and a complete replacement file with
-`expected_revision` from `flow inspect` and compatible **online** coverage for
-every task. For the example, explicitly put `loader` online or route the
-destination group to a compatible online replacement. Omit `retain_offline`
-from the replacement. Resume uses the existing policy revision check and
-retains prior receipts. An object consumer receives the original accepted value
+To run the pending task, use the exact source and a complete replacement file
+with `expected_revision` from `flow inspect` and compatible **online** coverage
+for every task. For the example, put `loader` online or route the destination
+group to a compatible online replacement. No `retain_offline` flag is needed.
+Resume uses the existing policy revision check and retains prior receipts.
+An object consumer receives the original accepted value
 from the same artifact root; missing or corrupt required bytes refuse
 replacement before the consumer runs. `flow discover-placement` can show why
 the retained task has compatible offline capacity even when the placement
 file is unavailable.
+
+On **local SQLite**, an exact configured scalar resume can also use
+`"retain_offline": true` when changing group membership, routes or profile
+capabilities leaves a queued task with only compatible offline profiles.
+The revised policy governs new claims immediately. A queued task with no
+eligible online profile stays pending without an attempt (epoch zero if never
+admitted), while an active attempt can complete on its original fence.
+Use the new revision for the next exact replacement; accepted producers do
+not rerun. An impossible policy, stale `expected_revision`, or a change to the
+original per-task `requires` is refused without installing a policy or
+dispatching work. This resume option does not cover PostgreSQL, objects or
+named outputs, checkpoints, or assets. Those configured routes still require
+online coverage on replacement where supported.
 
 For a stock local named JSON graph, give the producer and sibling an online
 route and the other consumer a compatible offline route. The producer can
@@ -298,6 +311,8 @@ retains its existing behavior.
 
 Installed verification: `python3 -B tests/installed/ordinary_placement.py
 /absolute/path/to/preview.whl` (use `--postgres` for the local PostgreSQL fixture).
+Use `--offline-update` for just the SQLite policy update with an active
+attempt and a queued offline-only task.
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
 For the focused stock SQLite named JSON preference, epoch-zero and exact

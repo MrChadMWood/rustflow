@@ -553,6 +553,85 @@ fn configured_preview_serializes_replacement_heads_and_winner_controls_claim() {
 }
 
 #[test]
+fn configured_preview_offline_replacement_preserves_an_existing_hold() {
+    let scratch = Scratch::new("preview-configure-offline-hold");
+    let path = scratch.path().join("tasks.db");
+    let mut control = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut worker = SqliteTaskStore::open(&path).unwrap();
+    let held = task("held");
+    let queued = task("queued");
+    let tasks = [submission(&held), submission(&queued)];
+    let (bindings, online) = policy(&tasks);
+    let (v1, workers) = control
+        .configure_local_preview(&tasks, &bindings, None, &online)
+        .unwrap();
+    let (request, bundle) = success(
+        worker
+            .claim(&held.id, &workers["runner"], MAX_LEASE_MS)
+            .unwrap()
+            .unwrap()
+            .fence,
+    );
+    assert_eq!(
+        control.cancel_local_preview_task("held").unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let read_hold = |store: &SqliteTaskStore| {
+        store
+            .conn
+            .query_row(
+                "SELECT id, epoch, worker, placement_revision, state FROM attempt WHERE task = 'held'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let original = read_hold(&control);
+    assert_eq!(original.4, "held");
+    let mut offline = online.clone();
+    offline.offline_profiles = std::mem::take(&mut offline.workers);
+    let (v2, workers) = control
+        .configure_local_preview(&tasks, &bindings, Some(v1), &offline)
+        .unwrap();
+    assert!(workers.is_empty());
+    assert_eq!(read_hold(&control), original);
+    assert_eq!(
+        read_invocation(&control.conn, &queued.id)
+            .unwrap()
+            .unwrap()
+            .epoch,
+        0
+    );
+    let (_, workers) = control
+        .configure_local_preview(&tasks, &bindings, Some(v2), &online)
+        .unwrap();
+    assert!(
+        worker
+            .claim(&held.id, &workers["runner"], MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        worker.complete_bundle(&request, &bundle),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(read_hold(&control), original);
+    let admitted = worker
+        .claim(&queued.id, &workers["runner"], MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admitted.fence.epoch, 1);
+}
+
+#[test]
 fn generic_activation_cannot_reapprove_an_installed_preview_worker() {
     let scratch = Scratch::new("preview-configure-no-generic-replacement");
     let path = scratch.path().join("tasks.db");
