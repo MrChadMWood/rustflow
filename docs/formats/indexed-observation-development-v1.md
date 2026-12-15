@@ -39,15 +39,15 @@ unknown schema/facets refuse the selected observation, not all unrelated work.
 ## Fresh selection and compatibility
 
 `flow observation init-indexed-development` requires a candidate profile and adds
-required `observation-indexed-projection-development:6` alongside the existing
+required `observation-indexed-projection-development:7` alongside the existing
 observation/managed-retention capabilities. Previous readers must refuse this
 unknown required meaning before owner/task mutation. There is no in-place upgrade,
 reseal or reinterpretation of populated FILES_COMPAT order claims/UNKNOWN facets.
-Private prototype capability1/2/3/4/5 stores are not upgraded or resealed; their retained
-readers remain bound to their original records. Capability6 retains the explicit
+Private prototype capability1–6 stores are not upgraded or resealed; their retained
+readers remain bound to their original records. Capability7 retains the explicit
 cuts, schema-qualified contexts and source dispositions, and stores projection
 witness references instead of duplicate derived evidence metadata. Earlier
-readers must refuse capability6 before mutation.
+readers must refuse capability7 before mutation.
 The workspace stays lf/2; standalone records stay lf/1. Existing central schema,
 generated contracts, dependencies and numerical profiles are not changed.
 
@@ -93,11 +93,20 @@ facets never pass through f64. External schema URLs are passive strings only.
 
 ## Native capture, cuts and projection
 
-This bounded implementation retains segment bytes losslessly **inside the
-immutable native turn record**. The record is the retained capture, not a receipt
-pointing to an unchecked external file. It commits atomically with its occurrence
-references, native keys, projection delta and cursor through observation_v1's
-existing fenced append. Native record size/transaction/memory/work ceilings apply.
+Standard OpenLineage first commits an immutable raw acknowledgement (`IRAW`)
+through the existing fenced append after validating the selected segment's
+grammar and physical binding. That transaction does not commit occurrences,
+projection or applied progress. The acknowledgement binds the parent turn,
+discovery, segment index, source witness and exact bytes. One pending
+acknowledgement fences other indexed turns in the workspace, including in
+other catalogs, against changing occurrence history underneath it. Retrying the
+original turn against the original catalog needs no source bytes.
+
+The applied turn binds the acknowledgement and retains the exact bytes with
+its occurrences, projection delta and cursor in one transaction. Discovery
+alone is not raw acknowledgement. The private nonstandard development framing
+still commits capture and application together. Native record
+size/transaction/memory/work ceilings apply.
 There is no large-segment spool support or claim; oversize objects refuse. Embedded
 captures remain retained immutable metadata and are not erased through blob GC.
 Backup must prove the complete native journal, including every capture/delta, not
@@ -108,9 +117,9 @@ The capture codec is `BYTE_SCALARS/1`: each original byte maps to one Unicode
 scalar in U+0000..U+00FF. This is reversible binary encoding, not decoding the
 original bytes as text or normalizing them. Native decoding rejects larger scalars
 and verifies the original whole-object digest before frame interpretation. ASCII
-event segments avoid hex's unconditional doubling. One validated event tree is
-passed through the bounded frame visitor into projection; redundant syntax/schema
-parses are removed, not uncharged. The original read-operation cache still binds
+event segments avoid hex's unconditional doubling. The bounded frame visitor
+checks the standard capture before acknowledgement and reconstructs projection
+from the same bytes at application. The original read-operation cache still binds
 its exact cut and mutation count; no proof is promoted across a write.
 
 Discovery is a separate immutable native record containing the observed qualified
@@ -143,7 +152,7 @@ orphan-only records/facts/keys/projections or incomplete resource-limited proofs
 cannot establish absence or authorize GC. Raw immutable capture remains the
 rebuild input; the delta is not a second mutable truth.
 
-Capability6 retains `PHYSICAL_WITNESS_GROUPS/2` for persisted projection deltas: each
+Capability7 retains `PHYSICAL_WITNESS_GROUPS/2` for persisted projection deltas: each
 context contains pairs of sorted physical witness lists and logical-conflict flag.
 The native reader reconstructs the full delta from validated retained captures,
 compares those references, and exposes the full `projection_view` separately from

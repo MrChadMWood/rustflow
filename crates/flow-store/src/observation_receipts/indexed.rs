@@ -84,7 +84,7 @@ fn byte_scalar_capture_roundtrips_every_byte_and_rejects_nonbyte_scalars() {
 pub(super) fn is_kind(kind: &Value) -> bool {
     matches!(
         kind.as_str(),
-        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "ITURN")
+        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "IRAW" | "ITURN")
     )
 }
 fn require_indexed(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
@@ -205,34 +205,61 @@ pub(super) fn validate_data(
                 }
             }
         }
-        Some("ITURN") => {
+        Some("IRAW") => {
             model::fields(
                 d,
                 &[
-                    "catalog_intent",
-                    "previous_turn",
-                    "source_intent",
-                    "previous_source_turn",
+                    "parent_intent",
                     "discovery_intent",
                     "segment_index",
-                    "capture_bytes",
-                    "capture_codec",
                     "file_witness",
-                    "status",
-                    "retry_key",
-                    "progress",
-                    "projection_delta",
-                    "projection_codec",
-                    "input_cut",
-                    "next_source",
-                    "occurrences",
-                    "projector_version",
-                    "event_schema_bundle_digest",
-                    "facet_schema_bundle_digest",
-                    "disposition_intent",
-                    "cuts",
+                    "capture_bytes",
                 ],
             )?;
+            valid_intent(model::text(&d["parent_intent"])?)?;
+            valid_intent(model::text(&d["discovery_intent"])?)?;
+            model::count(&d["segment_index"])?;
+            capture_witness(&d["file_witness"])?;
+            if !d["capture_bytes"].is_string() {
+                return Err(Error("INVALID_OBSERVATION"));
+            }
+        }
+        Some("ITURN") => {
+            let fields = [
+                "catalog_intent",
+                "previous_turn",
+                "source_intent",
+                "previous_source_turn",
+                "discovery_intent",
+                "segment_index",
+                "capture_bytes",
+                "capture_codec",
+                "file_witness",
+                "status",
+                "retry_key",
+                "progress",
+                "projection_delta",
+                "projection_codec",
+                "input_cut",
+                "next_source",
+                "occurrences",
+                "projector_version",
+                "event_schema_bundle_digest",
+                "facet_schema_bundle_digest",
+                "disposition_intent",
+                "cuts",
+                "raw_ack",
+            ];
+            model::fields(
+                d,
+                &fields[..fields.len() - usize::from(d.get("raw_ack").is_none())],
+            )?;
+            if let Some(ack) = d.get("raw_ack") {
+                valid_intent(model::text(ack)?)?;
+                if d["status"] != "APPLIED" {
+                    return Err(Error("INVALID_OBSERVATION"));
+                }
+            }
             for key in ["catalog_intent", "source_intent"] {
                 valid_intent(model::text(&d[key])?)?;
             }
@@ -312,6 +339,7 @@ pub(super) fn keys(payload: &Value, p: &OperationalProfile) -> Result<Vec<Value>
             d["registration"]["generation_id"]
         ])],
         Some("ICATALOG") => vec![object!(["indexed-catalog"])],
+        Some("IRAW") => vec![object!(["indexed-raw-ack"])],
         Some("ITURN") => {
             let mut result = vec![
                 object!(["indexed-turn", d["catalog_intent"]]),
@@ -321,6 +349,9 @@ pub(super) fn keys(payload: &Value, p: &OperationalProfile) -> Result<Vec<Value>
                     d["source_intent"]
                 ]),
             ];
+            if d.get("raw_ack").is_some() {
+                result.push(object!(["indexed-raw-applied"]));
+            }
             for context in d["projection_delta"]
                 .as_array()
                 .ok_or(Error("INVALID_OBSERVATION"))?
@@ -482,6 +513,36 @@ fn latest_before(
     let key = lookup_key(key, p)?;
     let id:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY k.sequence DESC LIMIT 1",params![key,birth],|r|r.get(0)).optional().map_err(db_error)?;
     Ok(object!(id))
+}
+
+// Exactly one unprojected raw turn per workspace. A competing turn (even in
+// another catalog) must not change the source-global occurrence/locator facts
+// against which the acknowledged bytes were admitted.
+fn pending_raw_before(
+    c: &Connection,
+    p: &OperationalProfile,
+    birth: i64,
+) -> Result<Option<String>, Error> {
+    // Key facts are appended with their owner in the same transaction, before
+    // any next record can be born. Two bounded backwards index seeks avoid
+    // sorting/scanning the whole acknowledgement history at each cut.
+    let latest = |label| -> Result<Option<(i64, String)>, Error> {
+        let key = lookup_key(object!([label]), p)?;
+        c.query_row(
+            "SELECT k.sequence,f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence
+             WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND k.sequence<?2
+             ORDER BY k.sequence DESC LIMIT 1",
+            params![key, birth],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(db_error)
+    };
+    let Some((sequence, id)) = latest("indexed-raw-ack")? else {
+        return Ok(None);
+    };
+    let applied = latest("indexed-raw-applied")?;
+    Ok(applied
+        .is_none_or(|(applied, _)| applied < sequence)
+        .then_some(id))
 }
 
 // Runtime continuation needs positions, not another owned copy of the preceding
@@ -710,7 +771,79 @@ pub(super) fn validate_native(
             }
             discovery_view = expanded;
         }
+        Some("IRAW") => {
+            let parent = model::text(&d["parent_intent"])?;
+            let discovery_id = model::text(&d["discovery_intent"])?;
+            if derived_intent("indexed-raw", parent, p.limits)? != payload["intent_id"]
+                || derived_intent("indexed-discovery", parent, p.limits)? != discovery_id
+                || pending_raw_before(c, p, birth)?.is_some()
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            let discovery = older(c, p, discovery_id, birth, "IDISCOVERY", b)?;
+            let request = &data(&discovery)["turn_request"];
+            let source_id = &request["source_intent"];
+            let catalog = &request["catalog_intent"];
+            if request["parent_intent"] != parent
+                || latest_before(c, p, object!(["indexed-turn", catalog]), birth)?
+                    != request["previous_turn"]
+                || !latest_before(c, p, object!(["indexed-closed", source_id]), birth)?.is_null()
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            let previous = prior(c, p, &request["previous_source_turn"], birth, b)?;
+            let progress = previous
+                .as_ref()
+                .map(|v| data(v)["progress"].clone())
+                .unwrap_or_else(initial_progress);
+            let manifest = selected_manifest(&discovery, &progress, p)?;
+            let expected =
+                if progress["manifest_digest"] == identity::blob_digest(&canonical(manifest, p)?) {
+                    model::count(&progress["next_segment"])?
+                } else {
+                    0
+                };
+            if model::count(&d["segment_index"])? != expected {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            let segment = manifest["segments"]
+                .as_array()
+                .and_then(|a| a.get(expected as usize))
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let s = source(c, p, model::text(source_id)?, birth, b)?;
+            let r = wire::Registration::parse(&data(&s)["registration"], p.limits)?;
+            if !r.is_standard_openlineage() {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            segment_witness(&r, &data(&s)["root"], &d["file_witness"], segment)?;
+            let raw = decode_capture(&d["capture_bytes"], b)?;
+            b.bytes(raw.len(), 2)?;
+            if model::count(&segment["byte_count"])? != raw.len() as u64
+                || identity::blob_digest(&raw) != segment["source_digest"]
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+        }
         Some("ITURN") => {
+            let pending = pending_raw_before(c, p, birth)?;
+            if pending.as_deref() != d["raw_ack"].as_str() {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            if let Some(id) = pending {
+                let ack = older(c, p, &id, birth, "IRAW", b)?;
+                if data(&ack)["parent_intent"] != payload["intent_id"]
+                    || [
+                        "discovery_intent",
+                        "segment_index",
+                        "file_witness",
+                        "capture_bytes",
+                    ]
+                    .iter()
+                    .any(|key| data(&ack)[*key] != d[*key])
+                {
+                    return Err(Error("CORRUPT_STORE"));
+                }
+            }
             projection_view = Some(object!([]));
             if latest_before(c, p, object!(["indexed-turn", d["catalog_intent"]]), birth)?
                 != d["previous_turn"]
@@ -857,6 +990,9 @@ pub(super) fn validate_native(
                     .ok_or(Error("CORRUPT_STORE"))?;
                 let raw = decode_capture(&d["capture_bytes"], b)?;
                 let r = wire::Registration::parse(registration, p.limits)?;
+                if r.is_standard_openlineage() != d.get("raw_ack").is_some() {
+                    return Err(Error("CORRUPT_STORE"));
+                }
                 segment_witness(&r, &data(&s)["root"], &d["file_witness"], segment)?;
                 let (delta, occurrences) = project(
                     c,
@@ -1482,24 +1618,20 @@ fn conflicting_evidence(
     Ok(evidence.with_logical_conflict(true))
 }
 
-fn project(
+fn check_locator(
     c: &Connection,
     p: &OperationalProfile,
-    input: ProjectionInput<'_>,
+    input: &ProjectionInput<'_>,
     birth: i64,
     b: &mut Budget,
-) -> Result<(Value, Value), Error> {
+) -> Result<(), Error> {
     let ProjectionInput {
-        catalog,
         source,
-        registration: r,
         segment,
         raw,
         file,
+        ..
     } = input;
-    let mut projection = object!([]);
-    let mut occurrences = Vec::new();
-    let mut loaded = std::collections::BTreeSet::new();
     let locator_key = lookup_key(object!(["indexed-locator", source, segment["locator"]]), p)?;
     let prior:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence DESC LIMIT 1",params![locator_key,birth],|row|row.get(0)).optional().map_err(db_error)?;
     if let Some(id) = prior {
@@ -1510,12 +1642,64 @@ fn project(
             .ok_or(Error("CORRUPT_STORE"))?;
         if prior["physical"][1] != segment["immutable_version"]
             || prior["source_digest"] != segment["source_digest"]
-            || data(&old)["file_witness"] != *file
-            || decode_capture(&data(&old)["capture_bytes"], b)? != raw
+            || data(&old)["file_witness"] != **file
+            || decode_capture(&data(&old)["capture_bytes"], b)? != *raw
         {
             return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
         }
     }
+    Ok(())
+}
+
+fn check_physical(
+    c: &Connection,
+    p: &OperationalProfile,
+    input: &ProjectionInput<'_>,
+    evidence: &flow_core::observation::Evidence,
+    birth: i64,
+    b: &mut Budget,
+) -> Result<(), Error> {
+    let key = lookup_key(object!(["indexed-physical", evidence.physical()]), p)?;
+    let old_id:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence DESC LIMIT 1",params![key,birth],|row|row.get(0)).optional().map_err(db_error)?;
+    if let Some(id) = old_id {
+        let old = older(c, p, &id, birth, "ITURN", b)?;
+        let witness = data(&old)["occurrences"]
+            .as_array()
+            .and_then(|a| a.iter().find(|v| &v["physical"] == evidence.physical()))
+            .ok_or(Error("CORRUPT_STORE"))?;
+        let bytes = decode_capture(&data(&old)["capture_bytes"], b)?;
+        if witness["payload_digest"] != evidence.payload_digest()
+            || &witness["logical"] != evidence.logical()
+            || witness["source_digest"] != input.segment["source_digest"]
+            || data(&old)["file_witness"] != *input.file
+            || bytes != input.raw
+            || (input.registration.is_sealed_s3() && data(&old)["source_intent"] != *input.source)
+        {
+            return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
+        }
+    }
+    Ok(())
+}
+
+fn project(
+    c: &Connection,
+    p: &OperationalProfile,
+    input: ProjectionInput<'_>,
+    birth: i64,
+    b: &mut Budget,
+) -> Result<(Value, Value), Error> {
+    check_locator(c, p, &input, birth, b)?;
+    let ProjectionInput {
+        catalog,
+        source,
+        registration: r,
+        segment,
+        raw,
+        file: _,
+    } = input;
+    let mut projection = object!([]);
+    let mut occurrences = Vec::new();
+    let mut loaded = std::collections::BTreeSet::new();
     wire::source_frames(
         Some(r),
         raw,
@@ -1700,25 +1884,7 @@ fn project(
             // above covers its tree. Charge the field copies and size traversal;
             // native record encoding/hashing and SQL remain separately charged.
             b.bytes(identity::canonical_size(&receipt, p.limits)?, 2)?;
-            let key = lookup_key(object!(["indexed-physical", receipt["physical"]]), p)?;
-            let old_id:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence DESC LIMIT 1",params![key,birth],|row|row.get(0)).optional().map_err(db_error)?;
-            if let Some(id) = old_id {
-                let old = older(c, p, &id, birth, "ITURN", b)?;
-                let witness = data(&old)["occurrences"]
-                    .as_array()
-                    .and_then(|a| a.iter().find(|v| v["physical"] == receipt["physical"]))
-                    .ok_or(Error("CORRUPT_STORE"))?;
-                let bytes = decode_capture(&data(&old)["capture_bytes"], b)?;
-                if witness["payload_digest"] != receipt["payload_digest"]
-                    || witness["logical"] != receipt["logical"]
-                    || witness["source_digest"] != receipt["source_digest"]
-                    || data(&old)["file_witness"] != *file
-                    || bytes != raw
-                    || (r.is_sealed_s3() && data(&old)["source_intent"] != *source)
-                {
-                    return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
-                }
-            }
+            check_physical(c, p, &input, &evidence, birth, b)?;
             occurrences.push(receipt);
             if !conflict {
                 apply_evidence(
@@ -1839,6 +2005,18 @@ impl Store<'_> {
             }
             return IndexedContext::mint(self, object!({"original":old}), b);
         }
+        let pending_raw = pending_raw_before(
+            &self.connection,
+            self.profile,
+            publication::cut(&self.connection)?
+                .checked_add(1)
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+        if let Some(id) = &pending_raw
+            && *id != derived_intent("indexed-raw", intent, b.limits)?
+        {
+            return Err(Error("OBSERVATION_RAW_PENDING"));
+        }
         let cat = read(&self.connection, self.profile, catalog, b)?
             .ok_or(Error("INVALID_OBSERVATION_CURSOR"))?;
         if cat["record"]["payload"]["kind"] != "ICATALOG" {
@@ -1890,7 +2068,7 @@ impl Store<'_> {
                 .ok_or(Error("RESOURCE_LIMIT"))
         })?;
         b.memory(owned.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)?;
-        let context = object!({"turn_intent":intent,"catalog_intent":catalog,"source":source,"previous_turn":previous.map(|v|v["receipt"]["intent_id"].clone()),"previous_source_turn":previous_source.as_ref().map(|v|v["receipt"]["intent_id"].clone()),"previous_source":previous_source,"next_source":((index+1)%data(&cat)["sources"].as_array().ok_or(Error("CORRUPT_STORE"))?.len()).to_string(),"pending_discovery":pending,"closed_generation":closed});
+        let context = object!({"turn_intent":intent,"catalog_intent":catalog,"source":source,"previous_turn":previous.map(|v|v["receipt"]["intent_id"].clone()),"previous_source_turn":previous_source.as_ref().map(|v|v["receipt"]["intent_id"].clone()),"previous_source":previous_source,"next_source":((index+1)%data(&cat)["sources"].as_array().ok_or(Error("CORRUPT_STORE"))?.len()).to_string(),"pending_discovery":pending,"pending_raw":pending_raw,"closed_generation":closed});
         if !context["pending_discovery"].is_null()
             && data(&context["pending_discovery"])["turn_request"] != turn_request(&context)
         {
@@ -2001,6 +2179,41 @@ impl Store<'_> {
         };
         Ok(object!({"manifest":manifest,"index":index.to_string()}))
     }
+
+    /// Complete the selected turn using only the durable raw acknowledgement.
+    /// Runtime callers must validate their transport/source scope first.
+    pub fn indexed_resume_raw(
+        &mut self,
+        intent: &str,
+        context: &IndexedContext,
+        b: &mut Budget,
+    ) -> Result<Option<Value>, Error> {
+        let Some(id) = context["pending_raw"].as_str() else {
+            return Ok(None);
+        };
+        let ack =
+            read_shared(&self.connection, self.profile, id, b)?.ok_or(Error("CORRUPT_STORE"))?;
+        let d = data(&ack);
+        let raw = decode_capture(&d["capture_bytes"], b)?;
+        let discovery = &context["pending_discovery"];
+        let selection = self.indexed_selection(context, discovery)?;
+        self.indexed_turn(
+            intent,
+            context,
+            IndexedTurnInput {
+                discovery: Some(discovery),
+                selection: Some(&selection),
+                raw: &raw,
+                file: d["file_witness"].clone(),
+                status: "APPLIED",
+                retry: Value::Null,
+            },
+            b,
+            || Ok(()),
+        )
+        .map(Some)
+    }
+
     pub fn indexed_turn(
         &mut self,
         intent: &str,
@@ -2057,6 +2270,11 @@ impl Store<'_> {
         let mut encoded = String::new();
         let mut occurrences = object!([]);
         let mut index = 0usize;
+        let mut raw_ack = current["pending_raw"].as_str().map(str::to_owned);
+        let mut recheck = Some(recheck);
+        if raw_ack.is_some() && status != "APPLIED" {
+            return Err(Error("OBSERVATION_RAW_PENDING"));
+        }
         if status == "APPLIED" {
             let selected = selection.ok_or(Error("INVALID_OBSERVATION"))?;
             let disc = discovery.ok_or(Error("INVALID_OBSERVATION"))?;
@@ -2070,17 +2288,67 @@ impl Store<'_> {
                 .ok_or(Error("INVALID_OBSERVATION"))?;
             let registration = wire::Registration::parse(registered, self.profile.limits)?;
             segment_witness(&registration, &data(source_record)["root"], &file, segment)?;
+            // Admit grammar, scope and physical identity before acknowledging
+            // raw bytes. Logical event-key conflicts are evidence, not poison.
+            let projection = ProjectionInput {
+                catalog: &object!(catalog),
+                source: source_id,
+                registration: &registration,
+                segment,
+                raw,
+                file: &file,
+            };
+            if registration.is_standard_openlineage() {
+                encoded = encode_capture(raw, b)?;
+                let id = derived_intent("indexed-raw", intent, b.limits)?;
+                let d = object!({"parent_intent":intent,"discovery_intent":disc["receipt"]["intent_id"],
+                    "segment_index":selected["index"],"file_witness":file,"capture_bytes":encoded});
+                if raw_ack.is_some() {
+                    let ack = read_shared(&self.connection, self.profile, &id, b)?
+                        .ok_or(Error("CORRUPT_STORE"))?;
+                    if data(&ack) != &d {
+                        return Err(Error("INTENT_COLLISION"));
+                    }
+                } else {
+                    let birth = publication::cut(&self.connection)?
+                        .checked_add(1)
+                        .ok_or(Error("RESOURCE_LIMIT"))?;
+                    check_locator(&self.connection, self.profile, &projection, birth, b)?;
+                    wire::source_frames(
+                        Some(&registration),
+                        raw,
+                        segment,
+                        b,
+                        |pos, _, envelope, event, b| {
+                            let evidence = flow_core::observation::evidence(
+                                &registration,
+                                &segment["immutable_version"],
+                                pos,
+                                envelope,
+                                event,
+                                b,
+                            )?;
+                            check_physical(
+                                &self.connection,
+                                self.profile,
+                                &projection,
+                                &evidence,
+                                birth,
+                                b,
+                            )
+                        },
+                    )?;
+                    recheck.take().ok_or(Error("CORRUPT_STORE"))?()?;
+                    append(self, &id, "IRAW", d, b)?;
+                    #[cfg(test)]
+                    crash_tests::boundary("raw_ack")?;
+                }
+                raw_ack = Some(id);
+            }
             (delta, occurrences) = project(
                 &self.connection,
                 self.profile,
-                ProjectionInput {
-                    catalog: &object!(catalog),
-                    source: source_id,
-                    registration: &registration,
-                    segment,
-                    raw,
-                    file: &file,
-                },
+                projection,
                 publication::cut(&self.connection)?
                     .checked_add(1)
                     .ok_or(Error("RESOURCE_LIMIT"))?,
@@ -2097,7 +2365,9 @@ impl Store<'_> {
             )?);
             #[cfg(test)]
             crash_tests::boundary("bytes")?;
-            encoded = encode_capture(raw, b)?;
+            if raw_ack.is_none() {
+                encoded = encode_capture(raw, b)?;
+            }
             progress = next_progress(&selected["manifest"], index, self.profile)?;
         }
         let disposition = if status == "CLOSED" {
@@ -2158,8 +2428,13 @@ impl Store<'_> {
             cuts["applied"] = cut.clone();
         }
         let witnesses = projection_witnesses(&delta, b)?;
-        let d = object!({"catalog_intent":catalog,"source_intent":source_id,"previous_turn":context["previous_turn"],"previous_source_turn":context["previous_source_turn"],"discovery_intent":discovery.map(|d|d["receipt"]["intent_id"].clone()),"segment_index":index.to_string(),"capture_bytes":encoded,"capture_codec":"BYTE_SCALARS/1","file_witness":file,"status":status,"retry_key":retry,"progress":progress,"projection_delta":witnesses,"projection_codec":PROJECTION_CODEC,"input_cut":cut,"next_source":context["next_source"],"occurrences":occurrences,"projector_version":wire::PROJECTOR,"event_schema_bundle_digest":registered["event_schema_bundle_digest"],"facet_schema_bundle_digest":registered["facet_schema_bundle_digest"],"disposition_intent":disposition,"cuts":cuts});
-        recheck()?;
+        let mut d = object!({"catalog_intent":catalog,"source_intent":source_id,"previous_turn":context["previous_turn"],"previous_source_turn":context["previous_source_turn"],"discovery_intent":discovery.map(|d|d["receipt"]["intent_id"].clone()),"segment_index":index.to_string(),"capture_bytes":encoded,"capture_codec":"BYTE_SCALARS/1","file_witness":file,"status":status,"retry_key":retry,"progress":progress,"projection_delta":witnesses,"projection_codec":PROJECTION_CODEC,"input_cut":cut,"next_source":context["next_source"],"occurrences":occurrences,"projector_version":wire::PROJECTOR,"event_schema_bundle_digest":registered["event_schema_bundle_digest"],"facet_schema_bundle_digest":registered["facet_schema_bundle_digest"],"disposition_intent":disposition,"cuts":cuts});
+        if let Some(id) = raw_ack {
+            d["raw_ack"] = object!(id);
+        }
+        if let Some(recheck) = recheck {
+            recheck()?;
+        }
         let mut result = append(self, intent, "ITURN", d, b)?;
         result["projection_view"] = delta;
         Ok(result)

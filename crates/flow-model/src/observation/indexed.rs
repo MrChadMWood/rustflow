@@ -7,7 +7,7 @@ mod lineage_read;
 pub use lineage_read::{lineage_claims, lineage_occurrence_id};
 
 pub const CAPABILITY: &str = "observation-indexed-projection-development";
-pub const CAPABILITY_VERSION: u64 = 6;
+pub const CAPABILITY_VERSION: u64 = 7;
 pub const WIRE: &str = "rf-local-indexed-observation-dev/1";
 pub const PROJECTOR: &str = "rf-facet-maxima/4";
 pub const ORDER: &str = "rf-generation-u64-order/1";
@@ -29,6 +29,10 @@ pub fn facet_bundle_digest() -> String {
 #[derive(Clone)]
 pub struct Registration(Value);
 impl Registration {
+    pub fn is_standard_openlineage(&self) -> bool {
+        self.0["framing"] != FRAMED_DEV
+    }
+
     pub fn parse(v: &Value, limits: Limits) -> Result<Self, Error> {
         identity::canonical(v, limits)?;
         fields(

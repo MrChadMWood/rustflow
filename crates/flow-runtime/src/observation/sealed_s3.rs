@@ -100,6 +100,9 @@ fn step_with_reader(
         let sd = &context["source"]["record"]["payload"]["data"];
         let r = Registration::parse(&sd["registration"], b.limits)?;
         let source = SealedS3::parse(&sd["root"])?;
+        if let Some(turn) = store.indexed_resume_raw(intent, &context, b)? {
+            return Ok(json!({"turn":turn,"source_access":"NOT_REQUIRED"}));
+        }
         if !context["closed_generation"].is_null() {
             return Err(Error("OBSERVATION_GENERATION_CLOSED"));
         }
