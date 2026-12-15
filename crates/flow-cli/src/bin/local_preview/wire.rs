@@ -161,11 +161,7 @@ fn present_codec<'de, D: Deserializer<'de>>(
     Ok(Some(codec))
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TriggerRule {
-    AllDone,
-}
+use flow_model::preview_submission::TerminalRule as TriggerRule;
 
 fn present_deadline<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<i64>, D::Error> {
     let deadline = i64::deserialize(d)?;
@@ -722,6 +718,10 @@ impl Plan {
                     || plan.tasks.iter().any(|task| task.subsettable)))
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
+                    || (task.trigger_rule.is_some_and(|rule| {
+                        !rule.valid_parent_count(task.after.len())
+                            || (rule.is_hook() && plan.tasks.iter().any(|t| !t.assets.is_empty()))
+                    }))
                     || (task.trigger_rule.is_some()
                         && (materialization
                             || task.after.is_empty()

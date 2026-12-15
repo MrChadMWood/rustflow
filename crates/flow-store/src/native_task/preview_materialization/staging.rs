@@ -339,7 +339,14 @@ mod tests {
             SqliteTaskStore::open(&path),
             Err(CommandError::Format)
         ));
-        store.conn.pragma_update(None, "user_version", 93).unwrap();
+        store
+            .conn
+            .pragma_update(
+                None,
+                "user_version",
+                crate::native_task::ORDINARY_FORMAT_VERSION,
+            )
+            .unwrap();
         assert!(matches!(
             SqliteTaskStore::open_read_only(&path),
             Err(CommandError::Format)

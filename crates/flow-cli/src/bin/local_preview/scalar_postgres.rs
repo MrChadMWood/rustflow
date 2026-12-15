@@ -144,7 +144,7 @@ impl Cohort {
         let (socket, config) = endpoint.owned_unix();
         let tasks = graph.submissions();
         let deadlines = graph.deadlines();
-        let all_done = graph.all_done();
+        let terminal_rules = graph.terminal_rules();
         let checkpoint_root = graph.deferral_root();
         let inputs = (checkpoint_root.is_none()
             && deadlines.is_empty()
@@ -165,7 +165,7 @@ impl Cohort {
                     PreviewSchedule {
                         deadlines: &deadlines,
                         checkpoint_root,
-                        all_done: &all_done,
+                        terminal_rules: &terminal_rules,
                     },
                     matches!(mode, Mode::Run),
                     until,
@@ -181,7 +181,7 @@ impl Cohort {
             && match checkpoint_root {
                 Some(root) => !launcher.preview_deferral_work(root, deadline())?.has_work,
                 None => {
-                    (!deadlines.is_empty() || !all_done.is_empty())
+                    (!deadlines.is_empty() || !terminal_rules.is_empty())
                         && !launcher.preview_has_work(deadline())?
                 }
             };

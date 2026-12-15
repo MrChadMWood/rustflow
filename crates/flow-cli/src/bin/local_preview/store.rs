@@ -5,7 +5,7 @@ use flow_model::{
         Cancellation, Completion, Deployment, Fence, InvocationId, Receipt, Rejection, TaskCommands,
     },
     ordinary_object::{ObjectFailure, ObjectPlan},
-    preview_submission::PreviewSubmission,
+    preview_submission::{PreviewSubmission, TerminalRules},
     result_bundle::{NamedReturnContract, ResultBundle},
 };
 use flow_store::{
@@ -154,7 +154,7 @@ pub(super) trait PreviewStore: TaskCommands {
         &mut self,
         tasks: &[PreviewSubmission<'_>],
         environment: Option<&PreviewEnvironment>,
-        all_done: &[String],
+        rules: &TerminalRules,
         deadlines: &BTreeMap<String, i64>,
         objects: Option<&ObjectPlan>,
         inputs: Option<&OrdinaryInputBindings>,
@@ -164,7 +164,7 @@ pub(super) trait PreviewStore: TaskCommands {
     fn verify_local_preview_plan(
         &self,
         tasks: &[PreviewSubmission<'_>],
-        all_done: &[String],
+        rules: &TerminalRules,
         deadlines: &BTreeMap<String, i64>,
         objects: Option<&ObjectPlan>,
         inputs: Option<&OrdinaryInputBindings>,
@@ -294,23 +294,23 @@ macro_rules! impl_preview_store {
                 &mut self,
                 tasks: &[PreviewSubmission<'_>],
                 environment: Option<&PreviewEnvironment>,
-                all_done: &[String],
+                rules: &TerminalRules,
                 deadlines: &BTreeMap<String, i64>,
                 objects: Option<&ObjectPlan>,
                 inputs: Option<&OrdinaryInputBindings>,
             ) -> Result<()> {
-                $submit(self, tasks, environment, all_done, deadlines, objects, inputs)
+                $submit(self, tasks, environment, rules, deadlines, objects, inputs)
             }
 
             fn verify_local_preview_plan(
                 &self,
                 tasks: &[PreviewSubmission<'_>],
-                all_done: &[String],
+                rules: &TerminalRules,
                 deadlines: &BTreeMap<String, i64>,
                 objects: Option<&ObjectPlan>,
                 inputs: Option<&OrdinaryInputBindings>,
             ) -> Result<Option<Vec<TaskSnapshot>>> {
-                $verify(self, tasks, all_done, deadlines, objects, inputs)
+                $verify(self, tasks, rules, deadlines, objects, inputs)
             }
 
             fn verify_local_preview_linked_resume(
@@ -371,7 +371,7 @@ fn submit_sqlite(
     store: &mut SqliteTaskStore,
     tasks: &[PreviewSubmission<'_>],
     environment: Option<&PreviewEnvironment>,
-    all_done: &[String],
+    rules: &TerminalRules,
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
@@ -382,14 +382,14 @@ fn submit_sqlite(
             .map_err(Into::into);
     }
     store
-        .submit_local_preview_plan_with_inputs(tasks, environment, all_done, deadlines, inputs)
+        .submit_local_preview_rules(tasks, environment, rules, deadlines, inputs)
         .map_err(Into::into)
 }
 
 fn verify_sqlite(
     store: &SqliteTaskStore,
     tasks: &[PreviewSubmission<'_>],
-    all_done: &[String],
+    rules: &TerminalRules,
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
@@ -397,7 +397,7 @@ fn verify_sqlite(
     if let Some(objects) = objects {
         store.verify_local_object_plan_with_inputs(tasks, objects, inputs)?;
     } else {
-        store.verify_local_preview_plan_with_inputs(tasks, all_done, deadlines, inputs)?;
+        store.verify_local_preview_rules(tasks, rules, deadlines, inputs)?;
     }
     Ok(None)
 }
@@ -406,12 +406,12 @@ fn submit_postgres(
     store: &mut PostgresTasks,
     tasks: &[PreviewSubmission<'_>],
     environment: Option<&PreviewEnvironment>,
-    all_done: &[String],
+    rules: &TerminalRules,
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<()> {
-    if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() {
+    if environment.is_some() || !rules.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
     }
     if let Some(objects) = objects {
@@ -427,12 +427,12 @@ fn submit_postgres(
 fn verify_postgres(
     store: &PostgresTasks,
     tasks: &[PreviewSubmission<'_>],
-    all_done: &[String],
+    rules: &TerminalRules,
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
-    if !all_done.is_empty() || !deadlines.is_empty() {
+    if !rules.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
     }
     if let Some(objects) = objects {

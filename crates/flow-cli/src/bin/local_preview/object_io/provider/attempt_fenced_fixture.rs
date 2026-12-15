@@ -604,7 +604,7 @@ impl FencedAttempt {
         let [evidence] = claim.predecessors.as_slice() else {
             panic!("expected exactly one native predecessor")
         };
-        verify_predecessor(&observer, &claim, evidence, false).unwrap();
+        verify_predecessor(&observer, &claim, evidence, None).unwrap();
         let bundle = predecessor_bundle(&observer, evidence).unwrap();
         let input = object_reference(&bundle).unwrap().clone();
         assert_eq!(input, *retained);
@@ -1192,7 +1192,7 @@ def missing(value):
         [] if index == 0 => Default::default(),
         [producer] if index != 0 => {
             let local_input = || {
-                verify_predecessor(&observer, &claim, producer, false).unwrap();
+                verify_predecessor(&observer, &claim, producer, None).unwrap();
                 let retained = observer.lookup(&producer.commit).unwrap().unwrap();
                 assert_ne!(retained.completion.fence.worker_incarnation, worker);
                 let bundle = predecessor_bundle(&observer, producer).unwrap();

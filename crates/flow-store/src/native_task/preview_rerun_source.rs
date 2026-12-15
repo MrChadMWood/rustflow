@@ -168,7 +168,7 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
     mut pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
 ) -> std::result::Result<PreviewRerun, E> {
     if snapshots.iter().any(|task| {
-        task.all_done
+        task.terminal_rule.is_some()
             || objects.is_none()
                 && matches!(
                     task.state,

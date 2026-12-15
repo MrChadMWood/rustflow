@@ -185,7 +185,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 93;
+const ORDINARY_FORMAT_VERSION: i32 = 94;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -560,7 +560,7 @@ fn ready_page_scoped(
         }
         if eligible
             && match all_done_keys {
-                Some(keys) => predecessors::all_done(conn, &id, &keys)?.is_some(),
+                Some(keys) => predecessors::terminal(conn, &id, &keys)?.is_some(),
                 None => true,
             }
         {

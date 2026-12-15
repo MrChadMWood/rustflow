@@ -387,6 +387,29 @@ fn projects_control_only_all_done_on_the_scalar_profile() {
 }
 
 #[test]
+fn projects_ordinary_hook_conditions_and_rejects_more_than_one_parent() {
+    for rule in ["on_success", "on_failure"] {
+        let source = format!(
+            "{HEADER}{SEED}  notify: {{callable: tasks.notify, after: [seed], trigger_rule: {rule}}}\n"
+        );
+        let report: Value =
+            serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+        assert_eq!(
+            report["tasks"][0],
+            json!({"name": "notify", "inputs": {}, "after": ["seed"], "trigger_rule": rule})
+        );
+        for parents in ["[]", "[seed, other]"] {
+            assert_rejected(
+                &source.replace("[seed]", parents),
+                "YAML_INVALID_HOOK",
+                "/producers/notify/trigger_rule",
+                rule,
+            );
+        }
+    }
+}
+
+#[test]
 fn refuses_invalid_all_done_at_the_declaration() {
     for clauses in [
         "",

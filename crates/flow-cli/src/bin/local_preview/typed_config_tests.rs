@@ -110,7 +110,7 @@ fn single_snapshot(store: &SqliteTaskStore) -> TaskState {
     assert_eq!(tasks.len(), 1);
     let task = tasks.pop().unwrap();
     assert_eq!(task.name, "work");
-    assert!(task.predecessors.is_empty() && !task.all_done);
+    assert!(task.predecessors.is_empty() && task.terminal_rule.is_none());
     task.state
 }
 

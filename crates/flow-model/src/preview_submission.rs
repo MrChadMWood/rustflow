@@ -87,3 +87,43 @@ fn validate_plan(
     }
     Ok(())
 }
+/// Bounded scalar-preview gate, not a general workflow trigger rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalRule {
+    AllDone = 0,
+    OnSuccess = 1,
+    OnFailure = 2,
+}
+
+impl TerminalRule {
+    pub fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::AllDone),
+            1 => Some(Self::OnSuccess),
+            2 => Some(Self::OnFailure),
+            _ => None,
+        }
+    }
+
+    pub fn accepts(self, succeeded: bool) -> bool {
+        match self {
+            Self::AllDone => true,
+            Self::OnSuccess => succeeded,
+            Self::OnFailure => !succeeded,
+        }
+    }
+
+    pub fn valid_parent_count(self, count: usize) -> bool {
+        match self {
+            Self::AllDone => count > 0,
+            _ => count == 1,
+        }
+    }
+
+    pub fn is_hook(self) -> bool {
+        self != Self::AllDone
+    }
+}
+
+pub type TerminalRules = std::collections::BTreeMap<String, TerminalRule>;

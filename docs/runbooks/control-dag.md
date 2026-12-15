@@ -133,6 +133,55 @@ reports `failed` and `finish` reports `blocked` without executing. Raise
 This preview supports static all-success dependencies, not tolerant joins,
 dynamic expansion, task-group selection, or arbitrary reprocessing.
 
+## Run a follow-up on one task's accepted outcome
+
+On unconfigured scalar SQLite or dedicated Unix-socket PostgreSQL, add a
+regular Python task for each outcome you want to handle:
+
+```python
+from flow_sdk.local import task
+
+
+@task
+def load():
+    return False
+
+
+@task(after=["load"], trigger_rule="on_success")
+def notify_loaded():
+    print("Load succeeded")
+    return None
+
+
+@task(after=["load"], trigger_rule="on_failure")
+def notify_failed():
+    print("Load failed")
+    return None
+```
+
+Exactly one `after` parent is required per hook; several hooks
+may name the same parent. Hooks are control-only, with no inputs, asset
+declarations, or retry policy of their own. On SQLite, the same declaration
+can be written [in YAML](ordinary-yaml.md#run-an-ordinary-follow-up).
+
+`False` and `None` are successful parent returns. A hook is eligible only
+after a matching native accepted success or definitive failure; waiting to
+retry, being held, or never starting is not a definitive failure. After
+`flow resume` the scheduler reuses accepted parent and hook receipts, and
+does not repeat accepted bodies. A lost, unaccepted attempt is subject to
+the ordinary hold policy, not an exactly-once guarantee for external effects.
+
+Reports list hooks in `follow_ups`. An opposite accepted parent outcome
+reports `not_applicable` for the hook, without creating a task attempt or
+receipt. A hook's own failure is retained separately and does not by itself
+fail the run or change the parent's receipt. To make a successful hook a
+required postcondition, have an ordinary task depend on it with `after`;
+that ordinary task will be blocked if the hook fails or does not apply.
+Graphs without hook declarations keep their existing behavior and report
+shape. This route is for `run`, exact `resume`, and `inspect`, not managed
+objects, configured placement, deadlines, deferral, `RetrySafe`, or linked
+execution.
+
 ## Verify the installed wheel
 
 Run these from the matching checkout with a wheel built outside it:

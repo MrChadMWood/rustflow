@@ -13,6 +13,7 @@ use super::*;
 use flow_model::{
     artifact_ref::ArtifactRef,
     ordinary_object::{ObjectCodec, ObjectFailure},
+    preview_submission::TerminalRule,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use serde_json::Value;
@@ -98,8 +99,7 @@ pub(super) fn local_value_artifact(value: &Value, limit: u64) -> Option<Artifact
 pub struct TaskSnapshot {
     pub name: String,
     pub predecessors: Vec<String>,
-    /// Whether every parent needs a definitive ordinary receipt, not success alone.
-    pub all_done: bool,
+    pub terminal_rule: Option<TerminalRule>,
     pub state: TaskState,
 }
 
@@ -463,7 +463,7 @@ impl SqliteTaskStore {
                         i.epoch, i.retry_delay_ms, i.retry_max, i.retry_exponential, f.eligible_at_ms, i.inputs,
                         i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
                             WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
-                        i.output_contract = ?3, i.placement, j.task IS NOT NULL,
+                        i.output_contract = ?3, i.placement, j.rule,
                         i.once_only = 0 AND i.required_outputs IS NULL AND i.capture_contract IS NULL
                             AND i.consumption_contract IS NULL AND i.protected_binding IS NULL
                             AND i.protected_consumption IS NULL AND i.gated_recipe IS NULL
@@ -612,11 +612,18 @@ impl SqliteTaskStore {
                 let codec = objects
                     .as_ref()
                     .and_then(|plan| plan.objects.outputs.get(&id.task));
-                let all_done: bool = row.get(19)?;
-                if all_done
-                    && (predecessors.is_empty()
+                let terminal_rule = row
+                    .get::<_, Option<i32>>(19)?
+                    .map(|code| TerminalRule::from_code(code).ok_or(CommandError::Format))
+                    .transpose()?;
+                if let Some(rule) = terminal_rule
+                    && (!rule.valid_parent_count(predecessors.len())
                         || retry.is_some()
-                        || (epoch > 0 && predecessors::all_done(tx, &id, &keys)?.is_none()))
+                        || (rule.is_hook()
+                            && (epoch > 1
+                                || row.get::<_, String>(15)?
+                                    != input_bindings_digest(&BTreeMap::new())?))
+                        || (epoch > 0 && predecessors::terminal(tx, &id, &keys)?.is_none()))
                 {
                     return Err(CommandError::Format);
                 }
@@ -761,7 +768,7 @@ impl SqliteTaskStore {
                 tasks.push(TaskSnapshot {
                     name: id.task,
                     predecessors,
-                    all_done,
+                    terminal_rule,
                     state,
                 });
             }
@@ -809,7 +816,11 @@ impl SqliteTaskStore {
                 [MAX_TASKS + 1],
                 |r| r.get(0),
             )?;
-            if tasks.iter().filter(|task| task.all_done).count() != count as usize
+            if tasks
+                .iter()
+                .filter(|task| task.terminal_rule.is_some())
+                .count()
+                != count as usize
                 || super::preview_rerun_target::read_link(tx)?.is_some()
             {
                 return Err(CommandError::Format);

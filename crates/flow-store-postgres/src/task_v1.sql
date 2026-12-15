@@ -160,11 +160,15 @@ CREATE TABLE flow_native_v1.preview_all_done (
     run text COLLATE "C" NOT NULL CHECK (run = 'local-preview-v1'),
     revision text COLLATE "C" NOT NULL,
     task text COLLATE "C" NOT NULL,
+    rule integer NOT NULL DEFAULT 0,
+    CONSTRAINT preview_terminal_rule_v1 CHECK (rule IN (0, 1, 2)),
     PRIMARY KEY (run, revision, task),
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
 );
 
-CREATE FUNCTION flow_native_v1.protect_preview_all_done() RETURNS trigger
+-- Version the authenticated trigger identity so a reader that only knows
+-- all_done cannot attach and misinterpret a success- or failure-only rule.
+CREATE FUNCTION flow_native_v1.protect_preview_terminal_rule() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
 BEGIN
     IF TG_OP <> 'INSERT'
@@ -191,10 +195,10 @@ BEGIN
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER protect_preview_all_done BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+CREATE TRIGGER protect_preview_terminal_rule BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
 ON flow_native_v1.preview_all_done FOR EACH STATEMENT
-EXECUTE FUNCTION flow_native_v1.protect_preview_all_done();
-ALTER TABLE flow_native_v1.preview_all_done ENABLE ALWAYS TRIGGER protect_preview_all_done;
+EXECUTE FUNCTION flow_native_v1.protect_preview_terminal_rule();
+ALTER TABLE flow_native_v1.preview_all_done ENABLE ALWAYS TRIGGER protect_preview_terminal_rule;
 
 -- Expiry and passive inspection have no source plan to re-derive the policy.
 -- Check the final row so even a change by a BEFORE trigger cannot repin it.

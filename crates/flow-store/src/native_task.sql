@@ -164,12 +164,13 @@ BEGIN
     SELECT RAISE(ABORT, 'ordinary deadline graph is closed');
 END;
 
--- A row opts this invocation into the bounded ordinary-preview all_done rule.
+-- An immutable scalar terminal rule: all_done (0), success (1), failure (2).
 -- Rules are installed after all invocations, in the fresh graph transaction.
 CREATE TABLE preview_all_done (
     run TEXT NOT NULL CHECK (run = 'local-preview-v1'),
     revision TEXT NOT NULL,
     task TEXT NOT NULL,
+    rule INTEGER NOT NULL DEFAULT 0 CHECK (rule IN (0, 1, 2)),
     PRIMARY KEY (run, revision, task),
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
 ) STRICT, WITHOUT ROWID;

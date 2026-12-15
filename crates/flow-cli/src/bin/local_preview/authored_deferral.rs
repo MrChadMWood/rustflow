@@ -205,7 +205,7 @@ pub(in super::super) fn execute(
             .filter_map(|(name, upstream)| (upstream == &evidence.task).then_some(name))
             .collect();
         if let Some(bundle) =
-            store.predecessor(claim, evidence, false, !aliases.is_empty(), timing)?
+            store.predecessor(claim, evidence, None, !aliases.is_empty(), timing)?
         {
             let value = Scalar::from_bundle(&bundle)?;
             inputs.extend(aliases.into_iter().map(|name| (name, value)));

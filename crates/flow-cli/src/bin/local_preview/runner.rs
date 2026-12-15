@@ -6,7 +6,7 @@ use flow_model::{
         OutcomeStatus, PredecessorEvidence, TaskCommands, valid_key,
     },
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
-    preview_submission::PreviewSubmission,
+    preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_artifacts::LocalArtifacts;
@@ -2078,7 +2078,7 @@ where
     Error: From<S::Error>,
 {
     let tasks = graph.submissions();
-    let all_done = graph.all_done();
+    let rules = graph.terminal_rules();
     let deadlines = graph.deadlines();
     let workers = match launch {
         Launch::Configured(mut placement) => {
@@ -2173,7 +2173,7 @@ where
             )
         }
         Launch::Unconfigured(workers, environment) => {
-            let inputs: Option<OrdinaryInputBindings> = (all_done.is_empty()
+            let inputs: Option<OrdinaryInputBindings> = (rules.is_empty()
                 && deadlines.is_empty()
                 && graph.deferral_root().is_none()
                 && tasks
@@ -2187,7 +2187,7 @@ where
                     (Mode::Run, _) => store.submit_local_preview_plan(
                         &tasks,
                         environment,
-                        &all_done,
+                        &rules,
                         &deadlines,
                         graph.objects.as_ref(),
                         inputs.as_ref(),
@@ -2205,7 +2205,7 @@ where
                         let object_snapshot = store
                             .verify_local_preview_plan(
                                 &tasks,
-                                &all_done,
+                                &rules,
                                 &deadlines,
                                 graph.objects.as_ref(),
                                 inputs.as_ref(),
@@ -2221,11 +2221,13 @@ where
                         } else if cas.is_some() && graph.objects.is_none() {
                             preflight_artifacts(&store.snapshot()?, graph, cas)?;
                         }
-                        // Deadline plans are unconfigured scalar SQLite. If the
-                        // verified plan has neither ready work nor a dispatch to
-                        // supervise or recover, do not open writable connections
-                        // or register workers just to report from the reader.
-                        if !deadlines.is_empty() && !store.has_work(&BTreeSet::new())? {
+                        // Terminal-control and deadline plans are unconfigured
+                        // scalars. If no work is ready or dispatched, report
+                        // without registering a new worker, even when a hook
+                        // was not applicable or one of the tasks failed.
+                        if (!deadlines.is_empty() || !rules.is_empty())
+                            && !store.has_work(&BTreeSet::new())?
+                        {
                             return Ok(u8::from(!report_run(&store, None)?));
                         }
                     }
@@ -2661,15 +2663,16 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    fn all_done(&self) -> Vec<String> {
-        let mut joins: Vec<_> = self
-            .entries
+    fn terminal_rules(&self) -> TerminalRules {
+        self.entries
             .iter()
-            .filter(|entry| entry.task.trigger_rule.is_some())
-            .map(|entry| entry.task.name.clone())
-            .collect();
-        joins.sort_unstable();
-        joins
+            .filter_map(|entry| {
+                entry
+                    .task
+                    .trigger_rule
+                    .map(|rule| (entry.task.name.clone(), rule))
+            })
+            .collect()
     }
 
     fn input_bindings(&self) -> OrdinaryInputBindings {
@@ -3087,17 +3090,15 @@ where
         &self,
         claim: &Admission,
         evidence: &PredecessorEvidence,
-        all_done: bool,
+        rule: Option<TerminalRule>,
         with_data: bool,
         timing: Preparation<'_>,
     ) -> Result<Option<ResultBundle>> {
         match self {
-            Self::Standard(store) => {
-                store.predecessor(claim, evidence, all_done, with_data, timing)
-            }
+            Self::Standard(store) => store.predecessor(claim, evidence, rule, with_data, timing),
             Self::Postgres(worker) => {
                 let (receipt, bundle) = worker.predecessor(&evidence.commit, with_data, timing)?;
-                verify_predecessor_receipt(&receipt.completion, claim, evidence, all_done)?;
+                verify_predecessor_receipt(&receipt.completion, claim, evidence, rule)?;
                 if let Some(bundle) = &bundle {
                     verify_predecessor_bundle(bundle, evidence)?;
                 }
@@ -3608,13 +3609,8 @@ fn exchange<'a>(
             .inputs
             .values()
             .any(|upstream| upstream == &evidence.task);
-        let Some(bundle) = store.predecessor(
-            claim,
-            evidence,
-            entry.task.trigger_rule.is_some(),
-            with_data,
-            timing,
-        )?
+        let Some(bundle) =
+            store.predecessor(claim, evidence, entry.task.trigger_rule, with_data, timing)?
         else {
             continue;
         };
@@ -3783,7 +3779,7 @@ trait PredecessorReader {
         &self,
         claim: &Admission,
         evidence: &PredecessorEvidence,
-        all_done: bool,
+        rule: Option<TerminalRule>,
         with_data: bool,
         timing: Preparation<'_>,
     ) -> Result<Option<ResultBundle>>;
@@ -3797,11 +3793,11 @@ where
         &self,
         claim: &Admission,
         evidence: &PredecessorEvidence,
-        all_done: bool,
+        rule: Option<TerminalRule>,
         with_data: bool,
         _timing: Preparation<'_>,
     ) -> Result<Option<ResultBundle>> {
-        verify_predecessor(self, claim, evidence, all_done)?;
+        verify_predecessor(self, claim, evidence, rule)?;
         with_data
             .then(|| predecessor_bundle(self, evidence))
             .transpose()
@@ -3812,7 +3808,7 @@ fn verify_predecessor<S: PreviewStore>(
     store: &S,
     claim: &Admission,
     evidence: &PredecessorEvidence,
-    all_done: bool,
+    rule: Option<TerminalRule>,
 ) -> Result<()>
 where
     Error: From<S::Error>,
@@ -3821,22 +3817,25 @@ where
         .lookup(&evidence.commit)?
         .ok_or(Error::Native)?
         .completion;
-    verify_predecessor_receipt(&receipt, claim, evidence, all_done)
+    verify_predecessor_receipt(&receipt, claim, evidence, rule)
 }
 
 fn verify_predecessor_receipt(
     receipt: &Completion,
     claim: &Admission,
     evidence: &PredecessorEvidence,
-    all_done: bool,
+    rule: Option<TerminalRule>,
 ) -> Result<()> {
     let id = &receipt.fence.invocation;
     // Accepted history retains its original fence, even after restore.
+    let accepted = match receipt.status {
+        OutcomeStatus::Succeeded => rule.is_none_or(|rule| rule.accepts(true)),
+        OutcomeStatus::Failed => {
+            rule.is_some_and(|rule| rule.accepts(false)) && receipt.outcome == failed_outcome()
+        }
+    };
     if receipt.commit != evidence.commit
-        || !(receipt.status == OutcomeStatus::Succeeded
-            || (all_done
-                && receipt.status == OutcomeStatus::Failed
-                && receipt.outcome == failed_outcome()))
+        || !accepted
         || receipt.outcome != evidence.outcome
         || receipt.fence.deployment.namespace != claim.fence.deployment.namespace
         || id.run != claim.invocation.id.run
@@ -4098,6 +4097,8 @@ enum Disposition {
 struct Report {
     version: u8,
     tasks: BTreeMap<String, Outcome>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    follow_ups: TerminalRules,
     #[serde(skip_serializing_if = "Option::is_none")]
     rerun: Option<RerunReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4235,6 +4236,7 @@ enum Outcome {
         stage: Option<ObjectFailure>,
     },
     Blocked,
+    NotApplicable,
     Pending,
     RetryWaiting {
         eligible_at_ms: i64,
@@ -4279,15 +4281,19 @@ fn report(
 ) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
+    let mut follow_ups = TerminalRules::new();
     // Project the one native read snapshot. Blocked work has no fabricated claim
     // or failed receipt: it has an impossible required-success predecessor.
     for row in snapshot {
         if !wire::identifier(&row.name) {
             return Err(Error::Native);
         }
+        if let Some(rule) = row.terminal_rule.filter(|rule| rule.is_hook()) {
+            follow_ups.insert(row.name.clone(), rule);
+        }
         let state = match row.state {
             TaskState::Queued => {
-                dependencies.insert(row.name.clone(), (row.predecessors, row.all_done));
+                dependencies.insert(row.name.clone(), (row.predecessors, row.terminal_rule));
                 Outcome::Pending
             }
             TaskState::InFlight => Outcome::Pending,
@@ -4361,18 +4367,31 @@ fn report(
     }
     loop {
         let mut changed = false;
-        for (name, (predecessors, all_done)) in &dependencies {
+        for (name, (predecessors, rule)) in &dependencies {
             if matches!(tasks[name], Outcome::Pending) {
                 let mut blocked = false;
                 for upstream in predecessors {
                     let state = tasks.get(upstream).ok_or(Error::Native)?;
+                    if let Some(rule) = rule.filter(|rule| rule.is_hook()) {
+                        let opposite = match state {
+                            Outcome::Succeeded { .. } => !rule.accepts(true),
+                            Outcome::Failed { .. } => !rule.accepts(false),
+                            _ => false,
+                        };
+                        if opposite {
+                            tasks.insert(name.clone(), Outcome::NotApplicable);
+                            changed = true;
+                            break;
+                        }
+                    }
                     blocked |= matches!(
                         state,
                         Outcome::Blocked
+                            | Outcome::NotApplicable
                             | Outcome::Cancelled
                             | Outcome::Held
                             | Outcome::DeadlineExpired { .. }
-                    ) || (!all_done && matches!(state, Outcome::Failed { .. }));
+                    ) || (rule.is_none() && matches!(state, Outcome::Failed { .. }));
                 }
                 if blocked {
                     tasks.insert(name.clone(), Outcome::Blocked);
@@ -4384,12 +4403,18 @@ fn report(
             break;
         }
     }
-    let all_succeeded = tasks
-        .values()
-        .all(|outcome| matches!(outcome, Outcome::Succeeded { .. }));
+    let all_succeeded = tasks.iter().all(|(name, outcome)| {
+        matches!(outcome, Outcome::Succeeded { .. })
+            || (follow_ups.contains_key(name)
+                && matches!(
+                    outcome,
+                    Outcome::Failed { .. } | Outcome::NotApplicable | Outcome::Blocked
+                ))
+    });
     write_response(&Report {
         version: 1,
         tasks,
+        follow_ups,
         rerun: link.map(RerunReport::new).transpose()?,
         placement_revision,
     })?;
