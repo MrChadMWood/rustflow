@@ -3,13 +3,17 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 
 from local_preview import ROOT, require
 from ordinary_retry import install_sqlite_venv
+from ordinary_resume import wait_for
 
 
 SOURCE = """\
@@ -857,6 +861,14 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
         print("mapped mixed accepted one receipt with independently named exact outputs:", json.dumps(after, sort_keys=True))
     if two_day_output:
         two_day_source = paired_source[:paired_source.index('    result = {"daily:total"')] + """\
+    if Path("v3-interrupt").exists():
+        import time
+        Path("v3-interrupt-entered").write_bytes(b"once\\n")
+        deadline = time.monotonic() + 15
+        while not Path("v3-interrupt-release").exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("interruption fixture was not released")
+            time.sleep(0.01)
     result = {
         "whole-asset": b"v3:whole",
         "civil-day:1730764800": b"v3:Nov5",
@@ -992,6 +1004,52 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
             require(len(attempts(target)) == 4, attempts(target))
             require(json.loads(inspect(target, identity, expected=triple).stdout) == before, before)
             print(f"v3 {failure} retained the original three-scope hold")
+
+        target, store, identity, before = prime("v3-interrupted", triple)
+        (root / "v3-interrupt").touch()
+        command = [
+            flow, "mapped", "resume-window", profile, source, "--db", target,
+            "--window-pin", triple["window_pin"], "--plan-revision", triple["plan_revision"],
+            "--exact-input-pin", triple["exact_input_pin"], "--artifact-root", store,
+            "--incarnation", identity,
+        ]
+        with subprocess.Popen(
+            command, cwd=root, env=environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as cli:
+            try:
+                wait_for(root / "v3-interrupt-entered", cli)
+                [(attempt, epoch, phase, generation, released, commit, outbox)] = native_sink_rows(target)
+                require((epoch, phase, generation, released, commit, outbox)
+                        == (1, "dispatch", 1, 0, None, None), native_sink_rows(target))
+                children = Path(f"/proc/{cli.pid}/task/{cli.pid}/children")
+                [child] = children.read_text().split()
+                pid = int(child)
+                fd = os.pidfd_open(pid)
+                try:
+                    engine = Path(f"/proc/{pid}/exe").resolve(strict=True)
+                    require(engine.name == "flow-local" and engine.is_relative_to(flow.parents[1]), engine)
+                    require(children.read_text().split() == [child], "native supervisor changed")
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                finally:
+                    os.close(fd)
+                stdout, stderr = cli.communicate(timeout=8)
+                require(cli.returncode != 0 and not stdout, (cli.returncode, stdout, stderr))
+            finally:
+                (root / "v3-interrupt-release").touch()
+                if cli.poll() is None:
+                    cli.kill()
+        with sqlite3.connect(target.as_uri() + "?mode=ro", uri=True) as conn:
+            deadline, = conn.execute("SELECT deadline FROM attempt WHERE id = ?", (attempt,)).fetchone()
+        time.sleep(max(0, (deadline + 50) / 1000 - time.time()))
+        invocations = (root / "paired-invocations").read_bytes()
+        run_v3(target, store, identity, status=1)
+        require((root / "paired-invocations").read_bytes() == invocations, "interrupted sink repeated")
+        require(native_sink_rows(target) == [(attempt, 1, "held", 1, 0, None, None)],
+                native_sink_rows(target))
+        require(len(attempts(target)) == 4 and not list((store / namespace).glob("blob-*")), target)
+        require(json.loads(inspect(target, identity, expected=triple).stdout) == before, before)
+        print("v3 supervisor interruption retained the original hold after natural expiry")
     print("stock SQLite monthly DATA window passed")
 
 
