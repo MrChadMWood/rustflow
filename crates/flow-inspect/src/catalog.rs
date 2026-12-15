@@ -67,6 +67,7 @@ pub enum PageKind {
     RunIndex,
     AssetDetail,
     RunDetail,
+    ReceiptLineage,
     ObservedIndex,
     ObservedDetail,
 }
@@ -78,6 +79,7 @@ impl PageKind {
             Self::RunIndex => ("index", "run"),
             Self::AssetDetail => ("detail", "asset"),
             Self::RunDetail => ("detail", "run"),
+            Self::ReceiptLineage => ("receipt-lineage", "run"),
             Self::ObservedIndex => ("index", "observed"),
             Self::ObservedDetail => ("detail", "observed"),
         }

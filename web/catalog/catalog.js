@@ -135,6 +135,64 @@ function showOrdinaryAncestry(parent, ancestry) {
     }
 }
 
+function showReceiptLineage(parent, catalog, run) {
+    add(parent, "h3", "Task receipt lineage and impact");
+    add(parent, "p", "Native accepted receipts identify the endpoints. Edges are supplied DATA bindings, not observed lineage or proof of actual reads. No asset aliases, control dependencies, or scheduling authority are inferred.");
+    const {native, generation} = catalog.root;
+    const pins = add(parent, "dl", "");
+    field(pins, "Pinned generation", generation);
+    field(pins, "Native source", `${native.workspace} / ${native.incarnation} / ${run.id}`);
+    field(pins, "Graph revision", run.receipt_lineage.revision);
+    field(pins, "Evidence captured at", new Date(catalog.root.freshness.captured_at * 1000).toISOString());
+    const entries = new Map(run.receipt_lineage.entries.map(e => [e.pin.task, e]));
+    const caption = task => `${entries.get(task).label} — ${task}`;
+    const pick = add(parent, "details", "");
+    pick.open = true;
+    add(pick, "summary", "Start at an exact task receipt");
+    const choices = add(pick, "ul", "");
+    const view = add(parent, "section", "");
+    view.setAttribute("aria-label", "Receipt path");
+    const select = async (task, trail, via = null) => {
+        const point = await catalog.receiptPoint(run, task, via);
+        render([...trail, {point, via}]);
+    };
+    for (const task of entries.keys()) {
+        button(add(choices, "li", ""), caption(task), () => action(() => select(task, [])));
+    }
+    function render(trail) {
+        const {point, via} = trail.at(-1);
+        const {pin} = point;
+        view.replaceChildren();
+        const heading = add(view, "h4", caption(pin.task));
+        heading.tabIndex = -1;
+        add(view, "p", `Exact task path: ${trail.map(e => e.point.pin.task).join(" / ")}`);
+        if (trail.length > 1) button(view, "Back one receipt", () => render(trail.slice(0, -1)));
+        const receipt = add(view, "dl", "");
+        field(receipt, "Evidence source", "Native accepted task receipt");
+        field(receipt, "Attempt", pin.attempt);
+        field(receipt, "Commit", pin.commit);
+        field(receipt, "Outcome digest", pin.outcome);
+        field(receipt, "Observed read / transformation", null);
+        if (via) field(receipt, "Supplied parameter followed", via.input);
+        for (const [direction, title] of [["upstream", "Upstream supplied inputs"],
+            ["downstream", "Downstream supplied impact"]]) {
+            list(view, title, point[direction], (li, e) => {
+                add(li, "span", `${caption(e.task)} · DATA parameter: ${e.input}`);
+                if (trail.some(step => step.point.pin.task === e.task)) {
+                    add(li, "p", "Already on this receipt path.");
+                } else if (trail.length >= 16) {
+                    add(li, "p", "Receipt path depth limit reached.");
+                } else {
+                    button(li, `Follow ${direction} to ${e.task}`, () => action(() =>
+                        select(e.task, trail, {from: pin.task, input: e.input, direction})));
+                }
+            });
+        }
+        status(`Showing receipt ${pin.task} in generation ${generation}.`);
+        heading.focus();
+    }
+}
+
 function showInvocations(parent, evidence) {
     add(parent, "h3", "Native invocation evidence");
     if (!evidence) {
@@ -725,6 +783,7 @@ async function start() {
                 list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
                 showInvocations(detail, v.invocation_evidence);
                 if (v.ordinary_ancestry) showAncestry(detail, catalog, v);
+                if (v.receipt_lineage) showReceiptLineage(detail, catalog, v);
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 if (v.ordered_pass) showOrderedPass(detail, v.ordered_pass);
                 if (v.postgres_ordered) showPostgresOrdered(detail, v.postgres_ordered);

@@ -946,6 +946,28 @@ async function reconciledSensor(run, id, root) {
     return n.read_cut === await sha256(new TextEncoder().encode(selected));
 }
 
+const lineagePin = v => shape(v, "task", "attempt", "commit", "outcome")
+    && nativeKey(v.task) && nativeKey(v.attempt) && nativeKey(v.commit)
+    && v.commit === `local:${v.attempt}` && digest(v.outcome);
+
+function receiptDirectory(run, root, isPage) {
+    const v = run.receipt_lineage;
+    return root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
+        && root.observation === null && !root.archives.length && !root.indexes.asset.length
+        && root.indexes.run.length === 1 && root.indexes.run[0].first === run.id
+        && root.indexes.run[0].last === run.id && run.id === "local-preview-v1"
+        && run.source_url === null && run.lineage === null
+        && shape(v, "format", "revision", "entries")
+        && v.format === "rustflow.catalog-receipt-lineage/1" && digest(v.revision)
+        && list(v.entries, 64, entry => shape(entry, "pin", "label", "detail")
+            && lineagePin(entry.pin) && text(entry.label) && isPage(entry.detail))
+        && v.entries.length > 0 && v.entries.length === run.attempts?.length
+        && new Set(v.entries.map(e => e.pin.attempt)).size === v.entries.length
+        && v.entries.every(({pin}, i, entries) => (!i || entries[i - 1].pin.task < pin.task)
+            && run.attempts[i].id === pin.attempt
+            && run.attempts[i].status === `accepted success (task ${pin.task})`);
+}
+
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
@@ -971,6 +993,7 @@ function catalogAt(root, base) {
     const partition = v => shape(v, "key", "version", "schema", "checks") && text(v.key)
         && nullable(text, v.version) && nullable(text, v.schema) && nullable(a => list(a, 32, text), v.checks);
     const attempt = v => shape(v, "id", "status") && entityId(v.id) && text(v.status);
+    const directories = new WeakMap();
     return Object.freeze({
         root: freeze(root),
         async retainedUpstream(detail) {
@@ -1002,6 +1025,29 @@ function catalogAt(root, base) {
                 && rows.at(-1).id === range.last && rows.every((r, k) => k === 0 || rows[k - 1].id < r.id));
             return rows;
         },
+        async receiptPoint(run, task, via = null) {
+            const index = directories.get(run);
+            const entry = index?.get(task);
+            check(entry, "Receipt not in this pinned directory");
+            const v = await page(entry.detail, "receipt-lineage", "run");
+            const edge = e => shape(e, "task", "input") && e.task !== task && index.has(e.task)
+                && nativeKey(e.input);
+            check(shape(v, "invocation", "pin", "upstream", "downstream")
+                && invocationId(v.invocation) && v.invocation.run === run.id
+                && v.invocation.revision === run.receipt_lineage.revision && v.invocation.task === task
+                && lineagePin(v.pin) && canonical(v.pin) === canonical(entry.pin)
+                && list(v.upstream, 512, edge) && list(v.downstream, 512, edge)
+                && v.upstream.every((e, i, a) => !i || a[i - 1].input < e.input)
+                && v.downstream.every((e, i, a) => !i || a[i - 1].task < e.task
+                    || a[i - 1].task === e.task && a[i - 1].input < e.input),
+            "Invalid receipt lineage page");
+            if (via) {
+                const reverse = via.direction === "upstream" ? v.downstream : v.upstream;
+                check(reverse.some(e => e.task === via.from && e.input === via.input),
+                    "Supplied edge does not match at both endpoints");
+            }
+            return v;
+        },
         async detail(kind, id, ref) {
             const v = await page(ref, "detail", kind);
             const runField = key => kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, key);
@@ -1016,6 +1062,7 @@ function catalogAt(root, base) {
             const hasPostgresOrdered = runField("postgres_ordered");
             const hasPackedHistory = runField("packed_history");
             const hasOrdinaryAncestry = runField("ordinary_ancestry");
+            const hasReceiptLineage = runField("receipt_lineage");
             const hasAttestedCapture = runField("attested_capture");
             const hasSuppliedInputs = kind === "asset" && v !== null && typeof v === "object"
                 && Object.hasOwn(v, "supplied_inputs");
@@ -1031,6 +1078,7 @@ function catalogAt(root, base) {
             if (hasPostgresOrdered) fields.push("postgres_ordered");
             if (hasPackedHistory) fields.push("packed_history");
             if (hasOrdinaryAncestry) fields.push("ordinary_ancestry");
+            if (hasReceiptLineage) fields.push("receipt_lineage");
             if (hasAttestedCapture) fields.push("attested_capture");
             const pairedObservation = kind === "observed" && Array.isArray(root.observation);
             if (pairedObservation) fields.push("observation_source");
@@ -1054,6 +1102,11 @@ function catalogAt(root, base) {
             if (hasSuppliedInputs) check(await suppliedInputs(v, root, base), "Invalid supplied input detail");
             if (hasOrdinaryAncestry) check(fields.length === 7 && await ordinaryAncestry(v, root),
                 "Invalid ordinary ancestry detail");
+            if (hasReceiptLineage) {
+                check(fields.length === 7 && receiptDirectory(v, root, isPage), "Invalid receipt lineage directory");
+                freeze(v);
+                directories.set(v, new Map(v.receipt_lineage.entries.map(e => [e.pin.task, e])));
+            }
             if (hasPackedHistory) {
                 check(fields.length === 7 && id === root.indexes.run[0].first && v.label === id
                     && v.attempts === null && v.lineage === null && v.source_url === null);

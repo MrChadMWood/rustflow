@@ -54,7 +54,7 @@ pub use exact_consumption::{
     CatalogConsumptionSelection, CatalogExportConsumption,
 };
 mod ordinary_ancestry;
-pub use ordinary_ancestry::OrdinaryAncestry;
+pub use ordinary_ancestry::{CatalogReceiptLineage, OrdinaryAncestry};
 mod supplied_inputs;
 pub use supplied_inputs::{CatalogSuppliedInputSelection, CatalogSuppliedInputs};
 
