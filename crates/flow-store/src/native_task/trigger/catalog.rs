@@ -326,7 +326,8 @@ impl SqliteTaskStore {
         )?;
         #[cfg(target_os = "linux")]
         require(
-            schedule
+            !super::sensor::is_catalog_sensor(schedule.trigger())
+                && schedule
                 .trigger()
                 .starts_with(scheduled_sealed_json::TRIGGER_PREFIX)
                 == sealed_json_cut(schedule.target())
@@ -1223,7 +1224,13 @@ fn publication_digest(cut: &CatalogTaskCut) -> Result<String> {
     cut.digest().ok_or(Rejection::Invalid.into())
 }
 
-fn publish_cut(tx: &Connection, cut: &CatalogTaskCut, digest: String) -> Result<String> {
+#[cfg(target_os = "linux")]
+pub(super) fn sensor_target_digest(cut: &CatalogTaskCut) -> Result<String> {
+    require(disposition::ordinary_scalar(cut))?;
+    publication_digest(cut)
+}
+
+pub(super) fn publish_cut(tx: &Connection, cut: &CatalogTaskCut, digest: String) -> Result<String> {
     #[cfg(target_os = "linux")]
     if super::super::preview_materialization::closed(tx)? {
         return Err(Rejection::Conflict.into());

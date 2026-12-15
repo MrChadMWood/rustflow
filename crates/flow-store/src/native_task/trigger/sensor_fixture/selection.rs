@@ -6,6 +6,7 @@ use crate::native_task::{InvocationId, MAX_TRIGGER_REQUESTS, TriggerCursor, Trig
 use flow_model::native_task::{LossPolicy, valid_digest, valid_key};
 use std::collections::BTreeMap;
 
+#[path = "selection/authority.rs"]
 pub(in crate::native_task::trigger) mod authority;
 
 const MAX_WINDOWS: usize = 8;

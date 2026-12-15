@@ -31,8 +31,10 @@ pub use dispatch::TriggerRun;
 mod sensor;
 #[cfg(target_os = "linux")]
 pub use sensor::{SensorEvaluationOrigin, sensor_output_contract};
+#[cfg(target_os = "linux")]
+pub(super) mod sensor_acceptance;
 #[cfg(all(test, target_os = "linux"))]
-pub(super) mod sensor_fixture;
+pub(super) use sensor_acceptance as sensor_fixture;
 #[cfg(all(
     target_os = "linux",
     any(
@@ -135,7 +137,7 @@ enum EvaluationKind<'a> {
             &'a TriggerCursor,
         ),
     ),
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     FreshSensor(&'a TriggerCursor),
 }
 
@@ -218,6 +220,8 @@ fn accept_in_transaction(
         !trigger.starts_with(catalog::scheduled_sealed_json::TRIGGER_PREFIX)
             || matches!(kind, EvaluationKind::Schedule(_)),
     )?;
+    #[cfg(target_os = "linux")]
+    require(!sensor::is_catalog_sensor(trigger) || matches!(kind, EvaluationKind::FreshSensor(_)))?;
     require(campaign || !evaluation.requests.iter().any(reserves_stage_request))?;
     let (original, allow_replay) = match kind {
         EvaluationKind::Detached | EvaluationKind::OrderedCapture => (None, true),
@@ -229,7 +233,7 @@ fn accept_in_transaction(
             catalog::require_registration(tx, schedule)?;
             (Some(original), true)
         }
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         EvaluationKind::FreshSensor(original) => (Some(original), false),
     };
     // BEGIN IMMEDIATE serializes the read/compare/write across connections.

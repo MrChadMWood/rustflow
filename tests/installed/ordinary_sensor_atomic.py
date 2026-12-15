@@ -1,0 +1,51 @@
+"""Rehearse the sensor race and restart using an exact installed wheel."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from local_preview import ROOT, require
+from ordinary_retry import install_sqlite_venv
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    args = parser.parse_args()
+    wheel = args.wheel.resolve(strict=True)
+    require(wheel.is_file() and wheel.suffix == ".whl", "expected a stock wheel")
+    with tempfile.TemporaryDirectory(prefix="rf-sensor-") as directory:
+        root = Path(directory).resolve()
+        flow, env = install_sqlite_venv(root, wheel)
+        python = flow.with_name("python")
+        native = subprocess.check_output(
+            [python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            cwd=root, env=env, text=True, timeout=10,
+        ).strip()
+        require(Path(native).is_relative_to(root / "venv"), "native binary is not wheel installed")
+        selector = "atomic_sensor_stock_installed_race_restart"
+        result = subprocess.run(
+            [
+                "cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-store",
+                "--lib", selector, "--", "--ignored", "--nocapture", "--test-threads=1",
+            ],
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "TMPDIR": str(root),
+                "RF_SENSOR_INSTALLED_FLOW_LOCAL": native,
+                "RF_SENSOR_INSTALLED_PYTHON": str(python),
+            },
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        print(result.stdout, end="", flush=True)
+        result.check_returncode()
+        require(f"::{selector} ... ok" in result.stdout, "installed sensor test did not pass")
+
+
+if __name__ == "__main__":
+    main()

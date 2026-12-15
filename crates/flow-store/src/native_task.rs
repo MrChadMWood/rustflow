@@ -256,6 +256,7 @@ impl NativeSchema {
             ))]
             Self::SensorFixture => {
                 conn.execute_batch(SCHEMA)?;
+                conn.execute_batch(include_str!("native_task/trigger/sensor_acceptance.sql"))?;
                 conn.execute_batch(include_str!("native_task/trigger/sensor_fixture.sql"))?;
             }
         }
@@ -280,6 +281,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
             "native_task/capture_event_time/attachment.sql"
         ))?;
         conn.execute_batch(include_str!("native_task/backfill_campaign.sql"))?;
+        conn.execute_batch(include_str!("native_task/trigger/sensor_acceptance.sql"))?;
         conn.execute_batch(include_str!(
             "native_task/preview_materialization/staging.sql"
         ))?;

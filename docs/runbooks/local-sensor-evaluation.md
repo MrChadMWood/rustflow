@@ -1,0 +1,80 @@
+# Evaluate one ordinary local sensor
+
+This explicit Linux SQLite route runs one ordinary Python evaluator. There is no
+timer, background discovery, or delivery in the evaluator command. With no
+explicit evaluator or dispatcher running, trigger progress is inert. Use a
+deployment-owned directory, the stock wheel's `flow-local`, and the same
+installation's Python. Initialize a fresh native store; stock SQLite format 94
+adds the immutable evaluator acceptance binding.
+
+```sh
+flow-local sensor initialize /private/sensor/tasks.db \
+  workspace:r128:f408e4db11eeed42cbbef7db64882fba
+flow-local sensor evaluate /private/sensor/evaluation.json \
+  --python /private/venv/bin/python
+```
+
+Use a fresh workspace ID in place of the example and retain the returned
+namespace and incarnation. The database directory, artifact root, and input
+files are owner-private. The artifact root must be on a supported durable
+local filesystem. The version 1 evaluation profile contains:
+
+- `database`, `artifact_root`, `namespace`, and `incarnation`;
+- `trigger` (an `ordinary-sensor-v1:`-prefixed key) and `occurrence` (a stable
+  key for this poll; use a different occurrence for a new evaluation);
+- `evaluator_plan`, `evaluator_task`, and `source`; and
+- `target_plan`, `target_task`, and `target_inputs`.
+
+File paths are absolute. Both plan files use the ordinary version 1 lowered
+Python plan (`version`, `source`, `tasks`). The evaluator plan selects one
+`@task(inputs={"poll": "poll_input"})` whose single input binding names a
+declared `poll_input` task. The input task is not run: the engine supplies
+one JSON byte packet to `poll`, with integer `revision`, a byte array
+`cursor`, the exact UTF-8 `source` file contents, and the permitted
+`catalog_cut` digest. The prepared target uses the existing ordinary scalar
+root contract with a canonical JSON map of retained inputs (`{}` for a root
+without inputs). The installed evaluator's input packet and output are each
+limited to 2 KiB by the ordinary local worker wire.
+
+The evaluator returns JSON **bytes**, such as:
+
+```python
+return json.dumps({
+    "format": "sensor-evaluation-v1",
+    "next_cursor": [1],
+    "requests": [{"key": "load-batch-1", "catalog_cut": poll_data["catalog_cut"]}],
+}).encode()
+```
+
+The process can propose request keys and cursor bytes, not target code or
+catalog facts. A successful fenced commit checks the full original cursor
+and retains the evaluator receipt, exact catalog target (if requested), new
+cursor, and all request links in one SQLite transaction. A competing
+evaluation with the old cursor cannot advance it. A later evaluation can link
+the same request key and exact payload without adding another intent;
+changing the payload rejects the whole evaluation. An exact successful
+occurrence replay recovers its receipt without re-executing the task or
+opening CAS, even if the cursor advanced. It still requires the original
+profile inputs. Keep source, cursor, and key values free of credentials.
+
+Acceptance is not delivery or task execution. After evaluator exit or restart,
+the existing native dispatcher scans pending intents, creates or finds the
+original logical run, plans its exact catalog root, and acknowledges it.
+Source capture checkpoints and destination-confirmed consumer progress have
+their own commands and are not advanced by evaluation or delivery.
+
+This is an explicit one-target, owner-prepared local route. General triggers,
+automatic polling, protected targets, PostgreSQL evaluator acceptance, and
+activation/replay across a changed deployment incarnation are outside this
+slice.
+
+## Focused verification
+
+Run `cargo test --locked --offline -j 1 -p flow-store --lib atomic_sensor`
+for the native transaction checks. With an independently verified wheel
+from the same source cut, run
+`python3.13 -B tests/installed/ordinary_sensor_atomic.py "$wheel"`.
+The installed oracle uses a deterministic barrier in two ordinary evaluator
+bodies, verifies stopped SQLite evidence, and then reopens it using the
+unchanged native dispatcher. It does not claim an external destination
+effect or a full release qualification.
