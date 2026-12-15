@@ -758,6 +758,18 @@ def main(argv=None):
     inspect_window.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
     inspect_window.add_argument("--publication-pin", help="required for an independently selected publication month")
     for verb, help_text in (
+        ("bind-all", "bind an ordinary DAG to one registered All-upstream snapshot"),
+        ("run-all", "start an ordinary SQLite DAG with the checked All pin"),
+        ("resume-all", "resume with the original registered All pin"),
+    ):
+        command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        command.add_argument("profile", metavar="PROFILE")
+        command.add_argument("graph", metavar="GRAPH")
+        if verb != "bind-all":
+            for flag in ("db", "all-pin", "plan-revision"):
+                command.add_argument(f"--{flag}", required=True)
+            command.add_argument("--max-attempts", type=int, choices=(1,))
+    for verb, help_text in (
         ("init-partitions", "initialize an owner-private partition registry"),
         ("register-partition", "register one immutable partition membership or sparse space"),
     ):
@@ -1096,6 +1108,21 @@ def main(argv=None):
         elif options.command == "mapped" and options.operation == "bind-window":
             graph = local._execution_plan(options.graph)
             request = ["mapped", "bind-window", options.profile], local._encode(graph)
+        elif options.command == "mapped" and options.operation == "bind-all":
+            graph = local._execution_plan(options.graph)
+            request = ["mapped", "bind-all", os.path.abspath(options.profile)], local._encode(graph)
+        elif options.command == "mapped" and options.operation in ("run-all", "resume-all"):
+            mode = "run" if options.operation == "run-all" else "resume"
+            args, frame = local._run_request(options.graph, options.db, 1, command=mode)
+            graph = json.loads(frame)
+            graph["all_mapping"] = {
+                "profile": os.path.abspath(options.profile),
+                "pin": options.all_pin,
+                "plan_revision": options.plan_revision,
+            }
+            if options.max_attempts is not None:
+                args.extend(("--max-attempts", str(options.max_attempts)))
+            request = args, local._encode(graph)
         elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
             mode = "run" if options.operation == "run-window" else "resume"
             args, frame = local._run_request(options.graph, options.db, 1, command=mode)

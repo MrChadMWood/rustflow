@@ -294,6 +294,8 @@ pub struct Plan {
     // monthly envelope commits to that digest and its window pin separately.
     #[serde(default, skip_serializing, deserialize_with = "present_monthly_window")]
     pub monthly_window: Option<BoundWindow>,
+    #[serde(default, skip_serializing, deserialize_with = "present_all_mapping")]
+    pub(super) all_mapping: Option<super::ordinary_all::BoundAll>,
     #[serde(
         default,
         deserialize_with = "present_string",
@@ -520,6 +522,12 @@ fn present_monthly_window<'de, D: Deserializer<'de>>(
     Object::deserialize(d).map(|Object(window)| Some(window))
 }
 
+fn present_all_mapping<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<super::ordinary_all::BoundAll>, D::Error> {
+    Object::deserialize(d).map(|Object(all)| Some(all))
+}
+
 fn present_asset_pair<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<[String; 2]>, D::Error> {
@@ -612,8 +620,9 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
-        if plan.monthly_window.is_some()
-            && !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
+        if ((plan.monthly_window.is_some() || plan.all_mapping.is_some())
+            && !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite)))
+            || (plan.monthly_window.is_some() && plan.all_mapping.is_some())
         {
             return Err(Error::Contract);
         }
@@ -953,6 +962,9 @@ impl Plan {
 
     pub fn digest(&self) -> Result<String> {
         let graph_revision = self.graph_revision()?;
+        if let Some(all) = &self.all_mapping {
+            return Ok(super::ordinary_all::revision(&graph_revision, &all.pin));
+        }
         Ok(match &self.monthly_window {
             Some(window) => window.profile.scalar_revision(
                 &graph_revision,

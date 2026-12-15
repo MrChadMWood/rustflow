@@ -1915,6 +1915,71 @@ successor with the same coordinate active and include the tuple in its sparse
 space. Bind that revision for a fresh run; the prior runs keep their original
 selection and receipts.
 
+##### Bind All upstream members to an ordinary SQLite DAG
+
+Register the sparse source space and the target space, then use
+`flow mapped register-partition` with an owner-private declaration:
+
+```json
+{
+  "kind": "partition_mapping",
+  "payload": {
+    "policy": "ALL",
+    "source_space_revision_id": "<source space record_id>",
+    "target_space_revision_id": "<target space record_id>"
+  }
+}
+```
+
+An All declaration has no `pairs`. Every valid target anchor selects the
+actual registered tuples in the exact source revision, in member-index order.
+Static axis values and active dynamic keys do not imply additional tuples.
+The source space pins any dynamic membership revisions it uses.
+
+Create an owner-private profile (mode `0600`) with `version: 1`, an absolute
+`registry` path, its `workspace_id`, `read_cut` as a decimal string (for
+example the mapping registration receipt's `committed_sequence`),
+`mapping_revision`, zero-based `anchor_index` in the target space, and
+the `consumer` task name. Its `inputs` list has one row per source member
+in order. For example:
+
+```json
+{
+  "member_index": 0,
+  "coordinate": {"region": {"tag": "text", "value": "coast"}},
+  "input": "coast",
+  "producer": "load_coast"
+}
+```
+
+The DAG must contain exactly those distinct scalar root producers and the one
+consumer, with the declared DATA arguments (`coast` comes from `load_coast`
+in this example). Bind it and keep the returned `pin` and `plan_revision`:
+
+```sh
+flow mapped bind-all all.json dag.py
+flow mapped run-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
+flow mapped resume-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
+```
+
+On run and resume, the native runner resolves the exact registry cut again
+before dispatch and commits the pin into the ordinary DAG revision. Keep the
+original profile, graph, and readable registry history to reopen the run.
+Discovery, retirement, and reintroduction do not change the original
+requirements; to include a different membership, register a fresh space and
+mapping, bind the matching graph, and use a fresh run database. Even a later
+cut that resolves to the same members cannot resume the original run.
+
+A registered empty source is `NO_DEPENDENCIES`: use `inputs: []` and a
+consumer with no prerequisites. Missing records, a relation not yet born at
+the supplied cut, a wrong anchor, or crossed coordinate bindings are refusals,
+not empty membership. The route uses the existing ordinary SQLite task
+and predecessor bounds (at most 63 source tasks plus one consumer), along
+with the registry reader and planner limits. It does not expand products of
+axis values or accept partial results when a limit is exceeded. This route
+does not select a civil window, publish mapped outputs, or support
+PostgreSQL, rerun selection, placement, or linked repair.
+
 #### Run a fixed UTC daily backfill campaign
 
 `flow backfill` operates one durable SQLite campaign with a compact UTC

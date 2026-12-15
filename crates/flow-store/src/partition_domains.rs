@@ -6,6 +6,8 @@ use std::sync::Arc;
 #[path = "partition_domains/raw_context.rs"]
 mod raw_context;
 pub(super) use raw_context::verify_context as verify_raw_context;
+#[path = "partition_domains/all.rs"]
+mod all;
 #[cfg(test)]
 #[path = "partition_domains/mapped_input_tests.rs"]
 mod mapped_input_tests;

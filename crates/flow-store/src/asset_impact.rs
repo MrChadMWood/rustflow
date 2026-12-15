@@ -124,6 +124,7 @@ impl Snapshot<'_> {
                 let asset::AssetPayload::Mapping(declaration) = parsed else {
                     return Err(Error("ASSET_RECORD_KIND_MISMATCH"));
                 };
+                declaration.explicit_pairs()?;
                 if selected.as_ref().is_none_or(|selection| {
                     selection.space_revision_id() != declaration.source_space_revision_id()
                 }) {
