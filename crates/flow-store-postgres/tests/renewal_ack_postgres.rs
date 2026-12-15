@@ -1,4 +1,4 @@
-//! Negative control for bounded ordinary renewal. This relay is fixture-only.
+//! Lost reply controls for ordinary renewal and acceptance. Relay is fixture-only.
 
 use std::{
     io::{self, Write},
@@ -14,11 +14,13 @@ use std::{
 use flow_model::{
     identity::blob_digest,
     native_task::{
-        Cancellation, Deployment, Invocation, InvocationId, LossPolicy, Rejection, TaskCommands,
+        Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy, Rejection,
+        TaskCommands,
     },
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store_postgres::{Error, PostgresTasks};
-use postgres::{Config, NoTls};
+use postgres::{Client, Config, NoTls};
 
 #[path = "support/ack_relay.rs"]
 mod ack_relay;
@@ -50,9 +52,7 @@ fn relay_replies(
     }
 }
 
-#[test]
-#[ignore = "requires a fresh disposable loopback PostgreSQL database"]
-fn committed_renewal_can_outlive_client_ack_budget() {
+fn address() -> SocketAddr {
     // Use numeric loopback only; no DNS, TLS, or external service. The direct
     // observer and relayed control connection authenticate to the same DB.
     let address: SocketAddr = std::env::var("RUSTFLOW_TEST_POSTGRES_RENEWAL_ADDR")
@@ -60,27 +60,25 @@ fn committed_renewal_can_outlive_client_ack_budget() {
         .parse()
         .unwrap();
     assert!(address.ip().is_loopback());
-    let connect = |addr: SocketAddr| {
-        let mut config = Config::new();
-        config
-            .host(&addr.ip().to_string())
-            .port(addr.port())
-            .user("postgres")
-            .password("fixture-only")
-            .dbname("postgres")
-            .ssl_mode(postgres::config::SslMode::Disable)
-            .connect_timeout(Duration::from_millis(200))
-            .options("-c statement_timeout=200 -c lock_timeout=200");
-        config.connect(NoTls).unwrap()
-    };
-    let deployment = Deployment {
-        namespace: "renewal-ack".into(),
-        incarnation: "first".into(),
-    };
-    let mut admin = connect(address);
-    PostgresTasks::initialize(&mut admin, &deployment).unwrap();
-    let mut work = PostgresTasks::attach(connect(address), deployment.clone()).unwrap();
-    let task = Invocation {
+    address
+}
+
+fn connect(addr: SocketAddr, db: &str) -> Client {
+    Config::new()
+        .host(&addr.ip().to_string())
+        .port(addr.port())
+        .user("postgres")
+        .password("fixture-only")
+        .dbname(db)
+        .ssl_mode(postgres::config::SslMode::Disable)
+        .connect_timeout(Duration::from_millis(200))
+        .options("-c statement_timeout=200 -c lock_timeout=200")
+        .connect(NoTls)
+        .unwrap()
+}
+
+fn task() -> Invocation {
+    Invocation {
         id: InvocationId {
             run: "run".into(),
             revision: "revision".into(),
@@ -90,7 +88,22 @@ fn committed_renewal_can_outlive_client_ack_budget() {
         inputs: blob_digest(b"pinned input"),
         output_contract: blob_digest(b"ordinary"),
         loss_policy: LossPolicy::Hold,
+    }
+}
+
+#[test]
+#[ignore = "requires a fresh disposable loopback PostgreSQL database"]
+fn committed_renewal_can_outlive_client_ack_budget() {
+    let address = address();
+    let connect = |addr| connect(addr, "postgres");
+    let deployment = Deployment {
+        namespace: "renewal-ack".into(),
+        incarnation: "first".into(),
     };
+    let mut admin = connect(address);
+    PostgresTasks::initialize(&mut admin, &deployment).unwrap();
+    let mut work = PostgresTasks::attach(connect(address), deployment.clone()).unwrap();
+    let task = task();
     work.submit(&task).unwrap();
     let worker = work.register_worker("worker").unwrap();
     let claim = work.claim(&task.id, &worker, 35_000).unwrap().unwrap();
@@ -154,4 +167,128 @@ fn committed_renewal_can_outlive_client_ack_budget() {
         work.renew(&claim.fence, 35_000),
         Err(Error::Rejected(Rejection::Stale))
     ));
+}
+
+#[test]
+#[ignore = "requires a fresh disposable loopback PostgreSQL database named acceptance_ack"]
+fn committed_acceptance_recovers_exact_original_after_reply_loss() {
+    let address = address();
+    let connect = |addr| connect(addr, "acceptance_ack");
+    let deployment = Deployment {
+        namespace: "workspace:r128:f0123456789abcdef0123456789abcde".into(),
+        incarnation: "first".into(),
+    };
+    PostgresTasks::initialize(&mut connect(address), &deployment).unwrap();
+    let mut work = PostgresTasks::attach(connect(address), deployment.clone()).unwrap();
+    let task = task();
+    work.submit(&task).unwrap();
+    let worker = work.register_worker("worker").unwrap();
+    let claim = work.claim(&task.id, &worker, 35_000).unwrap().unwrap();
+    let result = |value| {
+        ResultBundle::new(
+            &deployment.namespace,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Bool(value)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let bundle = result(false);
+    let request = Completion {
+        fence: claim.fence,
+        commit: "lost-acceptance-reply".into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    assert_eq!(work.lookup(&request.commit).unwrap(), None);
+    assert!(work.pending_outcomes(8).unwrap().is_empty());
+
+    let listener = TcpListener::bind((address.ip(), 0)).unwrap();
+    let proxy = listener.local_addr().unwrap();
+    let (held, wait_held) = mpsc::sync_channel(1);
+    let (disconnect, wait_disconnect) = mpsc::sync_channel(1);
+    let (returned, wait_returned) = mpsc::sync_channel(1);
+    let armed = &AtomicBool::new(false);
+    let original = thread::scope(|scope| {
+        let relayer = scope.spawn(move || {
+            relay(listener, address, |server, caller| {
+                relay_replies(server, caller, armed, held, wait_disconnect)
+            });
+        });
+        let (deployment, request, bundle) = (&deployment, &request, &bundle);
+        scope.spawn(move || {
+            let mut control = PostgresTasks::attach(connect(proxy), deployment.clone()).unwrap();
+            armed.store(true, Ordering::Release);
+            returned
+                .send(control.complete_bundle(request, bundle))
+                .unwrap();
+        });
+        // The selected backend sent CommandComplete(COMMIT), but neither it
+        // nor ReadyForQuery reaches the caller. Read through a separate session
+        // before disconnecting the original, not by replaying the mutation.
+        wait_held.recv_timeout(FIXTURE_LIMIT).unwrap();
+        let original = work.lookup(&request.commit).unwrap().unwrap();
+        assert_eq!(&original.completion, request);
+        assert_eq!(
+            work.lookup_bundle(&request.commit).unwrap().as_ref(),
+            Some(bundle)
+        );
+        assert_eq!(work.pending_outcomes(8).unwrap(), [request.commit.as_str()]);
+        assert!(matches!(
+            wait_returned.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        disconnect.send(()).unwrap();
+        assert!(matches!(
+            wait_returned.recv_timeout(FIXTURE_LIMIT).unwrap(),
+            Err(Error::Database(_))
+        ));
+        relayer.join().unwrap();
+        original
+    });
+
+    let mut replacement = PostgresTasks::attach(connect(address), deployment.clone()).unwrap();
+    let other = replacement.register_worker("replacement").unwrap();
+    assert!(
+        replacement
+            .claim(&task.id, &other, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        replacement.lookup(&request.commit).unwrap(),
+        Some(original.clone())
+    );
+    assert_eq!(
+        replacement.complete_bundle(&request, &bundle).unwrap(),
+        original
+    );
+    let changed = result(true);
+    assert!(matches!(
+        replacement.complete_bundle(
+            &Completion {
+                outcome: changed.outcome_digest(),
+                ..request.clone()
+            },
+            &changed
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        replacement.complete_bundle(
+            &Completion {
+                commit: "different-acceptance".into(),
+                ..request.clone()
+            },
+            &bundle
+        ),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        replacement.lookup_bundle(&request.commit).unwrap(),
+        Some(bundle)
+    );
+    assert_eq!(replacement.pending_outcomes(8).unwrap(), [request.commit]);
 }
