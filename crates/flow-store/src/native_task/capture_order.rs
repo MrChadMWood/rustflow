@@ -260,6 +260,7 @@ impl SqliteTaskStore {
         if !identity {
             return Err(Rejection::Inactive.into());
         }
+        super::ordered_consumption::require_order_read_scope(&tx, order)?;
         let read = read_window(&tx, order, suffix, after)?;
         tx.commit()?;
         Ok(read)

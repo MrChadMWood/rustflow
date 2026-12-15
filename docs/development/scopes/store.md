@@ -504,6 +504,46 @@ The snapshot can explain a prerequisite. It cannot certify current
 eligibility, acquire a reservation, establish non-start or authorize work.
 No negative outcome, scheduling path, or write/schema change is introduced.
 
+#### Local atomic grouped consumption
+
+The ordinary SQLite ordered route remains strict by default. Plan a proposed
+strict group into separate invocations, each with its own exact predecessor
+and confirmation. Submitting the group as one strict invocation is refused.
+An owner can instead provision a **fresh scope** with
+`bind_grouped_ordered_capture_scope` and submit through
+`submit_grouped_ordered_gated_consumption`. The scope retains its acceptance
+mode and cannot switch between strict and grouped, even with the same policy
+digest. The group must be a contiguous segment of whole nonempty capture
+batches in source acceptance order. A singleton tail is also valid under
+this contract. Exact origin or suffix pins identify the external predecessor.
+Internal adjacency declares application order, not successful executions.
+
+`bind_grouped_ordered_scope_after_completed_empty` supports the explicit
+completed-empty anchor. It needs the retained source receipt for the exact
+prior window and the group's first batch in the declared next window. Only
+the task-success predicate accepts that empty receipt; the materialization
+predicate continues to wait. Sparse nonempty order does not infer a civil
+day or a materialization from a gap.
+
+The existing ordered claim checks external predecessor evidence and reserves
+the operation, every exact input application, and the declared write scopes
+in one transaction. Reservation does not credit any member or allow
+destination I/O. The trusted destination must wait for fresh fenced dispatch
+authorization, apply the exact ordered intent atomically, and return one
+verified receipt for the full list. The stable operation binds the scope and
+ordered input IDs, not a run or cut; regrouping cannot move past an existing
+per-input reservation or receipt. A confirmed group can satisfy the external
+edge for a later group in that same scope. This is not a receipt for separate
+strict invocations. An unresolved or held group still leaves its successor
+waiting; independently eligible scopes with disjoint writes can proceed.
+Use the existing original-receipt reconciliation path after lost
+acknowledgment, not another dispatch.
+
+This is a native local entry point tested with the atomic SQLite destination
+inbox. It does not enable grouped sensors, checked-sensor scopes, the stock
+singleton orders merge, passive copies of grouped history, or PostgreSQL
+grouped execution.
+
 #### Retained capture freshness evidence
 
 Stock SQLite manual and scheduled captures atomically retain source progress and

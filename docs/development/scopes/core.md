@@ -1182,9 +1182,10 @@ planning subset of W23/P34 only. The retained same-run predecessor gates do
 not supply these cross-run facts. The P34 fixture reconstructs the split
 selections from retained request bytes, reads back the native intents, and
 shows the later unit waiting until the strict predecessor's exact no-op
-confirmation is supplied at the same cut. The separately pinned grouped
-policy is a read-only contrast, not evidence of grouped execution. SQLite
-exposes
-[bounded origin and suffix reads](store.md#ordered-capture-history-reads)
-and a strict singleton reservation path. PostgreSQL uses the same planner and
-bounded evidence rules for its passive reads and strict singleton claim.
+confirmation is supplied at the same cut. Its separately pinned grouped
+policy is a planning contrast. SQLite exposes
+[bounded origin and suffix reads](store.md#ordered-capture-history-reads),
+a strict singleton reservation path, and an explicit owner-pinned
+[local atomic grouped route](store.md#local-atomic-grouped-consumption).
+PostgreSQL uses the same planner and bounded evidence rules for its passive
+reads and strict singleton claim; it does not admit grouped dispatch.
