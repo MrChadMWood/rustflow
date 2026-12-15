@@ -40,6 +40,13 @@ pub(super) struct Prepared {
     pub domains: Option<BTreeMap<String, DomainSpec>>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ObjectRoute {
+    None,
+    Placed,
+    SqliteNamed,
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct CompatibilityRow {
     task: String,
@@ -276,7 +283,7 @@ impl Config {
         &self,
         graph: &Graph<'_>,
         mode: Mode,
-        placed_objects: bool,
+        objects: ObjectRoute,
     ) -> Result<Prepared> {
         if matches!(mode, Mode::Run) != self.expected_revision.is_none()
             || matches!(mode, Mode::LinkedResume)
@@ -284,8 +291,10 @@ impl Config {
             return Err(Error::PlacementConfig);
         }
         if self.retain_offline
-            && ((matches!(mode, Mode::Resume) && (placed_objects || self.domains.is_some()))
-                || (!placed_objects && (graph.artifacts || graph.objects.is_some()))
+            && ((matches!(mode, Mode::Resume)
+                && (matches!(objects, ObjectRoute::Placed) || self.domains.is_some()))
+                || (matches!(objects, ObjectRoute::None)
+                    && (graph.artifacts || graph.objects.is_some()))
                 || graph.deferral_root().is_some()
                 || graph
                     .entries
@@ -391,7 +400,7 @@ mod tests {
         plan.placement
             .as_ref()
             .unwrap()
-            .prepare(&graph, mode, false)
+            .prepare(&graph, mode, ObjectRoute::None)
     }
 
     #[test]
@@ -403,7 +412,9 @@ mod tests {
         let plan = plan(json);
         let graph = Graph::new(&plan).unwrap();
         let config = plan.placement.as_ref().unwrap();
-        let prepared = config.prepare(&graph, Mode::Resume, false).unwrap();
+        let prepared = config
+            .prepare(&graph, Mode::Resume, ObjectRoute::None)
+            .unwrap();
         assert_eq!(prepared.expected, Some(1));
         assert_eq!(prepared.offline_only, BTreeSet::from(["a".into()]));
         assert_eq!(
@@ -414,13 +425,13 @@ mod tests {
         assert!(prepared.snapshot.offline_profiles.contains_key("writer"));
         assert!(!prepared.snapshot.workers.contains_key("writer"));
         assert!(matches!(
-            config.prepare(&graph, Mode::Resume, true),
+            config.prepare(&graph, Mode::Resume, ObjectRoute::Placed),
             Err(Error::PlacementRetentionUnsupported)
         ));
         let mut owned: Config = serde_json::from_str(json).unwrap();
         owned.domains = Some(BTreeMap::new());
         assert!(matches!(
-            owned.prepare(&graph, Mode::Resume, false),
+            owned.prepare(&graph, Mode::Resume, ObjectRoute::None),
             Err(Error::PlacementRetentionUnsupported)
         ));
     }
@@ -528,7 +539,9 @@ mod tests {
         .unwrap();
         let graph = Graph::new(&plan).unwrap();
         let config = plan.placement.as_ref().unwrap();
-        let launch = config.prepare(&graph, Mode::Run, false).unwrap();
+        let launch = config
+            .prepare(&graph, Mode::Run, ObjectRoute::None)
+            .unwrap();
         let for_task = config.explain(&graph, Some("a"), None).unwrap();
         let for_worker = config.explain(&graph, None, Some("regular")).unwrap();
         let incompatible = json!({"task":"a","worker":"regular","online":true,"compatible":false,
