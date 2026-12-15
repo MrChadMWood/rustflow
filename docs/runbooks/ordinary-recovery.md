@@ -91,7 +91,9 @@ flow recovery exclusion-release "$DB" "$RUN" "$REVISION" "$TASK" --json
 ```
 
 The SDK exports `inspect_recovery_hold`, `release_without_repeat`, and
-`exclusion_release_history` through `flow_sdk`. The release records the full
+`exclusion_release_history` through `flow_sdk`. It calls `flow` on `PATH` by
+default; use the installed console script or pass its path as `native_executable`.
+The release records the full
 original hold and scopes, deployment identity, actor, reason and the native
 resolution generation. If a reply is lost (SDK `ExclusionReleaseUnknown`),
 inspect history and compare the original identity, actor and reason before

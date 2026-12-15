@@ -30,14 +30,30 @@ REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
     "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
     "_local_repair.py", "_local_object.py", "_local_deferral_worker.py", "observations.py",
-    "schedule_timer.py", "capture.py",
+    "schedule_timer.py", "capture.py", "_protected_recovery.py",
 )
 NATIVE = "flow_sdk/_bin/flow-local"
 SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"
 SEMANTIC_YIELD_FEATURE = "sqlite-semantic-yield-candidate"
 SEMANTIC_YIELD_MODULE = "_local_semantic_yield.py"
 SEMANTIC_YIELD_KIND = "private-semantic-yield-wheel"
-PREVIEW_INIT = b'"""RustFlow local preview; see flow_sdk.local for the public API."""\n'
+PREVIEW_INIT = b'''"""RustFlow local preview."""
+from ._protected_recovery import (
+    ExclusionReleaseUnknown,
+    NativeCommandError,
+    exclusion_release_history,
+    inspect_recovery_hold,
+    release_without_repeat,
+)
+
+__all__ = [
+    "ExclusionReleaseUnknown",
+    "NativeCommandError",
+    "exclusion_release_history",
+    "inspect_recovery_hold",
+    "release_without_repeat",
+]
+'''
 NOTICE_NAME = re.compile(r"(?:LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)(?:[-_.].*)?", re.I)
 REPO_NOTICES = (
     "LICENSE",

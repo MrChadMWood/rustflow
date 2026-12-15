@@ -20,7 +20,9 @@ from unittest import mock
 
 from tools import build_local_preview as preview
 
-PROJECT = Path(__file__).resolve().parents[2] / "packaging/local-preview"
+SOURCE = Path(__file__).resolve().parents[2]
+PROJECT = SOURCE / "packaging/local-preview"
+PROTECTED_CLIENT = SOURCE / "python/flow_sdk/_protected_recovery.py"
 
 
 class LocalPreviewPackage(unittest.TestCase):
@@ -113,6 +115,78 @@ class LocalPreviewPackage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cargo.lock checksum mismatch"):
             preview.native_notices(repo, home, {manifest})
 
+    def test_stock_payload_imports_only_protected_recovery_and_uses_literal_cli(self):
+        payload = preview.preview_payload(SOURCE, b"not an executable")
+        self.assertEqual(payload["flow_sdk/_protected_recovery.py"], PROTECTED_CLIENT.read_bytes())
+        self.assertNotIn("flow_sdk/client.py", payload)
+        self.assertNotIn("flow_sdk/authoring.py", payload)
+        for name, data in payload.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        script = self.root / "flow"
+        explicit = self.root / "other flow"
+        fixture = f"#!{sys.executable}\n" + '''\
+import json
+import sys
+mode, action, db, *rest = sys.argv[1:]
+assert mode == "recovery" and db.endswith("protected db.sqlite") and rest.pop() == "--json"
+assert action in ("hold", "exclusion-release", "release-without-repeat")
+if action == "release-without-repeat":
+    assert rest == ["ns", "inc", "run", "rev", "task", "attempt", "7", "actor", "reason"]
+    unknown = sys.argv[0].endswith("other flow")
+    code = "EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY" if unknown else "EXCLUSION_RELEASE_DENIED"
+    status, rc, data = ("UNCERTAIN", 6, None) if unknown else ("INVALID", 2, None)
+    error = {"code": code}
+else:
+    assert rest == ["run", "rev", "task"]
+    status, rc, error = "OK", 0, None
+    data = {"invocation": dict(zip(("run", "revision", "task"), rest)), "found": False, "record": None}
+print(json.dumps({"schema_version": 1, "operation": "recovery",
+                  "operation_status": status, "error": error, "data": data}))
+sys.exit(rc)
+'''
+        for executable in (script, explicit):
+            executable.write_text(fixture)
+            executable.chmod(0o700)
+        check = '''\
+import importlib.util
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import flow_sdk
+from flow_sdk import (ExclusionReleaseUnknown, NativeCommandError, exclusion_release_history,
+                      inspect_recovery_hold, release_without_repeat)
+assert Path(flow_sdk.__file__).is_relative_to(sys.argv[1])
+assert set(flow_sdk.__all__) == {
+    "ExclusionReleaseUnknown", "NativeCommandError", "exclusion_release_history",
+    "inspect_recovery_hold", "release_without_repeat",
+}
+assert importlib.util.find_spec("flow_sdk.client") is None
+assert not hasattr(flow_sdk, "record_once_recovery")
+db = Path(sys.argv[1]) / "protected db.sqlite"
+identity = {"run": "run", "revision": "rev", "task": "task"}
+assert inspect_recovery_hold(db, **identity) is None
+assert exclusion_release_history(db, **identity, native_executable=sys.argv[2]) is None
+selection = dict(identity, namespace="ns", incarnation="inc", attempt="attempt",
+                 hold_generation=7, actor="actor", reason="reason")
+try:
+    release_without_repeat(db, **selection)
+except NativeCommandError as error:
+    assert type(error) is NativeCommandError and str(error) == "EXCLUSION_RELEASE_DENIED"
+else:
+    raise AssertionError("native denial not surfaced")
+try:
+    release_without_repeat(db, **selection, native_executable=sys.argv[2])
+except ExclusionReleaseUnknown as error:
+    assert isinstance(error, NativeCommandError)
+    assert str(error) == "EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY"
+else:
+    raise AssertionError("unknown result not surfaced")
+'''
+        subprocess.run([sys.executable, "-IB", "-c", check, str(self.root), str(explicit)],
+                       cwd=self.root, env=dict(os.environ, PATH=str(self.root)), check=True)
+
     def test_clean_fixture_builds_and_pip_installs_narrow_wheel(self):
         try:
             tag, _, _ = preview.platform_policy()
@@ -136,6 +210,7 @@ class LocalPreviewPackage(unittest.TestCase):
             "python/flow_sdk/observations.py": "fixture = 'observations'\n",
             "python/flow_sdk/schedule_timer.py": "fixture = 'schedule timer'\n",
             "python/flow_sdk/capture.py": "fixture = 'ordinary capture declaration'\n",
+            "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
             "python/flow_sdk/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
@@ -259,7 +334,7 @@ class LocalPreviewPackage(unittest.TestCase):
         normal = (
             "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
             "_local_repair.py", "_local_object.py", "_local_deferral_worker.py", "observations.py",
-            "schedule_timer.py", "capture.py",
+            "schedule_timer.py", "capture.py", "_protected_recovery.py",
         )
         native = "flow_sdk/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
