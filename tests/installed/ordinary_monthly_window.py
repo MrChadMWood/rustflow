@@ -691,8 +691,11 @@ def exercise(root, flow, environment):
     (root / "offline-civil-source").rename(source)
     (root / "ran-with-side").unlink()
     (root / "fail-side").touch()
+    # Provision an empty root for this independent run; the original CAS
+    # remains offline rather than being reused by the failure control.
+    cas.mkdir(mode=0o700)
     failed_civil = root / "failed-civil.sqlite"
-    publish("run-window", failed_civil, status=1)
+    failed_run = publish("run-window", failed_civil, status=1)
     failed_incarnation, failed_rows = state(failed_civil)
     failed_cut = json.loads(inspect(failed_civil, failed_incarnation, expected=publication).stdout)
     require(failed_cut["requested_coverage"] == [requested] and failed_cut["accepted_coverage"] == [], failed_cut)
@@ -700,9 +703,13 @@ def exercise(root, flow, environment):
         (task, succeeded) for task, _, succeeded in failed_rows
     }, failed_cut)
     require(not (root / "ran-with-side").exists() and not any(path.is_file() for path in cas.rglob("*")), failed_cut)
-    require([row[0] for row in attempts(failed_civil)] == ["first_hour", "second_hour", "side"], failed_cut)
+    failed_attempts = attempts(failed_civil)
+    require([row[0] for row in failed_attempts] == ["first_hour", "second_hour", "side"], failed_cut)
     wrong = publish("resume-window", failed_civil, "--incarnation", civil_incarnation, status=None)
     require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong)
+    failed_resume = publish("resume-window", failed_civil, "--incarnation", failed_incarnation, status=1)
+    require(failed_resume.stdout == failed_run.stdout and attempts(failed_civil) == failed_attempts,
+            "resume changed the original failed-input disposition")
     print("mapped civil stopped:", json.dumps(stopped, sort_keys=True))
     print("mapped civil accepted, verified bytes and source/CAS-offline replay:", offline.strip())
     print("mapped civil failed input:", json.dumps(failed_cut, sort_keys=True))
