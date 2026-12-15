@@ -834,8 +834,437 @@ fn destination_evidence(confirmation: &ConsumptionConfirmation) -> DestinationEv
 }
 
 #[test]
+fn grouped_order_waits_across_runs_and_reconciles_only_the_original_group() {
+    use crate::{destination_inbox::Inbox, native_task::OrderedCaptureLoad};
+    use flow_model::native_consumption::{
+        ProtectedConsumptionHistory, ProtectedConsumptionReconciliation, ReconcileConsumption,
+    };
+
+    let scratch = Scratch::new("atomic-ordered");
+    let path = scratch.path().join("coord");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let authority = store.deployment().clone();
+    let worker = store.register_worker("first").unwrap();
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let schema = seed(&mut store, &worker, &artifacts, 5);
+    let input = |rev| {
+        store
+            .materializations(&format!("capture-{rev}"))
+            .unwrap()
+            .remove(0)
+            .id
+    };
+    let first = [input(1), input(3)];
+    let next = [input(4), input(5)];
+    let overlap = [first[1].clone(), next[0].clone()];
+    let skipped = [first[0].clone(), next[0].clone()];
+    let pin = |revision, commit| InitialBoundary { revision, commit };
+    let origin = pin(1, "capture-1");
+    let edge = CaptureOrderSuffix {
+        prior: pin(3, "capture-3"),
+        first: pin(4, "capture-4"),
+    };
+    let policy = blob_digest(b"source-acceptance-order");
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let scope =
+        |consumer| ConsumptionScope::new(WS, consumer, "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let grouped = scope("group");
+    let strict = scope("strict");
+    let competing = scope("same-resource");
+    for scope in [&strict, &competing] {
+        store
+            .bind_ordered_capture_scope(&authority, scope, "orders", &policy, origin)
+            .unwrap();
+    }
+    store
+        .bind_grouped_ordered_capture_scope(&authority, &grouped, "orders", &policy, origin)
+        .unwrap();
+    assert!(
+        store
+            .bind_ordered_capture_scope(&authority, &grouped, "orders", &policy, origin)
+            .is_err()
+    );
+    assert!(
+        store
+            .bind_grouped_ordered_capture_scope(&authority, &strict, "orders", &policy, origin)
+            .is_err()
+    );
+    let request = |consumer, inputs| CaptureSelectionRequest {
+        consumer,
+        target: "warehouse",
+        target_incarnation: "v1",
+        generation: NonZeroU64::MIN,
+        source: "orders",
+        cut: 5,
+        policy: &policy,
+        after: 0,
+        limit: 4,
+        readers: &readers,
+        exact_inputs: Some(inputs),
+    };
+    let key = |s| StableKey::new(s).unwrap();
+    let writes = |s| WriteSet::new(key(WS), &[WriteScope::Resource(key(s))]).unwrap();
+    let first_writes = writes("first-inbox");
+    let next_writes = writes("next-inbox");
+    let independent_writes = writes("independent-inbox");
+    let id = |s| invocation(s, blob_digest(b"unused")).id;
+    let first_id = id("first-group");
+    let next_id = id("next-group");
+    let overlap_id = id("overlapping-group");
+    let definition = blob_digest(b"delivery");
+    let first_req = request("group", &first);
+    let next_req = request("group", &next);
+    let as_exact =
+        |request: &CaptureSelectionRequest<'_>| ExactCaptureRequest::from_request(request).unwrap();
+    let submit_group = |store: &mut SqliteTaskStore,
+                        id: &InvocationId,
+                        scope: &ConsumptionScope,
+                        request: &CaptureSelectionRequest<'_>,
+                        boundary,
+                        writes: &WriteSet| {
+        store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+            id,
+            scope,
+            definition: &definition,
+            exact: &as_exact(request),
+            boundary,
+            writes,
+        })
+    };
+    let submit_strict = |store: &mut SqliteTaskStore,
+                         id: &InvocationId,
+                         scope: &ConsumptionScope,
+                         request: &CaptureSelectionRequest<'_>,
+                         writes: &WriteSet| {
+        store.submit_ordered_gated_consumption(
+            id.clone(),
+            definition.clone(),
+            scope,
+            &as_exact(request),
+            OrderedCaptureBoundary::Initial,
+            writes,
+        )
+    };
+    let wrong = id("not-declared");
+    let reversed = [first[1].clone(), first[0].clone()];
+    assert!(
+        submit_strict(
+            &mut store,
+            &wrong,
+            &strict,
+            &request("strict", &first),
+            &first_writes
+        )
+        .is_err()
+    );
+    assert!(
+        submit_strict(
+            &mut store,
+            &wrong,
+            &grouped,
+            &request("group", &first[..1]),
+            &first_writes
+        )
+        .is_err()
+    );
+    assert!(
+        submit_group(
+            &mut store,
+            &wrong,
+            &strict,
+            &request("strict", &first),
+            OrderedCaptureBoundary::Initial,
+            &first_writes,
+        )
+        .is_err()
+    );
+    assert!(
+        submit_group(
+            &mut store,
+            &wrong,
+            &grouped,
+            &request("group", &reversed),
+            OrderedCaptureBoundary::Initial,
+            &first_writes,
+        )
+        .is_err()
+    );
+    assert!(
+        submit_group(
+            &mut store,
+            &wrong,
+            &grouped,
+            &request("group", &skipped),
+            OrderedCaptureBoundary::Initial,
+            &first_writes,
+        )
+        .is_err()
+    );
+    assert!(read_invocation(&store.conn, &wrong).unwrap().is_none());
+    let next_intent = submit_group(
+        &mut store,
+        &next_id,
+        &grouped,
+        &next_req,
+        OrderedCaptureBoundary::After(edge),
+        &next_writes,
+    )
+    .unwrap();
+    let overlap_intent = submit_group(
+        &mut store,
+        &overlap_id,
+        &grouped,
+        &request("group", &overlap),
+        OrderedCaptureBoundary::After(CaptureOrderSuffix {
+            prior: origin,
+            first: edge.prior,
+        }),
+        &next_writes,
+    )
+    .unwrap();
+    let first_intent = submit_group(
+        &mut store,
+        &first_id,
+        &grouped,
+        &first_req,
+        OrderedCaptureBoundary::Initial,
+        &first_writes,
+    )
+    .unwrap();
+    assert_eq!(first_intent.inputs(), &first);
+    assert_ne!(first_intent.operation(), overlap_intent.operation());
+    let reserve = |store: &mut SqliteTaskStore,
+                   id: &InvocationId,
+                   worker: &str,
+                   intent: &flow_model::native_consumption::ProtectedConsumptionIntent,
+                   writes: &WriteSet| {
+        store
+            .reserve_ordered_gated_consumption(
+                id,
+                worker,
+                60_000,
+                &intent.admission(writes.clone()).unwrap(),
+                intent,
+            )
+            .unwrap()
+    };
+    let waits = |store: &mut SqliteTaskStore, worker: &str| {
+        for (id, intent) in [(&next_id, &next_intent), (&overlap_id, &overlap_intent)] {
+            assert!(reserve(store, id, worker, intent, &next_writes).is_none());
+            assert_eq!(read_invocation(&store.conn, id).unwrap().unwrap().epoch, 0);
+        }
+    };
+    let order = AuthorizedOrder {
+        namespace: WS,
+        scope: &grouped,
+        source: "orders",
+        cut: 5,
+        policy: &policy,
+        initial: Some(origin),
+        acceptance: AcceptancePolicy::AtomicGroupInSourceOrder,
+        on_unsatisfied: UnsatisfiedAction::WaitForRepair,
+    };
+    let next_decision = |store: &SqliteTaskStore| {
+        store
+            .read_capture_order_suffix(&order, edge)
+            .unwrap()
+            .plan(&order, &as_exact(&next_req))
+            .unwrap()
+            .units[0]
+            .decision
+    };
+    assert_eq!(next_decision(&store), Decision::Wait);
+    assert!(
+        store
+            .read_capture_order(&AuthorizedOrder {
+                acceptance: AcceptancePolicy::StrictPerBatch,
+                ..order
+            })
+            .is_err()
+    );
+    waits(&mut store, &worker);
+    let fence = reserve(&mut store, &first_id, &worker, &first_intent, &first_writes).unwrap();
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    assert!(!store.authorize_gated_dispatch(&fence).unwrap());
+    let mut inbox = Inbox::initialize(
+        &scratch.path().join("first"),
+        &grouped.digest(),
+        &first_writes,
+    )
+    .unwrap();
+    let delivered = inbox.apply(&first_intent, &first_writes).unwrap();
+    assert_eq!(delivered.applied(), &first);
+    assert_eq!(inbox.effect_count().unwrap(), 2);
+    let first_selection = store.plan_capture_inputs(&first_req).unwrap();
+    assert!(
+        ConsumptionConfirmation::for_selection(
+            &first_selection,
+            &DestinationEvidence {
+                applied: &first[..1],
+                ..destination_evidence(&delivered)
+            },
+        )
+        .is_err()
+    );
+    assert_eq!(
+        store.cancel(&first_id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("replacement").unwrap();
+    waits(&mut store, &worker);
+    for input in first.iter().chain(&next) {
+        assert_eq!(store.consumed_input(&grouped, input).unwrap(), None);
+    }
+    let single =
+        |store: &mut SqliteTaskStore, consumer, scope: &ConsumptionScope, writes: &WriteSet| {
+            let id = id(consumer);
+            let request = request(consumer, &first[..1]);
+            submit_strict(store, &id, scope, &request, writes).unwrap();
+            let selection = store.plan_capture_inputs(&request).unwrap();
+            let intent = flow_model::native_consumption::ProtectedConsumptionIntent::for_selection(
+                &selection,
+                &scope.application_digest(&first[0]).unwrap(),
+            )
+            .unwrap();
+            (id, intent)
+        };
+    let (competing_id, competing_intent) =
+        single(&mut store, "same-resource", &competing, &first_writes);
+    assert!(
+        reserve(
+            &mut store,
+            &competing_id,
+            &worker,
+            &competing_intent,
+            &first_writes
+        )
+        .is_none()
+    );
+    let (independent_id, independent_intent) =
+        single(&mut store, "strict", &strict, &independent_writes);
+    let independent_fence = reserve(
+        &mut store,
+        &independent_id,
+        &worker,
+        &independent_intent,
+        &independent_writes,
+    )
+    .unwrap();
+    let apply_and_confirm =
+        |store: &mut SqliteTaskStore,
+         fence,
+         intent: &flow_model::native_consumption::ProtectedConsumptionIntent,
+         writes: &WriteSet,
+         request: &CaptureSelectionRequest<'_>,
+         commit: &str| {
+            assert!(store.authorize_gated_dispatch(&fence).unwrap());
+            let mut inbox =
+                Inbox::initialize(&scratch.path().join(commit), &intent.scope_digest(), writes)
+                    .unwrap();
+            let delivered = inbox.apply(intent, writes).unwrap();
+            store
+                .complete_consumption(
+                    &Completion {
+                        fence,
+                        commit: commit.into(),
+                        status: OutcomeStatus::Succeeded,
+                        outcome: delivered.outcome_digest(),
+                    },
+                    request,
+                    &destination_evidence(&delivered),
+                    |candidate| {
+                        (inbox.lookup(intent).unwrap().as_ref() == Some(candidate))
+                            .then_some(())
+                            .ok_or(flow_model::Error("UNCONFIRMED"))
+                    },
+                )
+                .unwrap()
+        };
+    apply_and_confirm(
+        &mut store,
+        independent_fence,
+        &independent_intent,
+        &independent_writes,
+        &request("strict", &first[..1]),
+        "independent",
+    );
+    waits(&mut store, &worker);
+    let held = store.inspect_held_consumption(&first_id).unwrap().unwrap();
+    assert_eq!(held.hold.summary.attempt, fence.attempt);
+    assert_eq!(held.intent, first_intent);
+    let wrong_evidence = DestinationEvidence {
+        receipt_digest: &blob_digest(b"wrong"),
+        ..destination_evidence(&delivered)
+    };
+    let decision = ReconcileConsumption {
+        authority,
+        held,
+        actor: key("owner"),
+        reason: key("verified-original"),
+        commit: key("reconciled-group"),
+        confirmation: delivered.clone(),
+    };
+    let wrong = ReconcileConsumption {
+        confirmation: ConsumptionConfirmation::for_selection(
+            &store.plan_capture_inputs(&first_req).unwrap(),
+            &wrong_evidence,
+        )
+        .unwrap(),
+        ..decision.clone()
+    };
+    let verify = |request: &ReconcileConsumption| {
+        inbox.lookup(&request.held.intent).unwrap().as_ref() == Some(&request.confirmation)
+    };
+    assert!(store.reconcile_consumption(&wrong, verify).is_err());
+    waits(&mut store, &worker);
+    let receipt = store.reconcile_consumption(&decision, verify).unwrap();
+    assert_eq!(receipt.receipt.completion.fence, fence);
+    assert_eq!(inbox.effect_count().unwrap(), 2);
+    assert_eq!(next_decision(&store), Decision::PredecessorSatisfied);
+    assert!(
+        reserve(
+            &mut store,
+            &overlap_id,
+            &worker,
+            &overlap_intent,
+            &next_writes
+        )
+        .is_none()
+    );
+    let later = reserve(&mut store, &next_id, &worker, &next_intent, &next_writes).unwrap();
+    let later = apply_and_confirm(
+        &mut store,
+        later,
+        &next_intent,
+        &next_writes,
+        &next_req,
+        "next-confirmed",
+    );
+    drop(store);
+    let mut reopened = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(
+        reopened
+            .reconcile_consumption(&decision, |_| panic!("replay must not call destination"))
+            .unwrap(),
+        receipt,
+    );
+    for (inputs, expected) in [(&first, &receipt.receipt), (&next, &later)] {
+        for input in inputs {
+            assert_eq!(
+                reopened.consumed_input(&grouped, input).unwrap().as_deref(),
+                Some(expected.completion.commit.as_str()),
+            );
+        }
+    }
+}
+
+#[test]
 fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
     use crate::destination_inbox::Inbox;
+    use crate::native_task::OrderedCaptureLoad;
     use flow_model::native_consumption::{ProtectedConsumptionIntent, protected_admission};
 
     let scratch = Scratch::new("ordered-completed-empty");
@@ -864,6 +1293,8 @@ fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
     let task_scope = scope("task-success");
     let materialization_scope = scope("needs-output");
     let wrong_day_scope = scope("expects-other-day");
+    let grouped_success = scope("grouped-task-success");
+    let grouped_output = scope("grouped-needs-output");
     let poll = |expected_revision, window| EmptyCapture {
         source: "orders".into(),
         expected_revision,
@@ -1006,6 +1437,16 @@ fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
     ] {
         store
             .bind_ordered_scope_after_completed_empty(&authority, scope, "orders", anchor, order)
+            .unwrap();
+    }
+    for (scope, order) in [
+        (&grouped_success, &success),
+        (&grouped_output, &required_output),
+    ] {
+        store
+            .bind_grouped_ordered_scope_after_completed_empty(
+                &authority, scope, "orders", anchor, order,
+            )
             .unwrap();
     }
     let input = [store.materializations(next.commit).unwrap().remove(0).id];
@@ -1166,6 +1607,46 @@ fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
         &wrong_later,
         later_boundary(),
     );
+    let grouped_inputs = [input[0].clone(), later_input[0].clone()];
+    let grouped_writes =
+        WriteSet::new(key(WS), &[WriteScope::Resource(key("grouped-inbox"))]).unwrap();
+    let mut grouped_pins = Vec::new();
+    for (scope, order) in [
+        (&grouped_success, &success),
+        (&grouped_output, &required_output),
+    ] {
+        let policy = order.policy_digest().unwrap();
+        let exact = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            consumer: scope.consumer(),
+            target: "warehouse",
+            target_incarnation: "v1",
+            generation: NonZeroU64::MIN,
+            source: "orders",
+            cut: 4,
+            policy: &policy,
+            after: 2,
+            limit: 2,
+            readers: &readers,
+            exact_inputs: Some(&grouped_inputs),
+        })
+        .unwrap();
+        let id = invocation(scope.consumer(), blob_digest(b"unused")).id;
+        let intent = store
+            .submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+                id: &id,
+                definition: &definition,
+                scope,
+                exact: &exact,
+                boundary: OrderedCaptureBoundary::AfterCompletedEmpty { order, next },
+                writes: &grouped_writes,
+            })
+            .unwrap();
+        grouped_pins.push((
+            id,
+            intent.admission(grouped_writes.clone()).unwrap(),
+            intent,
+        ));
+    }
     drop(store);
 
     let mut store = SqliteTaskStore::open(&path).unwrap();
@@ -1187,6 +1668,15 @@ fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
     };
     for pins in [&blocked, &later, &blocked_suffix, &wrong_day_suffix] {
         waits(&mut store, pins);
+    }
+    // Check the materialization predicate before reserving the other group:
+    // no competing reservation can explain the refusal.
+    waits(&mut store, &grouped_pins[1]);
+    assert!(reserve(&mut store, &grouped_pins[0]).is_some());
+    for scope in [&grouped_success, &grouped_output] {
+        for input in &grouped_inputs {
+            assert_eq!(store.consumed_input(scope, input).unwrap(), None);
+        }
     }
     let inbox_for = |cut| {
         Inbox::initialize(

@@ -1,4 +1,4 @@
-//! SQLite-only, immutable deployment scope and strict gated consumption.
+//! SQLite-only, immutable deployment scope and ordered gated consumption.
 #[cfg(target_os = "linux")]
 use super::materialization::local_text_check::capture;
 use super::*;
@@ -7,7 +7,8 @@ use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
 };
 use flow_model::{
-    native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
+    identity::blob_digest,
+    native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
     native_selection::ExactCaptureRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
     result_bundle::CheckSlot,
@@ -100,12 +101,30 @@ fn prepare(
     load: OrderedCaptureLoad<'_>,
     pass: Option<String>,
 ) -> Result<OrderedSubmission> {
+    prepare_ordered(
+        conn,
+        namespace,
+        load,
+        pass,
+        AcceptancePolicy::StrictPerBatch,
+    )
+}
+
+fn prepare_ordered(
+    conn: &Connection,
+    namespace: &str,
+    load: OrderedCaptureLoad<'_>,
+    pass: Option<String>,
+    acceptance: AcceptancePolicy,
+) -> Result<OrderedSubmission> {
     let selection = checkpoint::plan_capture_inputs(conn, namespace, &load.exact.as_request())?;
-    let intent = derive_intent(&selection, load.scope, load.exact)?;
-    let admission = protected_admission(&selection, intent.operation(), load.writes.clone())
+    let intent = derive_ordered_intent(&selection, load.scope, load.exact, acceptance)?;
+    let admission = intent
+        .admission(load.writes.clone())
         .map_err(CommandError::Selection)?;
     let mut recipe = Recipe::new(load.exact, load.boundary);
     recipe.pass = pass;
+    recipe.atomic_group = acceptance == AcceptancePolicy::AtomicGroupInSourceOrder;
     let raw = recipe.encode()?;
     require(raw.len() <= ExactCaptureRequest::MAX_BYTES)?;
     let invocation = Invocation {
@@ -152,6 +171,8 @@ struct Recipe {
     after_empty: Option<(CompletedEmptyOrder, Pin)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pass: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    atomic_group: bool,
 }
 
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
@@ -188,6 +209,7 @@ impl Recipe {
                 _ => None,
             },
             pass: None,
+            atomic_group: false,
         }
     }
 
@@ -203,6 +225,7 @@ impl Recipe {
             serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
         if format != FORMAT
             || recipe.edge.is_some() && recipe.after_empty.is_some()
+            || recipe.atomic_group && recipe.pass.is_some()
             || recipe
                 .pass
                 .as_deref()
@@ -213,6 +236,14 @@ impl Recipe {
         }
         Ok(recipe)
     }
+
+    fn acceptance(&self) -> AcceptancePolicy {
+        if self.atomic_group {
+            AcceptancePolicy::AtomicGroupInSourceOrder
+        } else {
+            AcceptancePolicy::StrictPerBatch
+        }
+    }
 }
 
 fn derive_intent(
@@ -220,16 +251,49 @@ fn derive_intent(
     scope: &ConsumptionScope,
     exact: &ExactCaptureRequest,
 ) -> Result<ProtectedConsumptionIntent> {
-    let request = exact.as_request();
-    let Some([input]) = request.exact_inputs else {
+    derive_ordered_intent(selection, scope, exact, AcceptancePolicy::StrictPerBatch)
+}
+
+fn derive_ordered_intent(
+    selection: &flow_model::native_selection::CaptureSelection,
+    scope: &ConsumptionScope,
+    exact: &ExactCaptureRequest,
+    acceptance: AcceptancePolicy,
+) -> Result<ProtectedConsumptionIntent> {
+    let Some(inputs) = exact.as_request().exact_inputs else {
         return Err(Rejection::Invalid.into());
     };
     require(selection.scope() == scope)?;
-    let operation = scope
-        .application_digest(input)
+    let operation = ordered_operation(scope, inputs, acceptance)?;
+    let intent = ProtectedConsumptionIntent::for_selection(selection, &operation)
         .map_err(CommandError::Selection)?;
-    ProtectedConsumptionIntent::for_selection(selection, &operation)
-        .map_err(CommandError::Selection)
+    require(intent.inputs() == inputs)?;
+    Ok(intent)
+}
+
+fn ordered_operation(
+    scope: &ConsumptionScope,
+    inputs: &[String],
+    acceptance: AcceptancePolicy,
+) -> Result<String> {
+    match (acceptance, inputs) {
+        (AcceptancePolicy::StrictPerBatch, [input]) => scope
+            .application_digest(input)
+            .map_err(CommandError::Selection),
+        (AcceptancePolicy::AtomicGroupInSourceOrder, [_, ..]) => {
+            // Cut, page, reader and run cannot manufacture a new operation
+            // for the same ordered members. Per-input keys also exclude
+            // overlapping groups that do have different operation keys.
+            let bytes = serde_json::to_vec(&(
+                "rustflow/ordered-atomic-capture-operation/v1",
+                scope.digest(),
+                inputs,
+            ))
+            .map_err(|_| CommandError::Format)?;
+            Ok(blob_digest(&bytes))
+        }
+        _ => Err(Rejection::Invalid.into()),
+    }
 }
 
 pub(super) fn is_ordered_recipe(raw: &str) -> bool {
@@ -241,6 +305,38 @@ struct ScopeBinding {
     source: String,
     policy: String,
     initial: Pin,
+}
+
+// The existing scope pin has a 71-byte policy column. Retain strict pins
+// byte-for-byte and domain-tag grouped ones at the same width. A request
+// still carries the canonical sha256 policy digest, never this storage tag.
+const GROUP_POLICY_PREFIX: &str = "group1:";
+
+fn stored_policy(policy: &str, acceptance: AcceptancePolicy) -> Option<String> {
+    if !valid_digest(policy) {
+        return None;
+    }
+    Some(match acceptance {
+        AcceptancePolicy::StrictPerBatch => policy.into(),
+        AcceptancePolicy::AtomicGroupInSourceOrder => {
+            format!("{GROUP_POLICY_PREFIX}{}", policy.strip_prefix("sha256:")?)
+        }
+    })
+}
+
+pub(super) fn require_order_read_scope(
+    conn: &Connection,
+    order: &AuthorizedOrder<'_>,
+) -> Result<()> {
+    if let Some(active) = binding(conn, order.scope)?
+        && active.policy.starts_with(GROUP_POLICY_PREFIX)
+    {
+        require(
+            active.source == order.source
+                && stored_policy(order.policy, order.acceptance).as_ref() == Some(&active.policy),
+        )?;
+    }
+    Ok(())
 }
 
 /// Compose the stock format-80 scope without changing the shared fixture DDL.
@@ -471,7 +567,34 @@ impl SqliteTaskStore {
         policy: &str,
         initial: InitialBoundary<'_>,
     ) -> Result<()> {
-        self.bind_ordered_scope(authority, scope, source, policy, initial, (None, None))
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            policy,
+            initial,
+            (AcceptancePolicy::StrictPerBatch, None, None),
+        )
+    }
+
+    /// Provision an ordinary local scope with a distinct, immutable atomic
+    /// group contract. The first external predecessor is source origin.
+    pub fn bind_grouped_ordered_capture_scope(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        policy: &str,
+        initial: InitialBoundary<'_>,
+    ) -> Result<()> {
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            policy,
+            initial,
+            (AcceptancePolicy::AtomicGroupInSourceOrder, None, None),
+        )
     }
 
     /// Bind the stock ordered sensor scope to one separately approved check.
@@ -493,7 +616,7 @@ impl SqliteTaskStore {
             source,
             policy,
             initial,
-            (None, Some(pass)),
+            (AcceptancePolicy::StrictPerBatch, None, Some(pass)),
         )
     }
 
@@ -514,7 +637,31 @@ impl SqliteTaskStore {
             source,
             &policy,
             prior,
-            (Some(order), None),
+            (AcceptancePolicy::StrictPerBatch, Some(order), None),
+        )
+    }
+
+    /// Atomic group variant rooted at exact completed-empty source evidence.
+    pub fn bind_grouped_ordered_scope_after_completed_empty(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        prior: InitialBoundary<'_>,
+        order: &CompletedEmptyOrder,
+    ) -> Result<()> {
+        let policy = order.policy_digest().ok_or(Rejection::Invalid)?;
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            &policy,
+            prior,
+            (
+                AcceptancePolicy::AtomicGroupInSourceOrder,
+                Some(order),
+                None,
+            ),
         )
     }
 
@@ -525,11 +672,15 @@ impl SqliteTaskStore {
         source: &str,
         policy: &str,
         initial: InitialBoundary<'_>,
-        (empty, pass): (Option<&CompletedEmptyOrder>, Option<&OrderedCapturePass>),
+        (acceptance, empty, pass): (
+            AcceptancePolicy,
+            Option<&CompletedEmptyOrder>,
+            Option<&OrderedCapturePass>,
+        ),
     ) -> Result<()> {
+        let stored_policy = stored_policy(policy, acceptance).ok_or(Rejection::Invalid)?;
         require(
             valid_key(source)
-                && valid_digest(policy)
                 && valid_key(initial.commit)
                 && (1..=capture_order::MAX_ORIGIN_CUT).contains(&initial.revision)
                 && scope.is_in_namespace(&authority.namespace),
@@ -546,7 +697,7 @@ impl SqliteTaskStore {
             };
             #[cfg(target_os = "linux")]
             let checked_pin = check.as_ref().map(|check| -> Result<_> {
-                if empty.is_some() {
+                if empty.is_some() || acceptance != AcceptancePolicy::StrictPerBatch {
                     return Err(Rejection::Conflict.into());
                 }
                 require_checked_source(tx, source, check)?;
@@ -567,7 +718,7 @@ impl SqliteTaskStore {
             if let Some(current) = binding(tx, scope)? {
                 #[cfg(target_os = "linux")]
                 require(scope_pass(tx, scope, check.as_slice(), None)?.as_ref().map(|(_, pass)| pass) == pass)?;
-                return if current.source == source && current.policy == policy && current.initial.borrowed() == initial {
+                return if current.source == source && current.policy == stored_policy && current.initial.borrowed() == initial {
                     Ok(())
                 } else { Err(Rejection::Conflict.into()) };
             }
@@ -598,13 +749,14 @@ impl SqliteTaskStore {
                 page.batches.is_empty()
             } else {
                 matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
-                    && first.commit == initial.commit && first.materializations.len() == 1)
+                    && first.commit == initial.commit
+                    && (acceptance == AcceptancePolicy::AtomicGroupInSourceOrder || first.materializations.len() == 1))
             };
             if !valid_origin {
                 return Err(Rejection::Conflict.into());
             }
             let order = AuthorizedOrder { namespace: &deployment.namespace, scope, source, policy,
-                cut: initial.revision, initial: Some(initial), acceptance: AcceptancePolicy::StrictPerBatch,
+                cut: initial.revision, initial: Some(initial), acceptance,
                 on_unsatisfied: UnsatisfiedAction::WaitForRepair };
             capture_order::read_window(tx, &order, None, 0)?;
             #[cfg(target_os = "linux")]
@@ -613,14 +765,14 @@ impl SqliteTaskStore {
                     "INSERT INTO ordered_capture_scope
                      (scope, source, policy, initial_revision, initial_commit, check_commit, check_pin)
                      VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                    params![scope.digest(), source, policy, initial.revision, initial.commit, check_commit, check_pin],
+                    params![scope.digest(), source, stored_policy, initial.revision, initial.commit, check_commit, check_pin],
                 )?;
                 return Ok(());
             }
             tx.execute(
                 "INSERT INTO ordered_capture_scope (scope, source, policy, initial_revision, initial_commit)
                  VALUES (?1,?2,?3,?4,?5)",
-                params![scope.digest(), source, policy, initial.revision, initial.commit],
+                params![scope.digest(), source, stored_policy, initial.revision, initial.commit],
             )?;
             Ok(())
         })
@@ -637,9 +789,7 @@ impl SqliteTaskStore {
         boundary: OrderedCaptureBoundary<'_>,
         writes: &WriteSet,
     ) -> Result<()> {
-        let prepared = prepare(
-            &self.conn,
-            &self.deployment.namespace,
+        self.submit_local_ordered(
             OrderedCaptureLoad {
                 id: &id,
                 definition: &definition,
@@ -648,7 +798,33 @@ impl SqliteTaskStore {
                 boundary,
                 writes,
             },
+            AcceptancePolicy::StrictPerBatch,
+        )
+        .map(|_| ())
+    }
+
+    /// Declare one exact contiguous group in source order. Its destination
+    /// must atomically apply the entire ordered intent and attest that same
+    /// list. The returned intent is a pin, not a reservation or dispatch grant.
+    pub fn submit_grouped_ordered_gated_consumption(
+        &mut self,
+        load: OrderedCaptureLoad<'_>,
+    ) -> Result<ProtectedConsumptionIntent> {
+        self.submit_local_ordered(load, AcceptancePolicy::AtomicGroupInSourceOrder)
+    }
+
+    fn submit_local_ordered(
+        &mut self,
+        load: OrderedCaptureLoad<'_>,
+        acceptance: AcceptancePolicy,
+    ) -> Result<ProtectedConsumptionIntent> {
+        let (scope, exact, writes) = (load.scope, load.exact, load.writes);
+        let prepared = prepare_ordered(
+            &self.conn,
+            &self.deployment.namespace,
+            load,
             None,
+            acceptance,
         )?;
         let submit = Self::prepare_bound_submission(
             &prepared.invocation,
@@ -674,7 +850,8 @@ impl SqliteTaskStore {
                 &prepared.recipe,
             )?;
             submit(tx, deployment)
-        })
+        })?;
+        Ok(prepared.intent)
     }
 
     /// Match the exact trusted declaration without replaying submission. False
@@ -808,11 +985,23 @@ pub(super) fn verify_dispatch_binding(
     {
         let (intent, _) = consumption::read_intent_pins(conn, id, &deployment.namespace)?
             .ok_or(CommandError::Format)?;
-        if binding(conn, intent.scope())?.is_none() {
-            return Err(CommandError::Format);
-        }
+        let active = binding(conn, intent.scope())?.ok_or(CommandError::Format)?;
         let recipe = Recipe::parse(&raw)?;
         require(verify_recipe_pass(conn, deployment, &intent, &recipe)?)?;
+        if recipe.atomic_group {
+            let exact = ExactCaptureRequest::parse_retained(&recipe.exact)
+                .map_err(|_| CommandError::Format)?;
+            require(check(
+                conn,
+                &deployment.namespace,
+                &active,
+                &intent,
+                &exact,
+                &recipe,
+            )?)?;
+            // Reconciliation must have the original authorization, too.
+            return Ok(true);
+        }
         return Ok(recipe.pass.is_some());
     }
     Ok(false)
@@ -867,18 +1056,19 @@ fn check(
     recipe: &Recipe,
 ) -> Result<bool> {
     let request = exact.as_request();
-    let Some([input]) = request.exact_inputs else {
+    let Some(inputs) = request.exact_inputs else {
         return Err(Rejection::Conflict.into());
     };
-    if intent.inputs() != [input.clone()]
-        || intent.scope().application_digest(input).ok().as_deref() != Some(intent.operation())
+    let acceptance = recipe.acceptance();
+    if intent.inputs() != inputs
+        || ordered_operation(intent.scope(), inputs, acceptance)? != intent.operation()
         || request.source != active.source
-        || request.policy != active.policy
+        || stored_policy(request.policy, acceptance).as_ref() != Some(&active.policy)
     {
         return Err(Rejection::Conflict.into());
     }
     let initial = if let Some((empty, next)) = &recipe.after_empty {
-        if empty.policy_digest().as_deref() != Some(&active.policy)
+        if empty.policy_digest().as_deref() != Some(request.policy)
             || active.initial.0.checked_add(1) != Some(next.0)
             || capture_order::completed_empty(
                 conn,
@@ -899,10 +1089,10 @@ fn check(
         namespace,
         scope: intent.scope(),
         source: &active.source,
-        policy: &active.policy,
+        policy: request.policy,
         cut: request.cut,
         initial: Some(initial),
-        acceptance: AcceptancePolicy::StrictPerBatch,
+        acceptance,
         on_unsatisfied: UnsatisfiedAction::WaitForRepair,
     };
     let suffix = recipe
@@ -923,7 +1113,8 @@ fn check(
         || !match (&unit.requirement, suffix) {
             (Requirement::DeclaredSourceOrigin(_), None) => true,
             (Requirement::PriorBatch { batch, .. }, Some(edge)) => {
-                batch.commit == edge.prior.commit && batch.materializations.len() == 1
+                batch.commit == edge.prior.commit
+                    && (recipe.atomic_group || batch.materializations.len() == 1)
             }
             _ => false,
         }
@@ -931,7 +1122,7 @@ fn check(
         return Err(Rejection::Conflict.into());
     }
     if let Some((empty, _)) = &recipe.after_empty {
-        let [next] = unit.apply_in_order.as_slice() else {
+        let Some(next) = unit.apply_in_order.first() else {
             return Err(Rejection::Conflict.into());
         };
         if next.capture.window != empty.next_window {
