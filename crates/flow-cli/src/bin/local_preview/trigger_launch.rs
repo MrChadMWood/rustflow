@@ -1,4 +1,7 @@
-//! Private SQLite composition: one admitted daily root, no submission path.
+//! SQLite ordinary trigger tasks; schedule delivery remains separate.
+
+#[path = "sensor_evaluation.rs"]
+pub(crate) mod sensor;
 
 pub(crate) use super::wire::Scalar;
 use super::{

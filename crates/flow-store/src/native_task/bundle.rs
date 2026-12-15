@@ -19,8 +19,8 @@ use rusqlite::{OptionalExtension, params};
 use super::freshness_fixture::{self, Evidence as FreshnessEvidence};
 #[cfg(not(all(test, target_os = "linux")))]
 type FreshnessEvidence<'a> = &'a std::convert::Infallible;
-#[cfg(all(test, target_os = "linux"))]
-use super::trigger::sensor_fixture::{self, Evidence as SensorEvidence};
+#[cfg(target_os = "linux")]
+use super::trigger::sensor_acceptance::{self, Evidence as SensorEvidence};
 
 pub(super) struct LocalEvidence<'a> {
     verified: bool,
@@ -29,7 +29,7 @@ pub(super) struct LocalEvidence<'a> {
     #[cfg(target_os = "linux")]
     capture_prefix: Option<&'a super::capture_event_time::Attachment>,
     freshness: Option<FreshnessEvidence<'a>>,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     sensor: Option<SensorEvidence<'a>>,
 }
 
@@ -42,7 +42,7 @@ impl From<bool> for LocalEvidence<'_> {
             #[cfg(target_os = "linux")]
             capture_prefix: None,
             freshness: None,
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             sensor: None,
         }
     }
@@ -81,7 +81,7 @@ impl<'a> From<FreshnessEvidence<'a>> for LocalEvidence<'a> {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 impl<'a> From<SensorEvidence<'a>> for LocalEvidence<'a> {
     fn from(sensor: SensorEvidence<'a>) -> Self {
         Self {
@@ -392,7 +392,7 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             capture_prefix,
             freshness,
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             sensor,
         } = local.into();
         #[cfg(all(test, target_os = "linux"))]
@@ -424,14 +424,17 @@ impl SqliteTaskStore {
                     && bundle.is_some()
                     && confirmation.is_none()
                     && named.is_none()
-                    && private.is_none()))
-                && (sensor.is_none()
-                    || (sensor_fixture
-                        && bundle.is_some()
-                        && capture.is_none()
-                        && confirmation.is_none()
-                        && named.is_none()
-                        && private.is_none())),
+                    && private.is_none())),
+        )?;
+        #[cfg(target_os = "linux")]
+        require(
+            sensor.is_none()
+                || (bundle.is_some()
+                    && capture.is_none()
+                    && confirmation.is_none()
+                    && named.is_none()
+                    && private.is_none()
+                    && preview_check.is_none()),
         )?;
         require(
             valid_fence(&completion.fence)
@@ -539,9 +542,11 @@ impl SqliteTaskStore {
                     }
                     freshness_fixture::compare_replay(tx, completion, freshness.as_ref())?;
                 }
-                #[cfg(all(test, target_os = "linux"))]
-                if sensor_fixture {
-                    sensor_fixture::compare_replay(tx, deployment, completion, bundle, sensor.as_ref())?;
+                #[cfg(target_os = "linux")]
+                if let Some(evidence) = &sensor {
+                    sensor_acceptance::compare_replay(tx, deployment, completion, bundle, Some(evidence))?;
+                } else {
+                    sensor_acceptance::require_attachment(tx, completion)?;
                 }
                 let (stored, captured, prior, reconciled): (Option<Vec<u8>>, bool, Option<String>, bool) = tx.query_row(
                     "SELECT bundle, captured, consumption, reconciled FROM accepted WHERE commit_id = ?1",
@@ -576,9 +581,9 @@ impl SqliteTaskStore {
                 return Err(Rejection::Conflict.into());
             }
             let lease = active_deadline(tx, deployment, fence, now(tx)?)?;
-            #[cfg(all(test, target_os = "linux"))]
-            if sensor_fixture && sensor.is_none() {
-                sensor_fixture::require_attachment(tx, completion)?;
+            #[cfg(target_os = "linux")]
+            if sensor.is_none() {
+                sensor_acceptance::require_attachment(tx, completion)?;
             }
             match (&named_contract, &named) {
                 (Some(contract), Some(named)) => named.check_verified(contract).map_err(CommandError::Artifact)?,
@@ -696,7 +701,7 @@ impl SqliteTaskStore {
                 freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?, capture)?;
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             if let Some(evidence) = &sensor {
                 evidence.stage_fresh(tx, deployment, completion, bundle.ok_or(Rejection::Invalid)?)?;
                 active_deadline(tx, deployment, fence, now(tx)?)?;
@@ -741,7 +746,7 @@ impl SqliteTaskStore {
             if campaign_stage {
                 super::backfill_campaign::record_stage_completion(tx, completion)?;
             }
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             if let Some(evidence) = &sensor {
                 evidence.bind(tx, completion)?;
             }

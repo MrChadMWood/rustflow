@@ -12,12 +12,19 @@ use crate::{
         bundle, lookup, read_invocation, require_active, valid_digest, valid_fence,
     },
 };
-use flow_model::{Limits, artifact_ref::ArtifactRef, identity::blob_digest, json};
+use flow_model::{
+    Limits, artifact_ref::ArtifactRef, identity::blob_digest, json, native_trigger::CatalogTaskCut,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::time::Instant;
 
 const FORMAT: &str = "sensor-evaluation-v1";
+const CATALOG_PREFIX: &str = "ordinary-sensor-v1:";
+
+pub(super) fn is_catalog_sensor(trigger: &str) -> bool {
+    trigger.strip_prefix(CATALOG_PREFIX).is_some_and(valid_key)
+}
 pub(super) const WIRE: Limits = Limits {
     bytes: 32 * 1024,
     nodes: 1 + 3 + MAX_TRIGGER_CURSOR_BYTES + 3 * MAX_TRIGGER_REQUESTS,
@@ -31,8 +38,8 @@ pub fn sensor_output_contract() -> String {
     blob_digest(b"rustflow/native/sensor-evaluation-output/v1\0")
 }
 
-/// Original planner inputs, never reconstructed from the latest trigger
-/// cursor or taken from the worker's result.
+/// Original planner inputs. A new occurrence uses a head snapshot; replay
+/// uses the cursor retained immediately before the original acceptance.
 pub struct SensorEvaluationOrigin<'a> {
     pub deployment: &'a Deployment,
     pub trigger: &'a str,
@@ -42,6 +49,45 @@ pub struct SensorEvaluationOrigin<'a> {
 }
 
 impl SensorEvaluationOrigin<'_> {
+    /// The stock evaluator's definition and task are selected by the owner.
+    /// Different occurrences never share a fence or collide with trigger runs.
+    pub fn catalog_invocation(
+        &self,
+        task: &str,
+        definition: &str,
+        target: &CatalogTaskCut,
+    ) -> Result<Invocation> {
+        require(is_catalog_sensor(self.trigger))?;
+        let occurrence = flow_model::native_task::trigger_run_id(
+            &self.deployment.namespace,
+            self.trigger,
+            self.occurrence,
+        )
+        .ok_or(Rejection::Invalid)?;
+        let id = InvocationId {
+            run: blob_digest(format!("rustflow/sensor-evaluator-run/v1\0{occurrence}").as_bytes()),
+            revision: definition.into(),
+            task: task.into(),
+        };
+        let invocation = Invocation {
+            inputs: self.catalog_inputs(&id, target)?,
+            id,
+            definition: definition.into(),
+            output_contract: sensor_output_contract(),
+            loss_policy: flow_model::native_task::LossPolicy::Hold,
+        };
+        require(invocation.is_valid())?;
+        Ok(invocation)
+    }
+
+    fn catalog_inputs(&self, id: &InvocationId, target: &CatalogTaskCut) -> Result<String> {
+        let source = self.input_digest(id)?;
+        let target = super::catalog::sensor_target_digest(target)?;
+        Ok(blob_digest(
+            format!("rustflow/sensor-catalog-input/v1\0{source}\0{target}").as_bytes(),
+        ))
+    }
+
     /// Bind the deployed invocation identity, original sensor occurrence and
     /// exact input (including cursor bytes, not just the revision).
     pub fn input_digest(&self, id: &InvocationId) -> Result<String> {
@@ -134,10 +180,17 @@ pub(super) fn check_identity(
     origin: &SensorEvaluationOrigin<'_>,
     invocation: &Invocation,
     completion: &Completion,
+    target: Option<&CatalogTaskCut>,
 ) -> Result<()> {
+    let selected = if let Some(target) = target {
+        invocation
+            == &origin.catalog_invocation(&invocation.id.task, &invocation.definition, target)?
+    } else {
+        invocation.inputs == origin.input_digest(&invocation.id)?
+    };
     require(
         invocation.is_valid()
-            && invocation.inputs == origin.input_digest(&invocation.id)?
+            && selected
             && invocation.output_contract == sensor_output_contract()
             && origin.deployment == deployment
             && &completion.fence.deployment == origin.deployment
@@ -173,23 +226,68 @@ pub(super) fn check_original_cursor(
     origin: &SensorEvaluationOrigin<'_>,
 ) -> Result<()> {
     // Check immutable history, not the head, even if the trigger has advanced.
-    let original = if origin.cursor.revision == 0 {
-        Some(Vec::new())
-    } else {
-        tx.query_row(
-            "SELECT cursor FROM trigger_evaluation WHERE trigger_key = ?1 AND revision = ?2",
-            params![origin.trigger, origin.cursor.revision],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()?
-    };
+    let original = cursor_at(tx, origin.trigger, origin.cursor.revision)?;
     if original.as_ref() != Some(&origin.cursor.value) {
         return Err(Rejection::Stale.into());
     }
     Ok(())
 }
 
+fn cursor_at(tx: &Connection, trigger: &str, revision: i64) -> Result<Option<Vec<u8>>> {
+    Ok(if revision == 0 {
+        Some(Vec::new())
+    } else {
+        tx.query_row(
+            "SELECT cursor FROM trigger_evaluation WHERE trigger_key = ?1 AND revision = ?2",
+            params![trigger, revision],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+    })
+}
+
 impl SqliteTaskStore {
+    /// Select the exact original cursor on a retained occurrence; otherwise
+    /// read the head. No admission, body execution or delivery occurs here.
+    pub fn catalog_sensor_cursor(
+        &self,
+        trigger: &str,
+        occurrence: &str,
+    ) -> Result<(TriggerCursor, Option<Receipt>)> {
+        require(
+            matches!(self.schema, super::super::NativeSchema::Configured)
+                && is_catalog_sensor(trigger)
+                && valid_key(trigger)
+                && valid_key(occurrence),
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let accepted = tx
+            .query_row(
+                "SELECT a.commit_id, e.revision FROM sensor_acceptance a
+             JOIN trigger_evaluation e USING (trigger_key, evaluation_id)
+             WHERE (a.trigger_key, a.evaluation_id) = (?1, ?2)",
+                params![trigger, occurrence],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        let result = match accepted {
+            None => (super::read_cursor(&tx, trigger)?, None),
+            Some((commit, revision)) => {
+                let revision = revision
+                    .checked_sub(1)
+                    .filter(|v| *v >= 0)
+                    .ok_or(CommandError::Format)?;
+                let value = cursor_at(&tx, trigger, revision)?.ok_or(CommandError::Format)?;
+                let receipt = lookup(&tx, &self.deployment.namespace, &commit)?
+                    .ok_or(CommandError::Format)?;
+                (TriggerCursor { revision, value }, Some(receipt))
+            }
+        };
+        tx.commit()?;
+        Ok(result)
+    }
+
     /// Reopen one already accepted evaluator result against trusted planner
     /// inputs and the original receipt. Suitable for a read-only SQLite
     /// connection. Returns a proposal, not dispatch authority or an ACK.
@@ -204,7 +302,7 @@ impl SqliteTaskStore {
         deadline: Instant,
     ) -> Result<TriggerEvaluation> {
         let completion = &receipt.completion;
-        check_identity(&self.deployment, origin, invocation, completion)?;
+        check_identity(&self.deployment, origin, invocation, completion, None)?;
         let reference = {
             let tx = self.conn.unchecked_transaction()?;
             require_active(&tx, origin.deployment)?;

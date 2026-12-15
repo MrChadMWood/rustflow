@@ -185,7 +185,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 93;
+const ORDINARY_FORMAT_VERSION: i32 = 94;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -256,6 +256,7 @@ impl NativeSchema {
             ))]
             Self::SensorFixture => {
                 conn.execute_batch(SCHEMA)?;
+                conn.execute_batch(include_str!("native_task/trigger/sensor_acceptance.sql"))?;
                 conn.execute_batch(include_str!("native_task/trigger/sensor_fixture.sql"))?;
             }
         }
@@ -280,6 +281,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
             "native_task/capture_event_time/attachment.sql"
         ))?;
         conn.execute_batch(include_str!("native_task/backfill_campaign.sql"))?;
+        conn.execute_batch(include_str!("native_task/trigger/sensor_acceptance.sql"))?;
         conn.execute_batch(include_str!(
             "native_task/preview_materialization/staging.sql"
         ))?;

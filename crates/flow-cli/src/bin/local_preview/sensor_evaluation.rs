@@ -1,0 +1,298 @@
+//! Explicit owner-driven Linux sensor evaluation, without trigger delivery.
+
+use super::{
+    AttemptResult, Entry, Graph, Plan, Preparation, PreparedRoot, WireValue, child, execute,
+    failed_outcome,
+};
+use crate::private_operator_config::{
+    read_private_config, read_private_file, validate_private_database,
+};
+use flow_model::{
+    Error,
+    identity::{blob_digest, is_event_id},
+    native_task::{Completion, Invocation, OutcomeStatus, TaskCommands},
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+};
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{CommandError, Rejection, SensorEvaluationOrigin, SqliteTaskStore},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const CONFIG: Error = Error("INVALID_SENSOR_CONFIG");
+const BINDING: Error = Error("SENSOR_BINDING_MISMATCH");
+const NATIVE: Error = Error("SENSOR_NATIVE_UNCONFIRMED");
+const UNAVAILABLE: Error = Error("SENSOR_EVALUATOR_NOT_CLAIMABLE");
+const PLAN_BYTES: u64 = 512 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    version: u8,
+    database: PathBuf,
+    artifact_root: PathBuf,
+    namespace: String,
+    incarnation: String,
+    trigger: String,
+    occurrence: String,
+    evaluator_plan: PathBuf,
+    evaluator_task: String,
+    source: PathBuf,
+    target_plan: PathBuf,
+    target_task: String,
+    target_inputs: PathBuf,
+}
+
+pub(crate) fn command(args: &[OsString]) -> Result<Value, Error> {
+    match args {
+        [mode, db, namespace] if mode == "initialize" => {
+            initialize(Path::new(db), namespace.to_str().ok_or(CONFIG)?)
+        }
+        [mode, config, flag, python] if mode == "evaluate" && flag == "--python" => {
+            evaluate(Path::new(config), Path::new(python))
+        }
+        _ => Err(CONFIG),
+    }
+}
+
+fn initialize(db: &Path, namespace: &str) -> Result<Value, Error> {
+    if !is_event_id("workspace", namespace) {
+        return Err(CONFIG);
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    flow_runtime::operator_recovery::unix_inbox::trusted_parents(db, uid).map_err(|_| CONFIG)?;
+    let parent = fs::symlink_metadata(db.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
+    if parent.uid() != uid || parent.mode() & 0o077 != 0 {
+        return Err(CONFIG);
+    }
+    let store = SqliteTaskStore::initialize(db, namespace).map_err(native_error)?;
+    Ok(
+        json!({"namespace":store.deployment().namespace,"incarnation":store.deployment().incarnation}),
+    )
+}
+
+fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
+    let uid = rustix::process::geteuid().as_raw();
+    let config: Config = read_private_config(profile, uid, 8192).map_err(|_| CONFIG)?;
+    if config.version != 1 || !python.is_absolute() || !is_event_id("workspace", &config.namespace)
+    {
+        return Err(CONFIG);
+    }
+    validate_private_database(&config.database, uid).map_err(|_| CONFIG)?;
+    let read = |path: &Path, cap| read_private_file(path, uid, cap).map_err(|_| CONFIG);
+    let evaluator = Plan::read(&read(&config.evaluator_plan, PLAN_BYTES)?).map_err(|_| BINDING)?;
+    let graph = Graph::new(&evaluator).map_err(|_| BINDING)?;
+    let entry = graph
+        .by_name
+        .get(&config.evaluator_task)
+        .map(|index| &graph.entries[*index])
+        .ok_or(BINDING)?;
+    // One virtual upstream transports the poll bytes. The worker invokes
+    // only the selected ordinary task; there is no native predecessor edge.
+    if evaluator.artifacts
+        || evaluator.placement.is_some()
+        || evaluator.repair_source.is_some()
+        || evaluator.monthly_window.is_some()
+        || evaluator.requested_asset.is_some()
+        || evaluator.requested_assets.is_some()
+        || evaluator.completed_empty
+        || evaluator.empty_asset.is_some()
+        || !evaluator.codec_origins.is_empty()
+        || evaluator.has_objects()
+        || evaluator.has_deadlines()
+        || evaluator.has_all_done()
+        || evaluator.tasks.len() != 2
+        || evaluator.tasks.iter().any(|task| {
+            task.retry.is_some()
+                || task.loss_policy.is_some()
+                || task.deferral.is_some()
+                || task.subsettable
+                || !task.assets.is_empty()
+                || !task.after.is_empty()
+        })
+        || entry.task.inputs.len() != 1
+        || entry.predecessors.len() != 1
+    {
+        return Err(BINDING);
+    }
+    let target = PreparedRoot::parse(
+        &read(&config.target_plan, PLAN_BYTES)?,
+        &config.target_task,
+        &read(&config.target_inputs, super::MAX_RETAINED_BYTES as u64)?,
+    )
+    .map_err(|_| BINDING)?;
+    if target.plan.monthly_window.is_some()
+        || target.plan.requested_asset.is_some()
+        || target.plan.requested_assets.is_some()
+        || target.plan.completed_empty
+        || target.plan.empty_asset.is_some()
+        || !target.plan.codec_origins.is_empty()
+        || target
+            .plan
+            .tasks
+            .iter()
+            .any(|task| task.loss_policy.is_some() || task.deferral.is_some() || task.subsettable)
+    {
+        return Err(BINDING);
+    }
+    let target_cut = target.catalog_cut();
+    let source = read(&config.source, 2048)?;
+    let source = std::str::from_utf8(&source).map_err(|_| CONFIG)?;
+    let source_pin = blob_digest(source.as_bytes());
+
+    let mut store = SqliteTaskStore::open(&config.database).map_err(|_| NATIVE)?;
+    let deployment = store.deployment().clone();
+    if deployment.namespace != config.namespace || deployment.incarnation != config.incarnation {
+        return Err(BINDING);
+    }
+    let (cursor, retained) = store
+        .catalog_sensor_cursor(&config.trigger, &config.occurrence)
+        .map_err(native_error)?;
+    let origin = SensorEvaluationOrigin {
+        deployment: &deployment,
+        trigger: &config.trigger,
+        occurrence: &config.occurrence,
+        cursor: &cursor,
+        source_input: &source_pin,
+    };
+    let invocation = origin
+        .catalog_invocation(
+            &config.evaluator_task,
+            &entry.invocation.definition,
+            target_cut,
+        )
+        .map_err(native_error)?;
+    if let Some(receipt) = retained {
+        let bundle = store
+            .lookup_bundle(&receipt.completion.commit)
+            .map_err(native_error)?
+            .ok_or(NATIVE)?;
+        let receipt = store
+            .complete_catalog_sensor(
+                &origin,
+                target_cut,
+                &invocation,
+                &receipt.completion,
+                &bundle,
+                None,
+            )
+            .map_err(native_error)?;
+        return Ok(json!({"status":"accepted","receipt":receipt}));
+    }
+
+    let packet = serde_json::to_vec(&json!({
+        "revision":cursor.revision,
+        "cursor":cursor.value,
+        "source":source,
+        "catalog_cut":target_cut.digest().ok_or(BINDING)?,
+    }))
+    .map_err(|_| CONFIG)?;
+    let poll = WireValue::bytes(&packet).map_err(|_| CONFIG)?;
+    child::verify_declarations(python, &evaluator).map_err(|_| BINDING)?;
+    target.verify_declarations(python).map_err(|_| BINDING)?;
+    let cas = LocalArtifacts::initialize(&config.artifact_root, &deployment.namespace)
+        .map_err(|_| NATIVE)?;
+    std::env::set_current_dir(config.database.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
+    let (completion, bundle) = run(&mut store, entry, &invocation, python, &cas, poll)?;
+    let receipt = match bundle {
+        Some(bundle) => store.complete_catalog_sensor(
+            &origin,
+            target_cut,
+            &invocation,
+            &completion,
+            &bundle,
+            Some((&cas, Instant::now() + Duration::from_secs(5))),
+        ),
+        None => store.complete(&completion),
+    }
+    .map_err(native_error)?;
+    let status = if receipt.completion.status == OutcomeStatus::Succeeded {
+        "accepted"
+    } else {
+        "failed"
+    };
+    Ok(json!({"status":status,"receipt":receipt}))
+}
+
+fn run(
+    store: &mut SqliteTaskStore,
+    entry: &Entry<'_>,
+    invocation: &Invocation,
+    python: &Path,
+    cas: &LocalArtifacts,
+    poll: WireValue,
+) -> Result<(Completion, Option<ResultBundle>), Error> {
+    store.submit(invocation).map_err(native_error)?;
+    let worker = store
+        .register_worker("ordinary-catalog-sensor")
+        .map_err(native_error)?;
+    let started = Instant::now();
+    let claim = store
+        .claim(&invocation.id, &worker, child::LEASE_MS)
+        .map_err(native_error)?
+        .ok_or(UNAVAILABLE)?;
+    let entry = Entry {
+        task: entry.task,
+        source: entry.source,
+        invocation: invocation.clone(),
+        predecessors: vec![],
+        retained: BTreeMap::from([(entry.predecessors[0].clone(), poll)]),
+        retained_objects: BTreeMap::new(),
+    };
+    let bundle = match execute(
+        store,
+        child::Launch::Direct(python),
+        &entry,
+        &claim,
+        Preparation::Legacy(started),
+        Some(cas),
+        None,
+    )
+    .map_err(|_| NATIVE)?
+    {
+        AttemptResult::Finished(returned @ ReturnValue::Artifact(_), None) => Some(
+            ResultBundle::new(
+                &claim.fence.deployment.namespace,
+                ProposedOutcome::Succeeded {
+                    returned: Some(returned),
+                    outputs: vec![],
+                    checks: vec![],
+                },
+            )
+            .map_err(|_| NATIVE)?,
+        ),
+        AttemptResult::Failed(None) | AttemptResult::Finished(_, None) => None,
+        _ => return Err(NATIVE),
+    };
+    let completion = Completion {
+        commit: format!("local:{}", claim.fence.attempt),
+        fence: claim.fence,
+        outcome: bundle
+            .as_ref()
+            .map_or_else(failed_outcome, ResultBundle::outcome_digest),
+        status: if bundle.is_some() {
+            OutcomeStatus::Succeeded
+        } else {
+            OutcomeStatus::Failed
+        },
+    };
+    Ok((completion, bundle))
+}
+
+fn native_error(err: CommandError) -> Error {
+    match err {
+        CommandError::Rejected(Rejection::Stale) => Error("SENSOR_CURSOR_OR_FENCE_STALE"),
+        CommandError::Rejected(Rejection::Conflict) => Error("SENSOR_CONFLICT"),
+        CommandError::Rejected(Rejection::Invalid) => BINDING,
+        _ => NATIVE,
+    }
+}
