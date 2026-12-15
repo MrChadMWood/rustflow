@@ -144,7 +144,7 @@ fn validate_data(kind: Option<&str>, d: &Value, p: &OperationalProfile) -> Resul
             }
             root_witness(&d["root"])?;
         }
-        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "ITURN") => {
+        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "IRAW" | "ITURN") => {
             indexed::validate_data(kind, d, p)?;
         }
         Some("SCAN") => {
@@ -907,7 +907,9 @@ fn lookup_keys(
             }
             keys
         }
-        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "ITURN") => indexed::keys(payload, p)?,
+        Some("IGENERATION" | "ICATALOG" | "IDISCOVERY" | "IRAW" | "ITURN") => {
+            indexed::keys(payload, p)?
+        }
         _ => Vec::new(),
     };
     values.into_iter().map(|v| lookup_key(v, p)).collect()

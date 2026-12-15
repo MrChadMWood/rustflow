@@ -34,9 +34,14 @@ URLs, extension data and raw events are retained, not redacted.
    `openlineage-2-0-2-envelope/1` and `publish_indexed_segment` instead. The
    envelope is transport metadata, not part of a standard OpenLineage event.
 4. Run `flow observation step` with the workspace, fresh step intent, exact
-   catalog intent and producer directory. An
-   `APPLIED` step records the capture, occurrences and applied progress
-   together. Reusing the step intent resolves the retained result without
+   catalog intent and producer directory. The writer first acknowledges the
+   exact validated raw segment. `APPLIED` then records occurrences, projection
+   and applied progress together, bound to that raw acknowledgement. If the
+   process exits between these commits, retry the **same step intent and
+   catalog**. The writer completes it from the raw acknowledgement even if the
+   producer directory has been removed. A different new step intent in that
+   workspace returns `OBSERVATION_RAW_PENDING`; it cannot skip or replace the
+   bytes. Reusing an applied step intent resolves the retained result without
    source access. `inspect` reads the passive view at the current cut;
    `lineage-snapshot` selects the exact registered source within that catalog;
    `intent` passively reads an exact historical receipt including the raw
@@ -223,9 +228,12 @@ later ordinal with an older timestamp, while `intent` still returns the
 superseded facet in its original event bytes. The installed fixture also
 refuses a copied producer directory and a crossed catalog on retained-turn
 retry while preserving applied progress. These checks cover the stock local
-indexed journal. They do not qualify uncoordinated mutable
-tailing, the complete producer/facet or S3 matrix, the projection crash
-window, or Parquet and static catalog export.
+indexed journal. The focused raw recovery fixture uses a same-source native
+crash-test binary to kill the writer after the raw commit and before
+projection. It then removes the producer directory and uses the stock CLI for
+passive inspection and original-intent retry. This boundary does not include
+uncoordinated mutable tailing, arbitrary object listing or version fallback,
+the complete producer/facet or S3 matrix, or Parquet and static catalog export.
 
 ## Coverage and limits
 

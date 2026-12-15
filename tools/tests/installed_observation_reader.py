@@ -356,6 +356,8 @@ def inspect_offline(initialized, selection, singleton_catalog, local, local_appl
     assert poison_turn["record"] == local_poison["turn"]["record"]
     assert (turn_data(poison_turn)["catalog_intent"], turn_data(poison_turn)["source_intent"]) == (catalog, local.source)
     view = public_inspection("indexed-inspect", "--catalog", catalog)
+    native = setup("inspect", catalog_intent=catalog, turn_intent=s3_turn)
+    assert native["turn"] == turn and native["view"] == view
     assert view["native_authority"] is False
     assert view["latest_turn"]["intent_id"] == intent(8) and view["latest_turn"]["status"] == "POISON"
     assert view["projection"] == view_before["projection"]

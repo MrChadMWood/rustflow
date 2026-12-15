@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from flow_sdk.observations import (
@@ -934,6 +935,116 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
         after = self.lineage_snapshot()
         self.assertGreaterEqual(int(after.pop("as_of_cut")), int(snapshot["as_of_cut"]))
         self.assertEqual(after, {key: value for key, value in snapshot.items() if key != "as_of_cut"})
+        self.assert_no_execution()
+
+    @unittest.skipUnless(os.environ.get("OBSERVATION_STORE_TEST"),
+                         "set OBSERVATION_STORE_TEST to the same-cut native test binary")
+    def test_raw_ack_restart_with_producer_offline(self):
+        reg = self.register("jsonl")
+        self.call("indexed-catalog", intent=intent(9), directory=self.source, sources=intent(2))
+        complete = event("RunEvent", eventType="COMPLETE", run=RUN, job=named("build"))
+        head = publish_openlineage_segment(self.source, reg, complete+b"\r\n",
+                                           locator="before.jsonl", maximum_bytes=16384)
+        first = self.step(4)["turn"]
+        before = self.inspect()
+        extension = b'{ "_producer": "urn:test:emitter", "_schemaURL": "urn:test:custom", "number": 1e999 }'
+        other = event("RunEvent", event_time="2024-01-01T00:00:00Z", eventType="OTHER",
+                      run=RUN, job=named("build", facets={"extension": "opaque"}))
+        other = other.replace(b'"opaque"', extension)
+        records = [complete, event("JobEvent", job=named("build")),
+                   event("DatasetEvent", dataset=named("x")), other, complete]
+        raw = b"\r\n".join(records) + b"\r\n"
+        rotated = publish_openlineage_segment(self.source, reg, raw, locator="rotation.jsonl",
+                                              previous_head=head, seal=True, maximum_bytes=16384)
+        version = self.segment(rotated)["immutable_version"]
+        manifest = lambda h: json.loads(
+            (self.source / (h["manifest_digest"][7:] + ".manifest.json")).read_bytes())
+
+        def witness(path):
+            st = path.stat()
+            mtime, mtime_nsec = divmod(st.st_mtime_ns, 10**9)
+            ctime, ctime_nsec = divmod(st.st_ctime_ns, 10**9)
+            return {key: str(value) for key, value in dict(
+                device=st.st_dev, inode=st.st_ino, size=st.st_size, mode=st.st_mode,
+                uid=st.st_uid, gid=st.st_gid, links=st.st_nlink, mtime=mtime,
+                mtime_nsec=mtime_nsec, ctime=ctime, ctime_nsec=ctime_nsec,
+            ).items()}
+
+        marker = self.root / "raw-ack-committed"
+        request = self.root / "crash-input.json"
+        request.write_text(json.dumps(dict(
+            workspace=str(self.root / "store"),
+            profile=str(ROOT / "crates/flow-cli/observation-local-profile.json"
+                        if INSTALLED_FLOW else self.profile),
+            phase="raw_ack", marker=str(marker), intent=intent(5), catalog=intent(3),
+            indexed=True, head=rotated, chain=[manifest(rotated), manifest(head)],
+            raw=str(self.source / "rotation.jsonl"),
+            file_witness=witness(self.source / "rotation.jsonl"),
+            head_witness=witness(self.source / "head.json"),
+        )))
+        command = [str(Path(os.environ["OBSERVATION_STORE_TEST"]).resolve()),
+                   "observation_crash_child", "--ignored", "--nocapture", "--test-threads=1"]
+        child = subprocess.Popen(command, env=dict(os.environ, OBSERVATION_CHILD_INPUT=str(request)),
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 30
+            while not marker.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(.02)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            log, _ = child.communicate(timeout=10)
+        self.assertTrue(marker.exists(), log)
+        self.assertEqual(child.returncode, -signal.SIGKILL, log)
+        ack_id = log.decode().split("RAW_ACK_INTENT ", 1)[1].splitlines()[0]
+
+        self.source.rename(self.root / "offline")
+        ack = self.call("intent", intent=ack_id)
+        self.assertEqual(ack["record"]["payload"]["kind"], "IRAW")
+        self.assertEqual(ack["record"]["payload"]["data"]["capture_bytes"].encode("latin1"), raw)
+        self.assert_same_inspection(before)  # capture is not projection or applied progress
+        result, error = self.invoke("intent", intent=intent(5))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(error["error"]["code"], "OBSERVATION_INTENT_MISSING")
+        result, error = self.invoke("indexed-step", intent=intent(6), catalog=intent(3),
+                                    directory=self.source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(error["error"]["code"], "OBSERVATION_RAW_PENDING")
+        result, error = self.invoke("indexed-step", intent=intent(5), catalog=intent(9),
+                                    directory=self.source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(error["error"]["code"], "INTENT_COLLISION")
+
+        recovered = self.step(5)
+        turn = recovered["turn"]
+        self.assertEqual((recovered["source_access"], recovered["reads"]), ("NOT_REQUIRED", "0"))
+        d = turn["record"]["payload"]["data"]
+        self.assertEqual((d["status"], d["raw_ack"]), ("APPLIED", ack_id))
+        self.assertEqual(d["previous_turn"], first["receipt"]["intent_id"])
+        self.assertEqual(d["capture_bytes"].encode("latin1"), raw)
+        self.assertEqual(len(d["occurrences"]), len(records))
+        start = 0
+        for record, occurrence in zip(records, d["occurrences"], strict=True):
+            self.assertEqual(occurrence["physical"], [reg["source"]["source_id"], version, str(start)])
+            self.assertEqual(occurrence["event_offset"], str(start))
+            self.assertEqual(occurrence["event_length"], str(len(record)+1))
+            self.assertEqual(occurrence["payload_digest"], digest(record+b"\r"))
+            start += len(record)+2
+        view = self.inspect()
+        payloads = [a["payload"] for group in view["projection"] for a in group["alternatives"]]
+        self.assertEqual({p["family"] for p in payloads if "family" in p},
+                         {"RunEvent", "JobEvent", "DatasetEvent"})
+        self.assertTrue(any(p.get("raw") == extension.decode() for p in payloads))
+        self.assertTrue(any(p.get("event_type") == "OTHER" and
+                            p.get("event_time") == "2024-01-01T00:00:00Z" for p in payloads))
+        complete_state, = [a for group in view["projection"] if group["context"][0] == "openlineage-run-state"
+                           for a in group["alternatives"] if a["payload"]["event_type"] == "COMPLETE"]
+        expected_witnesses = [first["record"]["payload"]["data"]["occurrences"][0]["physical"],
+                              d["occurrences"][0]["physical"], d["occurrences"][-1]["physical"]]
+        self.assertEqual(sorted(complete_state["physical_witnesses"]), sorted(expected_witnesses))
+        self.assertEqual(self.step(5)["turn"], turn)
+        self.assert_same_inspection(view)
+        self.assertEqual(self.step(6)["turn"]["record"]["payload"]["data"]["status"], "CLOSED")
         self.assert_no_execution()
 
     def test_framed_conflicting_events_share_one_producer_key_not_one_occurrence(self):

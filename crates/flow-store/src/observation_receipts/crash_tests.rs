@@ -1039,6 +1039,12 @@ fn observation_crash_child() {
     let result = store.observation_invocation(|store, budget| {
         if input["indexed"] == true {
             let intent = input["intent"].as_str().unwrap();
+            if input["phase"] == "raw_ack" {
+                println!(
+                    "RAW_ACK_INTENT {}",
+                    derived_intent("indexed-raw", intent, profile.limits).unwrap()
+                );
+            }
             let context =
                 store.indexed_context(intent, input["catalog"].as_str().unwrap(), budget)?;
             let discovery_intent = derived_intent("indexed-discovery", intent, profile.limits)?;

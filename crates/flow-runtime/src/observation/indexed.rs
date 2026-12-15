@@ -55,6 +55,9 @@ fn step_admitted(
     if r.is_sealed_s3() {
         return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
     }
+    if let Some(turn) = store.indexed_resume_raw(intent, &context, b)? {
+        return Ok(json!({"turn":turn,"source_access":"NOT_REQUIRED","reads":"0","lists":"0"}));
+    }
     let prior = &context["previous_source"]["record"]["payload"]["data"];
     if prior["progress"]["closed"] == true || !context["closed_generation"].is_null() {
         let turn = store.indexed_turn(

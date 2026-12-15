@@ -97,8 +97,27 @@ fn installed_observation_setup() {
         }
         "inspect" => {
             let snapshot = Snapshot::open(dir, &profile).unwrap();
-            let turn = snapshot.observation_intent(&intent(4)).unwrap();
-            let view = snapshot.indexed_inspect(&intent(3)).unwrap();
+            let turn_id = args["turn_intent"].as_str().unwrap();
+            let catalog_id = args["catalog_intent"].as_str().unwrap();
+            let turn = snapshot.observation_intent(turn_id).unwrap();
+            let d = &turn["record"]["payload"]["data"];
+            assert_eq!(d["catalog_intent"], catalog_id);
+            let ack = snapshot
+                .observation_intent(d["raw_ack"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(ack["record"]["payload"]["kind"], "IRAW");
+            let capture = &ack["record"]["payload"]["data"];
+            assert_eq!(capture["parent_intent"], turn_id);
+            for key in [
+                "discovery_intent",
+                "segment_index",
+                "file_witness",
+                "capture_bytes",
+            ] {
+                assert_eq!(capture[key], d[key], "{key}");
+            }
+            let view = snapshot.indexed_inspect(catalog_id).unwrap();
+            assert_eq!(view["native_authority"], false);
             json!({"turn":turn,"view":view})
         }
         _ => panic!("unexpected observation fixture phase"),
