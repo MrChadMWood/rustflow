@@ -1152,11 +1152,13 @@ def check_offline_retention(case, *, all_offline=False):
         codes=(2,),
     )
     replacement = policy(replacement=True)
-    for proposed, message in (
+    refusals = [
         (offline | {"expected_revision": 1}, "offline capacity"),
-        (replacement | {"retain_offline": True}, "retain_offline requires a fresh"),
         (replacement | {"expected_revision": 2}, "could not confirm placement activation"),
-    ):
+    ]
+    if case.pg:
+        refusals.append((replacement | {"retain_offline": True}, "retain_offline requires a fresh"))
+    for proposed, message in refusals:
         case.set_policy(proposed)
         case.run("refuse replacement", case.cli("resume"), codes=(2,), error=message)
         require(case.snapshot() == before, "refused resume changed retained state")
@@ -1189,6 +1191,124 @@ def check_offline_retention(case, *, all_offline=False):
         and found["attempts"][0]["placement_revision"] == 2,
         "replacement did not admit the exact retained invocation under revision 2",
     )
+
+
+def check_offline_policy_update(case):
+    initial = policy()
+    case.set_policy(initial)
+    with case.live(case.cli("run")) as original:
+        wait_for(case.cwd / "a_held.effect", original)
+        wait_for(case.cwd / "d_peer.effect", original)
+        peer_sql = "SELECT * FROM accepted WHERE task = 'd_peer'"
+        deadline = monotonic() + 8
+        while not (peer_receipt := case.rows(peer_sql)):
+            require(monotonic() < deadline, "peer did not accept before the policy edit")
+            sleep(0.02)
+        first, peer = case.attempts()
+        require(
+            first[0] == "a_held" and first[3:] == ("primary", 1, 1, "dispatch")
+            and peer[0] == "d_peer" and peer[3:] == ("peer", 1, 1, "accepted"),
+            "did not reach the original live fence and peer receipt cut",
+        )
+        queued_sql = "SELECT epoch, state FROM invocation WHERE task = 'b_routed'"
+        require(case.rows(queued_sql) == [(0, "ready")], "target was not queued at epoch zero")
+        case.effects(("a_held", "d_peer"))
+
+        # Route the nested group away from the active primary and withdraw its
+        # write capability. The unchanged write requirement now has only the
+        # offline replacement profile, while peer remains online.
+        offline = policy(replacement=True)
+        offline["profiles"]["replacement"]["online"] = False
+        offline["profiles"]["primary"] = {"capabilities": []}
+        offline["retain_offline"] = True
+        impossible = offline | {
+            "profiles": offline["profiles"] | {"replacement": {"online": False}}
+        }
+        changed_requires = offline | {"requires": initial["requires"] | {"c_capped": []}}
+        before, imports = case.snapshot(), case.imports.read_bytes()
+        case.set_policy(dict(offline, retain_offline=False))
+        case.run("refuse implicit offline policy update", case.cli("resume"), codes=(2,),
+                 error="offline capacity")
+        require(case.snapshot() == before, "refusal changed the original live cut")
+
+        policy_sql = "SELECT snapshot FROM placement_policy WHERE revision = 1"
+        original_policy = case.rows(policy_sql)
+        case.set_policy(offline)
+        with case.live(case.cli("resume")) as replacement:
+            deadline = monotonic() + 8
+            while True:
+                observed = json.loads(case.inspect())
+                if observed["placement_revision"] == 2:
+                    break
+                if replacement.poll() is not None:
+                    case.result("install offline-only policy while original fence is live", replacement)
+                    raise AssertionError("replacement exited before installing its policy")
+                require(monotonic() < deadline, "offline policy did not install while original was live")
+                sleep(0.02)
+            found = json.loads(discover(case, "b_routed"))
+            capped = json.loads(discover(case, "c_capped"))
+            for report in (found, capped):
+                require(
+                    report["placement_revision"] == 2
+                    and report["attempts"] == report["compatible_registered_workers"] == []
+                    and {worker["worker_slot"] for worker in report["current_workers"]}
+                    == {"peer", "primary"}
+                    and {p["worker_slot"] for p in report["offline_profiles"] if p["compatible"]}
+                    == {"replacement"},
+                    "new policy did not distinguish offline compatibility from admission",
+                )
+            require(
+                case.rows(queued_sql) == [(0, "ready")] and case.attempts() == [first, peer],
+                "offline update changed an epoch or an original fence",
+            )
+            before = case.snapshot()
+            for proposal, diagnostic in (
+                (dict(impossible, expected_revision=2), "impossible configuration"),
+                (dict(changed_requires, expected_revision=2), "could not confirm placement activation"),
+                (offline, "could not confirm placement activation"),
+            ):
+                case.set_policy(proposal)
+                case.run("refuse offline policy update", case.cli("resume"), codes=(2,), error=diagnostic)
+                require(case.snapshot() == before, "refusal changed the replacement live cut")
+            require(case.imports.read_bytes() == imports, "offline edit or refusal imported task source")
+            case.effects(("a_held", "d_peer"))
+            case.release.touch()
+            offline_report = json.loads(case.result("drain retained offline cut", replacement, (1,)))
+            case.result("original fence completes after policy edit", original, (1,))
+
+    require(offline_report.pop("placement_revision") == 2, "wrong offline policy revision")
+    check_report(json.dumps(offline_report), {
+        task: ("succeeded", value) if task in ("a_held", "d_peer") else ("pending", NO_VALUE)
+        for task, value in VALUES.items()
+    })
+    completed_first = (*first[:-1], "accepted")
+    require(
+        case.attempts() == [completed_first, peer] and case.rows(peer_sql) == peer_receipt
+        and case.rows(queued_sql) == [(0, "ready")],
+        "offline drain did not preserve the original fence, receipt and queued epoch",
+    )
+    receipt_sql = "SELECT * FROM accepted WHERE task IN ('a_held', 'd_peer') ORDER BY task"
+    receipts = case.rows(receipt_sql)
+
+    online = offline | {
+        "expected_revision": 2,
+        "profiles": offline["profiles"] | {"replacement": {"capabilities": ["write"]}},
+    }
+    del online["retain_offline"]
+    case.set_policy(online)
+    final = successful(
+        case, case.run("claim the exact retained work", case.sdk("resume")), 3, REPLACED,
+        dict.fromkeys(VALUES, 3) | {"a_held": 1, "d_peer": 1},
+    )
+    finished = json.loads(discover(case, "b_routed"))
+    require(
+        finished["invocation"] == found["invocation"] and finished["definition"] == found["definition"]
+        and final["a_held"] == completed_first and final["d_peer"] == peer
+        and case.rows(receipt_sql) == receipts and case.rows(policy_sql) == original_policy,
+        "eligible replacement lost exact invocation or historical admission/receipt",
+    )
+    print("Offline policy update: original revision 1 accepted; revision 2 target epoch 0; "
+          "eligible revision 3 completed once with original receipts", flush=True)
 
 
 def check_worker_loss(case):
@@ -1396,6 +1516,8 @@ def check_cases(journey, postgres):
     check_sdk(Case(journey, "placement_sdk", postgres))
     check_offline_retention(Case(journey, "placement_offline", postgres))
     check_offline_retention(Case(journey, "placement_all_offline", postgres), all_offline=True)
+    if not postgres:
+        check_offline_policy_update(Case(journey, "placement_offline_update", False))
     check_worker_loss(Case(journey, "placement_loss", postgres))
     check_selectors(Case(journey, "placement_selectors", postgres))
     check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))
@@ -1414,9 +1536,12 @@ def main():
         "--image", default="postgres:16.4", help="cached PG16 image for --postgres"
     )
     parser.add_argument("--prepared", action="store_true", help="only exercise prepared acceptance faults on PostgreSQL")
+    parser.add_argument("--offline-update", action="store_true", help="only exercise the SQLite offline policy update")
     args = parser.parse_args()
     if args.prepared and not args.postgres:
         parser.error("--prepared requires --postgres")
+    if args.offline_update and args.postgres:
+        parser.error("--offline-update requires SQLite")
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -1451,7 +1576,10 @@ def main():
                     else:
                         check_cases(journey, True)
             else:
-                check_cases(journey, False)
+                if args.offline_update:
+                    check_offline_policy_update(Case(journey, "placement_offline_update", False))
+                else:
+                    check_cases(journey, False)
     except (
         AssertionError,
         KeyError,

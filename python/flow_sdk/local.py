@@ -2802,9 +2802,10 @@ def run(
     supported object run without checkpoints or assets to retain tasks that have
     only offline compatible profiles. Online workers drain eligible work before
     reporting incomplete. Resume the exact plan with a compatible online
-    replacement and the inspected placement revision, omitting
-    ``retain_offline``. Object resume requires the original accepted bytes in the
-    same artifact root.
+    replacement and the inspected placement revision. Exact SQLite scalar
+    replacements can also retain compatible offline profiles (see resume).
+    Object resume requires the original accepted bytes in the same artifact
+    root and does not support ``retain_offline``.
     In a scalar Python SQLite DAG, with or without placement, one root can
     declare ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
     A configured SQLite Python DAG can instead defer one scalar-returning
@@ -3969,6 +3970,11 @@ def resume(
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
+    For an exact configured SQLite scalar run without checkpoints or assets,
+    ``placement["retain_offline"] = True`` allows a revision to leave queued
+    tasks pending for compatible offline profiles. Keep the original per-task
+    capability requirements. Neither impossible coverage nor a stale
+    expected_revision can install a replacement.
     For placed managed objects, use the original artifact root. Single-output
     object replacement verifies required retained bytes and refuses if the task
     cut has changed. A placed named JSON consumer verifies its selected slot
