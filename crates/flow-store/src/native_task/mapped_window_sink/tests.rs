@@ -640,10 +640,11 @@ fn exact_mixed_bundle_rejects_missing_crossed_and_stale_reports() {
         .unwrap()
     };
     let exact = bundle(vec![day.clone(), whole.clone()]);
+    let commit = format!("commit:{}", claim.fence.attempt);
     let complete = |writer: &mut SqliteTaskStore, bundle: &ResultBundle, fence: Fence| {
         writer.complete_local_materializations(
             &Completion {
-                commit: format!("commit:{}", claim.fence.attempt),
+                commit: commit.clone(),
                 fence,
                 status: OutcomeStatus::Succeeded,
                 outcome: bundle.outcome_digest(),
