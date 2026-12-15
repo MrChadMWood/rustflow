@@ -1371,7 +1371,9 @@ fn command() -> Result<u8> {
                 Plan::read(input)?
             };
             if let Some(all) = &plan.all_mapping {
-                if artifact_root.is_some() || environment.is_some() {
+                // Keep the ordinary first-run environment observation; it
+                // is diagnostic metadata, not mapping or dispatch authority.
+                if artifact_root.is_some() {
                     return Err(Error::Contract);
                 }
                 all.validate(&plan).map_err(Error::AllMapping)?;

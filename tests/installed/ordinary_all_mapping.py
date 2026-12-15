@@ -191,8 +191,11 @@ def exercise(root, flow, env, *, baseline):
         try:
             deadline = time.monotonic() + 10
             while not (root / "entered").exists():
-                require(running.poll() is None and time.monotonic() < deadline,
-                        "original producer never reached the barrier")
+                if running.poll() is not None:
+                    stdout, stderr = running.communicate()
+                    raise AssertionError(("original producer exited before barrier",
+                                          running.returncode, stdout, stderr))
+                require(time.monotonic() < deadline, "original producer never reached the barrier")
                 time.sleep(0.01)
             (before,) = attempts(db)
             require(before[0] == "p_a" and before[4] == "dispatch", before)
