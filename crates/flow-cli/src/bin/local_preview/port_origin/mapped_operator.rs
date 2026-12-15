@@ -69,6 +69,11 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if uid != rustix::process::geteuid().as_raw() {
         return Err(REFUSED);
     }
+    if let [verb, profile] = args
+        && verb == "bind-all"
+    {
+        return crate::runner::ordinary_all::bind(Path::new(profile), uid);
+    }
     if let [verb, operands @ ..] = args
         && let Some(
             verb @ ("bind-window" | "run-window" | "inspect-window" | "init-partitions"

@@ -63,6 +63,8 @@ pub(crate) mod operator_shared_receipt;
 #[cfg(feature = "operator-shared-worker")]
 #[path = "operator_worker.rs"]
 pub(crate) mod operator_worker;
+#[path = "ordinary_all.rs"]
+pub(super) mod ordinary_all;
 #[path = "placement.rs"]
 mod placement;
 #[path = "plan_invocation.rs"]
@@ -102,6 +104,7 @@ pub(crate) enum Error {
     Usage,
     RetainedInspection(flow_model::Error),
     RetainedLaunch(flow_model::Error),
+    AllMapping(flow_model::Error),
     Contract,
     ResumeMismatch,
     LinkedResumeMismatch,
@@ -156,7 +159,7 @@ impl Error {
             Self::Usage => {
                 "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement TASK (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
             }
-            Self::RetainedInspection(error) | Self::RetainedLaunch(error) => {
+            Self::RetainedInspection(error) | Self::RetainedLaunch(error) | Self::AllMapping(error) => {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
@@ -1367,6 +1370,14 @@ fn command() -> Result<u8> {
             } else {
                 Plan::read(input)?
             };
+            if let Some(all) = &plan.all_mapping {
+                // Keep the ordinary first-run environment observation; it
+                // is diagnostic metadata, not mapping or dispatch authority.
+                if artifact_root.is_some() {
+                    return Err(Error::Contract);
+                }
+                all.validate(&plan).map_err(Error::AllMapping)?;
+            }
             if let Some(window) = &plan.monthly_window {
                 if let Some((request, pin)) = window.validate(&plan).map_err(|_| Error::Contract)? {
                     let Backend::Sqlite(db) = backend else {
@@ -1406,7 +1417,10 @@ fn command() -> Result<u8> {
             }
             if ((plan.has_objects() || plan.has_named()) && artifact_root.is_none())
                 || (stop_after_attempt
-                    && (!(plan.has_objects() || plan.has_named() || plan.monthly_window.is_some())
+                    && (!(plan.has_objects()
+                        || plan.has_named()
+                        || plan.monthly_window.is_some()
+                        || plan.all_mapping.is_some())
                         || workers != 1
                         || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json

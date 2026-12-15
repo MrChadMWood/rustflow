@@ -129,9 +129,13 @@ pub fn select_mapped<'a>(
     }
     let source = domains.source.space;
     let target = domains.target.space;
-    let relation = declaration.resolve(source, target, limits, charge)?;
     let selected = PartitionSubset::new(target, &indices, limits)?;
-    let subset = super::inverse_with_meter(&relation, &selected, source, target, limits, charge)?;
+    let subset = if declaration.is_all() {
+        declaration.all_upstream(source, target, &selected, limits.nodes, limits, charge)?
+    } else {
+        let relation = declaration.resolve(source, target, limits, charge)?;
+        super::inverse_with_meter(&relation, &selected, source, target, limits, charge)?
+    };
     let mut slices = Vec::new();
     for &index in subset.member_indices() {
         charge(512)?;

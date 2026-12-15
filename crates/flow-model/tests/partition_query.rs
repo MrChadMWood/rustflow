@@ -1,7 +1,9 @@
 use flow_model::{
     Error, Limits,
     asset::AssetPayload,
-    partition::{MappingChainQuery, MappingDeclaration, MappingQuery, PinnedSpace},
+    partition::{
+        MappingChainQuery, MappingDeclaration, MappingQuery, PartitionSubset, PinnedSpace,
+    },
 };
 use serde_json::{Value, json};
 
@@ -23,6 +25,57 @@ fn space(values: &[&str]) -> PinnedSpace {
 }
 fn request(source: &PinnedSpace, target: &PinnedSpace) -> Value {
     json!({"direction":"FORWARD","source_space_revision_id":source.id(),"target_space_revision_id":target.id(),"pairs":[[0,0],[1,0]],"member_indices":[1]})
+}
+
+#[test]
+fn all_upstream_uses_exact_domains_and_never_expands_the_relation_product() {
+    let source = space(&["a", "d"]);
+    let keys: Vec<_> = (0..200).map(|index| format!("key-{index:03}")).collect();
+    let target = space(&keys.iter().map(String::as_str).collect::<Vec<_>>());
+    let payload = json!({
+        "policy": "ALL",
+        "source_space_revision_id": source.id(),
+        "target_space_revision_id": target.id(),
+    });
+    let record = AssetPayload::parse("partition_mapping", &payload, limits())
+        .unwrap()
+        .record(limits())
+        .unwrap();
+    assert_eq!(record["payload"], payload);
+    let mapping = MappingDeclaration::parse(&payload, limits()).unwrap();
+    let anchors =
+        PartitionSubset::new(&target, &(0..keys.len()).collect::<Vec<_>>(), limits()).unwrap();
+    let mut work = 0;
+    let selected = mapping
+        .all_upstream(&source, &target, &anchors, 2, limits(), &mut |n| {
+            work += n;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(selected.member_indices(), &[0, 1]);
+    assert!(work < 320, "All formed or walked explicit pairs: {work}");
+    assert!(matches!(
+        mapping.all_upstream(&source, &target, &anchors, 1, limits(), &mut |_| Ok(())),
+        Err(Error("RESOURCE_LIMIT"))
+    ));
+    assert!(matches!(
+        mapping.all_upstream(
+            &space(&["b", "d"]),
+            &target,
+            &anchors,
+            2,
+            limits(),
+            &mut |_| Ok(())
+        ),
+        Err(Error("PARTITION_SPACE_REVISION_MISMATCH"))
+    ));
+    assert!(matches!(
+        mapping.resolve(&source, &target, limits(), &mut |_| Ok(())),
+        Err(Error("PARTITION_MAPPING_REQUIRES_ALL_SELECTION"))
+    ));
+    let mut crossed = payload;
+    crossed["pairs"] = json!([]);
+    assert!(MappingDeclaration::parse(&crossed, limits()).is_err());
 }
 
 #[test]
