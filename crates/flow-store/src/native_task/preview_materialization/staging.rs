@@ -334,12 +334,26 @@ mod tests {
             .conn
             .execute("DROP TABLE preview_cas_staging_observation", [])
             .unwrap();
-        store.conn.pragma_update(None, "user_version", 92).unwrap();
+        store
+            .conn
+            .pragma_update(
+                None,
+                "user_version",
+                crate::native_task::ORDINARY_FORMAT_VERSION - 1,
+            )
+            .unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&path),
             Err(CommandError::Format)
         ));
-        store.conn.pragma_update(None, "user_version", 93).unwrap();
+        store
+            .conn
+            .pragma_update(
+                None,
+                "user_version",
+                crate::native_task::ORDINARY_FORMAT_VERSION,
+            )
+            .unwrap();
         assert!(matches!(
             SqliteTaskStore::open_read_only(&path),
             Err(CommandError::Format)

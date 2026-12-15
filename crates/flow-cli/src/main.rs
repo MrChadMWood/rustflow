@@ -10,6 +10,7 @@ mod global_args;
 mod observation_local_profile;
 #[cfg(target_os = "linux")]
 mod private_operator_config;
+mod protected_resolution;
 #[cfg(target_os = "linux")]
 mod schedule_operator;
 

@@ -160,7 +160,7 @@ checks after the maintained matrix and after local H/I/J if that is enabled:
   producer modules (only the staged-native snapshot test is skipped), plus the
   full ordinary deferral lifecycle. Each lane uses a fresh offline venv.
 - On CPython 3.14, run the paired `--json-objects --json-width 4 --smoke
-  --exact-resume` check on SQLite (expected native format 93) and dedicated
+  --exact-resume` check on SQLite (expected native format 94) and dedicated
   PostgreSQL. This fixture requires the pinned cached `postgres:16.4` image
   regardless of the gate's `--pg-image`. It checks two deliberate execution
   stops and exact continuation; timings are diagnostic only.

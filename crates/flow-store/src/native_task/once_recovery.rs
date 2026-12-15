@@ -198,32 +198,8 @@ fn check_binding(conn: &Connection, request: &OnceRecoveryRequest, fresh: bool) 
         incarnation,
     };
     let seal = dispatch_gate::read_seal(conn, namespace, id)?;
-    let gate = dispatch_gate::gate(conn, &hold.attempt)?;
-    let dispatch = match (protected::gated_route(conn, id)?, gate, seal.as_ref()) {
-        (false, None, None) => OnceDispatch::Ungated,
-        (true, Some(DispatchGate::SealedWithoutAuthorization), Some(seal)) => {
-            OnceDispatch::Sealed(seal)
-        }
-        (true, Some(gate), None) => OnceDispatch::Gated(gate),
-        _ => return Err(CommandError::Format),
-    };
-    let mut query =
-        conn.prepare("SELECT asset,slice FROM once_guard WHERE attempt = ?1 LIMIT ?2")?;
-    let mut rows = query.query(params![hold.attempt, (MAX_WRITE_SCOPES + 1) as i64])?;
-    let mut guards = Vec::new();
-    while let Some(row) = rows.next()? {
-        let asset = key(row.get_ref(0)?.as_str().map_err(|_| CommandError::Format)?)?;
-        let slice = row.get_ref(1)?.as_str().map_err(|_| CommandError::Format)?;
-        guards.push(if slice.is_empty() {
-            OnceTarget::Asset { asset }
-        } else {
-            OnceTarget::Partition {
-                asset,
-                partition: key(slice)?,
-            }
-        });
-    }
-    guards.sort_unstable();
+    let dispatch = original_dispatch(conn, hold, seal.as_ref())?;
+    let guards = owned_guards(conn, &hold.attempt)?;
     let other_guard_overlap = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM declared_write d JOIN once_guard g
         ON g.asset = d.name AND (g.slice = d.slice OR g.slice = '' OR d.slice = '')
@@ -257,6 +233,84 @@ fn check_binding(conn: &Connection, request: &OnceRecoveryRequest, fresh: bool) 
     )
     .map_err(|_| Rejection::Conflict)?;
     binding_digest(request, &original.invocation, &original_authority)
+}
+
+fn original_dispatch<'a>(
+    conn: &Connection,
+    hold: &flow_model::native_hold::HoldSummary,
+    seal: Option<&'a flow_model::native_dispatch_gate::DispatchGateSealRecord>,
+) -> Result<OnceDispatch<'a>> {
+    let gate = dispatch_gate::gate(conn, &hold.attempt)?;
+    match (protected::gated_route(conn, &hold.invocation)?, gate, seal) {
+        (false, None, None) => Ok(OnceDispatch::Ungated),
+        (true, Some(DispatchGate::SealedWithoutAuthorization), Some(seal)) => {
+            Ok(OnceDispatch::Sealed(seal))
+        }
+        (true, Some(gate), None) => Ok(OnceDispatch::Gated(gate)),
+        _ => Err(CommandError::Format),
+    }
+}
+
+/// Exclusion can be released only when separate immutable admission keys
+/// already cover the original possible dispatch.
+pub(super) fn can_release_without_repeat(conn: &Connection, hold: &HoldDetails) -> Result<bool> {
+    use flow_model::once_admission::OnceAdmission;
+    let summary = &hold.summary;
+    let id = &summary.invocation;
+    let namespace = hold.writes.namespace().as_str();
+    let seal = dispatch_gate::read_seal(conn, namespace, id)?;
+    let dispatch = original_dispatch(conn, summary, seal.as_ref())?;
+    if !matches!(
+        dispatch,
+        OnceDispatch::Ungated | OnceDispatch::Gated(DispatchGate::Authorized)
+    ) {
+        return Ok(false);
+    }
+    if once::route(conn, id)? {
+        let targets = OnceAdmission::for_writes(&hold.writes).map_err(|_| CommandError::Format)?;
+        return Ok(targets.targets() == owned_guards(conn, &summary.attempt)?);
+    }
+    // Dedicated destination-confirmation recipes have their own operator
+    // lifecycle. Only the ordinary ungated operation-binding route joins once.
+    if !matches!(dispatch, OnceDispatch::Ungated) {
+        return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    if id.run.starts_with(super::mapped_admission::RUN_PREFIX) {
+        return Ok(false);
+    }
+    let binding: Option<String> = conn.query_row(
+        "SELECT CASE WHEN protected_consumption IS NULL THEN protected_binding END
+         FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?;
+    let Some(binding) = binding else {
+        return Ok(false);
+    };
+    protected::validate_attempt_keys(conn, &summary.attempt, &binding, namespace)?;
+    Ok(true)
+}
+
+fn owned_guards(conn: &Connection, attempt: &str) -> Result<Vec<OnceTarget>> {
+    let mut query =
+        conn.prepare("SELECT asset,slice FROM once_guard WHERE attempt = ?1 LIMIT ?2")?;
+    let mut rows = query.query(params![attempt, (MAX_WRITE_SCOPES + 1) as i64])?;
+    let mut guards = Vec::new();
+    while let Some(row) = rows.next()? {
+        let asset = key(row.get_ref(0)?.as_str().map_err(|_| CommandError::Format)?)?;
+        let slice = row.get_ref(1)?.as_str().map_err(|_| CommandError::Format)?;
+        guards.push(if slice.is_empty() {
+            OnceTarget::Asset { asset }
+        } else {
+            OnceTarget::Partition {
+                asset,
+                partition: key(slice)?,
+            }
+        });
+    }
+    guards.sort_unstable();
+    Ok(guards)
 }
 
 fn use_link(conn: &Connection, generation: i64) -> Result<Option<(String, i64)>> {

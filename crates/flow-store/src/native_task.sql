@@ -456,7 +456,8 @@ CREATE TABLE hold_release (
     authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
     actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 128),
     reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128),
-    evidence TEXT NOT NULL CHECK (length(evidence) = 71),
+    -- NULL is an exclusion-only operator release, not a stop assessment.
+    evidence TEXT CHECK (length(evidence) = 71),
     binding_digest TEXT NOT NULL CHECK (length(binding_digest) = 71)
 ) STRICT;
 

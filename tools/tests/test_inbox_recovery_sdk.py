@@ -12,6 +12,8 @@ from flow_sdk import (
     DeliberateRepeatUnknown,
     DispatchSealUnknown,
     EligibilityUnknown,
+    ExclusionReleaseUnknown,
+    exclusion_release_history,
     HeldResolutionUnknown,
     NonStartEligibilitySelector,
     non_start_eligibility_history,
@@ -38,6 +40,7 @@ from flow_sdk import (
     record_once_recovery,
     reconcile_combined_consumption,
     reconcile_inbox,
+    release_without_repeat,
     stop_and_release_inbox,
 )
 
@@ -51,6 +54,94 @@ def reply(*, data=None, code=None, rc=0, status=None):
         "error": None if code is None else {"code": code},
     }
     return subprocess.CompletedProcess([], rc, json.dumps(envelope).encode())
+
+
+class ExclusionReleaseSdk(unittest.TestCase):
+    invocation = {"run": "original", "revision": "rev", "task": "write"}
+    authority = {"namespace": "space", "incarnation": "live"}
+    selector = invocation | authority | {
+        "attempt": "try", "hold_generation": 7, "actor": "operator", "reason": "reviewed",
+    }
+    db = "/private/held db.sqlite"
+    flow = "/trusted/flow"
+
+    def record(self):
+        return {
+            "action": "release_without_repeat", "authority": self.authority.copy(),
+            "actor": "operator", "reason": "reviewed", "resolution_generation": "8",
+            "original": {
+                "namespace": "space", "scopes": [{"kind": "resource", "name": "export"}],
+                "summary": {
+                    "invocation": self.invocation.copy(), "epoch": 1, "attempt": "try",
+                    "generation": "7", "reason": {"kind": "cancelled_after_admission"},
+                },
+            },
+        }
+
+    def mutate(self, **overrides):
+        return release_without_repeat(self.db, **(self.selector | overrides), native_executable=self.flow)
+
+    def test_exact_native_request_and_matching_confirmation(self):
+        record = self.record()
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=record)) as native:
+            self.assertEqual(self.mutate(), record)
+            native.assert_called_once()
+            self.assertEqual(native.call_args.args[0], [
+                self.flow, "recovery", "release-without-repeat", self.db, "space", "live",
+                "original", "rev", "write", "try", "7", "operator", "reviewed", "--json",
+            ])
+
+    def test_installed_cli_forwards_exact_recovery_argv_to_bundled_engine(self):
+        from flow_sdk import _local_cli
+
+        args = ["recovery", "hold", self.db, "original", "rev", "write", "--json"]
+        with patch("flow_sdk.local._native", return_value=reply(rc=2)) as native:
+            self.assertEqual(_local_cli.main(args), 2)
+            native.assert_called_once_with((args, None), capture=False)
+
+    def test_denial_is_distinct_from_unknown_and_no_automatic_retry(self):
+        for result in (
+            reply(data=self.record() | {"resolution_generation": "7"}),
+            reply(data=self.record() | {"reason": "crossed"}),
+            reply(data=self.record() | {"action": "stopped_and_assessed"}),
+            reply(data=self.record() | {"action": "non_start"}),
+            reply(data=self.record() | {"action": "deliberate_repeat"}),
+            reply(code="EXCLUSION_RELEASE_DENIED", rc=3, status="INVALID"),
+            reply(code="EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY", rc=6, status="UNCERTAIN"),
+        ):
+            with self.subTest(result=result), patch("flow_sdk.client.subprocess.run", return_value=result) as native:
+                with self.assertRaises(ExclusionReleaseUnknown):
+                    self.mutate()
+                native.assert_called_once()
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+            code="EXCLUSION_RELEASE_DENIED", rc=2, status="INVALID",
+        )):
+            with self.assertRaisesRegex(NativeCommandError, r"^EXCLUSION_RELEASE_DENIED$"):
+                self.mutate()
+        with patch("flow_sdk.client.subprocess.run", side_effect=subprocess.TimeoutExpired(self.flow, 30)) as native:
+            with self.assertRaises(ExclusionReleaseUnknown):
+                self.mutate()
+            native.assert_called_once()
+        with patch("flow_sdk.client.subprocess.run") as native:
+            with self.assertRaises(ValueError):
+                self.mutate(hold_generation=True)
+            native.assert_not_called()
+
+    def test_history_confirms_exact_origin_or_miss(self):
+        def read():
+            return exclusion_release_history(self.db, **self.invocation, native_executable=self.flow)
+
+        record = self.record()
+        envelope = {"invocation": self.invocation, "found": True, "record": record}
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=envelope)):
+            self.assertEqual(read(), record)
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=envelope | {"found": False, "record": None})):
+            self.assertIsNone(read())
+        crossed = deepcopy(record)
+        crossed["original"]["summary"]["invocation"]["revision"] = "other"
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=envelope | {"record": crossed})):
+            with self.assertRaises(ValueError):
+                read()
 
 
 class CombinedReconciliationSdk(unittest.TestCase):
