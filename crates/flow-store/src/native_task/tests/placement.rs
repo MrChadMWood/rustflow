@@ -560,6 +560,7 @@ fn regrouping_held_write_preserves_exact_once_recovery_authority() {
     let mut worker = SqliteTaskStore::open(&path).unwrap();
     let old = admin.register_worker("loader").unwrap();
     let new = admin.register_worker("recovery-loader").unwrap();
+    let stale = admin.register_worker("stale-loader").unwrap();
     let key = |value| StableKey::new(value).unwrap();
     let writes = WriteSet::new(
         key("deployment"),
@@ -648,7 +649,38 @@ fn regrouping_held_write_preserves_exact_once_recovery_authority() {
         revision: ordinary.definition.clone(),
     });
     policy.workers.insert(new.clone(), facts);
+    let mut stale_facts = policy.workers[&old].clone();
+    stale_facts.slot = "stale-loader".into();
+    stale_facts.supported = BTreeSet::from([DefinitionRevision {
+        task: LOAD.into(),
+        revision: blob_digest(b"earlier pipeline.load executable"),
+    }]);
+    policy.workers.insert(stale.clone(), stale_facts);
     let v1 = admin.activate_placement(None, &policy).unwrap();
+    assert!(matches!(
+        worker.reserve_gated_once(&original.id, &stale, 60_000),
+        Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(reasons)))
+            if reasons == [Ineligible::UnsupportedRevision]
+    ));
+    assert_not_dispatched(&worker, &original.id);
+    let charges = worker
+        .conn
+        .query_row(
+            "SELECT highwater, (SELECT count(*) FROM write_reservation),
+                (SELECT count(*) FROM once_guard), (SELECT count(*) FROM protected_key)
+         FROM write_generation",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(charges, (0, 0, 0, 0));
     let before_move = worker.reserve_gated_once(&original.id, &new, 60_000);
     assert!(matches!(
         before_move,

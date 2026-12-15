@@ -1191,7 +1191,7 @@ def check_offline_retention(case, *, all_offline=False):
     )
 
 
-def check_offline_policy_update(case):
+def check_offline_policy_update(case, *, definitions=False):
     accepted = "complete" if case.pg else "accepted"
     active = "active" if case.pg else "dispatch"
     receipt_table = f"{case.schema}acceptance" if case.pg else "accepted"
@@ -1204,6 +1204,50 @@ def check_offline_policy_update(case):
     queued = [(task, "0" if case.pg else 0, "ready") for task in ("b_routed", "c_capped")]
     policy_sql = f"SELECT snapshot FROM {case.schema}placement_policy WHERE revision = 1"
     initial = policy()
+    if definitions:
+        def explain_capped():
+            return json.loads(case.run("explain definition support",
+                                       explain_command(case, "task", "c_capped")))
+
+        case.set_policy(initial)
+        case.source.write_bytes(case.exact.replace(b"return 17", b"return 18", 1))
+        old_revision = explain_capped()["plan_revision"]
+        case.source.write_bytes(case.exact)
+        exact_revision = explain_capped()["plan_revision"]
+        require(old_revision != exact_revision, "revision test did not change the executable pin")
+        supported = {task: exact_revision for task in ("a_held", "b_routed", "c_capped")}
+        stale = supported | {"c_capped": old_revision}
+        initial["profiles"]["primary"]["supported"] = supported
+        initial["profiles"]["replacement"]["supported"] = stale
+        initial["profiles"]["peer"]["supported"] = {
+            "b_routed": old_revision, "d_peer": exact_revision, "e_joined": exact_revision,
+        }
+
+        # The same declaration alone is impossible; an exact offline
+        # alternative changes the diagnosis without granting an admission.
+        before = case.snapshot()
+        for proposal, diagnostic in (
+            (initial["profiles"]["replacement"], "impossible configuration"),
+            (initial["profiles"]["replacement"] | {"supported": supported}, "offline capacity"),
+        ):
+            profiles = initial["profiles"] | {
+                "primary": initial["profiles"]["primary"] | {"supported": stale},
+                "replacement": proposal,
+            }
+            case.set_policy(initial | {"profiles": profiles})
+            matches = {row["worker"]: row for row in explain_capped()["matches"]}
+            require(
+                matches["primary"]["online"]
+                and not matches["primary"]["compatible"]
+                and matches["primary"]["reasons"] == [{"code": "unsupported_revision"}]
+                and not matches["replacement"]["online"]
+                and matches["replacement"]["compatible"] == (diagnostic == "offline capacity"),
+                "explain confused unsupported executable support with offline capacity",
+            )
+            case.run("refuse unsupported or offline revision", case.cli("run"), codes=(2,),
+                     error=diagnostic)
+            require(case.snapshot() == before and not case.imports.exists(),
+                    "definition preflight opened the store or imported source")
     case.set_policy(initial)
     with case.live(case.cli("run")) as original:
         wait_for(case.cwd / "a_held.effect", original)
@@ -1221,12 +1265,25 @@ def check_offline_policy_update(case):
         require(case.rows(queued_sql) == queued, "targets were not queued at epoch zero")
         case.effects(("a_held", "d_peer"))
 
-        # Route the nested group away from the active primary and withdraw its
-        # write capability. The unchanged write requirement now has only the
-        # offline replacement profile, while peer remains online.
+        # Withdraw primary's compatibility while it holds its original fence.
+        # The unchanged requirements now have only the offline replacement.
         offline = policy(replacement=True)
         offline["profiles"]["replacement"]["online"] = False
-        offline["profiles"]["primary"] = {"capabilities": []}
+        if definitions:
+            offline["group_routes"]["route"] = ["primary", "replacement"]
+            offline["profiles"]["peer"] = initial["profiles"]["peer"]
+            offline["profiles"]["primary"] = {
+                "capabilities": ["write"], "supported": dict.fromkeys(supported, old_revision),
+            }
+            offline["profiles"]["replacement"]["supported"] = supported
+            offline["profiles"]["stale"] = {
+                "online": False, "capabilities": ["write"], "supported": stale,
+                "allow": {"groups": [{"name": "route", "scope": "recursive"}],
+                          "tasks": ["c_capped"]},
+                "exclude": {"tasks": ["b_routed"]},
+            }
+        else:
+            offline["profiles"]["primary"] = {"capabilities": []}
         offline["retain_offline"] = True
         imports = case.imports.read_bytes()
         original_policy = case.rows(policy_sql)
@@ -1254,6 +1311,28 @@ def check_offline_policy_update(case):
                     == {"replacement"},
                     "new policy did not distinguish offline compatibility from admission",
                 )
+                if definitions:
+                    worker = next(w for w in report["current_workers"]
+                                  if w["worker_slot"] == "primary")
+                    explanation = json.loads(case.run("inspect new incarnation's hard denial", [
+                        case.journey.flow, "inspect-placement",
+                        *(report["invocation"][key] for key in ("run", "revision", "task")),
+                        worker["worker_incarnation"], *case.storage,
+                    ]))
+                    require(explanation["policy"] == {
+                        "status": "denied", "code": "incompatible",
+                        "reasons": [{"code": "unsupported_revision"}],
+                    }, "new primary was denied for something other than executable support")
+            if definitions:
+                stale_profile = next(p for p in capped["offline_profiles"]
+                                     if p["worker_slot"] == "stale")
+                require(not stale_profile["compatible"]
+                        and stale_profile["reasons"] == [{"code": "unsupported_revision"}],
+                        "an offline stale declaration gained exact executable support")
+                excluded = next(p for p in found["offline_profiles"] if p["worker_slot"] == "stale")
+                require(not excluded["compatible"] and excluded["reasons"] == [
+                    {"code": "explicitly_excluded"}, {"code": "slot_mismatch"},
+                ], "exact executable support bypassed group exclusion or the hard route")
             require(
                 case.rows(queued_sql) == queued and case.attempts() == [first, peer]
                 and case.rows(peer_sql) == peer_receipt,
@@ -1307,6 +1386,8 @@ def check_offline_policy_update(case):
             "replacement": {"capabilities": ["write"]},
         },
     }
+    if definitions:
+        online["profiles"]["replacement"]["supported"] = supported
     del online["retain_offline"]
     case.set_policy(online)
     final = successful(
@@ -1530,6 +1611,8 @@ def check_cases(journey, postgres):
     check_offline_retention(Case(journey, "placement_offline", postgres))
     check_offline_retention(Case(journey, "placement_all_offline", postgres), all_offline=True)
     check_offline_policy_update(Case(journey, "placement_offline_update", postgres))
+    check_offline_policy_update(Case(journey, "placement_definition_update", postgres),
+                               definitions=True)
     check_worker_loss(Case(journey, "placement_loss", postgres))
     check_selectors(Case(journey, "placement_selectors", postgres))
     check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))
@@ -1547,13 +1630,13 @@ def main():
     parser.add_argument(
         "--image", default="postgres:16.4", help="cached PG16 image for --postgres"
     )
-    parser.add_argument("--prepared", action="store_true", help="only exercise prepared acceptance faults on PostgreSQL")
-    parser.add_argument("--offline-update", action="store_true", help="only exercise the scalar offline policy update")
+    selector = parser.add_mutually_exclusive_group()
+    selector.add_argument("--prepared", action="store_true", help="only exercise prepared acceptance faults on PostgreSQL")
+    selector.add_argument("--offline-update", action="store_true", help="only exercise the scalar offline policy update")
+    selector.add_argument("--definition-update", action="store_true", help="only exercise exact worker definition eligibility and replacement")
     args = parser.parse_args()
     if args.prepared and not args.postgres:
         parser.error("--prepared requires --postgres")
-    if args.prepared and args.offline_update:
-        parser.error("--prepared and --offline-update are mutually exclusive")
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -1585,13 +1668,15 @@ def main():
                         with ThreadPoolExecutor(max_workers=3) as pool:
                             list(pool.map(lambda item: check_prepared_scalar(*item), cases))
                         check_stale_claim(Case(journey, "placed_claim_race", True))
-                    elif args.offline_update:
-                        check_offline_policy_update(Case(journey, "placement_offline_update", True))
+                    elif args.offline_update or args.definition_update:
+                        check_offline_policy_update(Case(journey, "placement_offline_update", True),
+                                                   definitions=args.definition_update)
                     else:
                         check_cases(journey, True)
             else:
-                if args.offline_update:
-                    check_offline_policy_update(Case(journey, "placement_offline_update", False))
+                if args.offline_update or args.definition_update:
+                    check_offline_policy_update(Case(journey, "placement_offline_update", False),
+                                               definitions=args.definition_update)
                 else:
                     check_cases(journey, False)
     except (
