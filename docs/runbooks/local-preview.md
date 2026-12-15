@@ -1754,8 +1754,9 @@ Re-bind and use the new pins with the same SQLite run, resume, and inspection
 commands. Inspection lists three requested slots and, after completion,
 three accepted artifacts on one original receipt. On interruption or partial
 staging, resume cannot publish a subset or repeat an unresolved sink.
-This profile uses inline mapped membership; registry-backed publication is
-currently refused.
+This profile accepts either inline membership or an exact registered sparse
+UTC space as described below. Versions 1 and 2 of publication still use
+inline membership only.
 
 ##### Bind a month to registered dynamic membership
 
@@ -1791,9 +1792,16 @@ Add this field to the monthly window profile:
 The profile's `members` must match the registered sparse coordinates exactly,
 and still declare each coordinate's ordinary producer and input names. An
 active axis value without a tuple in the space does not create an input.
-`bind-window`, dispatch, resume, and stopped inspection verify the exact
-registered space and its membership chain. Retain the registry and the original
-profile for stopped inspection; the graph file can be offline.
+For version 3 publication, keep the independent unpartitioned DATA input and
+the same three output slots. The registered workspace, sparse space, and
+membership revision are bound into the window pin and therefore the plan
+revision; the output coordinates and logical write scopes are unchanged.
+`bind-window`, run, resume, and stopped inspection require the exact registered
+space, not the current membership. If the original registry evidence is
+unavailable or crossed, the mapped command refuses without reporting coverage
+or granting execution, even for a settled run. Restore access to that exact
+registry and use the original profile and pins. Stopped inspection needs
+neither the graph file nor the artifact store.
 
 To add a coordinate, register a successor membership referring to its original
 `record_id`, then register a new sparse space for the successor. Bind the new

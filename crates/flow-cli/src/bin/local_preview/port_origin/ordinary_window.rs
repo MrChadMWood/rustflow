@@ -127,7 +127,10 @@ impl Prepared {
         else {
             return Ok(None);
         };
-        if profile.registered_source.is_some()
+        // `prepare` verifies the exact registered space before incorporating
+        // its workspace, space and membership evidence in `window_pin`.
+        // Reuse that pin on v3; keep legacy publication routes inline-only.
+        if (profile.registered_source.is_some() && two_day.is_none())
             || !matches!(
                 &profile.exact_input,
                 Some(MonthlyExactInput::Unpartitioned { .. })

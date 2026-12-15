@@ -202,6 +202,19 @@ and incarnation. It reports the request separately from actual accepted
 coverage, including the exact original DATA receipts, even with the source
 and CAS offline.
 
+Version 3 can use the same owner-private `registered_source` as the scalar
+monthly route. The complete profile list must equal the pinned sparse UTC
+space; a dynamic membership value without a registered tuple is not an input.
+The existing window pin binds the registry path and workspace, space,
+membership revision and selected mapping. The existing v3 invocation binds
+that pin, the independent exact input pin and the three output slots. There
+is no second output contract or registry-derived coverage. Later membership
+additions or retirements require a fresh selection and run; they cannot
+relabel the original. With no access to the exact registered evidence,
+`bind-window`, `run-window`, `resume-window` and `inspect-window` all refuse,
+including for a settled run. This does not change the native retained pin
+reader or offline inspection with the original registry available.
+
 The v3 direct worker receives the exact three slot keys and checks its declared
 assets. The coordinator rejects a wrong version, duplicate, missing or foreign
 slot, or a reply above 2,048 combined bytes, before the first CAS install.
@@ -213,6 +226,8 @@ reservation or authorize a repeat. Expiry leaves the original hold.
 Run `tests/installed/ordinary_monthly_window.py <exact-wheel> --two-day-output`
 for the Nov 3 (25h), Nov 5 (24h), whole sibling and offline receipt proof,
 including malformed-slot and partial-staging controls and all earlier routes.
+Use `--registered-v3 candidate` to exercise the registered version, including
+addition/retirement, a fresh selection, and crossed and unavailable evidence.
 
 ### Native authority for version 3
 
