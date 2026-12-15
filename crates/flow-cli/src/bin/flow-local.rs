@@ -53,6 +53,9 @@ mod private_postgres_reader;
 #[path = "../protected_resolution.rs"]
 mod protected_resolution;
 #[cfg(target_os = "linux")]
+#[path = "../restore_operator.rs"]
+mod restore_operator;
+#[cfg(target_os = "linux")]
 #[cfg_attr(
     feature = "operator-shared-worker",
     allow(
@@ -121,6 +124,7 @@ fn main() -> std::process::ExitCode {
         Some("check") => check_operator::execute,
         Some("history") => history_operator::execute,
         Some("observation") => observation_operator::execute,
+        Some("restore-postgres") => restore_operator::execute,
         Some("mapped") => runner::mapped::operator::execute,
         _ => return runner::main(),
     };

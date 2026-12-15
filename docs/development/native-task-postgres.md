@@ -869,6 +869,19 @@ and attempts, durable holds for active and previously dispatched-ready copies,
 and fresh claims on unrelated queued work with retained predecessor evidence.
 It does not test physical stop, post-cut recovery or independent-source fencing.
 
+The [private PostgreSQL operator runbook](../runbooks/postgres-restore.md)
+documents the `flow restore-postgres` command. The focused
+`tools/test-native-postgres-restore-operator.sh` driver runs the same fixture
+through the operator with two separately initialized, socket-only clusters.
+It takes a prebuilt `restore_postgres` test executable and the `flow-local`
+binary or installed `flow` console. `pg-preflight` exercises only the
+disposable SQL setup, not the RustFlow product:
+
+```sh
+bash tools/test-native-postgres-restore-operator.sh pg-preflight
+bash tools/test-native-postgres-restore-operator.sh native "$RESTORE_TEST_EXE" "$FLOW"
+```
+
 The worker-session-loss fixture terminates a real server session during a
 confirmed task body, before completion starts. The worker receives a database
 error on completion (with the exact envelope available for reconciliation),

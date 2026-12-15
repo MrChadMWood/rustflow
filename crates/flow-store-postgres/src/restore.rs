@@ -9,14 +9,50 @@ impl PostgresTasks {
     /// Never call on the source; quarantine is required before loading the dump.
     /// Retrying with the same identity while staged is harmless.
     pub fn stage_restore(client: &mut Client, copied: &Deployment) -> Result<(), Error> {
+        Self::stage_restore_inner(client, copied, false)
+    }
+
+    /// Operator variant: validate the copied history under the staging lock
+    /// before changing any state. On error the copy must remain quarantined
+    /// externally, even if the dump's active flag has not been changed.
+    pub fn stage_restore_verified(client: &mut Client, copied: &Deployment) -> Result<(), Error> {
+        Self::stage_restore_inner(client, copied, true)
+    }
+
+    fn stage_restore_inner(
+        client: &mut Client,
+        copied: &Deployment,
+        verify: bool,
+    ) -> Result<(), Error> {
         let mut tx = transaction(client)?;
         let active = lock_deployment(&mut tx, copied)?;
         require_supported_restore(&mut tx, copied)?;
+        if verify {
+            validate_history(&mut tx, copied)?;
+        }
         if active {
             tx.execute("UPDATE flow_native_v1.deployment SET active = false", &[])?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Read back the active flag for exactly the expected identity, including
+    /// after an ambiguous activation response. This is not history verification.
+    pub fn restore_status(client: &mut Client, expected: &Deployment) -> Result<bool, Error> {
+        validate(valid_deployment(expected))?;
+        let mut tx = read_transaction(client)?;
+        check_format(&mut tx)?;
+        let active = tx
+            .query_opt(
+                "SELECT active FROM flow_native_v1.deployment
+                 WHERE singleton AND namespace = $1 AND incarnation = $2",
+                &[&expected.namespace, &expected.incarnation],
+            )?
+            .ok_or(Rejection::Inactive)?
+            .try_get(0)?;
+        tx.commit()?;
+        Ok(active)
     }
 
     /// Verify the retained native metadata while inactive. No external data
