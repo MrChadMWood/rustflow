@@ -985,6 +985,12 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
                 require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in refused.stderr and not refused.stdout, refused)
                 print("registered v3 baseline refusal:", refused.stderr.strip())
                 return
+            source.write_text(paired_source, encoding="utf-8")
+            write(mixed_profile | {"registered_source": registry_pin})
+            refused = call("mapped", "bind-window", profile, source, status=None)
+            require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in refused.stderr and not refused.stdout, refused)
+            source.write_text(two_day_source, encoding="utf-8")
+            write(two_day_profile)
             inline = triple
             triple = bind()
             require(triple["window_pin"] == scalar_pin["window_pin"] != inline["window_pin"], triple)
@@ -1001,25 +1007,118 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
             return paired_run("resume-window", target, store, "--incarnation", identity,
                               expected=triple, status=status)
 
+        def assert_v3_slots(request, accepted):
+            actual = accepted["accepted_coverage"]
+            require([row["slot_key"] for row in actual] == keys, actual)
+            require(accepted["requested_coverage"] == request["requested_coverage"], accepted)
+            require(len({row["materialization_id"] for row in actual}) == 3, actual)
+            for planned, got in zip(request["requested_coverage"], actual, strict=True):
+                require(got["receipt"] == actual[0]["receipt"], got)
+                require(got["asset"] == planned["asset"] and got["binding"] == planned["slot"]["binding"]
+                        and got["coordinate"] == planned["slot"]["coordinate"], got)
+
         target, store, identity, before = prime("v3-success", triple)
+        if registered:
+            # Add another hour, then retire the original second fold. Bind the
+            # same producer names in the new profile to isolate membership
+            # changes from graph/source changes.
+            replacement = fold_members[1] | {"utc_seconds": 1730619000}
+            expanded = [*fold_members, replacement]
+            added = membership(expanded, original_membership)
+            same_tuples_space = space(added, fold_members)
+            fresh_members = [fold_members[0], replacement]
+            retired = membership(fresh_members, added, retired=[fold_members[1]["utc_seconds"]])
+            fresh_space = space(retired, fresh_members)
+
+            def with_space(space_revision, members):
+                return two_day_profile | {
+                    "members": members, "registered_source": registry_pin | {"space_revision": space_revision},
+                }
+
+            def snapshot(db):
+                with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+                    return tuple(conn.iterdump())
+
+            count_path = root / "paired-invocations"
+            saved_attempts = attempts(target)
+            saved = snapshot(target), count_path.read_bytes()
+            require(json.loads(inspect(target, identity, expected=triple).stdout) == before, before)
+            other_registry = root / "other-partitions"
+            other_workspace = registry_command("init-partitions", other_registry)["workspace_id"]
+            absent = root / "fenced-v3.sqlite"
+            for label, crossed_profile, diagnostic in (
+                ("registry", two_day_profile | {"registered_source": registry_pin | {"registry": str(other_registry)}},
+                 "ORDINARY_PARTITION_REGISTRY_MISMATCH"),
+                ("space", with_space(fresh_space, fold_members), "ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH"),
+            ):
+                write(crossed_profile)
+                for response in (
+                    call("mapped", "bind-window", profile, source, status=None),
+                    paired_run("run-window", absent, store, expected=triple, status=None),
+                    run_v3(target, store, identity, status=None),
+                    inspect(target, identity, expected=triple, status=None),
+                ):
+                    require(diagnostic in response.stderr and not response.stdout, response)
+                print(f"registered v3 crossed {label} refused: {diagnostic}")
+            require(other_workspace != workspace and not absent.exists(), absent)
+
+            for candidate, expected_membership in (
+                (with_space(same_tuples_space, fold_members), added),
+                (with_space(fresh_space, fresh_members), retired),
+            ):
+                write(candidate)
+                fresh = bind()
+                require(fresh["membership_revision"] == expected_membership, fresh)
+                require(fresh["source_space_revision"] == candidate["registered_source"]["space_revision"], fresh)
+                require(fresh["graph_revision"] == triple["graph_revision"], fresh)
+                require(fresh["window_pin"] != triple["window_pin"] and fresh["plan_revision"] != triple["plan_revision"], fresh)
+                require([row["utc_seconds"] for row in fresh["required_inputs"][:-1]]
+                        == [row["utc_seconds"] for row in candidate["members"]], fresh)
+                # First cross old pins with the newer source; then bring all
+                # the correct newer pins to the wrong retained database.
+                for expected, diagnostic in (
+                    (triple, "ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH"),
+                    (fresh, "resume plan does not match the retained ordinary DAG"),
+                ):
+                    response = paired_run("resume-window", target, store, "--incarnation", identity,
+                                          expected=expected, status=None)
+                    require(diagnostic in response.stderr and not response.stdout, response)
+                    response = inspect(target, identity, expected=expected, status=None)
+                    require(not response.stdout and response.stderr.strip(), response)
+                print("registered v3 newer membership fenced from original:",
+                      expected_membership, fresh["source_space_revision"], fresh["plan_revision"])
+            require((snapshot(target), count_path.read_bytes()) == saved, "crossed proof changed original")
+
+            fresh_db, fresh_cas = root / "fresh-v3.sqlite", root / "fresh-v3-cas"
+            fresh_cas.mkdir(mode=0o700)
+            paired_run("run-window", fresh_db, fresh_cas, expected=fresh)
+            fresh_id, _ = state(fresh_db)
+            fresh_report = json.loads(inspect(fresh_db, fresh_id, expected=fresh).stdout)
+            assert_v3_slots(fresh, fresh_report)
+            fresh_receipt = fresh_report["accepted_coverage"][0]["receipt"]["completion"]
+            require(fresh_id != identity and set(fresh_report["output_evidence"]) == {"first", "second", "reference"},
+                    fresh_report)
+            require(fresh_receipt["fence"]["deployment"]["incarnation"] == fresh_id
+                    and fresh_receipt["fence"]["invocation"]["revision"] == fresh["plan_revision"], fresh_receipt)
+            write(two_day_profile)
+            require(json.loads(inspect(target, identity, expected=triple).stdout) == before, before)
+            require(snapshot(target) == saved[0], "fresh selection changed original")
+            print("registered v3 fresh receipt:", json.dumps(fresh_report, sort_keys=True))
         done = run_v3(target, store, identity)
         after = json.loads(inspect(target, identity, expected=triple).stdout)
         require(after["output_evidence"] == before["output_evidence"], after)
-        require(after["requested_coverage"] == before["requested_coverage"], after)
+        assert_v3_slots(triple, after)
         actual = after["accepted_coverage"]
-        require([row["slot_key"] for row in actual] == keys, actual)
         receipt = actual[0]["receipt"]["completion"]
+        if registered:
+            require(receipt["commit"] != fresh_receipt["commit"], receipt)
         attempt = receipt["fence"]["attempt"]
         require(receipt["fence"]["invocation"] == first["invocation"]
                 and receipt["fence"]["deployment"]["incarnation"] == identity, receipt)
         require(native_sink_rows(target) == [
             (attempt, 1, "accepted", 1, 1, receipt["commit"], receipt["commit"]),
         ], native_sink_rows(target))
-        require(len({row["materialization_id"] for row in actual}) == 3, actual)
-        for planned, got, data in zip((first, second, sibling), actual, (b"v3:Nov3", b"v3:Nov5", b"v3:whole")):
-            require(got["receipt"] == actual[0]["receipt"], got)
-            require(got["asset"] == planned["asset"] and got["binding"] == planned["slot"]["binding"]
-                    and got["coordinate"] == planned["slot"]["coordinate"], got)
+        for got, data in zip(actual, (b"v3:Nov3", b"v3:Nov5", b"v3:whole"), strict=True):
             materialization = "\0".join((
                 "rustflow/native-materialization/v1", namespace, receipt["commit"], got["coordinate"],
             ))
@@ -1028,7 +1127,30 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
             require(int(got["artifact"]["byte_count"]) == len(data)
                     and blob_at(store, data).read_bytes() == data, got)
         store.rename(root / "offline-v3-cas")
+        if registered:
+            require(attempts(target)[:-1] == saved_attempts, attempts(target))
+            require(after["required_inputs"] == triple["required_inputs"]
+                    and after["membership_revision"] == original_membership
+                    and after["source_space_revision"] == original_space, after)
+            settled = snapshot(target), count_path.read_bytes()
+            unavailable = root / "offline-partitions"
+            registry.rename(unavailable)
+            try:
+                for response in (
+                    call("mapped", "bind-window", profile, source, status=None),
+                    paired_run("run-window", absent, store, expected=triple, status=None),
+                    run_v3(target, store, identity, status=None),
+                    inspect(target, identity, expected=triple, status=None),
+                ):
+                    require(not response.stdout and response.stderr.strip(), response)
+                    print("registered v3 unavailable registry refused:", response.stderr.strip())
+                require(not absent.exists() and not registry.exists(), absent)
+                require((snapshot(target), count_path.read_bytes()) == settled, "registry loss changed original")
+            finally:
+                unavailable.rename(registry)
         require(run_v3(target, store, identity).stdout == done.stdout, done)
+        if registered:
+            require((snapshot(target), count_path.read_bytes()) == settled, "settled resume changed original")
         source.rename(root / "offline-v3-source")
         for _ in range(2):
             require(json.loads(inspect(target, identity, expected=triple).stdout) == after, after)
@@ -1073,6 +1195,10 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
             require(len(attempts(target)) == 4, attempts(target))
             require(json.loads(inspect(target, identity, expected=triple).stdout) == before, before)
             print(f"v3 {failure} retained the original three-scope hold")
+
+        if registered:
+            print("stock SQLite registered v3 exact membership and original receipt passed")
+            return
 
         target, store, identity, before = prime("v3-interrupted", triple)
         (root / "v3-interrupt").touch()
