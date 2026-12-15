@@ -1156,8 +1156,6 @@ def check_offline_retention(case, *, all_offline=False):
         (offline | {"expected_revision": 1}, "offline capacity"),
         (replacement | {"expected_revision": 2}, "could not confirm placement activation"),
     ]
-    if case.pg:
-        refusals.append((replacement | {"retain_offline": True}, "retain_offline requires a fresh"))
     for proposed, message in refusals:
         case.set_policy(proposed)
         case.run("refuse replacement", case.cli("resume"), codes=(2,), error=message)
@@ -1194,24 +1192,33 @@ def check_offline_retention(case, *, all_offline=False):
 
 
 def check_offline_policy_update(case):
+    accepted = "complete" if case.pg else "accepted"
+    active = "active" if case.pg else "dispatch"
+    receipt_table = f"{case.schema}acceptance" if case.pg else "accepted"
+    receipts_from = f"SELECT * FROM {receipt_table}"
+    peer_sql = f"{receipts_from} WHERE task = 'd_peer'"
+    queued_sql = (
+        f"SELECT task, epoch, state FROM {case.schema}invocation "
+        "WHERE task IN ('b_routed', 'c_capped') ORDER BY task"
+    )
+    queued = [(task, "0" if case.pg else 0, "ready") for task in ("b_routed", "c_capped")]
+    policy_sql = f"SELECT snapshot FROM {case.schema}placement_policy WHERE revision = 1"
     initial = policy()
     case.set_policy(initial)
     with case.live(case.cli("run")) as original:
         wait_for(case.cwd / "a_held.effect", original)
         wait_for(case.cwd / "d_peer.effect", original)
-        peer_sql = "SELECT * FROM accepted WHERE task = 'd_peer'"
         deadline = monotonic() + 8
         while not (peer_receipt := case.rows(peer_sql)):
             require(monotonic() < deadline, "peer did not accept before the policy edit")
             sleep(0.02)
         first, peer = case.attempts()
         require(
-            first[0] == "a_held" and first[3:] == ("primary", 1, 1, "dispatch")
-            and peer[0] == "d_peer" and peer[3:] == ("peer", 1, 1, "accepted"),
+            first[0] == "a_held" and first[3:] == ("primary", 1, 1, active)
+            and peer[0] == "d_peer" and peer[3:] == ("peer", 1, 1, accepted),
             "did not reach the original live fence and peer receipt cut",
         )
-        queued_sql = "SELECT epoch, state FROM invocation WHERE task = 'b_routed'"
-        require(case.rows(queued_sql) == [(0, "ready")], "target was not queued at epoch zero")
+        require(case.rows(queued_sql) == queued, "targets were not queued at epoch zero")
         case.effects(("a_held", "d_peer"))
 
         # Route the nested group away from the active primary and withdraw its
@@ -1221,17 +1228,7 @@ def check_offline_policy_update(case):
         offline["profiles"]["replacement"]["online"] = False
         offline["profiles"]["primary"] = {"capabilities": []}
         offline["retain_offline"] = True
-        impossible = offline | {
-            "profiles": offline["profiles"] | {"replacement": {"online": False}}
-        }
-        changed_requires = offline | {"requires": initial["requires"] | {"c_capped": []}}
-        before, imports = case.snapshot(), case.imports.read_bytes()
-        case.set_policy(dict(offline, retain_offline=False))
-        case.run("refuse implicit offline policy update", case.cli("resume"), codes=(2,),
-                 error="offline capacity")
-        require(case.snapshot() == before, "refusal changed the original live cut")
-
-        policy_sql = "SELECT snapshot FROM placement_policy WHERE revision = 1"
+        imports = case.imports.read_bytes()
         original_policy = case.rows(policy_sql)
         case.set_policy(offline)
         with case.live(case.cli("resume")) as replacement:
@@ -1258,19 +1255,11 @@ def check_offline_policy_update(case):
                     "new policy did not distinguish offline compatibility from admission",
                 )
             require(
-                case.rows(queued_sql) == [(0, "ready")] and case.attempts() == [first, peer],
+                case.rows(queued_sql) == queued and case.attempts() == [first, peer]
+                and case.rows(peer_sql) == peer_receipt,
                 "offline update changed an epoch or an original fence",
             )
-            before = case.snapshot()
-            for proposal, diagnostic in (
-                (dict(impossible, expected_revision=2), "impossible configuration"),
-                (dict(changed_requires, expected_revision=2), "could not confirm placement activation"),
-                (offline, "could not confirm placement activation"),
-            ):
-                case.set_policy(proposal)
-                case.run("refuse offline policy update", case.cli("resume"), codes=(2,), error=diagnostic)
-                require(case.snapshot() == before, "refusal changed the replacement live cut")
-            require(case.imports.read_bytes() == imports, "offline edit or refusal imported task source")
+            require(case.imports.read_bytes() == imports, "offline edit imported task source")
             case.effects(("a_held", "d_peer"))
             case.release.touch()
             offline_report = json.loads(case.result("drain retained offline cut", replacement, (1,)))
@@ -1281,14 +1270,34 @@ def check_offline_policy_update(case):
         task: ("succeeded", value) if task in ("a_held", "d_peer") else ("pending", NO_VALUE)
         for task, value in VALUES.items()
     })
-    completed_first = (*first[:-1], "accepted")
+    completed_first = (*first[:-1], accepted)
     require(
         case.attempts() == [completed_first, peer] and case.rows(peer_sql) == peer_receipt
-        and case.rows(queued_sql) == [(0, "ready")],
+        and case.rows(queued_sql) == queued,
         "offline drain did not preserve the original fence, receipt and queued epoch",
     )
-    receipt_sql = "SELECT * FROM accepted WHERE task IN ('a_held', 'd_peer') ORDER BY task"
+    receipt_sql = f"{receipts_from} WHERE task IN ('a_held', 'd_peer') ORDER BY task"
     receipts = case.rows(receipt_sql)
+
+    # Compare the entire settled store; a renewable live lease would change
+    # PostgreSQL's dump independently of the refused proposal.
+    before, imports = case.snapshot(), case.imports.read_bytes()
+    current = dict(offline, expected_revision=2)
+    impossible = current | {
+        "profiles": offline["profiles"] | {"replacement": {"online": False}}
+    }
+    changed_requires = current | {"requires": initial["requires"] | {"c_capped": []}}
+    for proposal, diagnostic in (
+        (dict(current, retain_offline=False), "offline capacity"),
+        (impossible, "impossible configuration"),
+        (changed_requires, "could not confirm placement activation"),
+        (offline, "could not confirm placement activation"),
+    ):
+        case.set_policy(proposal)
+        case.run("refuse offline policy update", case.cli("resume"), codes=(2,), error=diagnostic)
+        require(case.snapshot() == before, "refusal changed the settled offline cut")
+    require(case.imports.read_bytes() == imports, "refusal imported task source")
+    case.effects(("a_held", "d_peer"))
 
     # Enable the replacement in place of primary to stay within two online slots.
     online = offline | {
@@ -1520,8 +1529,7 @@ def check_cases(journey, postgres):
     check_sdk(Case(journey, "placement_sdk", postgres))
     check_offline_retention(Case(journey, "placement_offline", postgres))
     check_offline_retention(Case(journey, "placement_all_offline", postgres), all_offline=True)
-    if not postgres:
-        check_offline_policy_update(Case(journey, "placement_offline_update", False))
+    check_offline_policy_update(Case(journey, "placement_offline_update", postgres))
     check_worker_loss(Case(journey, "placement_loss", postgres))
     check_selectors(Case(journey, "placement_selectors", postgres))
     check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))
@@ -1540,12 +1548,12 @@ def main():
         "--image", default="postgres:16.4", help="cached PG16 image for --postgres"
     )
     parser.add_argument("--prepared", action="store_true", help="only exercise prepared acceptance faults on PostgreSQL")
-    parser.add_argument("--offline-update", action="store_true", help="only exercise the SQLite offline policy update")
+    parser.add_argument("--offline-update", action="store_true", help="only exercise the scalar offline policy update")
     args = parser.parse_args()
     if args.prepared and not args.postgres:
         parser.error("--prepared requires --postgres")
-    if args.offline_update and args.postgres:
-        parser.error("--offline-update requires SQLite")
+    if args.prepared and args.offline_update:
+        parser.error("--prepared and --offline-update are mutually exclusive")
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -1577,6 +1585,8 @@ def main():
                         with ThreadPoolExecutor(max_workers=3) as pool:
                             list(pool.map(lambda item: check_prepared_scalar(*item), cases))
                         check_stale_claim(Case(journey, "placed_claim_race", True))
+                    elif args.offline_update:
+                        check_offline_policy_update(Case(journey, "placement_offline_update", True))
                     else:
                         check_cases(journey, True)
             else:
