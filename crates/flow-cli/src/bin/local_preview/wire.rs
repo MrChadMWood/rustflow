@@ -368,6 +368,26 @@ pub(super) struct MonthlyWindowProfile {
         deserialize_with = "present_mixed_publication"
     )]
     pub(super) selected_mixed_publication: Option<MonthlyMixedPublication>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_two_day_publication"
+    )]
+    pub(super) selected_two_day_publication: Option<MonthlyTwoDayPublication>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthlyTwoDayPublication {
+    pub(super) civil: MonthlyPublication,
+    pub(super) second_day_start_local_seconds: i64,
+    pub(super) unpartitioned_asset: String,
+}
+
+fn present_two_day_publication<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<MonthlyTwoDayPublication>, D::Error> {
+    Object::deserialize(d).map(|Object(publication)| Some(publication))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1058,6 +1078,8 @@ pub struct Request<'a> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     pub materialization_assets: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub materialization_slots: Option<&'a BTreeMap<String, &'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_asset: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_assets: Option<&'a [String]>,
@@ -1125,39 +1147,85 @@ type OutputBytes = BTreeMap<String, Vec<u8>>;
 fn present_outputs<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<OutputBytes>, D::Error> {
-    struct Outputs;
-    impl<'de> de::Visitor<'de> for Outputs {
-        type Value = OutputBytes;
+    d.deserialize_map(Outputs::<false>).map(Some)
+}
 
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a bounded map of exact asset keys to bytes")
-        }
+struct Outputs<const BY_SLOT: bool>;
+impl<'de, const BY_SLOT: bool> de::Visitor<'de> for Outputs<BY_SLOT> {
+    type Value = OutputBytes;
 
-        fn visit_map<A: de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
-            let mut outputs = BTreeMap::new();
-            let mut total = 0;
-            while let Some((key, value)) = map.next_entry::<String, BytesValue>()? {
-                total += value.bytes.len();
-                if outputs.len() == 4
-                    || total > MAX_ARTIFACT_BYTES
-                    || !valid_preview_asset_key(&key)
-                    || outputs.insert(key, value.bytes).is_some()
-                {
-                    return Err(de::Error::custom("invalid materialization outputs"));
-                }
-            }
-            if outputs.len() < 2 {
-                return Err(de::Error::custom(
-                    "materialization batch requires at least two outputs",
-                ));
-            }
-            Ok(outputs)
-        }
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a bounded map of exact output keys to bytes")
     }
-    d.deserialize_map(Outputs).map(Some)
+
+    fn visit_map<A: de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let max_slots = if BY_SLOT { 3 } else { 4 };
+        let min_slots = if BY_SLOT { 3 } else { 2 };
+        let mut outputs = BTreeMap::new();
+        let mut total = 0;
+        while let Some((key, value)) = map.next_entry::<String, BytesValue>()? {
+            total += value.bytes.len();
+            if outputs.len() == max_slots
+                || total > MAX_ARTIFACT_BYTES
+                // Slot keys are instead compared with the full pinned set
+                // by parse_mapped_slots_reply.
+                || (!BY_SLOT && !valid_preview_asset_key(&key))
+                || outputs.insert(key, value.bytes).is_some()
+            {
+                return Err(de::Error::custom("invalid materialization outputs"));
+            }
+        }
+        if outputs.len() < min_slots {
+            return Err(de::Error::custom(if BY_SLOT {
+                "mapped materialization requires three exact slots"
+            } else {
+                "materialization batch requires at least two outputs"
+            }));
+        }
+        Ok(outputs)
+    }
+}
+
+fn exact_slots<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<OutputBytes, D::Error> {
+    d.deserialize_map(Outputs::<true>)
+}
+
+/// Only the v3 mapped request can enable this reply decoder.
+pub(super) fn parse_mapped_slots_reply(
+    bytes: &[u8],
+    expected: &BTreeMap<String, &str>,
+) -> Result<AttemptReply> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SlotsReply {
+        version: u8,
+        status: SlotsStatus,
+        #[serde(deserialize_with = "exact_slots")]
+        slots: OutputBytes,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum SlotsStatus {
+        Succeeded,
+    }
+    if bytes.len() > MAX_REPLY_BYTES {
+        return Err(Error::Child);
+    }
+    let Object(SlotsReply {
+        version: 3,
+        status: SlotsStatus::Succeeded,
+        slots,
+    }) = serde_json::from_slice(bytes).map_err(|_| Error::Child)?
+    else {
+        return Err(Error::Child);
+    };
+    if !slots.keys().eq(expected.keys()) {
+        return Err(Error::Child);
+    }
+    Ok(AttemptReply::Materialized(slots))
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -1469,6 +1537,43 @@ mod tests {
     }
 
     #[test]
+    fn mapped_slots_reply_is_exact_duplicate_aware_and_byte_bounded() {
+        let expected = BTreeMap::from([
+            ("civil-day:1730592000".into(), "daily:total"),
+            ("civil-day:1730764800".into(), "daily:total"),
+            ("whole-asset".into(), "summary:total"),
+        ]);
+        let first = r#""civil-day:1730592000":{"bytes_hex":"01"}"#;
+        let second = r#""civil-day:1730764800":{"bytes_hex":"02"}"#;
+        let whole = r#""whole-asset":{"bytes_hex":"03"}"#;
+        let frame = |entries: &str| {
+            format!(r#"{{"version":3,"status":"succeeded","slots":{{{entries}}}}}"#)
+        };
+        let exact = frame(&format!("{whole},{second},{first}"));
+        assert!(matches!(
+            parse_mapped_slots_reply(exact.as_bytes(), &expected),
+            Ok(AttemptReply::Materialized(rows))
+                if rows.values().map(Vec::as_slice).eq([&[1][..], &[2], &[3]])
+        ));
+        assert!(parse_reply(exact.as_bytes()).is_err());
+        for invalid in [
+            frame(&format!("{first},{whole}")),
+            frame(&format!("{first},{first},{second},{whole}")),
+            frame(&format!(
+                "{first},{},{whole}",
+                second.replace("1730764800", "1730678400")
+            )),
+            frame(&format!(
+                "{first},{second},{}",
+                whole.replace("03", &"00".repeat(MAX_ARTIFACT_BYTES - 1))
+            )),
+            exact.replace("\"version\":3", "\"version\":1"),
+        ] {
+            assert!(parse_mapped_slots_reply(invalid.as_bytes(), &expected).is_err());
+        }
+    }
+
+    #[test]
     fn asset_producer_bindings_are_unique_and_pin_the_plan() {
         let plain = read_tasks(r#"{"name":"a","inputs":{}}"#).unwrap();
         let left = read_tasks(r#"{"name":"a","inputs":{},"assets":["ns:z","ns:a/x"]}"#).unwrap();
@@ -1594,6 +1699,7 @@ mod tests {
             object_io: None,
             artifacts: false,
             materialization_assets: &[],
+            materialization_slots: None,
             requested_asset: None,
             requested_assets: None,
             completed_empty: false,

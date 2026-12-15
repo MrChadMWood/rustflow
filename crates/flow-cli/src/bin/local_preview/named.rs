@@ -439,6 +439,7 @@ fn exchange<'a>(
         object_io: Some(io),
         artifacts: false,
         materialization_assets: &[],
+        materialization_slots: None,
         requested_asset: None,
         requested_assets: None,
         completed_empty: false,

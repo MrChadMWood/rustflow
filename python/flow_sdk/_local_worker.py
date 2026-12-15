@@ -342,19 +342,28 @@ def _request(raw, stages=None, *, admitted_fixture=False, descriptor_mode=False)
 
 
 def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode=False):
-    mapped_batch = (
-        not admitted_fixture
-        and not descriptor_mode
-        and type(message) is dict
-        and type(message.get("version")) is int
-        and message["version"] == 2
+    mapped_version = (
+        message["version"]
+        if (
+            not admitted_fixture
+            and not descriptor_mode
+            and type(message) is dict
+            and type(message.get("version")) is int
+            and message["version"] in (2, 3)
+        )
+        else None
     )
+    mapped_batch = mapped_version is not None
     if not mapped_batch and not _version_one(message):
         raise ValueError("invalid worker request")
-    if mapped_batch and message.keys() != {
-        "version", "source", "task", "inputs", "artifacts", "materialization_assets",
-    }:
-        raise ValueError("invalid mapped batch request")
+    mapped_slots = None
+    if mapped_batch:
+        output_field = "materialization_slots" if mapped_version == 3 else "materialization_assets"
+        if message.keys() != {"version", "source", "task", "inputs", "artifacts", output_field}:
+            raise ValueError("invalid mapped batch request")
+        if mapped_version == 3:
+            mapped_slots = _mapped_slots(message.pop(output_field))
+            message["materialization_assets"] = sorted(set(mapped_slots.values()))
     if stages is None:
         stages = _Stages()
     if stages.fds and "object_io" not in message:
@@ -514,7 +523,31 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         _materialization_graph(_task_entries(tasks))
     if collect_yields:
         materialization_assets = _YieldSlots(materialization_assets)
+    if mapped_slots is not None:
+        materialization_assets = _MappedSlots(mapped_slots)
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
+
+
+def _mapped_slots(slots):
+    if type(slots) is not dict or len(slots) != 3 or "whole-asset" not in slots:
+        raise ValueError("invalid mapped slots")
+    days = []
+    for key, asset in slots.items():
+        if type(asset) is not str:
+            raise ValueError("invalid mapped slot asset")
+        if key == "whole-asset":
+            continue
+        prefix, _, day = key.partition(":")
+        if prefix != "civil-day" or not 1 <= len(day) <= 20 or str(int(day)) != day:
+            raise ValueError("invalid mapped slot day")
+        days.append(asset)
+    if days[0] != days[1] or days[0] == slots["whole-asset"]:
+        raise ValueError("invalid mapped slot assets")
+    return slots
+
+
+class _MappedSlots(tuple):
+    """Three exact plan-local slot keys, not a set of asset names."""
 
 
 class _YieldSlots(tuple):
@@ -776,10 +809,11 @@ def _execute(
             or sum(map(len, value.values())) > _ARTIFACT_LIMIT
         ):
             return {"version": 1, "status": "failed"}
+        by_slot = type(materialization_assets) is _MappedSlots
         return {
-            "version": 1,
+            "version": 3 if by_slot else 1,
             "status": "succeeded",
-            "outputs": {
+            ("slots" if by_slot else "outputs"): {
                 key: {"bytes_hex": value[key].hex()} for key in materialization_assets
             },
         }

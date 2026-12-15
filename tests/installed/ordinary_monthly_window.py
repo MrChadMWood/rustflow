@@ -80,7 +80,7 @@ def total(first, second, reference):
 """
 
 
-def exercise(root, flow, environment, *, mixed_output=False):
+def exercise(root, flow, environment, *, mixed_output=False, two_day_output=False):
     profile = root / "window.json"
     source = root / "ordinary.py"
     source.write_text(SOURCE, encoding="utf-8")
@@ -114,8 +114,8 @@ def exercise(root, flow, environment, *, mixed_output=False):
     def bind():
         response = call("mapped", "bind-window", profile, source).stdout
         report = json.loads(response)
-        if "requested_coverage" not in report:
-            print("scalar bind sha256:", sha256(response.encode()).hexdigest(), flush=True)
+        route = f"v{report['version']}" if "requested_coverage" in report else "scalar"
+        print(f"{route} bind sha256:", sha256(response.encode()).hexdigest(), flush=True)
         return report
 
     write(declaration | {
@@ -713,7 +713,7 @@ def exercise(root, flow, environment, *, mixed_output=False):
     print("mapped civil stopped:", json.dumps(stopped, sort_keys=True))
     print("mapped civil accepted, verified bytes and source/CAS-offline replay:", offline.strip())
     print("mapped civil failed input:", json.dumps(failed_cut, sort_keys=True))
-    if mixed_output:
+    if mixed_output or two_day_output:
         (root / "fail-side").unlink()
         paired_source = publication_source.replace(
             'assets=["daily:total"]', 'assets=["daily:total", "summary:total"]',
@@ -749,21 +749,21 @@ def exercise(root, flow, environment, *, mixed_output=False):
         require(whole["invocation"] == day["invocation"], paired)
         require(whole["output_contract"] == day["output_contract"], paired)
 
-        def paired_run(verb, db, cas, *args, status=0):
+        def paired_run(verb, db, cas, *args, status=0, expected=paired):
             return mixed_run(
-                verb, db, "--artifact-root", cas, *args, expected=paired, status=status,
+                verb, db, "--artifact-root", cas, *args, expected=expected, status=status,
             )
 
-        def prime(label):
+        def prime(label, expected=paired):
             target, store = root / f"{label}.sqlite", root / f"{label}-cas"
             store.mkdir(mode=0o700)
-            paired_run("run-window", target, store, "--max-attempts", 1, status=1)
+            paired_run("run-window", target, store, "--max-attempts", 1, status=1, expected=expected)
             identity, _ = state(target)
             for _ in range(2):
                 paired_run("resume-window", target, store, "--incarnation", identity,
-                           "--max-attempts", 1, status=1)
-            stopped = json.loads(inspect(target, identity, expected=paired).stdout)
-            require(stopped["requested_coverage"] == [day, whole], stopped)
+                           "--max-attempts", 1, status=1, expected=expected)
+            stopped = json.loads(inspect(target, identity, expected=expected).stdout)
+            require(stopped["requested_coverage"] == expected["requested_coverage"], stopped)
             require(stopped["accepted_coverage"] == [] and all(stopped["output_evidence"].values()), stopped)
             require({row["commit"] for row in stopped["output_evidence"].values()}
                     == {commit for _, commit, success in state(target)[1] if success}, stopped)
@@ -855,6 +855,143 @@ def exercise(root, flow, environment, *, mixed_output=False):
             require(json.loads(inspect(failed, failed_id, expected=paired).stdout) == before, before)
             print(f"mapped mixed {failure}: {response.stderr.strip()}, retained original {rows[0][2]} fence")
         print("mapped mixed accepted one receipt with independently named exact outputs:", json.dumps(after, sort_keys=True))
+    if two_day_output:
+        two_day_source = paired_source[:paired_source.index('    result = {"daily:total"')] + """\
+    result = {
+        "whole-asset": b"v3:whole",
+        "civil-day:1730764800": b"v3:Nov5",
+        "civil-day:1730592000": b"v3:Nov3",
+    }
+    if Path("v3-missing").exists():
+        del result["whole-asset"]
+    if Path("v3-crossed").exists() or Path("v3-duplicate").exists():
+        # Inject corruption at serialization, after the Python key-set check.
+        # No modification to any installed file. The native decoder must
+        # reject both the foreign Nov 4 slot and a duplicate JSON key.
+        import __main__ as worker
+        encode = worker._encode
+        def damaged(reply):
+            frame = encode(reply)
+            assert reply["version"] == 3
+            if Path("v3-crossed").exists():
+                return frame.replace(b"civil-day:1730764800", b"civil-day:1730678400")
+            return frame.replace(
+                b'"slots":{', b'"slots":{"civil-day:1730592000":{"bytes_hex":"ff"},', 1,
+            )
+        worker._encode = damaged
+    return result
+"""
+        source.write_text(two_day_source, encoding="utf-8")
+        selection = mixed_profile["selected_mixed_publication"] | {
+            "second_day_start_local_seconds": 1730764800,
+        }
+        two_day_profile = side_profile | {"version": 3, "selected_two_day_publication": selection}
+        for invalid in (
+            two_day_profile | {"version": 2},
+            two_day_profile | {"selected_mixed_publication": mixed_profile["selected_mixed_publication"]},
+            two_day_profile | {"selected_two_day_publication": selection | {
+                "second_day_start_local_seconds": 1730592000,
+            }},
+        ):
+            write(invalid)
+            response = call("mapped", "bind-window", profile, source, status=None)
+            print("v3 unsupported profile refused:", response.stderr.strip())
+        write(two_day_profile)
+        triple = bind()
+        require(triple["version"] == 3 and "accepted_coverage" not in triple, triple)
+        for field in ("window_pin", "exact_input_pin", "required_inputs"):
+            require(triple[field] == paired[field], triple)
+        first, second, sibling = triple["requested_coverage"]
+        keys = ["civil-day:1730592000", "civil-day:1730764800", "whole-asset"]
+        require([row["slot_key"] for row in (first, second, sibling)] == keys, triple)
+        require(first["asset"] == second["asset"] == day["asset"] == "daily:total", triple)
+        require(first["coordinate"] == day["coordinate"] and first["utc_intervals"] == day["utc_intervals"], first)
+        require(sum(i["end_utc"] - i["start_utc"] for i in first["utc_intervals"]) == 25 * 3600, first)
+        require(second["day_start_local_seconds"] == 1730764800, second)
+        require(second["utc_intervals"] == [
+            {"start_utc": 1730782800, "end_utc": 1730869200, "offset_seconds": -18000},
+        ], second)
+        require(sibling["coordinate"] == whole["coordinate"]
+                and sibling["slot"]["scope"]["partition"] is None, sibling)
+        require(len({row["slot"]["coordinate"] for row in (first, second, sibling)}) == 3, triple)
+        require(len({row["slot"]["binding"] for row in (first, second, sibling)}) == 3, triple)
+
+        def run_v3(target, store, identity, status=0):
+            return paired_run("resume-window", target, store, "--incarnation", identity,
+                              expected=triple, status=status)
+
+        target, store, identity, before = prime("v3-success", triple)
+        done = run_v3(target, store, identity)
+        after = json.loads(inspect(target, identity, expected=triple).stdout)
+        require(after["output_evidence"] == before["output_evidence"], after)
+        require(after["requested_coverage"] == before["requested_coverage"], after)
+        actual = after["accepted_coverage"]
+        require([row["slot_key"] for row in actual] == keys, actual)
+        receipt = actual[0]["receipt"]["completion"]
+        attempt = receipt["fence"]["attempt"]
+        require(receipt["fence"]["invocation"] == first["invocation"]
+                and receipt["fence"]["deployment"]["incarnation"] == identity, receipt)
+        require(native_sink_rows(target) == [
+            (attempt, 1, "accepted", 1, 1, receipt["commit"], receipt["commit"]),
+        ], native_sink_rows(target))
+        require(len({row["materialization_id"] for row in actual}) == 3, actual)
+        for planned, got, data in zip((first, second, sibling), actual, (b"v3:Nov3", b"v3:Nov5", b"v3:whole")):
+            require(got["receipt"] == actual[0]["receipt"], got)
+            require(got["asset"] == planned["asset"] and got["binding"] == planned["slot"]["binding"]
+                    and got["coordinate"] == planned["slot"]["coordinate"], got)
+            materialization = "\0".join((
+                "rustflow/native-materialization/v1", namespace, receipt["commit"], got["coordinate"],
+            ))
+            require(got["materialization_id"] == f"materialization:sha256:{sha256(materialization.encode()).hexdigest()}", got)
+            require(got["artifact"]["blob_digest"] == f"sha256:{sha256(data).hexdigest()}", got)
+            require(int(got["artifact"]["byte_count"]) == len(data)
+                    and blob_at(store, data).read_bytes() == data, got)
+        store.rename(root / "offline-v3-cas")
+        require(run_v3(target, store, identity).stdout == done.stdout, done)
+        source.rename(root / "offline-v3-source")
+        for _ in range(2):
+            require(json.loads(inspect(target, identity, expected=triple).stdout) == after, after)
+        (root / "offline-v3-source").rename(source)
+        print("v3 offline original receipt and exact slot evidence:", json.dumps(after, sort_keys=True))
+
+        for failure in ("missing", "duplicate", "crossed", "partial-stage"):
+            target, store, identity, before = prime(f"v3-{failure}", triple)
+            marker = root / f"v3-{failure}"
+            first_blob = blob_at(store, b"v3:Nov3")
+            obstruction = blob_at(store, b"v3:Nov5")
+            if failure == "partial-stage":
+                obstruction.mkdir()
+            else:
+                marker.touch()
+            response = run_v3(target, store, identity, status=None)
+            print(f"v3 {failure} original response ({response.returncode}): {response.stderr.strip()}", flush=True)
+            require(not response.stdout, response.stdout)
+            if failure == "partial-stage":
+                require("materialization output staging failed" in response.stderr, response.stderr)
+                require(first_blob.read_bytes() == b"v3:Nov3", first_blob)
+                obstruction.rmdir()
+            else:
+                require("local worker exchange did not complete safely" in response.stderr, response.stderr)
+                require(not list((store / namespace).glob("blob-*")), store)
+                marker.unlink()
+            require(not blob_at(store, b"v3:whole").exists() and not obstruction.exists(), store)
+            require(json.loads(inspect(target, identity, expected=triple).stdout) == before, before)
+            terminal = attempts(target)[-1]
+            require(native_sink_rows(target) == [(terminal[1], 1, "dispatch", 1, 0, None, None)],
+                    native_sink_rows(target))
+            with sqlite3.connect(target) as conn:
+                count, = conn.execute("SELECT scope_count FROM invocation WHERE task='total'").fetchone()
+                require(count == 3, count)
+                # Advance only the original lease's cutoff, not its authority.
+                conn.execute("UPDATE attempt SET deadline = 0 WHERE id = ?", (terminal[1],))
+            invocations = (root / "paired-invocations").read_bytes()
+            run_v3(target, store, identity, status=1)
+            require((root / "paired-invocations").read_bytes() == invocations, "v3 sink repeated")
+            require(native_sink_rows(target) == [(terminal[1], 1, "held", 1, 0, None, None)],
+                    native_sink_rows(target))
+            require(len(attempts(target)) == 4, attempts(target))
+            require(json.loads(inspect(target, identity, expected=triple).stdout) == before, before)
+            print(f"v3 {failure} retained the original three-scope hold")
     print("stock SQLite monthly DATA window passed")
 
 
@@ -862,8 +999,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--mixed-output", action="store_true")
+    parser.add_argument("--two-day-output", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="rf-ordinary-window-") as temp:
         root = Path(temp)
         flow, env = install_sqlite_venv(root, args.wheel.resolve(strict=True))
-        exercise(root, flow, env, mixed_output=args.mixed_output)
+        exercise(root, flow, env, mixed_output=args.mixed_output, two_day_output=args.two_day_output)

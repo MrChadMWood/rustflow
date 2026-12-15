@@ -203,6 +203,7 @@ fn supervised_checkpoint_survives_restart() {
             object_io: None,
             artifacts: false,
             materialization_assets: &[],
+            materialization_slots: None,
             requested_asset: None,
             requested_assets: None,
             completed_empty: false,

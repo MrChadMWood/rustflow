@@ -354,6 +354,9 @@ fn run_with(
         live,
         pipe_limit,
     )?;
+    if let Some(slots) = request.materialization_slots {
+        return super::wire::parse_mapped_slots_reply(&reply, slots);
+    }
     let reply = if matches!(
         launch,
         Launch::ObjectCheckpoint {
@@ -931,6 +934,7 @@ mod tests {
                     }),
                     artifacts: false,
                     materialization_assets: &[],
+                    materialization_slots: None,
                     requested_asset: None,
                     requested_assets: None,
                     completed_empty: false,
@@ -1049,6 +1053,7 @@ def consumer(b, a):
             }),
             artifacts: false,
             materialization_assets: &[],
+            materialization_slots: None,
             requested_asset: None,
             requested_assets: None,
             completed_empty: false,
@@ -1164,6 +1169,7 @@ def consumer(b, a):
                 object_io: None,
                 artifacts: false,
                 materialization_assets: &[],
+                materialization_slots: None,
                 requested_asset: None,
                 requested_assets: None,
                 completed_empty: false,

@@ -1375,14 +1375,14 @@ fn command() -> Result<u8> {
                     if workers != 1 {
                         return Err(Error::Contract);
                     }
-                    let mut graph = Graph::build(&plan, pin.invocation.revision.clone())?;
+                    let mut graph = Graph::build(&plan, pin.invocation().revision.clone())?;
                     graph.stop_after_attempt = stop_after_attempt;
                     graph.entries[*graph
                         .by_name
-                        .get(pin.invocation.task.as_str())
+                        .get(pin.invocation().task.as_str())
                         .ok_or(Error::Contract)?]
                     .invocation
-                    .output_contract = pin.output_contract.clone();
+                    .output_contract = pin.output_contract().to_owned();
                     graph.mapped_sink = Some(pin);
                     child::verify_declarations(&python, &plan)?;
                     return mapped_window::run(
@@ -2567,7 +2567,7 @@ struct Graph<'a> {
     artifacts: bool,
     objects: Option<ObjectPlan>,
     named: Option<named::Graph>,
-    mapped_sink: Option<flow_store::native_task::mapped_window_sink::MappedWindowSinkPin>,
+    mapped_sink: Option<mapped::ordinary_window::PublicationPin>,
     stop_after_attempt: bool,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
@@ -3223,16 +3223,13 @@ where
             let result = if let Some(pin) = graph
                 .mapped_sink
                 .as_ref()
-                .filter(|pin| pin.invocation == id)
+                .filter(|pin| pin.invocation() == &id)
             {
                 let WorkerDb::Standard(store) = &mut store else {
                     return Err(Error::Contract);
                 };
                 let store = store.sqlite_mut()?;
-                let incarnation = store.deployment().incarnation.clone();
-                let Some(claim) =
-                    store.claim_mapped_window_sink(&incarnation, pin, &worker, child::LEASE_MS)?
-                else {
+                let Some(claim) = mapped_window::claim(store, pin, &worker)? else {
                     continue;
                 };
                 ran = true;
@@ -3426,7 +3423,7 @@ where
                 let WorkerDb::Standard(store) = &store else {
                     return Err(Error::Contract);
                 };
-                store.sqlite()?.mapped_window_sink_has_work(pin)?
+                mapped_window::has_work(store.sqlite()?, pin)?
             } else {
                 match deferred_graph_has_work {
                     Some(has_work) => has_work,
@@ -3754,6 +3751,7 @@ fn stage_and_exchange<'a>(
         }),
         artifacts: objects.is_none() && resolver.is_some(),
         materialization_assets: &[],
+        materialization_slots: None,
         requested_asset: None,
         requested_assets: None,
         completed_empty: false,

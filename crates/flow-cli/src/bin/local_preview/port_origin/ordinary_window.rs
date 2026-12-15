@@ -26,6 +26,7 @@ use flow_store::native_task::{
     local_preview::MAX_TASKS,
     mapped_window_sink::{
         MappedWindowMixedSink, MappedWindowSink, MappedWindowSinkEvidence, MappedWindowSinkPin,
+        MappedWindowTwoDayEvidence, MappedWindowTwoDayPin, MappedWindowTwoDaySink,
     },
 };
 use serde_json::{Value, json};
@@ -56,9 +57,16 @@ struct Prepared {
 pub(in crate::runner) enum Publication {
     Single(MappedWindowSink),
     Mixed(MappedWindowMixedSink),
+    TwoDay(MappedWindowTwoDaySink),
 }
 
-type BoundPublication = (Publication, MappedWindowSinkPin);
+#[derive(PartialEq)]
+pub(in crate::runner) enum PublicationPin {
+    Legacy(Box<MappedWindowSinkPin>),
+    TwoDay(Box<MappedWindowTwoDayPin>),
+}
+
+type BoundPublication = (Publication, PublicationPin);
 
 fn check_exact_pin(expected: Option<&str>, args: &[OsString]) -> Result<(), Error> {
     match (expected, args) {
@@ -110,10 +118,12 @@ impl Prepared {
         graph_revision: &str,
     ) -> Result<Option<BoundPublication>, Error> {
         let mixed = profile.selected_mixed_publication.as_ref();
+        let two_day = profile.selected_two_day_publication.as_ref();
         let Some(selection) = profile
             .selected_publication
             .as_ref()
             .or(mixed.map(|s| &s.civil))
+            .or(two_day.map(|s| &s.civil))
         else {
             return Ok(None);
         };
@@ -139,16 +149,33 @@ impl Prepared {
             horizon_start_utc: profile.horizon_start_utc,
             horizon_end_utc: profile.horizon_end_utc,
         };
-        Ok(Some(if let Some(mixed) = mixed {
+        Ok(Some(if let Some(two_day) = two_day {
+            let request = MappedWindowTwoDaySink {
+                civil: request,
+                second_day_start_local_seconds: two_day.second_day_start_local_seconds,
+                unpartitioned_asset: two_day.unpartitioned_asset.clone(),
+            };
+            let pin = request.requested_pin().map_err(command_error)?;
+            (
+                Publication::TwoDay(request),
+                PublicationPin::TwoDay(Box::new(pin)),
+            )
+        } else if let Some(mixed) = mixed {
             let request = MappedWindowMixedSink {
                 civil: request,
                 unpartitioned_asset: mixed.unpartitioned_asset.clone(),
             };
             let pin = request.requested_pin().map_err(command_error)?;
-            (Publication::Mixed(request), pin)
+            (
+                Publication::Mixed(request),
+                PublicationPin::Legacy(Box::new(pin)),
+            )
         } else {
             let pin = request.requested_pin().map_err(command_error)?;
-            (Publication::Single(request), pin)
+            (
+                Publication::Single(request),
+                PublicationPin::Legacy(Box::new(pin)),
+            )
         }))
     }
 
@@ -161,7 +188,7 @@ impl Prepared {
                     self.exact_input_pin.as_deref(),
                 )
             },
-            |(_, pin)| pin.invocation.revision.clone(),
+            |(_, pin)| pin.invocation().revision.clone(),
         )
     }
 }
@@ -173,10 +200,7 @@ fn command_error(error: CommandError) -> Error {
     }
 }
 
-pub(in crate::runner) fn add_publication_evidence(
-    report: &mut Value,
-    evidence: &MappedWindowSinkEvidence,
-) {
+fn add_publication_evidence(report: &mut Value, evidence: &MappedWindowSinkEvidence) {
     let pin = &evidence.requested_coverage;
     report["requested_coverage"] = requested_coverage(pin);
     let mut rows = Vec::new();
@@ -199,6 +223,136 @@ pub(in crate::runner) fn add_publication_evidence(
         } else {
             rows.push(civil);
         }
+    }
+    report["accepted_coverage"] = json!(rows);
+    report["output_evidence"] = json!(evidence.inputs);
+}
+
+pub(in crate::runner) fn day_key(day: i64) -> String {
+    format!("civil-day:{day}")
+}
+
+pub(in crate::runner) const WHOLE_KEY: &str = "whole-asset";
+
+impl PublicationPin {
+    pub(in crate::runner) fn invocation(&self) -> &flow_model::native_task::InvocationId {
+        match self {
+            Self::Legacy(pin) => &pin.invocation,
+            Self::TwoDay(pin) => &pin.invocation,
+        }
+    }
+
+    pub(in crate::runner) fn output_contract(&self) -> &str {
+        match self {
+            Self::Legacy(pin) => &pin.output_contract,
+            Self::TwoDay(pin) => &pin.output_contract,
+        }
+    }
+
+    pub(in crate::runner) fn version(&self) -> u8 {
+        match self {
+            Self::Legacy(pin) => {
+                if pin.mixed.is_some() {
+                    2
+                } else {
+                    1
+                }
+            }
+            Self::TwoDay(_) => 3,
+        }
+    }
+
+    fn requested(&self) -> Value {
+        let pin = match self {
+            Self::Legacy(pin) => return requested_coverage(pin),
+            Self::TwoDay(pin) => pin,
+        };
+        let mut rows = Vec::new();
+        for day in &pin.days {
+            let mut row = json!(day);
+            row["slot_key"] = json!(day_key(day.day_start_local_seconds));
+            row["asset"] = json!(pin.civil_asset);
+            row["calendar_contract_id"] = json!(pin.calendar_contract_id);
+            row["invocation"] = json!(pin.invocation);
+            row["output_contract"] = json!(pin.output_contract);
+            rows.push(row);
+        }
+        rows.push(json!({
+            "slot_key": WHOLE_KEY,
+            "asset": pin.unpartitioned_asset,
+            "invocation": pin.invocation,
+            "coordinate": pin.unpartitioned_coordinate,
+            "slot": pin.unpartitioned_slot,
+            "output_contract": pin.output_contract,
+        }));
+        json!(rows)
+    }
+
+    pub(in crate::runner) fn read_evidence(
+        &self,
+        store: &SqliteTaskStore,
+        incarnation: &str,
+        report: &mut Value,
+    ) -> Result<bool, Error> {
+        let revision = &self.invocation().revision;
+        let accepted = match self {
+            Self::Legacy(pin) => {
+                let evidence = store
+                    .read_mapped_window_sink_evidence(incarnation, revision)
+                    .map_err(command_error)?;
+                if evidence.requested_coverage != **pin {
+                    return Err(BINDING);
+                }
+                add_publication_evidence(report, &evidence);
+                evidence.accepted_coverage.is_some()
+            }
+            Self::TwoDay(pin) => {
+                let evidence = store
+                    .read_mapped_window_two_day_sink_evidence(incarnation, revision)
+                    .map_err(command_error)?;
+                if evidence.requested_coverage != **pin {
+                    return Err(BINDING);
+                }
+                report["requested_coverage"] = self.requested();
+                add_two_day_acceptance(report, &evidence);
+                evidence.accepted_coverage.is_some()
+            }
+        };
+        report["version"] = json!(self.version());
+        Ok(accepted)
+    }
+}
+
+fn add_two_day_acceptance(report: &mut Value, evidence: &MappedWindowTwoDayEvidence) {
+    let mut rows = Vec::new();
+    if let Some(accepted) = &evidence.accepted_coverage {
+        let pin = &evidence.requested_coverage;
+        let row =
+            |key: &str,
+             asset: &str,
+             materialization: &flow_model::result_bundle::NativeMaterialization| {
+                json!({
+                    "slot_key": key,
+                    "asset": asset,
+                    "receipt": accepted.receipt,
+                    "materialization_id": materialization.id,
+                    "coordinate": materialization.coordinate,
+                    "binding": materialization.binding,
+                    "artifact": materialization.artifact.to_value(),
+                })
+            };
+        for (day, materialization) in pin.days.iter().zip(&accepted.days) {
+            rows.push(row(
+                &day_key(day.day_start_local_seconds),
+                &pin.civil_asset,
+                materialization,
+            ));
+        }
+        rows.push(row(
+            WHOLE_KEY,
+            &pin.unpartitioned_asset,
+            &accepted.unpartitioned,
+        ));
     }
     report["accepted_coverage"] = json!(rows);
     report["output_evidence"] = json!(evidence.inputs);
@@ -264,10 +418,8 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             report["graph_revision"] = json!(graph_revision);
             report["plan_revision"] = json!(plan_revision);
             if let Some((_, pin)) = publication {
-                report["requested_coverage"] = requested_coverage(&pin);
-                if pin.mixed.is_some() {
-                    report["version"] = json!(2);
-                }
+                report["requested_coverage"] = pin.requested();
+                report["version"] = json!(pin.version());
             }
         }
         (
@@ -295,16 +447,7 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             validate_private_database(db, uid)?;
             let store = SqliteTaskStore::open_read_only(db).map_err(|_| NATIVE)?;
             if let Some((_, pin)) = publication {
-                let evidence = store
-                    .read_mapped_window_sink_evidence(incarnation, &plan_revision)
-                    .map_err(command_error)?;
-                if evidence.requested_coverage != pin {
-                    return Err(BINDING);
-                }
-                add_publication_evidence(&mut report, &evidence);
-                if pin.mixed.is_some() {
-                    report["version"] = json!(2);
-                }
+                pin.read_evidence(&store, incarnation, &mut report)?;
             } else {
                 let evidence = store
                     .read_ordinary_window_inputs(
@@ -328,11 +471,17 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
 impl Profile {
     fn verify_inputs(&self, plan: &Plan, expected: &BTreeMap<String, String>) -> Result<(), Error> {
         let sources: BTreeSet<_> = expected.values().collect();
-        let assets = if let Some(mixed) = &self.selected_mixed_publication {
-            let mut pair = vec![
-                mixed.civil.asset.as_str(),
-                mixed.unpartitioned_asset.as_str(),
-            ];
+        let pair = self
+            .selected_mixed_publication
+            .as_ref()
+            .map(|s| (&s.civil.asset, &s.unpartitioned_asset))
+            .or_else(|| {
+                self.selected_two_day_publication
+                    .as_ref()
+                    .map(|s| (&s.civil.asset, &s.unpartitioned_asset))
+            });
+        let assets = if let Some((civil, sibling)) = pair {
+            let mut pair = vec![civil.as_str(), sibling.as_str()];
             pair.sort_unstable();
             pair
         } else {
@@ -387,9 +536,10 @@ impl Profile {
             (
                 self.version,
                 &self.selected_publication,
-                &self.selected_mixed_publication
+                &self.selected_mixed_publication,
+                &self.selected_two_day_publication,
             ),
-            (1, _, None) | (2, None, Some(_))
+            (1, _, None, None) | (2, None, Some(_), None) | (3, None, None, Some(_))
         ) || !identifier(&self.consumer)
             || self.members.len() > MAX_MEMBERS
             || !self
@@ -525,10 +675,11 @@ impl Profile {
         let mut window_profile = serde_json::to_value(self).map_err(|_| INVALID)?;
         let fields = window_profile.as_object_mut().ok_or(INVALID)?;
         fields.remove("exact_input");
-        if self.version == 2 {
-            // Publication is independently bound by its v2 native envelope.
+        if matches!(self.version, 2 | 3) {
+            // Publication is independently bound by its versioned native envelope.
             // The selected input window is exactly the v1 scalar projection.
             fields.remove("selected_mixed_publication");
+            fields.remove("selected_two_day_publication");
             fields.insert("version".into(), json!(1));
         }
         let window_pin = blob_digest(&flow_model::identity::canonical(

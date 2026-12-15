@@ -2,7 +2,8 @@
 
 The installed `flow mapped` window commands support an explicitly selected
 civil-day output in a fresh ordinary Linux SQLite deployment, alone (v1) or
-with one unpartitioned sibling (v2). They continue to run and inspect existing
+with one unpartitioned sibling (v2). Version 3 selects exactly two civil days
+for the same asset and one unpartitioned sibling. The commands continue to run and inspect existing
 scalar-only and single-output profiles with unchanged pins and receipt
 projections. `flow materialize` is not a substitute for the mapped civil
 output coordinate.
@@ -161,7 +162,59 @@ arbitrary output shapes, multiple selected days, or optional/empty slots.
 Run `tests/installed/ordinary_monthly_window.py <exact-wheel> --mixed-output`
 for the scalar, v1 civil and v2 mixed journeys in one fresh installation.
 
-## Native-only version 3: two civil days and an unpartitioned sibling
+## Installed version 3: two civil days and an unpartitioned sibling
+
+Use an owner-private window profile (`0600`), with `version: 3` and this
+selection instead of either earlier publication field:
+
+```json
+{
+  "selected_two_day_publication": {
+    "civil": {"asset": "daily:total", "day_start_local_seconds": 1730592000},
+    "second_day_start_local_seconds": 1730764800,
+    "unpartitioned_asset": "summary:total"
+  }
+}
+```
+
+This selects Nov 3 and Nov 5, 2024 in the pinned New York calendar. It does
+not select Nov 4 or the interval between the dates. Use the same exact
+scalar roots and independent unpartitioned DATA input as in v2, and declare
+both distinct assets on the sink. Return a dict keyed by **output slot**,
+not by asset name:
+
+```python
+return {
+    "civil-day:1730592000": b"Nov 3",
+    "civil-day:1730764800": b"Nov 5",
+    "whole-asset": b"summary",
+}
+```
+
+The `slot_key` is local to this exact bound plan. `bind-window` exposes the
+three `requested_coverage` rows in date order then sibling order, with asset,
+exact coordinate and binding; it does not authorize execution. The two input
+pins are still the scalar input pins. Use the resulting `--window-pin`,
+`--exact-input-pin` and `--plan-revision` with `run-window` and `resume-window`;
+give both `--artifact-root`, and include `--incarnation` on resume.
+`inspect-window` uses the profile, window and exact input pins, graph revision
+and incarnation. It reports the request separately from actual accepted
+coverage, including the exact original DATA receipts, even with the source
+and CAS offline.
+
+The v3 direct worker receives the exact three slot keys and checks its declared
+assets. The coordinator rejects a wrong version, duplicate, missing or foreign
+slot, or a reply above 2,048 combined bytes, before the first CAS install.
+Each accepted row names the same original receipt but has its own binding,
+coordinate, materialization ID and artifact. Interrupted staging can leave
+unaccepted CAS bytes, but cannot publish a subset, release the native
+reservation or authorize a repeat. Expiry leaves the original hold.
+
+Run `tests/installed/ordinary_monthly_window.py <exact-wheel> --two-day-output`
+for the Nov 3 (25h), Nov 5 (24h), whole sibling and offline receipt proof,
+including malformed-slot and partial-staging controls and all earlier routes.
+
+### Native authority for version 3
 
 The trusted Rust planner can use `MappedWindowTwoDaySink` with the first
 `MappedWindowSink` declaration in `civil`, an explicit
@@ -199,11 +252,5 @@ three materializations. The accepted day rows match the exact pairs in
 requested date order, with the whole-asset row separate. `mapped_window_two_day_sink_has_work`
 is the resume probe for this exact pin, not a repeat grant.
 
-No installed profile, CLI or Python worker accepts v3. Installed composition
-still needs an owner-private selection and bind/inspect projection plus an
-exact worker request/reply keyed by **slot**, not the current distinct asset
-keys. Before staging, the adapter must compare the complete three-key reply
-to the pinned days and sibling and route each byte value to its exact
-coordinate/binding pair. Keep the existing scalar, v1 and v2 profiles and
-worker wire unchanged. This native route does not open protected, PostgreSQL,
-standalone sliced, restore or activation paths, or other D shapes.
+The installed route adds no native authority. It does not open protected,
+PostgreSQL, standalone sliced, restore or activation paths, or other D shapes.
