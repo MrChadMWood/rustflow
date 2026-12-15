@@ -72,6 +72,15 @@ fn exact_day_claim_and_verified_bytes_publish_only_on_the_original_fence() {
     writer.conn.execute_batch("DROP TRIGGER fail_pin").unwrap();
 
     let pin = writer.submit_mapped_window_sink(&request).unwrap();
+    // The retained v1 native revision and contract from the admitted cut.
+    assert_eq!(
+        pin.invocation.revision,
+        "sha256:84ad006a7e8baa36f4dfd35e1685bed918c300a8c674b96855340cd5249594c1"
+    );
+    assert_eq!(
+        pin.output_contract,
+        "sha256:56cc61dc60629ef3f87e66bc87c916dd8a36c5051e425a2b1949e423c992d002"
+    );
     assert_eq!(counts(&reader), (4, 1, true, 0, 0));
     assert_eq!(pin.inputs, request.inputs);
     assert_eq!(
@@ -554,6 +563,15 @@ fn exact_mixed_bundle_rejects_missing_crossed_and_stale_reports() {
     };
     let plan = request.prepare().unwrap();
     let pin = writer.submit_mapped_window_mixed_sink(&request).unwrap();
+    // v2 envelope and ordered scoped contract from the admitted encoding.
+    assert_eq!(
+        pin.invocation.revision,
+        "sha256:5ba94ad78c38d77c90911c1ee03da2c281407930d1340e2c961c22b3ec21187f"
+    );
+    assert_eq!(
+        pin.output_contract,
+        "sha256:0cb6693ebb0260066771e0a70bf4aae5f98cd9601b2eb48f6d65573e3d850afc"
+    );
     assert_eq!(counts(&reader), (4, 2, true, 0, 0));
     assert_ne!(
         pin.invocation.revision,
@@ -754,4 +772,511 @@ fn crossed_coordinates_and_generic_sliced_admission_stay_closed() {
     request.horizon_end_utc = 1730696399;
     assert!(writer.submit_mapped_window_sink(&request).is_err());
     assert_eq!(counts(&writer), (0, 0, false, 0, 0));
+}
+
+const NOV_5: i64 = 1730764800;
+
+fn two_day_request() -> MappedWindowTwoDaySink {
+    MappedWindowTwoDaySink {
+        civil: request(),
+        second_day_start_local_seconds: NOV_5,
+        unpartitioned_asset: "summary:total".into(),
+    }
+}
+
+#[test]
+fn two_day_plan_requires_two_ordered_proven_days_and_one_distinct_whole_asset() {
+    let scratch = Scratch::new("mapped-window-invalid-two-day");
+    let mut writer = SqliteTaskStore::initialize(&scratch.path().join("db"), NAMESPACE).unwrap();
+    let mut v3 = two_day_request();
+    for invalid_date in [
+        v3.civil.day_start_local_seconds,
+        v3.civil.day_start_local_seconds - 86400,
+        NOV_5 + 1,
+        NOV_5 + 30 * 86400,
+    ] {
+        v3.second_day_start_local_seconds = invalid_date;
+        assert!(writer.submit_mapped_window_two_day_sink(&v3).is_err());
+    }
+    v3.second_day_start_local_seconds = NOV_5;
+    v3.civil.horizon_end_utc = 1730869199;
+    assert!(writer.submit_mapped_window_two_day_sink(&v3).is_err());
+    v3 = two_day_request();
+    v3.unpartitioned_asset = v3.civil.asset.clone();
+    assert!(writer.submit_mapped_window_two_day_sink(&v3).is_err());
+    v3 = two_day_request();
+    v3.civil.exact_input_pin = None;
+    assert!(writer.submit_mapped_window_two_day_sink(&v3).is_err());
+    assert_eq!(counts(&writer), (0, 0, false, 0, 0));
+}
+
+struct TwoDayFixture {
+    scratch: Scratch,
+    writer: SqliteTaskStore,
+    reader: SqliteTaskStore,
+    worker: String,
+    pin: MappedWindowTwoDayPin,
+    data: BTreeMap<String, Option<Completion>>,
+    cas: LocalArtifacts,
+    deadline: std::time::Instant,
+}
+
+impl TwoDayFixture {
+    fn new(label: &str) -> Self {
+        let scratch = Scratch::new(label);
+        let source = scratch.path().join("db");
+        let mut writer = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+        let reader = SqliteTaskStore::open_read_only(&source).unwrap();
+        let request = two_day_request();
+        let pin = writer.submit_mapped_window_two_day_sink(&request).unwrap();
+        assert_eq!(counts(&reader), (4, 3, true, 0, 0));
+        let worker = writer.register_worker("v3_worker").unwrap();
+        let mut data = BTreeMap::new();
+        for (name, producer) in &pin.inputs {
+            assert!(
+                writer
+                    .claim_mapped_window_two_day_sink(
+                        &reader.deployment.incarnation,
+                        &pin,
+                        &worker,
+                        MAX_LEASE_MS,
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+            let invocation = InvocationId {
+                task: producer.clone(),
+                ..pin.invocation.clone()
+            };
+            let fence = writer
+                .claim(&invocation, &worker, MAX_LEASE_MS)
+                .unwrap()
+                .unwrap()
+                .fence;
+            let bundle = ResultBundle::new(
+                NAMESPACE,
+                ProposedOutcome::Succeeded {
+                    returned: Some(ReturnValue::Integer(data.len() as i64 + 1)),
+                    outputs: vec![],
+                    checks: vec![],
+                },
+            )
+            .unwrap();
+            let completion = Completion {
+                commit: format!("commit:{}", fence.attempt),
+                fence,
+                status: OutcomeStatus::Succeeded,
+                outcome: bundle.outcome_digest(),
+            };
+            assert_eq!(
+                writer
+                    .complete_bundle(&completion, &bundle)
+                    .unwrap()
+                    .completion,
+                completion
+            );
+            data.insert(name.clone(), Some(completion));
+        }
+        let cas_path = scratch.path().join("cas");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&cas_path)
+            .unwrap();
+        let cas = LocalArtifacts::initialize(&cas_path, NAMESPACE).unwrap();
+        Self {
+            scratch,
+            writer,
+            reader,
+            worker,
+            pin,
+            data,
+            cas,
+            deadline: std::time::Instant::now() + Duration::from_secs(60),
+        }
+    }
+
+    fn claim(&mut self) -> Option<Admission> {
+        self.writer
+            .claim_mapped_window_two_day_sink(
+                &self.reader.deployment.incarnation,
+                &self.pin,
+                &self.worker,
+                MAX_LEASE_MS,
+            )
+            .unwrap()
+    }
+
+    fn evidence(&self) -> MappedWindowTwoDayEvidence {
+        self.reader
+            .read_mapped_window_two_day_sink_evidence(
+                &self.reader.deployment.incarnation,
+                &self.pin.invocation.revision,
+            )
+            .unwrap()
+    }
+
+    fn outputs(&self) -> [OutputEvidence; 3] {
+        let output = |slot: &ScopedOutputSlot, bytes: &[u8]| OutputEvidence {
+            coordinate: slot.coordinate.clone(),
+            binding: slot.binding.clone(),
+            coverage: Coverage::Materialized(
+                self.cas
+                    .install(bytes, MAX_OUTPUT_BYTES, self.deadline)
+                    .unwrap(),
+            ),
+        };
+        [
+            output(&self.pin.days[0].slot, b"Nov 3, 25 hours"),
+            output(&self.pin.days[1].slot, b"Nov 5, 24 hours"),
+            output(&self.pin.unpartitioned_slot, b"unpartitioned summary"),
+        ]
+    }
+
+    fn complete(&mut self, fence: &Fence, bundle: &ResultBundle) -> Result<Receipt> {
+        self.writer.complete_local_materializations(
+            &Completion {
+                commit: format!("commit:{}", fence.attempt),
+                fence: fence.clone(),
+                status: OutcomeStatus::Succeeded,
+                outcome: bundle.outcome_digest(),
+            },
+            bundle,
+            &self.cas,
+            MAX_OUTPUT_BYTES,
+            self.deadline,
+        )
+    }
+
+    fn settlement_counts(&self) -> (i64, i64, i64, i64) {
+        let id = &self.pin.invocation;
+        self.reader
+            .conn
+            .query_row(
+                "SELECT
+                (SELECT count(*) FROM accepted WHERE (run,revision,task) = (?1,?2,?3)),
+                (SELECT count(*) FROM outcome_outbox JOIN accepted USING (commit_id)
+                    WHERE (run,revision,task) = (?1,?2,?3)),
+                (SELECT count(*) FROM mapped_window_sink_claim),
+                (SELECT count(*) FROM deliberate_repeat)",
+                params![id.run, id.revision, id.task],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    }
+}
+
+fn three_slot_bundle(
+    outputs: Vec<OutputEvidence>,
+) -> std::result::Result<ResultBundle, flow_model::Error> {
+    ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            outputs,
+            checks: vec![],
+        },
+    )
+}
+
+#[test]
+fn two_day_bundle_uses_one_original_fence_and_reads_exact_days_without_cas() {
+    let mut f = TwoDayFixture::new("mapped-window-two-day");
+    let before = f.evidence();
+    assert_eq!(before.requested_coverage, f.pin);
+    assert!(before.accepted_coverage.is_none());
+    assert_eq!(before.inputs, f.data);
+
+    let [first, second] = &f.pin.days;
+    for (day, start) in [(first, 1730592000), (second, NOV_5)] {
+        assert_eq!(day.day_start_local_seconds, start);
+        let partition = day.coordinate.partition.as_ref().unwrap();
+        assert_eq!(
+            partition.values["day_start_local"],
+            json!({"tag": "int", "decimal": start.to_string()})
+        );
+        assert_eq!(day.slot.coordinate, day.coordinate.id(LIMITS).unwrap());
+        assert_eq!(
+            day.slot.scope.partition.as_ref().unwrap().as_str(),
+            format!("civil-day:{start}")
+        );
+    }
+    assert_eq!(first.slot.scope.asset, second.slot.scope.asset);
+    assert_ne!(first.slot.coordinate, second.slot.coordinate);
+    assert_ne!(first.slot.binding, second.slot.binding);
+    assert_eq!(
+        first.utc_intervals.last().unwrap().end_utc - first.utc_intervals[0].start_utc,
+        25 * 3600
+    );
+    assert_eq!(
+        second.utc_intervals,
+        [OffsetInterval {
+            start_utc: 1730782800,
+            end_utc: 1730869200,
+            offset_seconds: -18000,
+        }]
+    );
+    assert!(f.pin.unpartitioned_coordinate.partition.is_none());
+    assert!(f.pin.unpartitioned_slot.scope.partition.is_none());
+    assert_ne!(first.slot.scope.asset, f.pin.unpartitioned_slot.scope.asset);
+
+    let incarnation = f.reader.deployment.incarnation.clone();
+    let revision = f.pin.invocation.revision.clone();
+    assert_eq!(
+        f.reader
+            .read_mapped_window_two_day_sink_pin(&incarnation, &revision)
+            .unwrap(),
+        f.pin
+    );
+    assert!(
+        f.reader
+            .read_mapped_window_sink_pin(&incarnation, &revision)
+            .is_err()
+    );
+    assert!(
+        f.reader
+            .read_mapped_window_sink_evidence(&incarnation, &revision)
+            .is_err()
+    );
+    let retained = two_day_request().prepare().unwrap();
+    assert!(
+        f.writer
+            .claim_mapped_window_sink(&incarnation, &retained.pin, &f.worker, MAX_LEASE_MS,)
+            .is_err()
+    );
+    assert!(
+        f.writer
+            .claim(&f.pin.invocation, &f.worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let mut crossed = two_day_request().requested_pin().unwrap();
+    crossed.days.swap(0, 1);
+    assert!(
+        f.writer
+            .claim_mapped_window_two_day_sink(&incarnation, &crossed, &f.worker, MAX_LEASE_MS,)
+            .is_err()
+    );
+    assert!(
+        f.reader
+            .mapped_window_two_day_sink_has_work(&f.pin)
+            .unwrap()
+    );
+
+    let admission = f.claim().unwrap();
+    assert_eq!(admission.fence.epoch, 1);
+    assert_eq!(admission.predecessors.len(), f.data.len());
+    for input in f.data.values().flatten() {
+        assert!(admission.predecessors.iter().any(|receipt| {
+            receipt.task == input.fence.invocation.task
+                && receipt.commit == input.commit
+                && receipt.outcome == input.outcome
+        }));
+    }
+    assert_eq!(reservation(&f.reader), (1, false));
+    assert_eq!(f.settlement_counts(), (0, 0, 1, 0));
+    let [first, second, whole] = f.outputs();
+    let exact = three_slot_bundle(vec![whole.clone(), second.clone(), first.clone()]).unwrap();
+    assert!(
+        f.writer
+            .complete_bundle(
+                &Completion {
+                    commit: format!("commit:{}", admission.fence.attempt),
+                    fence: admission.fence.clone(),
+                    status: OutcomeStatus::Succeeded,
+                    outcome: exact.outcome_digest(),
+                },
+                &exact,
+            )
+            .is_err()
+    );
+    assert_eq!(
+        three_slot_bundle(vec![first.clone(), first.clone(), whole.clone()]).unwrap_err(),
+        flow_model::Error("DUPLICATE_RESULT_EVIDENCE")
+    );
+    for missing in [
+        vec![second.clone(), whole.clone()],
+        vec![first.clone(), whole.clone()],
+        vec![first.clone(), second.clone()],
+    ] {
+        assert!(
+            f.complete(&admission.fence, &three_slot_bundle(missing).unwrap())
+                .is_err()
+        );
+    }
+    let crossed = three_slot_bundle(vec![
+        OutputEvidence {
+            binding: second.binding.clone(),
+            ..first.clone()
+        },
+        OutputEvidence {
+            binding: first.binding.clone(),
+            ..second.clone()
+        },
+        whole.clone(),
+    ])
+    .unwrap();
+    assert!(f.complete(&admission.fence, &crossed).is_err());
+    let v2 = MappedWindowMixedSink {
+        civil: request(),
+        unpartitioned_asset: "summary:total".into(),
+    }
+    .requested_pin()
+    .unwrap();
+    let relabelled = three_slot_bundle(vec![
+        OutputEvidence {
+            binding: v2.slot.binding,
+            ..first.clone()
+        },
+        second.clone(),
+        whole.clone(),
+    ])
+    .unwrap();
+    assert!(f.complete(&admission.fence, &relabelled).is_err());
+    let stale = Fence {
+        worker_incarnation: f.writer.register_worker("stale_worker").unwrap(),
+        ..admission.fence.clone()
+    };
+    assert!(matches!(
+        f.complete(&stale, &exact),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(f.evidence(), before);
+    assert_eq!(f.settlement_counts(), (0, 0, 1, 0));
+    assert_eq!(counts(&f.reader), (4, 3, true, 4, 1));
+    assert!(f.claim().is_none());
+    eprintln!(
+        "v3 pending: {}",
+        json!({
+            "requested_coverage": before.requested_coverage, "accepted_coverage": [],
+            "data_receipts": before.inputs, "fence": admission.fence, "generation": 1,
+            "rejected": ["missing each slot", "duplicate coordinate", "crossed day bindings", "legacy relabel", "stale worker"]
+        })
+    );
+
+    let receipt = f.complete(&admission.fence, &exact).unwrap();
+    assert_eq!(receipt.completion.fence, admission.fence);
+    assert_eq!(f.settlement_counts(), (1, 1, 1, 0));
+    assert_eq!(reservation(&f.reader), (1, true));
+    assert!(
+        !f.reader
+            .mapped_window_two_day_sink_has_work(&f.pin)
+            .unwrap()
+    );
+    assert!(f.claim().is_none());
+    std::fs::rename(
+        f.scratch.path().join("cas"),
+        f.scratch.path().join("offline-cas"),
+    )
+    .unwrap();
+    assert_eq!(f.complete(&admission.fence, &exact).unwrap(), receipt);
+    let swapped_bytes = three_slot_bundle(vec![
+        OutputEvidence {
+            coverage: second.coverage.clone(),
+            ..first.clone()
+        },
+        OutputEvidence {
+            coverage: first.coverage.clone(),
+            ..second.clone()
+        },
+        whole.clone(),
+    ])
+    .unwrap();
+    assert!(f.complete(&admission.fence, &swapped_bytes).is_err());
+    drop(f.writer);
+    let after = f
+        .reader
+        .read_mapped_window_two_day_sink_evidence(&incarnation, &revision)
+        .unwrap();
+    assert_eq!(after.requested_coverage, before.requested_coverage);
+    assert_eq!(after.inputs, before.inputs);
+    let accepted = after.accepted_coverage.unwrap();
+    assert_eq!(accepted.receipt, receipt);
+    let rows = [
+        &accepted.days[0],
+        &accepted.days[1],
+        &accepted.unpartitioned,
+    ];
+    for (row, output) in rows.into_iter().zip([first, second, whole]) {
+        assert_eq!(row.commit, receipt.completion.commit);
+        assert_eq!(row.coordinate, output.coordinate);
+        assert_eq!(row.binding, output.binding);
+        assert_eq!(
+            Coverage::Materialized(row.artifact.clone()),
+            output.coverage
+        );
+    }
+    assert_eq!(
+        rows.iter()
+            .map(|row| &row.id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        3
+    );
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.artifact.blob_digest())
+            .collect::<BTreeSet<_>>()
+            .len(),
+        3
+    );
+    eprintln!(
+        "v3 settled: {}",
+        json!({
+            "accepted_receipt": receipt, "generation": 1, "reservation_released": true,
+            "accepted_coverage": rows.map(|row| json!({
+                "coordinate": row.coordinate, "binding": row.binding,
+                "materialization_id": row.id, "artifact": row.artifact.to_value(),
+            })),
+        })
+    );
+}
+
+#[test]
+fn incomplete_two_day_report_expires_into_the_original_hold_without_repeat() {
+    let mut f = TwoDayFixture::new("mapped-window-two-day-hold");
+    let admission = f.claim().unwrap();
+    let [first, second, whole] = f.outputs();
+    let incomplete = three_slot_bundle(vec![first.clone(), whole.clone()]).unwrap();
+    assert!(f.complete(&admission.fence, &incomplete).is_err());
+    f.writer
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+            [&admission.fence.attempt],
+        )
+        .unwrap();
+    let exact = three_slot_bundle(vec![first, second, whole]).unwrap();
+    assert!(matches!(
+        f.complete(&admission.fence, &exact),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        f.writer.recover_expired(&f.pin.invocation).unwrap(),
+        Recovery::Held
+    );
+    assert_eq!(
+        f.writer.recover_expired(&f.pin.invocation).unwrap(),
+        Recovery::Held
+    );
+    let hold = f.reader.inspect_hold(&f.pin.invocation).unwrap().unwrap();
+    assert_eq!(hold.summary.attempt, admission.fence.attempt);
+    assert_eq!(hold.summary.generation, 1);
+    assert_eq!(hold.writes.scopes().len(), 3);
+    assert!(f.claim().is_none());
+    assert!(
+        !f.reader
+            .mapped_window_two_day_sink_has_work(&f.pin)
+            .unwrap()
+    );
+    assert_eq!(counts(&f.reader), (4, 3, true, 4, 1));
+    assert_eq!(f.settlement_counts(), (0, 0, 1, 0));
+    assert_eq!(reservation(&f.reader), (1, false));
+    assert!(f.evidence().accepted_coverage.is_none());
+    eprintln!(
+        "v3 held: {}",
+        json!({
+            "fence": admission.fence, "generation": hold.summary.generation,
+            "held_scopes": 3, "accepted_coverage": [], "new_claim": false,
+        })
+    );
 }

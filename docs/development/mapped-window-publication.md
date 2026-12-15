@@ -160,3 +160,50 @@ PostgreSQL, protected or standalone sliced publication, inactive restore,
 arbitrary output shapes, multiple selected days, or optional/empty slots.
 Run `tests/installed/ordinary_monthly_window.py <exact-wheel> --mixed-output`
 for the scalar, v1 civil and v2 mixed journeys in one fresh installation.
+
+## Native-only version 3: two civil days and an unpartitioned sibling
+
+The trusted Rust planner can use `MappedWindowTwoDaySink` with the first
+`MappedWindowSink` declaration in `civil`, an explicit
+`second_day_start_local_seconds`, and one `unpartitioned_asset`. The two days
+must be strictly increasing local midnights in the same anchor month. They
+share the civil asset and the exact TZif and horizon proof; both day boundaries
+must resolve uniquely. The sibling must be a different asset. This route still
+requires the pinned mapped inputs and independent exact side edge under the
+trusted planner contract. No extra tasks, graph routes or outputs are admitted.
+
+The store seals `mapped_window_sink_v3` through
+`submit_mapped_window_two_day_sink`. A detached SQLite reader uses
+`read_mapped_window_two_day_sink_pin` with the exact incarnation and plan
+revision. The pin keeps both dates and their UTC intervals, coordinate IDs,
+bindings and logical `civil-day:<local start>` write slices, and a separate
+whole-asset slot. Each day uses the same coordinate and logical write slice
+that an individual v1/v2 request would derive for that date, but its binding
+commits to the v3 plan. The legacy APIs cannot claim or read a partial v3 pin.
+
+After the ordinary scalar roots accept, `claim_mapped_window_two_day_sink`
+requires the full v3 pin. It binds the original named DATA receipts to one
+attempt, fence and reservation generation covering all three writes. Submit
+one all-local required-output bundle through `complete_local_materializations`
+on that fence (64 KiB combined native byte bound). The bundle must supply the
+exact coordinate/binding pair for each day and for the whole asset; order is
+not identity. No partial acceptance is possible. An incomplete or crossed
+report does not settle the attempt, and lease expiry leaves its original
+three-scope hold without requeue. A successful exact replay returns the
+original receipt without re-reading the CAS. Native verifies byte references
+and slot identity, not the business meaning of opaque artifact bytes.
+
+`read_mapped_window_two_day_sink_evidence` reads the requested pin and original
+DATA receipts with either no accepted coverage or one accepted receipt and
+three materializations. The accepted day rows match the exact pairs in
+requested date order, with the whole-asset row separate. `mapped_window_two_day_sink_has_work`
+is the resume probe for this exact pin, not a repeat grant.
+
+No installed profile, CLI or Python worker accepts v3. Installed composition
+still needs an owner-private selection and bind/inspect projection plus an
+exact worker request/reply keyed by **slot**, not the current distinct asset
+keys. Before staging, the adapter must compare the complete three-key reply
+to the pinned days and sibling and route each byte value to its exact
+coordinate/binding pair. Keep the existing scalar, v1 and v2 profiles and
+worker wire unchanged. This native route does not open protected, PostgreSQL,
+standalone sliced, restore or activation paths, or other D shapes.

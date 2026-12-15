@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const PREFIX: &[u8] = br#"{"mapped_window_sink_v1":"#;
 const MIXED_PREFIX: &[u8] = br#"{"mapped_window_sink_v2":"#;
+const TWO_DAY_PREFIX: &[u8] = br#"{"mapped_window_sink_v3":"#;
 const LIMITS: Limits = Limits {
     bytes: 64 * 1024,
     depth: 16,
@@ -82,6 +83,64 @@ struct RetainedMixed<T> {
     mapped_window_sink_v2: T,
 }
 
+/// Exactly two days of the same civil asset, in increasing local date
+/// order, plus a distinct whole asset. All three slots are required.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MappedWindowTwoDaySink {
+    pub civil: MappedWindowSink,
+    pub second_day_start_local_seconds: i64,
+    pub unpartitioned_asset: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedTwoDay<T> {
+    mapped_window_sink_v3: T,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct MappedWindowTwoDayPin {
+    pub invocation: InvocationId,
+    pub inputs: BTreeMap<String, String>,
+    pub calendar_contract_id: String,
+    pub output_contract: String,
+    pub civil_asset: String,
+    pub days: [MappedWindowDaySlot; 2],
+    pub unpartitioned_asset: String,
+    pub unpartitioned_coordinate: AssetCoordinate,
+    pub unpartitioned_slot: ScopedOutputSlot,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MappedWindowDaySlot {
+    pub day_start_local_seconds: i64,
+    pub coordinate: AssetCoordinate,
+    pub slot: ScopedOutputSlot,
+    pub utc_intervals: Vec<OffsetInterval>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MappedWindowTwoDayEvidence {
+    pub requested_coverage: MappedWindowTwoDayPin,
+    pub accepted_coverage: Option<MappedWindowTwoDayAcceptance>,
+    pub inputs: BTreeMap<String, Option<Completion>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MappedWindowTwoDayAcceptance {
+    pub receipt: Receipt,
+    /// In the same date order as the request; matched by coordinate AND binding.
+    pub days: [NativeMaterialization; 2],
+    pub unpartitioned: NativeMaterialization,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ExpectedPin<'a> {
+    Legacy(&'a MappedWindowSinkPin),
+    TwoDay(&'a MappedWindowTwoDayPin),
+}
+
 /// Requested slot projection, not a receipt, coverage result, or dispatch grant.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct MappedWindowSinkPin {
@@ -121,11 +180,18 @@ pub struct MappedWindowSinkAcceptance {
 
 struct Prepared {
     pin: MappedWindowSinkPin,
+    two_day: Option<(i64, MappedWindowDaySlot)>,
     roots: Vec<Invocation>,
     sink: Invocation,
     predecessors: Vec<String>,
     contract: MaterializedOutputContract,
     writes: WriteSet,
+}
+
+enum Shape<'a> {
+    Single,
+    Mixed(&'a str),
+    TwoDay { second_day: i64, sibling: &'a str },
 }
 
 fn invalid(_: flow_model::Error) -> CommandError {
@@ -155,7 +221,7 @@ impl MappedWindowSink {
 
     fn prepare(&self) -> Result<Prepared> {
         self.prepare_outputs(
-            None,
+            Shape::Single,
             &json!(Retained {
                 mapped_window_sink_v1: self
             }),
@@ -164,7 +230,7 @@ impl MappedWindowSink {
 
     fn prepare_outputs(
         &self,
-        sibling: Option<&str>,
+        shape: Shape<'_>,
         declaration: &serde_json::Value,
     ) -> Result<Prepared> {
         require(
@@ -186,14 +252,15 @@ impl MappedWindowSink {
         require(self.inputs.len() == producers.len())?;
         let month = LocalWindow::containing(LocalGrain::Month, self.anchor_local_seconds, 0)
             .map_err(invalid)?;
-        let day = LocalWindow::containing(LocalGrain::Day, self.day_start_local_seconds, 0)
-            .map_err(invalid)?;
-        require(
-            month.start() == self.anchor_local_seconds
-                && day.start() == self.day_start_local_seconds
-                && day.start() >= month.start()
-                && day.end() <= month.end(),
-        )?;
+        require(month.start() == self.anchor_local_seconds)?;
+        let day = Self::selected_day(month, self.day_start_local_seconds)?;
+        let second = match shape {
+            Shape::TwoDay { second_day, .. } => {
+                require(second_day > day.start())?;
+                Some(Self::selected_day(month, second_day)?)
+            }
+            _ => None,
+        };
         let mut budget = 128 * 1024usize;
         let mut charge = |units| {
             budget = budget
@@ -209,41 +276,25 @@ impl MappedWindowSink {
             &mut charge,
         )
         .map_err(invalid)?;
-        let utc_intervals = calendar
-            .resolve_local_window_unique_boundaries(day, LIMITS, &mut charge)
-            .map_err(invalid)?;
-
-        let values: BTreeMap<String, _> = BTreeMap::from([
-            (
-                "calendar_digest".into(),
-                json!({"tag": "text", "value": calendar.source_digest()}),
-            ),
-            (
-                "day_start_local".into(),
-                json!({"tag": "int", "decimal": day.start().to_string()}),
-            ),
-        ]);
-        let space = AssetPayload::Partitions(PartitionSpace {
-            axes: values.keys().cloned().collect(),
-            members: vec![values.clone()],
-            axis_definitions: BTreeMap::new(),
-        })
-        .record(LIMITS)
-        .map_err(invalid)?;
         let revision = blob_digest(&canonical(declaration, LIMITS).map_err(invalid)?);
-        let (coordinate, slot) = self.output(
-            &self.asset,
-            Some(PartitionCoordinate {
-                space_revision_id: space["record_id"]
-                    .as_str()
-                    .ok_or(CommandError::Format)?
-                    .into(),
-                values,
-            }),
-            Some(StableKey::new(&format!("civil-day:{}", day.start())).map_err(invalid)?),
-            &revision,
-        )?;
+        let MappedWindowDaySlot {
+            day_start_local_seconds,
+            coordinate,
+            slot,
+            utc_intervals,
+        } = self.civil_output(day, &calendar, &revision, &mut charge)?;
         let mut slots = vec![slot.clone()];
+        let two_day = second
+            .map(|second| {
+                let second = self.civil_output(second, &calendar, &revision, &mut charge)?;
+                slots.push(second.slot.clone());
+                Ok::<_, CommandError>((day_start_local_seconds, second))
+            })
+            .transpose()?;
+        let sibling = match shape {
+            Shape::Single => None,
+            Shape::Mixed(asset) | Shape::TwoDay { sibling: asset, .. } => Some(asset),
+        };
         let mixed = if let Some(asset) = sibling {
             let (coordinate, sibling_slot) = self.output(asset, None, None, &revision)?;
             require(slot.scope.asset != sibling_slot.scope.asset)?;
@@ -298,11 +349,65 @@ impl MappedWindowSink {
         };
         Ok(Prepared {
             pin,
+            two_day,
             roots,
             sink,
             predecessors: producers.into_iter().collect(),
             contract,
             writes,
+        })
+    }
+
+    fn selected_day(month: LocalWindow, start: i64) -> Result<LocalWindow> {
+        let day = LocalWindow::containing(LocalGrain::Day, start, 0).map_err(invalid)?;
+        require(day.start() == start && start >= month.start() && day.end() <= month.end())?;
+        Ok(day)
+    }
+
+    fn civil_output(
+        &self,
+        day: LocalWindow,
+        calendar: &PinnedCalendar,
+        revision: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<MappedWindowDaySlot> {
+        let utc_intervals = calendar
+            .resolve_local_window_unique_boundaries(day, LIMITS, charge)
+            .map_err(invalid)?;
+        let values: BTreeMap<String, _> = BTreeMap::from([
+            (
+                "calendar_digest".into(),
+                json!({"tag": "text", "value": calendar.source_digest()}),
+            ),
+            (
+                "day_start_local".into(),
+                json!({"tag": "int", "decimal": day.start().to_string()}),
+            ),
+        ]);
+        let space = AssetPayload::Partitions(PartitionSpace {
+            axes: values.keys().cloned().collect(),
+            members: vec![values.clone()],
+            axis_definitions: BTreeMap::new(),
+        })
+        .record(LIMITS)
+        .map_err(invalid)?;
+        let (coordinate, slot) = self.output(
+            &self.asset,
+            Some(PartitionCoordinate {
+                space_revision_id: space["record_id"]
+                    .as_str()
+                    .ok_or(CommandError::Format)?
+                    .into(),
+                values,
+            }),
+            Some(StableKey::new(&format!("civil-day:{}", day.start())).map_err(invalid)?),
+            revision,
+        )?;
+        Ok(MappedWindowDaySlot {
+            day_start_local_seconds: day.start(),
+            coordinate,
+            slot,
+            utc_intervals,
         })
     }
 
@@ -361,9 +466,28 @@ impl MappedWindowMixedSink {
     fn prepare(&self) -> Result<Prepared> {
         require(self.civil.inputs.len() >= 2 && self.civil.exact_input_pin.is_some())?;
         self.civil.prepare_outputs(
-            Some(&self.unpartitioned_asset),
+            Shape::Mixed(&self.unpartitioned_asset),
             &json!(RetainedMixed {
                 mapped_window_sink_v2: self
+            }),
+        )
+    }
+}
+
+impl MappedWindowTwoDaySink {
+    pub fn requested_pin(&self) -> Result<MappedWindowTwoDayPin> {
+        self.prepare()?.two_day_pin()
+    }
+
+    fn prepare(&self) -> Result<Prepared> {
+        require(self.civil.inputs.len() >= 2 && self.civil.exact_input_pin.is_some())?;
+        self.civil.prepare_outputs(
+            Shape::TwoDay {
+                second_day: self.second_day_start_local_seconds,
+                sibling: &self.unpartitioned_asset,
+            },
+            &json!(RetainedTwoDay {
+                mapped_window_sink_v3: self
             }),
         )
     }
@@ -378,14 +502,51 @@ pub(super) fn present(tx: &Connection) -> Result<bool> {
     }
     Ok(tx.query_row(
         "SELECT coalesce(substr(ordinary_input_bindings, 1, length(?1)) = ?1
-                 OR substr(ordinary_input_bindings, 1, length(?2)) = ?2, 0)
+                 OR substr(ordinary_input_bindings, 1, length(?2)) = ?2
+                 OR substr(ordinary_input_bindings, 1, length(?3)) = ?3, 0)
          FROM deployment WHERE singleton = 1",
-        [PREFIX, MIXED_PREFIX],
+        [PREFIX, MIXED_PREFIX, TWO_DAY_PREFIX],
         |row| row.get(0),
     )?)
 }
 
 impl Prepared {
+    fn verify_expected(&self, expected: ExpectedPin<'_>) -> Result<()> {
+        require(match expected {
+            ExpectedPin::Legacy(pin) => self.legacy_pin()? == pin,
+            ExpectedPin::TwoDay(pin) => &self.two_day_pin()? == pin,
+        })
+    }
+
+    fn legacy_pin(&self) -> Result<&MappedWindowSinkPin> {
+        require(self.two_day.is_none())?;
+        Ok(&self.pin)
+    }
+
+    fn two_day_pin(&self) -> Result<MappedWindowTwoDayPin> {
+        let (start, second) = self.two_day.as_ref().ok_or(Rejection::Invalid)?;
+        let mixed = self.pin.mixed.as_ref().ok_or(CommandError::Format)?;
+        Ok(MappedWindowTwoDayPin {
+            invocation: self.pin.invocation.clone(),
+            inputs: self.pin.inputs.clone(),
+            calendar_contract_id: self.pin.calendar_contract_id.clone(),
+            output_contract: self.pin.output_contract.clone(),
+            civil_asset: mixed.civil_asset.clone(),
+            days: [
+                MappedWindowDaySlot {
+                    day_start_local_seconds: *start,
+                    coordinate: self.pin.coordinate.clone(),
+                    slot: self.pin.slot.clone(),
+                    utc_intervals: self.pin.utc_intervals.clone(),
+                },
+                second.clone(),
+            ],
+            unpartitioned_asset: mixed.unpartitioned_asset.clone(),
+            unpartitioned_coordinate: mixed.coordinate.clone(),
+            unpartitioned_slot: mixed.slot.clone(),
+        })
+    }
+
     fn verify(&self, tx: &Connection) -> Result<()> {
         require(preview_retry::unconfigured_route(tx)?)?;
         require(tx.query_row(
@@ -506,7 +667,75 @@ impl Prepared {
     }
 
     fn slot_count(&self) -> usize {
-        1 + usize::from(self.pin.mixed.is_some())
+        1 + usize::from(self.pin.mixed.is_some()) + usize::from(self.two_day.is_some())
+    }
+
+    fn accepted(&self, tx: &Connection, deployment: &Deployment) -> Result<Option<Accepted>> {
+        let id = &self.sink.id;
+        let commit: Option<String> = tx.query_row(
+            "SELECT commit_id FROM accepted WHERE (run,revision,task) = (?1,?2,?3) AND succeeded = 1",
+            params![id.run, id.revision, id.task],
+            |r| r.get(0),
+        ).optional()?;
+        let Some(commit) = commit else {
+            return Ok(None);
+        };
+        let lookup = lookup(tx, NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
+        let bundle =
+            SqliteTaskStore::read_bundle_at(tx, NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
+        require(
+            valid_key(&commit)
+                && lookup.completion.fence.deployment == *deployment
+                && lookup.completion.outcome == bundle.outcome_digest(),
+        )?;
+        self.check_output(&bundle)?;
+        verify_claim(tx, self, &lookup.completion.fence, true)?;
+        Ok(Some(Accepted {
+            receipt: lookup,
+            outputs: NativeMaterialization::from_accepted_bundle(&commit, &bundle),
+        }))
+    }
+
+    fn input_evidence(
+        &self,
+        tx: &Connection,
+        deployment: &Deployment,
+    ) -> Result<BTreeMap<String, Option<Completion>>> {
+        self.pin
+            .inputs
+            .iter()
+            .map(|(input, producer)| {
+                let id = InvocationId {
+                    task: producer.clone(),
+                    ..self.sink.id.clone()
+                };
+                Ok((
+                    input.clone(),
+                    Self::data_receipt(tx, deployment, &id)?.map(|receipt| receipt.completion),
+                ))
+            })
+            .collect()
+    }
+}
+
+struct Accepted {
+    receipt: Receipt,
+    outputs: Vec<NativeMaterialization>,
+}
+
+impl Accepted {
+    fn take(&mut self, slot: &ScopedOutputSlot) -> Result<NativeMaterialization> {
+        let index = self
+            .outputs
+            .iter()
+            .position(|row| row.coordinate == slot.coordinate && row.binding == slot.binding)
+            .ok_or(CommandError::Format)?;
+        Ok(self.outputs.remove(index))
+    }
+
+    fn finish(self) -> Result<Receipt> {
+        require(self.outputs.is_empty())?;
+        Ok(self.receipt)
     }
 }
 
@@ -520,7 +749,11 @@ fn retained(tx: &Connection, deployment: &Deployment, revision: Option<&str>) ->
         require(serde_json::to_vec(&retained).map_err(|_| CommandError::Format)? == raw)?;
         Ok(retained)
     }
-    let plan = if raw.starts_with(MIXED_PREFIX) {
+    let plan = if raw.starts_with(TWO_DAY_PREFIX) {
+        decode::<RetainedTwoDay<MappedWindowTwoDaySink>>(&raw)?
+            .mapped_window_sink_v3
+            .prepare()?
+    } else if raw.starts_with(MIXED_PREFIX) {
         decode::<RetainedMixed<MappedWindowMixedSink>>(&raw)?
             .mapped_window_sink_v2
             .prepare()?
@@ -538,14 +771,15 @@ pub(super) fn check_claim(
     tx: &Connection,
     deployment: &Deployment,
     id: &InvocationId,
-    expected: Option<&MappedWindowSinkPin>,
+    expected: Option<ExpectedPin<'_>>,
 ) -> Result<bool> {
     if expected.is_none() && (id.run != RUN || !present(tx)?) {
         return Ok(true);
     }
     let plan = retained(tx, deployment, Some(&id.revision))?;
     if let Some(expected) = expected {
-        require(&plan.pin == expected && &plan.sink.id == id)?;
+        require(&plan.sink.id == id)?;
+        plan.verify_expected(expected)?;
         return Ok(plan.data_receipts(tx, deployment)?.is_some());
     }
     // The scalar roots remain ordinary; the sink requires the explicit route.
@@ -684,11 +918,37 @@ impl SqliteTaskStore {
         )
     }
 
+    /// Seal the v3 cohort in a fresh SQLite deployment without reserving it.
+    pub fn submit_mapped_window_two_day_sink(
+        &mut self,
+        request: &MappedWindowTwoDaySink,
+    ) -> Result<MappedWindowTwoDayPin> {
+        let plan = request.prepare()?;
+        let pin = plan.two_day_pin()?;
+        self.write_mapped_window_plan(
+            &plan,
+            &RetainedTwoDay {
+                mapped_window_sink_v3: request,
+            },
+        )?;
+        Ok(pin)
+    }
+
     fn submit_mapped_window_plan(
         &mut self,
         plan: Prepared,
         request: &impl Serialize,
     ) -> Result<MappedWindowSinkPin> {
+        plan.legacy_pin()?;
+        self.write_mapped_window_plan(&plan, request)?;
+        Ok(plan.pin)
+    }
+
+    fn write_mapped_window_plan(
+        &mut self,
+        plan: &Prepared,
+        request: &impl Serialize,
+    ) -> Result<()> {
         require(
             self.deployment.namespace == NAMESPACE
                 && matches!(self.schema, NativeSchema::Configured),
@@ -715,8 +975,7 @@ impl SqliteTaskStore {
             ordinary_inputs::write(tx, request)?;
             tx.execute_batch(CLAIM_SCHEMA)?;
             plan.verify(tx)
-        })?;
-        Ok(plan.pin)
+        })
     }
 
     /// Passive read of only the requested native authority, with no worker or CAS.
@@ -725,16 +984,19 @@ impl SqliteTaskStore {
         incarnation: &str,
         revision: &str,
     ) -> Result<MappedWindowSinkPin> {
-        require(
-            self.conn.is_readonly(rusqlite::MAIN_DB)?
-                && self.deployment.namespace == NAMESPACE
-                && self.deployment.incarnation == incarnation
-                && valid_digest(revision),
-        )?;
-        let tx = self.conn.unchecked_transaction()?;
-        let plan = retained(&tx, &self.deployment, Some(revision))?;
-        tx.commit()?;
-        Ok(plan.pin)
+        self.read_mapped_window_plan(incarnation, revision, |_, plan| {
+            plan.legacy_pin()?;
+            Ok(plan.pin)
+        })
+    }
+
+    /// Read the complete exact v3 pin, not a v1/v2 projection of it.
+    pub fn read_mapped_window_two_day_sink_pin(
+        &self,
+        incarnation: &str,
+        revision: &str,
+    ) -> Result<MappedWindowTwoDayPin> {
+        self.read_mapped_window_plan(incarnation, revision, |_, plan| plan.two_day_pin())
     }
 
     /// Claim only a previously read exact pin, in the caller's exact
@@ -753,16 +1015,49 @@ impl SqliteTaskStore {
             lease_ms,
             None,
             None,
-            protected::ClaimRoute::MappedWindowSink(expected),
+            protected::ClaimRoute::MappedWindowSink(ExpectedPin::Legacy(expected)),
+        )
+    }
+
+    pub fn claim_mapped_window_two_day_sink(
+        &mut self,
+        incarnation: &str,
+        expected: &MappedWindowTwoDayPin,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Admission>> {
+        require(self.deployment.incarnation == incarnation)?;
+        self.claim_inner(
+            &expected.invocation,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::MappedWindowSink(ExpectedPin::TwoDay(expected)),
         )
     }
 
     /// For the exact mapped cohort only: wait for original dispatches to
     /// settle or recover, or for claimable work. Generic preview stays closed.
     pub fn mapped_window_sink_has_work(&self, expected: &MappedWindowSinkPin) -> Result<bool> {
+        self.mapped_window_plan_has_work(&expected.invocation, ExpectedPin::Legacy(expected))
+    }
+
+    pub fn mapped_window_two_day_sink_has_work(
+        &self,
+        expected: &MappedWindowTwoDayPin,
+    ) -> Result<bool> {
+        self.mapped_window_plan_has_work(&expected.invocation, ExpectedPin::TwoDay(expected))
+    }
+
+    fn mapped_window_plan_has_work(
+        &self,
+        id: &InvocationId,
+        expected: ExpectedPin<'_>,
+    ) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
-        let plan = retained(&tx, &self.deployment, Some(&expected.invocation.revision))?;
-        require(&plan.pin == expected)?;
+        let plan = retained(&tx, &self.deployment, Some(&id.revision))?;
+        plan.verify_expected(expected)?;
         let active: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch')",
             [],
@@ -785,76 +1080,81 @@ impl SqliteTaskStore {
         incarnation: &str,
         revision: &str,
     ) -> Result<MappedWindowSinkEvidence> {
+        self.read_mapped_window_plan(incarnation, revision, |tx, plan| {
+            let pin = plan.legacy_pin()?;
+            let accepted_coverage = plan
+                .accepted(tx, &self.deployment)?
+                .map(|mut accepted| {
+                    let materialization = accepted.take(&pin.slot)?;
+                    let unpartitioned = pin
+                        .mixed
+                        .as_ref()
+                        .map(|mixed| accepted.take(&mixed.slot))
+                        .transpose()?;
+                    Ok::<_, CommandError>(MappedWindowSinkAcceptance {
+                        receipt: accepted.finish()?,
+                        materialization,
+                        unpartitioned,
+                    })
+                })
+                .transpose()?;
+            let inputs = plan.input_evidence(tx, &self.deployment)?;
+            Ok(MappedWindowSinkEvidence {
+                requested_coverage: plan.pin,
+                accepted_coverage,
+                inputs,
+            })
+        })
+    }
+
+    /// Read the exact two days and whole asset with their one actual receipt.
+    /// No CAS, worker, or latest-materialization lookup is used.
+    pub fn read_mapped_window_two_day_sink_evidence(
+        &self,
+        incarnation: &str,
+        revision: &str,
+    ) -> Result<MappedWindowTwoDayEvidence> {
+        self.read_mapped_window_plan(incarnation, revision, |tx, plan| {
+            let pin = plan.two_day_pin()?;
+            let accepted_coverage = plan
+                .accepted(tx, &self.deployment)?
+                .map(|mut accepted| {
+                    let days = [
+                        accepted.take(&pin.days[0].slot)?,
+                        accepted.take(&pin.days[1].slot)?,
+                    ];
+                    let unpartitioned = accepted.take(&pin.unpartitioned_slot)?;
+                    Ok::<_, CommandError>(MappedWindowTwoDayAcceptance {
+                        receipt: accepted.finish()?,
+                        days,
+                        unpartitioned,
+                    })
+                })
+                .transpose()?;
+            Ok(MappedWindowTwoDayEvidence {
+                requested_coverage: pin,
+                accepted_coverage,
+                inputs: plan.input_evidence(tx, &self.deployment)?,
+            })
+        })
+    }
+
+    fn read_mapped_window_plan<T>(
+        &self,
+        incarnation: &str,
+        revision: &str,
+        project: impl FnOnce(&Connection, Prepared) -> Result<T>,
+    ) -> Result<T> {
         require(
-            self.conn.is_readonly(rusqlite::MAIN_DB)? && self.deployment.incarnation == incarnation,
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && self.deployment.incarnation == incarnation
+                && valid_digest(revision),
         )?;
         let tx = self.conn.unchecked_transaction()?;
         let plan = retained(&tx, &self.deployment, Some(revision))?;
-        let id = &plan.sink.id;
-        let commit: Option<String> = tx.query_row(
-            "SELECT commit_id FROM accepted WHERE (run,revision,task) = (?1,?2,?3) AND succeeded = 1",
-            params![id.run, id.revision, id.task],
-            |r| r.get(0),
-        ).optional()?;
-        let accepted_coverage = if let Some(commit) = commit {
-            let receipt = lookup(&tx, NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
-            let bundle =
-                Self::read_bundle_at(&tx, NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
-            require(
-                valid_key(&commit)
-                    && receipt.completion.fence.deployment == self.deployment
-                    && receipt.completion.outcome == bundle.outcome_digest(),
-            )?;
-            plan.check_output(&bundle)?;
-            verify_claim(&tx, &plan, &receipt.completion.fence, true)?;
-            let mut outputs = NativeMaterialization::from_accepted_bundle(&commit, &bundle);
-            let mut take = |slot: &ScopedOutputSlot| {
-                let index = outputs
-                    .iter()
-                    .position(|row| {
-                        row.coordinate == slot.coordinate && row.binding == slot.binding
-                    })
-                    .ok_or(CommandError::Format)?;
-                Ok::<_, CommandError>(outputs.remove(index))
-            };
-            let materialization = take(&plan.pin.slot)?;
-            let unpartitioned = plan
-                .pin
-                .mixed
-                .as_ref()
-                .map(|mixed| take(&mixed.slot))
-                .transpose()?;
-            require(outputs.is_empty())?;
-            Some(MappedWindowSinkAcceptance {
-                receipt,
-                materialization,
-                unpartitioned,
-            })
-        } else {
-            None
-        };
-        let inputs = plan
-            .pin
-            .inputs
-            .iter()
-            .map(|(input, producer)| {
-                let id = InvocationId {
-                    task: producer.clone(),
-                    ..id.clone()
-                };
-                Ok((
-                    input.clone(),
-                    Prepared::data_receipt(&tx, &self.deployment, &id)?
-                        .map(|receipt| receipt.completion),
-                ))
-            })
-            .collect::<Result<_>>()?;
+        let result = project(&tx, plan)?;
         tx.commit()?;
-        Ok(MappedWindowSinkEvidence {
-            requested_coverage: plan.pin,
-            accepted_coverage,
-            inputs,
-        })
+        Ok(result)
     }
 }
 

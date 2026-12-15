@@ -42,7 +42,7 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 pub(super) enum ClaimRoute<'a> {
     Regular,
     #[cfg(target_os = "linux")]
-    MappedWindowSink(&'a super::mapped_window_sink::MappedWindowSinkPin),
+    MappedWindowSink(super::mapped_window_sink::ExpectedPin<'a>),
     #[cfg(target_os = "linux")]
     ScheduledSealedJson(&'a Invocation),
     #[cfg(target_os = "linux")]
