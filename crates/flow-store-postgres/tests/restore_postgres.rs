@@ -703,8 +703,11 @@ fn stage_verify_and_activate_dump() {
         old.claim(&queued.id, worker, 60_000),
         Err(Error::Rejected(Rejection::Inactive))
     ));
+    let changed = inline(ReturnValue::Null);
+    let mut overwrite = receipt.completion.clone();
+    overwrite.outcome = changed.outcome_digest();
     assert!(matches!(
-        old.complete_bundle(&receipt.completion, &inline(ReturnValue::Null)),
+        old.complete_bundle(&overwrite, &changed),
         Err(Error::Rejected(Rejection::Inactive))
     ));
     assert!(matches!(

@@ -35,7 +35,10 @@ start() {
     for ((i = 0; i < 60; i++)); do
         if [[ $(docker exec "$STARTED" cat /proc/1/comm 2>/dev/null) == postgres ]] &&
             docker exec "$STARTED" pg_isready -q -h /var/run/postgresql -U fixture; then
-            chmod 700 "$root/$side/socket"
+            # The image sets setgid on its socket directory. GNU chmod's
+            # three-digit spelling preserves directory setgid; clear it.
+            chmod 00700 "$root/$side/socket"
+            [[ $(stat -c '%a' "$root/$side/socket") == 700 ]]
             return 0
         fi
         sleep 0.5
@@ -57,9 +60,10 @@ for server in "$source" "$target"; do
     pg "$server" createdb --template=template0 restore_case
     settings=$(sql "$server" restore_case "SELECT current_setting('server_version_num'),
         current_setting('fsync'), current_setting('full_page_writes'),
-        current_setting('synchronous_commit'), inet_server_addr() IS NULL;")
+        current_setting('synchronous_commit'), inet_server_addr() IS NULL,
+        current_setting('listen_addresses') = '';")
     printf 'pg_settings=%s\n' "$settings"
-    [[ $settings == '160004|on|on|on|t' ]]
+    [[ $settings == '160004|on|on|on|t|t' ]]
 done
 source_id=$(sql "$source" restore_case 'SELECT system_identifier FROM pg_control_system()')
 target_id=$(sql "$target" restore_case 'SELECT system_identifier FROM pg_control_system()')
@@ -92,13 +96,13 @@ dump_rows "$target" > "$root/copied.rows"
 cmp "$root/original.rows" "$root/copied.rows"
 
 profile() {
-    local side=$1 oid=$2 file=$3
-    (umask 077; python3 -B - "$root/$side/socket" "$(id -u)" "$source_id" "$target_id" "$oid" > "$file" <<'PY'
+    local side=$1 oid=$2 role=$3 file=$4
+    (umask 077; python3 -B - "$root/$side/socket" "$(id -u)" "$source_id" "$target_id" "$oid" "$role" > "$file" <<'PY'
 import json, sys
-socket, uid, source, target, oid = sys.argv[1:]
+socket, uid, source, target, oid, role = sys.argv[1:]
 print(json.dumps({
     "socket": {"socket_dir": socket, "socket_owner_uid": int(uid), "port": 5432,
-               "database": "restore_case", "reader_role": "fixture"},
+               "database": "restore_case", "reader_role": role},
     "source_system_identifier": source,
     "target_system_identifier": target,
     "target_database_oid": int(oid),
@@ -106,10 +110,20 @@ print(json.dumps({
 PY
     )
 }
-profile target "$target_oid" "$root/target.json"
-profile source "$target_oid" "$root/wrong-cluster.json"
-profile target "$((target_oid + 1))" "$root/wrong-database.json"
-for wrong in wrong-cluster wrong-database; do
+# A successful socket login with the wrong effective database role must
+# reach the role pin check, rather than merely failing SQL authentication.
+sql "$target" restore_case "CREATE ROLE restore_login LOGIN; CREATE ROLE different_current;
+    GRANT different_current TO restore_login;
+    GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO different_current;
+    ALTER ROLE restore_login IN DATABASE restore_case SET role = 'different_current';"
+actual_role=$(pg "$target" psql -XqAt -v ON_ERROR_STOP=1 -U restore_login -d restore_case \
+    -c 'SELECT session_user, current_user, system_identifier FROM pg_catalog.pg_control_system()')
+[[ $actual_role == "restore_login|different_current|$target_id" ]]
+profile target "$target_oid" fixture "$root/target.json"
+profile source "$target_oid" fixture "$root/wrong-cluster.json"
+profile target "$((target_oid + 1))" fixture "$root/wrong-database.json"
+profile target "$target_oid" restore_login "$root/wrong-role.json"
+for wrong in wrong-cluster wrong-database wrong-role; do
     if "$operator" restore-postgres stage "$root/$wrong.json" \
         workspace:r128:0123456789abcdef0123456789abcdef original-cut \
         > "$root/wrong.out" 2> "$root/wrong.err"; then
@@ -118,14 +132,18 @@ for wrong in wrong-cluster wrong-database; do
     fi
     [[ ! -s "$root/wrong.out" ]]
     grep -q RESTORE_TARGET_UNVERIFIED "$root/wrong.err"
+    printf '%s=refused\n' "$wrong"
 done
 dump_rows "$target" > "$root/refused.rows"
 cmp "$root/copied.rows" "$root/refused.rows"
 
+status=0
 RUSTFLOW_TEST_POSTGRES="$target_conn" RUSTFLOW_TEST_RESTORE_COMMAND="$operator" \
     RUSTFLOW_TEST_RESTORE_PROFILE="$root/target.json" \
-    "$test_exe" --ignored --exact stage_verify_and_activate_dump
+    "$test_exe" --ignored --exact stage_verify_and_activate_dump || status=$?
 dump_rows "$source" > "$root/source-after.rows"
 cmp "$root/original.rows" "$root/source-after.rows"
 [[ $(sql "$source" restore_case 'SELECT active, incarnation FROM flow_native_v1.deployment') == 't|original-cut' ]]
-printf 'operator_restore_and_unchanged_original=PASS\n'
+printf 'source_unchanged=PASS\n'
+((status == 0)) || exit "$status"
+printf 'operator_restore=PASS\n'
