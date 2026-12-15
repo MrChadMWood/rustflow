@@ -772,6 +772,24 @@ def main(argv=None):
     check_commands = check.add_subparsers(dest="operation", required=True)
     evaluate_check = check_commands.add_parser("evaluate", allow_abbrev=False)
     evaluate_check.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
+    restore_postgres = commands.add_parser(
+        "restore-postgres",
+        help="stage, verify or activate a quarantined private PostgreSQL copy",
+        allow_abbrev=False,
+    )
+    restore_commands = restore_postgres.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("stage", "validate and mark the exact copy inactive"),
+        ("verify", "validate the history of the exact inactive copy"),
+        ("activate", "revalidate and activate with a fresh incarnation"),
+        ("status", "read back the active flag for the exact expected identity"),
+    ):
+        operation = restore_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument("profile", help="absolute owner-private target profile")
+        operation.add_argument("namespace", help="exact deployment namespace")
+        operation.add_argument("incarnation", help="exact current incarnation")
+        if verb == "activate":
+            operation.add_argument("fresh", help="new random lowercase UUIDv4")
     history = commands.add_parser(
         "history", help="enroll, export, or inspect local outcome history", allow_abbrev=False
     )
@@ -1143,6 +1161,14 @@ def main(argv=None):
             request = [*args, options.intent], None
         elif options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None
+        elif options.command == "restore-postgres":
+            args = [
+                options.command, options.operation, options.profile, options.namespace,
+                options.incarnation,
+            ]
+            if options.operation == "activate":
+                args.append(options.fresh)
+            request = args, None
         elif options.command == "history" and options.operation == "inspect-batch":
             args = ["history", "inspect-batch", options.archive, options.ack_pin]
             if options.run is not None:

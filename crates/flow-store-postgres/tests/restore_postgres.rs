@@ -1,4 +1,5 @@
 //! The fixture runner creates the cut with pg_dump and loads a different DB.
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use flow_model::native_task::{
@@ -86,6 +87,68 @@ fn capture(revision: i64) -> EmptyCapture {
         window: format!("sha256:{}", "a".repeat(64)),
         schema: format!("sha256:{}", "b".repeat(64)),
     }
+}
+
+// The focused same-host runner supplies the source-built or installed command.
+// The broader native suite still exercises the original direct store path.
+struct Operator {
+    command: std::ffi::OsString,
+    profile: std::ffi::OsString,
+}
+
+impl Operator {
+    fn from_fixture() -> Option<Self> {
+        Some(Self {
+            command: std::env::var_os("RUSTFLOW_TEST_RESTORE_COMMAND")?,
+            profile: std::env::var_os("RUSTFLOW_TEST_RESTORE_PROFILE").unwrap(),
+        })
+    }
+
+    fn call(&self, verb: &str, expected: &Deployment, fresh: Option<&Deployment>) -> Output {
+        Command::new(&self.command)
+            .args(["restore-postgres", verb])
+            .arg(&self.profile)
+            .args([&expected.namespace, &expected.incarnation])
+            .args(fresh.map(|d| &d.incarnation))
+            .output()
+            .unwrap()
+    }
+}
+
+fn assert_success(out: Output, action: &str, identity: &Deployment, active: bool) {
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({
+            "action": action,
+            "namespace": identity.namespace,
+            "incarnation": identity.incarnation,
+            "active": active,
+        })
+    );
+}
+
+fn assert_refused(out: Output, code: &str) {
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(code),
+        "{out:?}"
+    );
+}
+
+fn restore_state(c: &mut Client) -> String {
+    c.query_one(
+        "SELECT jsonb_build_array(
+            (SELECT to_jsonb(d) FROM flow_native_v1.deployment d),
+            (SELECT jsonb_agg(id ORDER BY id) FROM flow_native_v1.deployment_incarnation),
+            (SELECT jsonb_agg(i ORDER BY run, revision, task) FROM flow_native_v1.invocation i),
+            (SELECT jsonb_agg(a ORDER BY id) FROM flow_native_v1.attempt a),
+            (SELECT jsonb_agg(w ORDER BY generation) FROM flow_native_v1.write_reservation w)
+        )::text",
+        &[],
+    )
+    .unwrap()
+    .get(0)
 }
 
 fn coverage_slots() -> Vec<EmptyOutputSlot> {
@@ -362,8 +425,55 @@ fn stage_verify_and_activate_dump() {
         PostgresTasks::activate_restore(&mut admin, &copied, &fresh),
         Err(Error::Rejected(Rejection::Conflict))
     ));
-    PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
-    PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
+    let operator = Operator::from_fixture();
+    if let Some(op) = &operator {
+        let wrong = Deployment {
+            incarnation: "wrong-cut".into(),
+            ..copied.clone()
+        };
+        let before = restore_state(&mut admin);
+        assert_refused(op.call("stage", &wrong, None), "RESTORE_IDENTITY_MISMATCH");
+        assert_refused(
+            op.call("activate", &copied, Some(&fresh)),
+            "RESTORE_STATE_CONFLICT",
+        );
+        assert_eq!(restore_state(&mut admin), before);
+        admin
+            .batch_execute("UPDATE flow_native_v1.invocation SET epoch = 3 WHERE task = 'retry'")
+            .unwrap();
+        let corrupt = restore_state(&mut admin);
+        assert_refused(op.call("stage", &copied, None), "RESTORE_INVALID_HISTORY");
+        assert_eq!(restore_state(&mut admin), corrupt);
+        admin
+            .batch_execute("UPDATE flow_native_v1.invocation SET epoch = 2 WHERE task = 'retry'")
+            .unwrap();
+        for _ in 0..2 {
+            assert_success(op.call("stage", &copied, None), "stage", &copied, false);
+        }
+        assert_success(op.call("status", &copied, None), "status", &copied, false);
+        assert_success(op.call("verify", &copied, None), "verify", &copied, false);
+        let staged = restore_state(&mut admin);
+        assert_refused(
+            op.call("activate", &wrong, Some(&fresh)),
+            "RESTORE_IDENTITY_MISMATCH",
+        );
+        assert_refused(
+            op.call("activate", &copied, Some(&copied)),
+            "INVALID_ARGUMENTS",
+        );
+        assert_eq!(restore_state(&mut admin), staged);
+    } else {
+        PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
+        PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
+    }
+
+    let reservations = |client: &mut Client| -> String {
+        client.query_one(
+            "SELECT jsonb_agg(w ORDER BY generation)::text FROM flow_native_v1.write_reservation w",
+            &[],
+        ).unwrap().get(0)
+    };
+    let original_admission_history = reservations(&mut admin);
 
     let mut old = PostgresTasks::attach(client(), copied.clone()).unwrap();
     let mut read_only = client();
@@ -449,6 +559,15 @@ fn stage_verify_and_activate_dump() {
         PostgresTasks::activate_restore(&mut admin, &copied, &fresh),
         Err(Error::Invariant)
     ));
+    if let Some(op) = &operator {
+        let corrupt = restore_state(&mut admin);
+        assert_refused(op.call("verify", &copied, None), "RESTORE_INVALID_HISTORY");
+        assert_refused(
+            op.call("activate", &copied, Some(&fresh)),
+            "RESTORE_INVALID_HISTORY",
+        );
+        assert_eq!(restore_state(&mut admin), corrupt);
+    }
     admin
         .batch_execute("UPDATE flow_native_v1.invocation SET epoch = 2 WHERE task = 'retry'")
         .unwrap();
@@ -548,15 +667,45 @@ fn stage_verify_and_activate_dump() {
         .unwrap();
 
     // Concurrent operators cannot both activate the same staged incarnation.
-    let results = std::thread::scope(|scope| {
-        let attempt = || PostgresTasks::activate_restore(&mut client(), &copied, &fresh);
-        let other = scope.spawn(attempt);
-        [attempt(), other.join().unwrap()]
-    });
+    if let Some(op) = &operator {
+        let results = std::thread::scope(|scope| {
+            let attempt = || op.call("activate", &copied, Some(&fresh));
+            let other = scope.spawn(attempt);
+            [attempt(), other.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|o| o.status.success()).count(), 1);
+        for out in results {
+            if out.status.success() {
+                assert_success(out, "activate", &fresh, true);
+            } else {
+                assert_refused(out, "RESTORE_IDENTITY_MISMATCH");
+            }
+        }
+        assert_success(op.call("status", &fresh, None), "status", &fresh, true);
+        assert_refused(
+            op.call("status", &copied, None),
+            "RESTORE_IDENTITY_MISMATCH",
+        );
+    } else {
+        let results = std::thread::scope(|scope| {
+            let attempt = || PostgresTasks::activate_restore(&mut client(), &copied, &fresh);
+            let other = scope.spawn(attempt);
+            [attempt(), other.join().unwrap()]
+        });
+        assert!(matches!(
+            results,
+            [Ok(()), Err(Error::Rejected(Rejection::Inactive))]
+                | [Err(Error::Rejected(Rejection::Inactive)), Ok(())]
+        ));
+    }
+    assert_eq!(reservations(&mut admin), original_admission_history);
     assert!(matches!(
-        results,
-        [Ok(()), Err(Error::Rejected(Rejection::Inactive))]
-            | [Err(Error::Rejected(Rejection::Inactive)), Ok(())]
+        old.claim(&queued.id, worker, 60_000),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        old.complete_bundle(&receipt.completion, &inline(ReturnValue::Null)),
+        Err(Error::Rejected(Rejection::Inactive))
     ));
     assert!(matches!(
         PostgresTasks::attach(client(), copied.clone()),
