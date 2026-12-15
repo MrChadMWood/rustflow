@@ -342,8 +342,19 @@ def _request(raw, stages=None, *, admitted_fixture=False, descriptor_mode=False)
 
 
 def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode=False):
-    if not _version_one(message):
+    mapped_batch = (
+        not admitted_fixture
+        and not descriptor_mode
+        and type(message) is dict
+        and type(message.get("version")) is int
+        and message["version"] == 2
+    )
+    if not mapped_batch and not _version_one(message):
         raise ValueError("invalid worker request")
+    if mapped_batch and message.keys() != {
+        "version", "source", "task", "inputs", "artifacts", "materialization_assets",
+    }:
+        raise ValueError("invalid mapped batch request")
     if stages is None:
         stages = _Stages()
     if stages.fds and "object_io" not in message:
@@ -420,7 +431,17 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     inputs = message["inputs"]
     if not _identifier(name) or type(inputs) is not dict:
         raise ValueError("invalid worker task or inputs")
-    if materialization_assets is not None and (
+    if mapped_batch:
+        if (
+            materialization_assets is None
+            or len(materialization_assets) != 2
+            or len(inputs) < 2
+            or not all(map(_scalar, inputs.values()))
+            or object_io is not _NO_OBJECT_IO
+            or checkpoint is not _NO_CHECKPOINT
+        ):
+            raise ValueError("invalid mapped batch request")
+    elif materialization_assets is not None and (
         len(inputs) > 2 or (len(inputs) == 2 and not all(map(_scalar, inputs.values())))
     ):
         raise ValueError("invalid worker materialization request")
@@ -430,7 +451,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     code, tasks = _plan(
         message["source"], subset_parameter=parameter,
         allow_deferral=object_io is not _NO_OBJECT_IO,
-        allow_semantic_yield=parameter is None and object_io is _NO_OBJECT_IO,
+        allow_semantic_yield=not mapped_batch and parameter is None and object_io is _NO_OBJECT_IO,
     )
     collect_yields = False
     if any("semantic_yield" in options for options in tasks.values()):
@@ -487,7 +508,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         )
     ):
         raise ValueError("worker materialization request does not match local plan")
-    if materialization_assets is not None and len(inputs) == 2:
+    if not mapped_batch and materialization_assets is not None and len(inputs) == 2:
         # A two-input batch requires the exact static materialization graph.
         # A scalar-compatible frame alone does not prove distinct ordinary roots.
         _materialization_graph(_task_entries(tasks))

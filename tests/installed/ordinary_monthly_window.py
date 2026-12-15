@@ -80,7 +80,7 @@ def total(first, second, reference):
 """
 
 
-def exercise(root, flow, environment):
+def exercise(root, flow, environment, *, mixed_output=False):
     profile = root / "window.json"
     source = root / "ordinary.py"
     source.write_text(SOURCE, encoding="utf-8")
@@ -713,14 +713,157 @@ def exercise(root, flow, environment):
     print("mapped civil stopped:", json.dumps(stopped, sort_keys=True))
     print("mapped civil accepted, verified bytes and source/CAS-offline replay:", offline.strip())
     print("mapped civil failed input:", json.dumps(failed_cut, sort_keys=True))
+    if mixed_output:
+        (root / "fail-side").unlink()
+        paired_source = publication_source.replace(
+            'assets=["daily:total"]', 'assets=["daily:total", "summary:total"]',
+        ).replace(
+            '    Path("ran-with-side").touch()\n    return b"folds=False,15;side=None\\n"',
+            '    with Path("paired-invocations").open("a") as count:\n'
+            '        count.write("sink\\n")\n'
+            '    result = {"daily:total": b"day\\n"}\n'
+            '    if not Path("missing-sibling").exists():\n'
+            '        result["summary:total"] = b"whole\\n"\n'
+            '    return result',
+        )
+        source.write_text(paired_source, encoding="utf-8")
+        mixed_profile = side_profile | {
+            "version": 2,
+            "selected_mixed_publication": {
+                "civil": proposed_output,
+                "unpartitioned_asset": "summary:total",
+            },
+        }
+        write(mixed_profile | {"version": 1})
+        call("mapped", "bind-window", profile, source, status=None)
+        write(mixed_profile)
+        paired = bind()
+        require(paired["version"] == 2 and "accepted_coverage" not in paired, paired)
+        for field in ("required_inputs", "window_pin", "exact_input_pin"):
+            require(paired[field] == side_binding[field], paired)
+        day, whole = paired["requested_coverage"]
+        require(day["coordinate"] == requested["coordinate"], day)
+        require(day["utc_intervals"] == requested["utc_intervals"], day)
+        require(whole["coordinate"]["partition"] is None, whole)
+        require(whole["slot"]["scope"]["partition"] is None, whole)
+        require(whole["invocation"] == day["invocation"], paired)
+        require(whole["output_contract"] == day["output_contract"], paired)
+
+        def paired_run(verb, db, cas, *args, status=0):
+            return mixed_run(
+                verb, db, "--artifact-root", cas, *args, expected=paired, status=status,
+            )
+
+        def prime(label):
+            target, store = root / f"{label}.sqlite", root / f"{label}-cas"
+            store.mkdir(mode=0o700)
+            paired_run("run-window", target, store, "--max-attempts", 1, status=1)
+            identity, _ = state(target)
+            for _ in range(2):
+                paired_run("resume-window", target, store, "--incarnation", identity,
+                           "--max-attempts", 1, status=1)
+            stopped = json.loads(inspect(target, identity, expected=paired).stdout)
+            require(stopped["requested_coverage"] == [day, whole], stopped)
+            require(stopped["accepted_coverage"] == [] and all(stopped["output_evidence"].values()), stopped)
+            require({row["commit"] for row in stopped["output_evidence"].values()}
+                    == {commit for _, commit, success in state(target)[1] if success}, stopped)
+            return target, store, identity, stopped
+
+        target, store, identity, before = prime("mixed-success")
+        done = paired_run("resume-window", target, store, "--incarnation", identity)
+        after = json.loads(inspect(target, identity, expected=paired).stdout)
+        require(after["output_evidence"] == before["output_evidence"], after)
+        require(after["requested_coverage"] == before["requested_coverage"], after)
+        actual_day, actual_whole = after["accepted_coverage"]
+        require(actual_day["receipt"] == actual_whole["receipt"], after)
+        attempt = attempts(target)[-1]
+        receipt = actual_day["receipt"]["completion"]
+        require(attempt == ("total", receipt["fence"]["attempt"], paired["plan_revision"], 1, "accepted"), receipt)
+        require(receipt["fence"]["invocation"] == day["invocation"], receipt)
+        require(receipt["fence"]["deployment"]["incarnation"] == identity, receipt)
+        namespace = receipt["fence"]["deployment"]["namespace"]
+
+        def blob_at(cas, data):
+            return cas / namespace / f"blob-{sha256(data).hexdigest()}"
+
+        for request, actual, data in ((day, actual_day, b"day\n"), (whole, actual_whole, b"whole\n")):
+            require(actual["asset"] == request["asset"], actual)
+            require(actual["binding"] == request["slot"]["binding"], actual)
+            require(actual["coordinate"] == request["slot"]["coordinate"], actual)
+            materialization = "\0".join((
+                "rustflow/native-materialization/v1", namespace, receipt["commit"], actual["coordinate"],
+            ))
+            require(actual["materialization_id"] == f"materialization:sha256:{sha256(materialization.encode()).hexdigest()}", actual)
+            require(actual["artifact"]["blob_digest"] == f"sha256:{sha256(data).hexdigest()}", actual)
+            require(int(actual["artifact"]["byte_count"]) == len(data) and blob_at(store, data).read_bytes() == data, actual)
+        store.rename(root / "offline-mixed-success-cas")
+        require(paired_run("resume-window", target, store, "--incarnation", identity).stdout == done.stdout, done)
+        source.rename(root / "offline-paired-source")
+        require(json.loads(inspect(target, identity, expected=paired).stdout) == after, after)
+        (root / "offline-paired-source").rename(source)
+
+        def native_sink_rows(db):
+            with sqlite3.connect(db) as conn:
+                return conn.execute("""
+                    SELECT t.id, t.epoch, t.state, r.generation, r.released, a.commit_id, o.commit_id
+                    FROM attempt t JOIN mapped_window_sink_claim c ON c.attempt = t.id
+                    JOIN write_reservation r USING (generation)
+                    LEFT JOIN accepted a ON (a.run, a.revision, a.task, a.epoch)
+                        = (t.run, t.revision, t.task, t.epoch)
+                    LEFT JOIN outcome_outbox o USING (commit_id)
+                """).fetchall()
+
+        require(native_sink_rows(target) == [
+            (attempt[1], 1, "accepted", 1, 1, receipt["commit"], receipt["commit"]),
+        ], native_sink_rows(target))
+        for failure in ("missing", "partial-stage"):
+            failed, failed_store, failed_id, before = prime(f"mixed-{failure}")
+            missing = root / "missing-sibling"
+            obstruction = blob_at(failed_store, b"whole\n")
+            if failure == "missing":
+                missing.touch()
+            else:
+                # Existing directory at the *second* object's content address
+                # makes the stock filesystem install fail after the first link.
+                obstruction.mkdir()
+            response = paired_run("resume-window", failed, failed_store, "--incarnation", failed_id, status=None)
+            require(not response.stdout, response.stdout)
+            if failure == "partial-stage":
+                require("materialization output staging failed" in response.stderr, response.stderr)
+                require(blob_at(failed_store, b"day\n").read_bytes() == b"day\n", failed_store)
+                obstruction.rmdir()
+            else:
+                require(not blob_at(failed_store, b"day\n").exists(), failed_store)
+                missing.unlink()
+            require(not obstruction.exists(), failed_store)
+            require(json.loads(inspect(failed, failed_id, expected=paired).stdout) == before, before)
+            failed_attempt = attempts(failed)[-1]
+            require(native_sink_rows(failed) == [(failed_attempt[1], 1, "dispatch", 1, 0, None, None)],
+                    native_sink_rows(failed))
+            # Put the original lease past its cutoff, not its state. Exercise
+            # real installed expiry/recovery without the 35-second test sleep.
+            with sqlite3.connect(failed) as conn:
+                conn.execute("UPDATE attempt SET deadline = 0 WHERE id = ?", (failed_attempt[1],))
+            invocations = (root / "paired-invocations").read_bytes()
+            paired_run("resume-window", failed, failed_store, "--incarnation", failed_id, status=1)
+            require((root / "paired-invocations").read_bytes() == invocations, "sink repeated after failure")
+            rows = native_sink_rows(failed)
+            require(len(rows) == 1 and rows[0][:2] == (failed_attempt[1], 1)
+                    and rows[0][2] == "held"
+                    and rows[0][3:] == (1, 0, None, None), rows)
+            require(len(attempts(failed)) == 4, attempts(failed))
+            require(json.loads(inspect(failed, failed_id, expected=paired).stdout) == before, before)
+            print(f"mapped mixed {failure}: {response.stderr.strip()}, retained original {rows[0][2]} fence")
+        print("mapped mixed accepted one receipt with independently named exact outputs:", json.dumps(after, sort_keys=True))
     print("stock SQLite monthly DATA window passed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
+    parser.add_argument("--mixed-output", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="rf-ordinary-window-") as temp:
         root = Path(temp)
         flow, env = install_sqlite_venv(root, args.wheel.resolve(strict=True))
-        exercise(root, flow, env)
+        exercise(root, flow, env, mixed_output=args.mixed_output)

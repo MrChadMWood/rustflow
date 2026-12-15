@@ -542,6 +542,170 @@ fn reservation(store: &SqliteTaskStore) -> (i64, bool) {
 }
 
 #[test]
+fn exact_mixed_bundle_rejects_missing_crossed_and_stale_reports() {
+    let scratch = Scratch::new("mapped-window-mixed");
+    let source = scratch.path().join("source.sqlite");
+    let mut writer = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&source).unwrap();
+    let incarnation = reader.deployment().incarnation.clone();
+    let request = MappedWindowMixedSink {
+        civil: request(),
+        unpartitioned_asset: "summary:total".into(),
+    };
+    let plan = request.prepare().unwrap();
+    let pin = writer.submit_mapped_window_mixed_sink(&request).unwrap();
+    assert_eq!(counts(&reader), (4, 2, true, 0, 0));
+    assert_ne!(
+        pin.invocation.revision,
+        request.civil.requested_pin().unwrap().invocation.revision
+    );
+    let sibling = pin.mixed.as_ref().unwrap();
+    assert!(sibling.coordinate.partition.is_none() && sibling.slot.scope.partition.is_none());
+    let worker = writer.register_worker("worker").unwrap();
+    let mut receipts = Vec::new();
+    for root in &plan.roots {
+        let admission = writer
+            .claim(&root.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .unwrap();
+        let bundle = ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Bool(false)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        let completion = Completion {
+            commit: format!("commit:{}", admission.fence.attempt),
+            fence: admission.fence,
+            status: OutcomeStatus::Succeeded,
+            outcome: bundle.outcome_digest(),
+        };
+        receipts.push(
+            writer
+                .complete_bundle(&completion, &bundle)
+                .unwrap()
+                .completion,
+        );
+    }
+    assert!(
+        writer
+            .claim(&pin.invocation, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let mut crossed = request.requested_pin().unwrap();
+    crossed.mixed.as_mut().unwrap().unpartitioned_asset = "other:total".into();
+    assert!(
+        writer
+            .claim_mapped_window_sink(&incarnation, &crossed, &worker, MAX_LEASE_MS)
+            .is_err()
+    );
+    let claim = writer
+        .claim_mapped_window_sink(&incarnation, &pin, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reservation(&reader), (1, false));
+    assert_eq!(claim.predecessors.len(), receipts.len());
+    for (data, completion) in claim.predecessors.iter().zip(&receipts) {
+        assert_eq!(data.task, completion.fence.invocation.task);
+        assert_eq!(data.commit, completion.commit);
+        assert_eq!(data.outcome, completion.outcome);
+    }
+    let cas_path = scratch.path().join("cas");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&cas_path)
+        .unwrap();
+    let cas = LocalArtifacts::initialize(&cas_path, NAMESPACE).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let output = |slot: &ScopedOutputSlot, bytes: &[u8]| OutputEvidence {
+        coordinate: slot.coordinate.clone(),
+        binding: slot.binding.clone(),
+        coverage: Coverage::Materialized(cas.install(bytes, MAX_OUTPUT_BYTES, deadline).unwrap()),
+    };
+    let day = output(&pin.slot, b"day");
+    let whole = output(&sibling.slot, b"whole");
+    let bundle = |outputs| {
+        ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs,
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let exact = bundle(vec![day.clone(), whole.clone()]);
+    let commit = format!("commit:{}", claim.fence.attempt);
+    let complete = |writer: &mut SqliteTaskStore, bundle: &ResultBundle, fence: Fence| {
+        writer.complete_local_materializations(
+            &Completion {
+                commit: commit.clone(),
+                fence,
+                status: OutcomeStatus::Succeeded,
+                outcome: bundle.outcome_digest(),
+            },
+            bundle,
+            &cas,
+            MAX_OUTPUT_BYTES,
+            deadline,
+        )
+    };
+    let stale = Fence {
+        worker_incarnation: writer.register_worker("other").unwrap(),
+        ..claim.fence.clone()
+    };
+    assert!(matches!(
+        complete(&mut writer, &exact, stale),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    for partial in [
+        bundle(vec![day.clone()]),
+        bundle(vec![whole.clone()]),
+        bundle(vec![
+            day.clone(),
+            OutputEvidence {
+                binding: day.binding.clone(),
+                ..whole.clone()
+            },
+        ]),
+    ] {
+        assert!(complete(&mut writer, &partial, claim.fence.clone()).is_err());
+    }
+    let evidence = || {
+        reader
+            .read_mapped_window_sink_evidence(&incarnation, &pin.invocation.revision)
+            .unwrap()
+    };
+    let before = evidence();
+    assert_eq!(before.requested_coverage, pin);
+    assert!(before.accepted_coverage.is_none());
+    assert_eq!(reservation(&reader), (1, false));
+    assert_eq!(counts(&reader), (4, 2, true, 4, 1));
+    assert!(
+        writer
+            .claim_mapped_window_sink(&incarnation, &pin, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let receipt = complete(&mut writer, &exact, claim.fence.clone()).unwrap();
+    std::fs::rename(cas_path, scratch.path().join("offline-cas")).unwrap();
+    assert_eq!(complete(&mut writer, &exact, claim.fence).unwrap(), receipt);
+    let after = evidence();
+    assert_eq!(after.inputs, before.inputs);
+    assert_eq!(after.requested_coverage, before.requested_coverage);
+    let accepted = after.accepted_coverage.unwrap();
+    assert_eq!(accepted.receipt, receipt);
+    assert_eq!(accepted.materialization.coordinate, day.coordinate);
+    assert_eq!(accepted.unpartitioned.unwrap().coordinate, whole.coordinate);
+    assert_eq!(reservation(&reader), (1, true));
+}
+
+#[test]
 fn crossed_coordinates_and_generic_sliced_admission_stay_closed() {
     let scratch = Scratch::new("mapped-window-sink-crossed");
     let mut writer =

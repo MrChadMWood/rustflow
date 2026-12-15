@@ -1,10 +1,11 @@
 # SQLite mapped-window publication
 
-The installed `flow mapped` window commands support one explicitly selected
-civil-day output in a fresh ordinary Linux SQLite deployment. They continue
-to run and inspect the existing scalar-only profile without changing its
-pins or receipt projection. `flow materialize` is not a substitute for the
-mapped civil output coordinate.
+The installed `flow mapped` window commands support an explicitly selected
+civil-day output in a fresh ordinary Linux SQLite deployment, alone (v1) or
+with one unpartitioned sibling (v2). They continue to run and inspect existing
+scalar-only and single-output profiles with unchanged pins and receipt
+projections. `flow materialize` is not a substitute for the mapped civil
+output coordinate.
 
 ## Implemented native boundary
 
@@ -52,7 +53,7 @@ input receipts and only the actual accepted materialization, with its original
 fence and commit, in one native snapshot without CAS access. `inspect-window`
 checks the exact profile/graph pins and incarnation against this cut.
 
-## Installed boundary
+## Installed version 1 boundary
 
 1. **Plan one slot.** Add an opt-in publication to the owner-private window
    profile: one asset key and a local epoch-second at midnight for one
@@ -118,3 +119,44 @@ without granting a second publication or changing the original history
 (stale fence and conflicting writer controls are exercised natively).
 Other days, multiple/mixed outputs, PostgreSQL and broader R32-D are not
 covered by that first proof.
+
+## Installed version 2: civil day and unpartitioned sibling
+
+Use profile `version: 2` and replace `selected_publication` with:
+
+```json
+{
+  "selected_mixed_publication": {
+    "civil": {"asset": "daily:total", "day_start_local_seconds": 1730592000},
+    "unpartitioned_asset": "summary:total"
+  }
+}
+```
+
+Use the same mapped input projection and unpartitioned DATA edge. Keep the
+exact scalar roots and declare both distinct asset keys on the sink task.
+Return a dict keyed by the two declared asset keys with `bytes` values
+(2,048 bytes combined on the installed worker wire). Both are required.
+The input mapping pins are the scalar-profile pins; a new graph revision and
+`mapped_window_sink_v2` envelope bind the full publication and output
+contract. This uses the existing claim table: one immutable commitment binds
+the fence, reservation generation and exact original DATA receipts. Both
+asset coordinates and their bindings are distinct. The day takes the same
+logical slice as v1; the sibling takes its whole asset.
+
+`bind-window` and `inspect-window` show two named `requested_coverage` rows.
+`inspect-window` shows either no accepted rows or two named rows with the same
+receipt and separate bindings, materialization IDs and artifact references.
+The worker's versioned mapped request uses the stock asset-keyed bytes reply.
+All keys must match before staging; both CAS installs and byte verification
+must succeed before the native acceptance transaction can publish both slots,
+release the shared reservation and record one outbox event. A malformed or
+missing slot or interrupted staging leaves the original fence unresolved;
+expiry holds it, without repeat permission. Bytes already installed by a
+failed staging attempt may remain as unaccepted CAS objects, not coverage.
+
+The v2 route remains ordinary owner-private SQLite only. It does not open
+PostgreSQL, protected or standalone sliced publication, inactive restore,
+arbitrary output shapes, multiple selected days, or optional/empty slots.
+Run `tests/installed/ordinary_monthly_window.py <exact-wheel> --mixed-output`
+for the scalar, v1 civil and v2 mixed journeys in one fresh installation.
