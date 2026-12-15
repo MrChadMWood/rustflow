@@ -516,7 +516,7 @@ fn retained(tx: &Connection, deployment: &Deployment, revision: Option<&str>) ->
     let raw = ordinary_inputs::read_bytes(tx)?.ok_or(CommandError::Format)?;
     require(raw.len() <= LIMITS.bytes)?;
     fn decode<T: serde::de::DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
-        let retained = serde_json::from_slice(&raw).map_err(|_| CommandError::Format)?;
+        let retained = serde_json::from_slice(raw).map_err(|_| CommandError::Format)?;
         require(serde_json::to_vec(&retained).map_err(|_| CommandError::Format)? == raw)?;
         Ok(retained)
     }

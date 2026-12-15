@@ -1714,6 +1714,31 @@ original receipt. A failed input cannot publish; an uncertain sink does not
 automatically rerun. This is one SQLite publication, not a general
 partitioned materialization, restore, or activation route.
 
+##### Publish a civil day and an unpartitioned sibling together
+
+Use profile `version: 2` and replace `selected_publication` with:
+
+```json
+{
+  "selected_mixed_publication": {
+    "civil": {"asset": "daily:total", "day_start_local_seconds": 1730592000},
+    "unpartitioned_asset": "summary:total"
+  }
+}
+```
+
+Keep the same exact mapped inputs. Declare both asset keys on the sink and
+return a dictionary containing both keys with `bytes` values, at most 2,048
+bytes combined. Bind the new graph and profile before running. The same
+`run-window`, `resume-window`, and stopped `inspect-window` commands apply.
+
+Inspection lists the two requested slots separately. A successful publication
+shows two accepted outputs with distinct bindings and artifacts on the same
+original receipt. A missing slot or staging failure publishes neither. Bytes
+already staged may remain in the CAS without accepted coverage. An uncertain
+attempt retains its fence without automatic repeat. This profile is limited to
+a fresh owner-private SQLite run with those two required outputs.
+
 ##### Bind a month to registered dynamic membership
 
 Use an owner-private local partition registry when the sparse source membership
