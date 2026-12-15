@@ -63,7 +63,8 @@ mod local_archive;
 pub use super::CatalogSuppliedInputSelection;
 pub use catalog::packed::packed_run_detail;
 pub use catalog::retention::{
-    CatalogArchiveRoot, PendingExport, PublishedRoot, RetentionReport, read_retention_report,
+    ArchiveRootInventory, CatalogArchiveRoot, HistoryReference, HistoryRoot, HistoryRootReferences,
+    PendingExport, PublishedRoot, RetainedHistoryPins, RetentionReport, read_retention_report,
 };
 pub use catalog::{
     CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogObservation,

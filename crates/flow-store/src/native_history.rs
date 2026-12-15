@@ -447,7 +447,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid native history archive")
 }
 
-fn manifest_batch_id(expected: &ObjectPin) -> io::Result<String> {
+pub(crate) fn manifest_batch_id(expected: &ObjectPin) -> io::Result<String> {
     let hex = expected
         .path
         .strip_prefix("batch-")

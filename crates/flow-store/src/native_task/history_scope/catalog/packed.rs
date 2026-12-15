@@ -81,7 +81,7 @@ fn selection_cut(
     Ok(blob_digest(&bytes)[7..].into())
 }
 
-pub(super) fn project(
+pub(in crate::native_task::history_scope) fn project(
     req: &CatalogRequest,
     read: CatalogAcceptedRun,
     manifests: &[Vec<u8>],

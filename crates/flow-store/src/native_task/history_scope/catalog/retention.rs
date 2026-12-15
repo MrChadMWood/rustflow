@@ -1,10 +1,13 @@
-//! Passive evidence for one exact retired-from-serving root and its successor.
+//! Read-only archive dependency evidence at the managed writer boundary.
 
 use super::*;
 use crate::{
-    native_history::BatchArchiveReferences,
+    native_history::{BatchArchiveReferences, manifest_batch_id},
     native_task::{outbox::load_batch, require_active},
 };
+use std::collections::BTreeMap;
+
+const MAX_RETAINED_ROOTS: usize = 16;
 
 /// References in the catalog destination and the enrolled archive respectively.
 #[derive(Debug)]
@@ -21,6 +24,244 @@ pub struct PublishedRoot {
     pub archives: Vec<CatalogArchiveRoot>,
     /// The verified layout transitively pins the packed Parquet object.
     pub packed_layout: Option<ObjectPin>,
+    pub packed_parquet: Option<ObjectPin>,
+}
+
+/// Exact archive references retained by an operator or supported consumer.
+/// These are positive obligations, not discovery of every live reader.
+#[derive(Debug)]
+pub enum HistoryReference {
+    /// A reader or snapshot retaining an exact completed catalog generation.
+    Generation(ObjectPin),
+    /// A consumer or snapshot retaining an exact original SQL ACK.
+    Batch(ObjectPin),
+    /// Original ACK operands of a resumable stock pack, optionally with the
+    /// retained layout receipt. Without it, output reachability is unknown.
+    /// A detached packed reader with the receipt can use the same reference.
+    Pack {
+        acknowledgements: Vec<ObjectPin>,
+        layout: Option<ObjectPin>,
+    },
+}
+
+/// Caller-owned, independent named obligations for a single enrolled scope.
+/// Not a durable lease service. The caller must retain/replay these obligations
+/// across its own restarts. Removing one name never removes a second holder.
+#[derive(Default)]
+pub struct RetainedHistoryPins(BTreeMap<String, HistoryReference>);
+
+impl RetainedHistoryPins {
+    pub fn pin(&mut self, id: &str, reference: HistoryReference) -> Result<()> {
+        require(valid_key(id) && self.0.len() < MAX_RETAINED_ROOTS && !self.0.contains_key(id))?;
+        self.0.insert(id.into(), reference);
+        Ok(())
+    }
+
+    pub fn unpin(&mut self, id: &str) -> Result<()> {
+        require(self.0.remove(id).is_some())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryRoot {
+    CompletedHead,
+    CatalogRecovery,
+    ExportRecovery,
+    Retained(String),
+    Acknowledged(String),
+}
+
+#[derive(Debug)]
+pub struct HistoryRootReferences {
+    pub root: HistoryRoot,
+    pub batches: Vec<String>,
+    pub archive_objects: Vec<ObjectPin>,
+    pub generation: Option<ObjectPin>,
+    /// An exact pack replay request may have staged or linked output whose
+    /// pin the caller does not have. Its original operands remain rooted.
+    pub pack_output_unknown: bool,
+}
+
+/// Positive proofs at the locked cut. Missing attribution is **not** evidence
+/// of unreachability, and this type has no eviction or deletion outcome.
+#[derive(Debug)]
+pub struct ArchiveRootInventory {
+    pub roots: Vec<HistoryRootReferences>,
+}
+
+impl ScopeGuard {
+    /// Account for one managed SQLite cut using the scope's writer lock,
+    /// read-only sidecar and native snapshots, and exact object verification.
+    /// `acknowledgements` names additional original batches under review;
+    /// it does not bound what other original ACKs the archive still supports.
+    /// Invalid, missing or unregistered evidence refuses the inventory.
+    pub fn archive_root_inventory(
+        &self,
+        acknowledgements: &[ObjectPin],
+        retained: &RetainedHistoryPins,
+    ) -> Result<ArchiveRootInventory> {
+        require(
+            self.opened.format == SidecarFormat::Managed
+                && acknowledgements.len() <= MAX_RETAINED_ROOTS,
+        )?;
+        let native = self.open_active_native(true)?;
+        let sidecar = self.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let facts = sidecar.unchecked_transaction()?;
+        self.opened.verify_enrollment(&facts, &self.binding)?;
+        let snapshot = native.conn.unchecked_transaction()?;
+        require_active(&snapshot, &native.deployment)?;
+        let dst = &self.opened.guard.dir;
+        let deployment = &native.deployment;
+        let archive = &self.archive;
+        let verify = |intent| verify_published(dst, archive, &snapshot, deployment, intent);
+        let verify_generation = |pin: &ObjectPin| {
+            let intent = completed_intent(&facts, root_generation(pin)?)?;
+            require(&intent.2.root == pin)?;
+            verify(intent)
+        };
+
+        let mut roots = Vec::new();
+        let complete = last_head(&facts)?;
+        let candidate = pending_switch(&facts)?;
+        let mut served = complete.clone();
+        if let Some(intent) = candidate {
+            require(intent.0.expected == complete)?;
+            if head_matches(dst, Some(&intent.2.root))? {
+                served = Some(intent.2.root.clone());
+            }
+            roots.push(generation_references(
+                HistoryRoot::CatalogRecovery,
+                verify(intent)?,
+            ));
+        }
+        require(head_matches(dst, served.as_ref())?)?;
+        if let Some(pin) = complete {
+            // Even after rename, the last completed root is the recovery
+            // predecessor until the replacement's completion is recorded.
+            roots.push(generation_references(
+                HistoryRoot::CompletedHead,
+                verify_generation(&pin)?,
+            ));
+        }
+
+        let verify_ack = |ack: &ObjectPin| -> Result<_> {
+            let id = manifest_batch_id(ack)?;
+            let batch =
+                load_batch(&snapshot, &deployment.namespace, &id)?.ok_or(CommandError::Format)?;
+            require(batch.manifest.as_ref() == Some(ack))?;
+            let refs = archive
+                .read_batch_references(&batch)?
+                .ok_or(CommandError::Format)?;
+            Ok((batch, refs))
+        };
+        for ack in acknowledgements {
+            let (batch, refs) = verify_ack(ack)?;
+            let source = HistoryRoot::Acknowledged(batch.batch_id.clone());
+            roots.push(batch_references(source, batch, refs));
+        }
+        for (id, reference) in &retained.0 {
+            let source = HistoryRoot::Retained(id.clone());
+            roots.push(match reference {
+                HistoryReference::Generation(pin) => {
+                    generation_references(source, verify_generation(pin)?)
+                }
+                HistoryReference::Batch(ack) => {
+                    let (batch, refs) = verify_ack(ack)?;
+                    batch_references(source, batch, refs)
+                }
+                HistoryReference::Pack {
+                    acknowledgements,
+                    layout,
+                } => {
+                    let mut batches = Vec::new();
+                    let mut archive_objects = Vec::new();
+                    for (_, ack) in ordered_acks(acknowledgements)? {
+                        let (batch, refs) = verify_ack(ack)?;
+                        batches.push(batch);
+                        archive_objects.extend([refs.manifest, refs.parquet]);
+                    }
+                    if let Some(pin) = layout {
+                        let (_, proof) = packed::read_stock_layout(archive, pin, &batches)?;
+                        archive_objects.extend([pin.clone(), proof.parquet_pin().clone()]);
+                    }
+                    HistoryRootReferences {
+                        root: source,
+                        batches: batches.into_iter().map(|batch| batch.batch_id).collect(),
+                        archive_objects,
+                        generation: None,
+                        pack_output_unknown: layout.is_none(),
+                    }
+                }
+            });
+        }
+        match read_pending_export(&snapshot, &deployment.namespace, archive) {
+            PendingExport::Absent => (),
+            PendingExport::Pinned { batch, archive } => {
+                roots.push(batch_references(
+                    HistoryRoot::ExportRecovery,
+                    batch,
+                    archive,
+                ));
+            }
+            PendingExport::Indeterminate { cause, .. } => return Err(cause),
+        }
+        snapshot.commit()?;
+        require_active(&native.conn, deployment)?;
+        self.verify_authority()?;
+        require(head_matches(dst, served.as_ref())?)?;
+        Ok(ArchiveRootInventory { roots })
+    }
+}
+
+fn pending_switch(facts: &Connection) -> Result<Option<Intent>> {
+    // Start with the durable key, not the (potentially broken) capture join.
+    let mut statement = facts.prepare(
+        "SELECT i.generation FROM catalog_intent AS i
+         LEFT JOIN catalog_completion AS c USING (generation)
+         WHERE c.generation IS NULL LIMIT 2",
+    )?;
+    let mut rows = statement.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let id: String = row.get(0)?;
+    require(rows.next()?.is_none())?;
+    let intent = retained_intent(facts, &id)?.ok_or(CommandError::Format)?;
+    require(!intent.3 && intent.0.generation == id && root_generation(&intent.2.root)? == id)?;
+    intent.0.validate()?;
+    Ok(Some(intent))
+}
+
+fn generation_references(root: HistoryRoot, published: PublishedRoot) -> HistoryRootReferences {
+    let mut batches = Vec::new();
+    let mut archive_objects = Vec::new();
+    for entry in published.archives {
+        batches.push(entry.batch.batch_id);
+        archive_objects.extend([entry.archive.manifest, entry.archive.parquet]);
+    }
+    archive_objects.extend(published.packed_layout);
+    archive_objects.extend(published.packed_parquet);
+    HistoryRootReferences {
+        root,
+        batches,
+        archive_objects,
+        generation: Some(published.root),
+        pack_output_unknown: false,
+    }
+}
+
+fn batch_references(
+    root: HistoryRoot,
+    batch: OutcomeBatch,
+    refs: BatchArchiveReferences,
+) -> HistoryRootReferences {
+    HistoryRootReferences {
+        root,
+        batches: vec![batch.batch_id],
+        archive_objects: vec![refs.manifest, refs.parquet],
+        generation: None,
+        pack_output_unknown: false,
+    }
 }
 
 #[derive(Debug)]
@@ -259,7 +500,7 @@ fn verify_published(
             },
         });
     }
-    if request.packed_layout.is_some() || capture.packed_layout.is_some() {
+    let packed_parquet = if request.packed_layout.is_some() || capture.packed_layout.is_some() {
         let batches = archives
             .iter()
             .map(|entry| entry.batch.clone())
@@ -270,14 +511,18 @@ fn verify_published(
             &capture,
             &batches,
             SidecarFormat::Managed,
-        )?;
-    }
+        )?
+        .map(|proof| proof.parquet_pin().clone())
+    } else {
+        None
+    };
     verify_candidate(dst, &request.generation, &capture, &candidate)?;
     Ok(PublishedRoot {
         root: candidate.root,
         pages: candidate.pages,
         archives,
         packed_layout: capture.packed_layout,
+        packed_parquet,
     })
 }
 

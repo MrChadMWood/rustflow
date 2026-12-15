@@ -3733,6 +3733,32 @@ layout or Parquet files. Unlisted outcomes are unknown.
 `flow history inspect-retention` reports the verified `packed_layout` pin
 for a packed generation. Original batch files and pack files stay retained.
 
+The managed SQLite writer also has a native `ScopeGuard::archive_root_inventory`
+API. It verifies the last completed head, any sealed unfinished publication
+(before or after head replacement), and the outstanding export reservation
+at one locked cut. A capture without a publication intent cannot replay a
+head switch. A reservation with missing or damaged files is indeterminate,
+not absent. Original acknowledged batches under review are selected by exact
+ACK pins and remain obligations even when a pack overlays their rows.
+
+Pass independently named obligations in `RetainedHistoryPins`: an exact
+completed generation for a surviving reader or snapshot, an exact original
+ACK for an archive-backed consumer, or the exact ACK operands of a stock
+pack replay. Include its layout pin if known; otherwise its output is
+unknown, not unreachable. Unpinning one name leaves all other names and
+native obligations intact. The writer also verifies the layout's actual
+packed Parquet pin and the originals needed by writer replay; the standalone
+browser still reads only the sealed catalog projection.
+
+Ordinary pending task admission and consumption use native receipts and
+artifact pins; worker checkpoints use a separate artifact pin. They do not
+look up Parquet by task, commit age or an outbox delivery flag. A snapshot
+that retains archive evidence supplies its exact pin; this API does not
+discover detached snapshots, arbitrary reader processes or unrecorded pack
+requests. It is not a CLI or durable lease service. No missing reference,
+unpin, or successful inventory authorizes eviction. There is no archive
+deletion or shared-storage guarantee.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

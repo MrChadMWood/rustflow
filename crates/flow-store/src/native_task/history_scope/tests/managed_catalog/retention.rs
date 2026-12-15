@@ -2,6 +2,7 @@ use super::*;
 
 mod compaction;
 mod export_restart;
+mod root_inventory;
 mod stock_pack;
 
 struct Switched {
