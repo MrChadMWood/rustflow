@@ -328,9 +328,9 @@ impl SqliteTaskStore {
         require(
             !super::sensor::is_catalog_sensor(schedule.trigger())
                 && schedule
-                .trigger()
-                .starts_with(scheduled_sealed_json::TRIGGER_PREFIX)
-                == sealed_json_cut(schedule.target())
+                    .trigger()
+                    .starts_with(scheduled_sealed_json::TRIGGER_PREFIX)
+                    == sealed_json_cut(schedule.target())
                 && (!sealed_json_cut(schedule.target()) || publish.is_some()),
         )?;
         #[cfg(all(test, target_os = "linux"))]

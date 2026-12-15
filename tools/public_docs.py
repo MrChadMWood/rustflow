@@ -27,6 +27,7 @@ PUBLIC_PAGES = {
     "Rerun selected ordinary tasks": "runbooks/ordinary-rerun.md",
     "Ordinary task cancellation": "runbooks/ordinary-cancel.md",
     "Recover an ordinary local database": "runbooks/ordinary-recovery.md",
+    "Evaluate an ordinary local sensor": "runbooks/local-sensor-evaluation.md",
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
     "Configure local task placement": "runbooks/ordinary-placement.md",
     "Local ordinary-task preview": "runbooks/local-preview.md",
