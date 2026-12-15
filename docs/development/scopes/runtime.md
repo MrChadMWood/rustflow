@@ -728,7 +728,7 @@ separately across an empty poll. The wheel-installed variant is
 `sealed_json::wheel_installed_sealed_json_capture_feeds_exact_inbox` in
 `flow-cli`'s `local_capture_inbox` integration test.
 
-The format-92 [explicit schedule route](../../runbooks/local-preview.md#schedule-one-sealed-json-capture)
+The [explicit schedule route](../../runbooks/local-preview.md#schedule-one-sealed-json-capture)
 joins an immutable canonical occurrence to the same file reader and capture
 recorder. Manual submission and scheduled admission arbitrate the source
 position in native SQLite writes; an admitted but unclaimed scheduled root

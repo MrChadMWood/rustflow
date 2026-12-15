@@ -37,9 +37,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) mod dag;
+#[cfg(target_os = "linux")]
+mod staging;
 pub use dag::Plan as PreviewMaterializationDag;
 pub use dag::RetainedPlan as RetainedMaterializationDag;
 pub use dag::{DependentScalarPlan, InstalledMaterializationGraphPlan, MaterializationGraphPlan};
+#[cfg(target_os = "linux")]
+pub use staging::StoppedPreviewMaterialization;
 
 pub const RUN: &str = "local-materialization-v1";
 const MAX_OUTPUTS: usize = 4;
@@ -822,6 +826,20 @@ impl SqliteTaskStore {
         Ok(report)
     }
 
+    /// Stopped CLI projection; keep passive observations out of outcome and
+    /// catalog reports. Both reads share the exact same native snapshot.
+    #[cfg(target_os = "linux")]
+    pub fn inspect_stopped_preview_materialization(
+        &self,
+        asset: &str,
+    ) -> Result<StoppedPreviewMaterialization> {
+        require(self.deployment.namespace == NAMESPACE && valid_preview_asset_key(asset))?;
+        let tx = self.conn.unchecked_transaction()?;
+        let (report, observation) = inspect_with(&tx, &self.deployment, asset, staging::read)?;
+        tx.commit()?;
+        Ok(StoppedPreviewMaterialization::new(report, observation))
+    }
+
     /// Read the exact accepted local artifact (task, commit, reference) for one
     /// artifact output of a standalone whole, subset or mixed producer, or the dependent scalar chain.
     /// Checks the same native proof as inspection in one read snapshot. It never accesses the
@@ -1040,17 +1058,41 @@ pub(super) fn inspect(
     deployment: &Deployment,
     asset: &str,
 ) -> Result<PreviewMaterializationReport> {
+    inspect_with(tx, deployment, asset, |_, _, _, _, _| Ok(())).map(|(report, ())| report)
+}
+
+fn inspect_with<T>(
+    tx: &Connection,
+    deployment: &Deployment,
+    asset: &str,
+    extra: impl FnOnce(
+        &Connection,
+        &Deployment,
+        &PreviewMaterialization,
+        &StoredInvocation,
+        &PreviewMaterializationReport,
+    ) -> Result<T>,
+) -> Result<(PreviewMaterializationReport, T)> {
     if let Some(graph) = dag::Graph::read(tx)? {
         let inspected = inspect_graph_producer(tx, deployment, &graph)?;
         let mut report = inspected.report(&graph.producer, asset)?;
         if let Some(materialization) = &report.materialization {
             report.supplied_inputs = graph.supplied_inputs(tx, &materialization.commit)?;
         }
-        Ok(report)
+        let extra = extra(
+            tx,
+            deployment,
+            &graph.producer,
+            &graph.producer_row,
+            &report,
+        )?;
+        Ok((report, extra))
     } else {
         let (plan, stored, check) = read_standalone_producer(tx, asset)?;
         let (inspected, _) = inspect_standalone(tx, deployment, asset, &plan, &stored, check)?;
-        inspected.report(&plan, asset)
+        let report = inspected.report(&plan, asset)?;
+        let extra = extra(tx, deployment, &plan, &stored, &report)?;
+        Ok((report, extra))
     }
 }
 

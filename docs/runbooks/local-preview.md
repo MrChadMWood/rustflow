@@ -685,9 +685,16 @@ completion report. The SDK raises `LocalCommandError` with the same diagnostic.
 Earlier blobs may already exist, but no output in that batch reaches native
 acceptance. The original reservation remains in force. Inspect the original
 asset state; the diagnostic does not prove the producer had no effects or
-authorize another attempt. The staging detail is available from the failed
-command; `inspect-materialization` reads the retained producer state and
-accepted evidence, without reconstructing the staging failure.
+authorize another attempt. On stock SQLite, `inspect-materialization` on a
+requested key can also show `staging_observation` for an unresolved multi-output
+producer. Its `kind` is `cas_staging_install_error`, with the original
+deployment, invocation, worker, attempt and epoch under `fence`. This means the
+local CAS install returned an error and that observation was recorded under
+the still-live original fence. It does not change the producer's status, publish
+coverage, or say which bytes or effects exist. If the observation is missing
+after worker loss, fence loss or an unavailable recording, inspection does not
+infer the cause. This read needs neither source nor the artifact store.
+PostgreSQL retains the original command-only staging diagnostic.
 
 ### Restore missing bytes for one materialization
 
@@ -1079,7 +1086,7 @@ to accept only the stock orders capture contract.
 
 #### Schedule one sealed JSON capture
 
-In a fresh Linux SQLite format-92 workspace, add `scheduled_day` to the
+In a fresh stock Linux SQLite workspace, add `scheduled_day` to the
 private sealed JSON plan. It is the UTC day number since the Unix epoch. It
 pins one midnight occurrence with a one-day wake window. Run these as separate
 owner operations:

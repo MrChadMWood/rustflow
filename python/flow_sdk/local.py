@@ -3025,10 +3025,43 @@ def _check_mixed_outputs(evidence, asset, declared_assets, empty_asset):
         raise ValueError
 
 
+def _check_staging_observation(observation, task):
+    if (
+        type(observation) is not dict
+        or observation.keys() != {"kind", "fence"}
+        or observation["kind"] != "cas_staging_install_error"
+    ):
+        raise ValueError
+    fence = observation["fence"]
+    if (
+        type(fence) is not dict
+        or fence.keys() != {"deployment", "invocation", "worker_incarnation", "attempt", "epoch"}
+        or not _native_key(fence["worker_incarnation"])
+        or not _native_key(fence["attempt"])
+        or type(fence["epoch"]) is not int
+        or fence["epoch"] != 1
+    ):
+        raise ValueError
+    deployment, invocation = fence["deployment"], fence["invocation"]
+    if (
+        type(deployment) is not dict
+        or deployment.keys() != {"namespace", "incarnation"}
+        or type(deployment["namespace"]) is not str
+        or not _WORKSPACE_ID.fullmatch(deployment["namespace"])
+        or not _native_key(deployment["incarnation"])
+        or type(invocation) is not dict
+        or invocation.keys() != {"run", "revision", "task"}
+        or invocation["run"] != "local-materialization-v1"
+        or not _digest(invocation["revision"])
+        or invocation["task"] != task
+    ):
+        raise ValueError
+
+
 def _check_materialization_report(
     report, asset, task, declared_assets, expected, *, selected=None, inspect_subset=False,
     completed_empty=False, inspect_completed_empty=False,
-    empty_asset=None, inspect_mixed=False,
+    empty_asset=None, inspect_mixed=False, inspect_staging=False,
 ):
     if (
         not _version_one(report)
@@ -3039,6 +3072,19 @@ def _check_materialization_report(
     ):
         raise ValueError
     fields = {"version", "task", "asset", "status"}
+    saw_staging_error = "staging_observation" in report
+    if saw_staging_error:
+        if (
+            not inspect_staging
+            or report["status"] not in ("in_flight", "held")
+            or any(field in report for field in (
+                "supplied_inputs", "materialization", "materializations",
+                "mixed_outputs", "completed_empty",
+            ))
+        ):
+            raise ValueError
+        _check_staging_observation(report["staging_observation"], report["task"])
+        fields.add("staging_observation")
     if "supplied_inputs" in report:
         if (
             report.keys() != fields | {"materialization", "supplied_inputs"}
@@ -3131,6 +3177,7 @@ def _check_materialization_report(
             or requested != sorted(requested)
             or not set(requested).issubset(declared)
             or (selected is not None and requested != selected)
+            or (saw_staging_error and len(requested) != 2)
             or asset not in declared
             or (report["status"] == "unrequested") != (asset not in requested)
         ):
@@ -3211,6 +3258,7 @@ def _materialization_report(
     inspect_completed_empty=False,
     empty_asset=None,
     inspect_mixed=False,
+    inspect_staging=False,
 ):
     expected = _MATERIALIZATION_STATUSES
     if inspect_subset:
@@ -3239,6 +3287,7 @@ def _materialization_report(
                 inspect_completed_empty=inspect_completed_empty,
                 empty_asset=empty_asset,
                 inspect_mixed=inspect_mixed,
+                inspect_staging=inspect_staging,
             )
         else:
             _check_dag_materialization_report(
@@ -3604,6 +3653,10 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     "completed_empty", with no materialization evidence.
     On both backends, querying either key of a successful mixed batch returns
     the same complete "mixed_outputs" map.
+    On SQLite, an unresolved multi-output attempt may report
+    "staging_observation": the native CAS install returned an error at the
+    original fence. Its absence does not classify worker loss, and its
+    presence is not coverage, proof of absent effects, or permission to retry.
     No source, task execution, or artifact store access is needed. The report
     describes retained native evidence, not current availability of the bytes.
     """
@@ -3612,7 +3665,7 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
     return _materialization_report(
         _native((args, None), capture=True), asset, inspect_subset=True,
-        inspect_completed_empty=True, inspect_mixed=True,
+        inspect_completed_empty=True, inspect_mixed=True, inspect_staging=not postgres,
     )
 
 

@@ -10,7 +10,8 @@ use super::{
 };
 use flow_model::{
     native_task::{
-        Admission, Completion, Invocation, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+        Admission, Completion, Fence, Invocation, InvocationId, OutcomeStatus, Receipt,
+        TaskCommands,
     },
     result_bundle::{ResultBundle, ReturnValue},
 };
@@ -813,6 +814,7 @@ fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
 }
 
 trait MaterializationStore: store::PreviewStore {
+    fn observe_cas_staging_error(&mut self, _fence: &Fence) {}
     fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()>;
     fn accept_mixed(
         &mut self,
@@ -842,8 +844,9 @@ trait MaterializationStore: store::PreviewStore {
 }
 
 macro_rules! materialization_store {
-    ($store:ty, $claim:ident) => {
+    ($store:ty, $claim:ident $(, $observe:item)?) => {
         impl MaterializationStore for $store {
+            $($observe)?
             fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()> {
                 Ok(self.hold_preview_mixed(fence)?)
             }
@@ -905,7 +908,15 @@ macro_rules! materialization_store {
         }
     };
 }
-materialization_store!(SqliteTaskStore, claim);
+materialization_store!(
+    SqliteTaskStore,
+    claim,
+    fn observe_cas_staging_error(&mut self, fence: &Fence) {
+        // A refused or unacknowledged recording is not proof of retention.
+        // Keep the same immediate CAS error, irrespective of this write.
+        let _ = self.record_preview_cas_staging_error(fence);
+    }
+);
 materialization_store!(PostgresTasks, claim_preview_materialization);
 
 enum CompletionKind {
@@ -1076,7 +1087,16 @@ where
         Ok(prepared) => prepared,
         // Staging may have installed blobs, and the producer already ran.
         // Leave the original reservation untouched without accepting an outcome.
-        Err(Error::MaterializationStaging) => return Err(Error::MaterializationStaging),
+        Err(Error::MaterializationStaging) => {
+            let ordinary_batch =
+                publication.assets().len() > 1 && publication.mixed_empty_asset().is_none();
+            #[cfg(feature = "sqlite-semantic-yield-candidate")]
+            let ordinary_batch = ordinary_batch && task.semantic_yield.is_none();
+            if ordinary_batch {
+                store.observe_cas_staging_error(&claim.fence);
+            }
+            return Err(Error::MaterializationStaging);
+        }
         Err(Error::LeaseLost | Error::LeaseRenewalStale | Error::Materialization) => {
             return Err(Error::Materialization);
         }
@@ -1143,8 +1163,12 @@ fn inspect_args(mut args: impl Iterator<Item = OsString>) -> Result<(String, Bac
 
 pub(super) fn inspect(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let (asset, backend) = inspect_args(args)?;
-    let report = inspect_backend(&backend, &asset)?;
-    write_response(&report)?;
+    match &backend {
+        Backend::Sqlite(db) => write_response(
+            &store::open_sqlite_read_only(db)?.inspect_stopped_preview_materialization(&asset)?,
+        )?,
+        Backend::Postgres => write_response(&inspect_backend(&backend, &asset)?)?,
+    }
     Ok(0)
 }
 

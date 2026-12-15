@@ -51,6 +51,35 @@ def check_report(report, asset, status):
     require(len(ids) == len(PAYLOADS), "batch reused a materialization ID")
 
 
+def check_staging_observation(db, report, observed):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        rows = con.execute("SELECT attempt, kind FROM preview_cas_staging_observation").fetchall()
+        if not observed:
+            require(not rows and "staging_observation" not in report, "invented staging observation")
+            return
+        [(namespace, incarnation)] = con.execute(
+            "SELECT namespace, incarnation FROM deployment"
+        ).fetchall()
+        [(attempt, run, revision, task, epoch, deployment, worker)] = con.execute(
+            "SELECT id, run, revision, task, epoch, deployment, worker FROM attempt"
+        ).fetchall()
+    kind = "cas_staging_install_error"
+    require(deployment == incarnation and rows == [(attempt, kind)], "wrong staging observation pin")
+    require(
+        report.pop("staging_observation", None) == {
+            "kind": kind,
+            "fence": {
+                "deployment": {"namespace": namespace, "incarnation": incarnation},
+                "invocation": {"run": run, "revision": revision, "task": task},
+                "worker_incarnation": worker,
+                "attempt": attempt,
+                "epoch": epoch,
+            },
+        },
+        "inspection did not expose the exact original fence",
+    )
+
+
 def check_artifacts(batch, cas):
     blobs = set()
     for key, payload in PAYLOADS.items():
@@ -358,6 +387,8 @@ def check_journey(root, flow, env, pg=None):
             )
         for key in PAYLOADS:
             persisted = json.loads(invoke(mode, ["inspect-materialization", key], db))
+            if not pg:
+                check_staging_observation(db, persisted, mode == "second-install-refused")
             check_report(persisted, key, status)
             if report is not None:
                 require(
