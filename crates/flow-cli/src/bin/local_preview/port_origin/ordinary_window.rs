@@ -3,7 +3,10 @@ use super::Plan;
 use crate::{
     partition_registry,
     private_operator_config::{read_private_config, validate_private_database},
-    runner::wire::{BoundWindow, MappedWindowProfile as Profile, MonthlyExactInput, identifier},
+    runner::wire::{
+        BoundWindow, MappedWindowProfile as Profile, MonthlyExactInput, MonthlyWindowMember,
+        identifier,
+    },
 };
 use flow_core::partition::{inverse_with_meter, window};
 use flow_model::{
@@ -44,12 +47,17 @@ const LIMITS: Limits = Limits {
 };
 const MAX_MEMBERS: usize = MAX_TASKS as usize - 1;
 
+#[path = "ordinary_window/sparse.rs"]
+mod sparse;
+
 struct Prepared {
     window_pin: String,
     exact_input_pin: Option<String>,
     inputs: BTreeMap<String, String>,
     report: Value,
 }
+
+type ScalarSource<'a> = (PinnedSpace, Vec<&'a MonthlyWindowMember>, Option<String>);
 
 pub(in crate::runner) enum Publication {
     Single(MappedWindowSink),
@@ -595,6 +603,9 @@ impl Profile {
                 .map(|s| s.asset.as_str())
                 .collect()
         };
+        // In a sparse run an unselected member must not execute as a
+        // disconnected ordinary task either. Reuse the closed-root check.
+        let closed = !assets.is_empty() || self.registered_region_mapping.is_some();
         if plan.artifacts
             || plan.has_objects()
             || plan.has_named()
@@ -616,12 +627,12 @@ impl Profile {
                     } else {
                         !task.assets.is_empty()
                     })
-                    || (!assets.is_empty()
+                    || (closed
                         && (task.subsettable
                             || (task.name != self.consumer
                                 && (!task.inputs.is_empty() || !sources.contains(&task.name)))))
             })
-            || (!assets.is_empty() && plan.tasks.len() != sources.len() + 1)
+            || (closed && plan.tasks.len() != sources.len() + 1)
             || !plan
                 .tasks
                 .iter()
@@ -647,10 +658,6 @@ impl Profile {
             (1, _, None, None) | (2, None, Some(_), None) | (3, None, None, Some(_))
         ) || !identifier(&self.consumer)
             || self.members.len() > MAX_MEMBERS
-            || !self
-                .members
-                .windows(2)
-                .all(|w| w[0].utc_seconds < w[1].utc_seconds)
             || self.members.iter().any(|row| {
                 !identifier(&row.input)
                     || !identifier(&row.producer)
@@ -666,56 +673,50 @@ impl Profile {
         {
             return Err(INVALID);
         }
+        let sparse = self.registered_region_mapping.is_some();
+        if self
+            .members
+            .iter()
+            .any(|row| row.region.is_some() != sparse)
+            || (sparse
+                && (self.version != 1
+                    || self.selected_publication.is_some()
+                    || self.week_start.is_none()))
+        {
+            return Err(BINDING);
+        }
+        if !sparse
+            && !self
+                .members
+                .windows(2)
+                .all(|w| w[0].utc_seconds < w[1].utc_seconds)
+        {
+            return Err(INVALID);
+        }
         let mut budget = 128 * 1024usize;
         let mut charge = |units| {
             budget = budget.checked_sub(units).ok_or(Error("RESOURCE_LIMIT"))?;
             Ok(())
         };
         let (civil, target_axis, pin_format) = self.civil_window()?;
-        // Native space members are ordered by canonical bytes (decimal text
-        // for an int coordinate), rather than by UTC value.
-        let indexed: BTreeMap<_, _> = self
-            .members
-            .iter()
-            .map(|member| (member.utc_seconds.to_string(), member))
-            .collect();
-        let mut source_definition = space_definition(
-            "utc_seconds",
-            indexed
-                .keys()
-                .map(|decimal| json!({"tag": "int", "decimal": decimal})),
-        );
-        let membership_revision = if let Some(registered) = &self.registered_source {
-            let source = partition_registry::read_space(
-                Path::new(&registered.registry),
-                &registered.workspace_id,
-                &registered.space_revision,
-            )?;
-            let Some(AxisDefinition::Dynamic {
-                membership_revision_id,
-            }) = source.axis_definitions.get("utc_seconds")
-            else {
-                return Err(BINDING);
-            };
-            let membership_revision_id = membership_revision_id.clone();
-            source_definition.axis_definitions.insert(
-                "utc_seconds".into(),
-                AxisDefinition::Dynamic {
-                    membership_revision_id: membership_revision_id.clone(),
-                },
-            );
-            if source_definition != source {
-                return Err(BINDING);
-            }
-            Some(membership_revision_id)
+        let (source, target, ordered, membership_revision, projection) = if sparse {
+            let (source, projection) = sparse::read(self, &mut charge)?;
+            let target = projection.target.clone();
+            (
+                source,
+                target,
+                self.members.iter().collect(),
+                None,
+                Some(projection),
+            )
         } else {
-            None
+            let (source, ordered, membership_revision) = self.scalar_source()?;
+            let target = space(
+                target_axis,
+                [json!({"tag": "int", "decimal": self.anchor_local_seconds.to_string()})],
+            )?;
+            (source, target, ordered, membership_revision, None)
         };
-        let source = pin_space(source_definition)?;
-        let target = space(
-            target_axis,
-            [json!({"tag": "int", "decimal": self.anchor_local_seconds.to_string()})],
-        )?;
         let time_axis = json!({
             "space_revision_id": source.id(), "axis": "utc_seconds", "tzif_hex": self.tzif_hex,
             "start_utc": self.horizon_start_utc.to_string(), "end_utc": self.horizon_end_utc.to_string(),
@@ -725,12 +726,16 @@ impl Profile {
         let intervals =
             calendar.resolve_local_window_unique_boundaries(civil, LIMITS, &mut charge)?;
         let selected = window::select(&source, "utc_seconds", &intervals, LIMITS, &mut charge)?;
-        let pairs: Vec<_> = selected
-            .member_indices()
-            .iter()
-            .map(|&index| (index, 0))
-            .collect();
-        let relation = MappingRelation::new(&source, &target, &pairs, LIMITS)?;
+        let relation = if let Some(projection) = &projection {
+            projection.compose(&source, &selected, &mut charge)?
+        } else {
+            let pairs: Vec<_> = selected
+                .member_indices()
+                .iter()
+                .map(|&index| (index, 0))
+                .collect();
+            MappingRelation::new(&source, &target, &pairs, LIMITS)?
+        };
         let selected = inverse_with_meter(
             &relation,
             &PartitionSubset::new(&target, &[0], LIMITS)?,
@@ -739,8 +744,10 @@ impl Profile {
             LIMITS,
             &mut charge,
         )?;
+        if sparse && selected.member_indices().is_empty() {
+            return Err(BINDING);
+        }
         let relation_revision = relation_revision(&relation)?;
-        let ordered: Vec<_> = indexed.values().collect();
         let mut bindings = BTreeMap::new();
         let mut required = Vec::new();
         for &index in selected.member_indices() {
@@ -761,10 +768,12 @@ impl Profile {
             {
                 return Err(BINDING);
             }
-            required.push(
-                json!({"source_member": index, "utc_seconds": member.utc_seconds,
-                "input": member.input, "producer": member.producer}),
-            );
+            let mut evidence = json!({"source_member": index, "utc_seconds": member.utc_seconds,
+                "input": member.input, "producer": member.producer});
+            if let Some(region) = &member.region {
+                evidence["region"] = json!(region);
+            }
+            required.push(evidence);
         }
         let mut report = json!({
             "version": 1, "consumer": self.consumer, "execution_authorized": false,
@@ -777,6 +786,9 @@ impl Profile {
         });
         if let Some(membership_revision) = membership_revision {
             report["membership_revision"] = json!(membership_revision);
+        }
+        if let Some(projection) = projection {
+            projection.report(&source, &mut report);
         }
         if let Some(week_start) = self.week_start {
             report["week_start"] = json!(week_start);
@@ -795,7 +807,8 @@ impl Profile {
         }
         let window_pin = blob_digest(&flow_model::identity::canonical(
             &json!({
-                "format": pin_format, "profile": window_profile, "selection": report,
+                "format": if sparse { "rustflow/ordinary-sparse-region-weekly-window/v1" } else { pin_format },
+                "profile": window_profile, "selection": report,
             }),
             Limits {
                 bytes: 96 * 1024,
@@ -831,6 +844,51 @@ impl Profile {
             inputs: bindings,
             report,
         })
+    }
+
+    fn scalar_source(&self) -> Result<ScalarSource<'_>, Error> {
+        // Native space members are ordered by canonical bytes (decimal text
+        // for an int coordinate), rather than by UTC value.
+        let indexed: BTreeMap<_, _> = self
+            .members
+            .iter()
+            .map(|member| (member.utc_seconds.to_string(), member))
+            .collect();
+        let mut definition = space_definition(
+            "utc_seconds",
+            indexed
+                .keys()
+                .map(|decimal| json!({"tag": "int", "decimal": decimal})),
+        );
+        let membership = if let Some(registered) = &self.registered_source {
+            let source = partition_registry::read_space(
+                Path::new(&registered.registry),
+                &registered.workspace_id,
+                &registered.space_revision,
+            )?;
+            let Some(
+                axis @ AxisDefinition::Dynamic {
+                    membership_revision_id,
+                },
+            ) = source.axis_definitions.get("utc_seconds")
+            else {
+                return Err(BINDING);
+            };
+            definition
+                .axis_definitions
+                .insert("utc_seconds".into(), axis.clone());
+            if definition != source {
+                return Err(BINDING);
+            }
+            Some(membership_revision_id.clone())
+        } else {
+            None
+        };
+        Ok((
+            pin_space(definition)?,
+            indexed.into_values().collect(),
+            membership,
+        ))
     }
 }
 

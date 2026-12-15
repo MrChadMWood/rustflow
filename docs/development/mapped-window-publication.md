@@ -8,6 +8,13 @@ scalar-only and single-output profiles with unchanged pins and receipt
 projections. `flow materialize` is not a substitute for the mapped civil
 output coordinate.
 
+The [registered sparse time×region input](../runbooks/local-preview.md#bind-a-registered-hourly-week-for-one-renamed-region)
+uses the ordinary scalar route only. It composes native sparse TimeWindow
+selection with an exact registered singleton static rename. The existing
+publication versions, their input pins and their native claim boundary do
+not change. `tests/installed/ordinary_sparse_region_window.py <exact-wheel>`
+exercises the scalar journey.
+
 ## Implemented native boundary
 
 `SqliteTaskStore::submit_mapped_window_sink` accepts a trusted planner
