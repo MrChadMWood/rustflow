@@ -1739,6 +1739,24 @@ already staged may remain in the CAS without accepted coverage. An uncertain
 attempt retains its fence without automatic repeat. This profile is limited to
 a fresh owner-private SQLite run with those two required outputs.
 
+##### Publish two selected civil days and an unpartitioned sibling
+
+Use profile `version: 3` and replace the previous publication field with
+`selected_two_day_publication`. Include `civil` as above,
+`second_day_start_local_seconds: 1730764800`, and
+`unpartitioned_asset: "summary:total"`. This selects November 3 and November
+5 in the example, with no coverage implied for November 4.
+
+The sink declares the two assets as before, but returns bytes by **slot**:
+`"civil-day:1730592000"`, `"civil-day:1730764800"`, and `"whole-asset"`.
+All three slots are required and may contain at most 2,048 bytes combined.
+Re-bind and use the new pins with the same SQLite run, resume, and inspection
+commands. Inspection lists three requested slots and, after completion,
+three accepted artifacts on one original receipt. On interruption or partial
+staging, resume cannot publish a subset or repeat an unresolved sink.
+This profile uses inline mapped membership; registry-backed publication is
+currently refused.
+
 ##### Bind a month to registered dynamic membership
 
 Use an owner-private local partition registry when the sparse source membership
