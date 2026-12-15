@@ -1,12 +1,9 @@
-//! Owner-pinned monthly selection over the stock ordinary SQLite DAG.
+//! Owner-pinned civil input selection over the stock ordinary SQLite DAG.
 use super::Plan;
 use crate::{
     partition_registry,
     private_operator_config::{read_private_config, validate_private_database},
-    runner::wire::{
-        BoundWindow, MonthlyExactInput, MonthlyWindowProfile as Profile, identifier,
-        monthly_window_revision,
-    },
+    runner::wire::{BoundWindow, MappedWindowProfile as Profile, MonthlyExactInput, identifier},
 };
 use flow_core::partition::{inverse_with_meter, window};
 use flow_model::{
@@ -103,7 +100,8 @@ impl BoundWindow {
         }
         if prepared.window_pin != self.window_pin
             || prepared.exact_input_pin != self.exact_input_pin
-            || prepared.revision(&graph_revision, publication.as_ref()) != self.plan_revision
+            || prepared.revision(&self.profile, &graph_revision, publication.as_ref())
+                != self.plan_revision
         {
             return Err(BINDING);
         }
@@ -182,10 +180,15 @@ impl Prepared {
         }))
     }
 
-    fn revision(&self, graph_revision: &str, publication: Option<&BoundPublication>) -> String {
+    fn revision(
+        &self,
+        profile: &Profile,
+        graph_revision: &str,
+        publication: Option<&BoundPublication>,
+    ) -> String {
         publication.map_or_else(
             || {
-                monthly_window_revision(
+                profile.scalar_revision(
                     graph_revision,
                     &self.window_pin,
                     self.exact_input_pin.as_deref(),
@@ -398,7 +401,7 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             profile.verify_inputs(&plan, &prepared.inputs)?;
             let graph_revision = plan.graph_revision().map_err(|_| INVALID)?;
             let publication = prepared.publication(&profile, &graph_revision)?;
-            let plan_revision = prepared.revision(&graph_revision, publication.as_ref());
+            let plan_revision = prepared.revision(&profile, &graph_revision, publication.as_ref());
             match (verb, operands) {
                 ("bind-window", []) => {}
                 ("run-window", [expected_pin, expected_revision, exact_pin @ ..])
@@ -444,7 +447,7 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
                 .filter(|v| valid_digest(v))
                 .ok_or(INVALID)?;
             let publication = prepared.publication(&profile, graph_revision)?;
-            let plan_revision = prepared.revision(graph_revision, publication.as_ref());
+            let plan_revision = prepared.revision(&profile, graph_revision, publication.as_ref());
             let incarnation = incarnation.to_str().ok_or(INVALID)?;
             let db = Path::new(db);
             validate_private_database(db, uid)?;
@@ -472,6 +475,51 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
 }
 
 impl Profile {
+    fn civil_window(&self) -> Result<(LocalWindow, &str, &str), Error> {
+        match (self.week_start, self.preceding_months) {
+            (Some(start), None) => {
+                // Native civil publication currently validates its day slots
+                // against a month-start anchor. A weekly input is scalar only.
+                if self.version != 1
+                    || self.selected_publication.is_some()
+                    || !matches!(
+                        self.exact_input,
+                        Some(MonthlyExactInput::Unpartitioned { .. })
+                    )
+                {
+                    return Err(BINDING);
+                }
+                let week = LocalWindow::containing_week(start, self.anchor_local_seconds)?;
+                if week.start() != self.anchor_local_seconds {
+                    return Err(INVALID);
+                }
+                Ok((
+                    week,
+                    "week_start_local",
+                    "rustflow/ordinary-weekly-window/v1",
+                ))
+            }
+            (None, Some(preceding)) => {
+                let month =
+                    LocalWindow::containing(LocalGrain::Month, self.anchor_local_seconds, 0)?;
+                if month.start() != self.anchor_local_seconds {
+                    return Err(INVALID);
+                }
+                let civil = LocalWindow::containing(
+                    LocalGrain::Month,
+                    self.anchor_local_seconds,
+                    preceding,
+                )?;
+                Ok((
+                    civil,
+                    "month_start_local",
+                    "rustflow/ordinary-monthly-window/v1",
+                ))
+            }
+            _ => Err(INVALID),
+        }
+    }
+
     fn verify_inputs(&self, plan: &Plan, expected: &BTreeMap<String, String>) -> Result<(), Error> {
         let sources: BTreeSet<_> = expected.values().collect();
         let pair = self
@@ -569,15 +617,7 @@ impl Profile {
             budget = budget.checked_sub(units).ok_or(Error("RESOURCE_LIMIT"))?;
             Ok(())
         };
-        let month = LocalWindow::containing(LocalGrain::Month, self.anchor_local_seconds, 0)?;
-        if month.start() != self.anchor_local_seconds {
-            return Err(INVALID);
-        }
-        let civil = LocalWindow::containing(
-            LocalGrain::Month,
-            self.anchor_local_seconds,
-            self.preceding_months,
-        )?;
+        let (civil, target_axis, pin_format) = self.civil_window()?;
         // Native space members are ordered by canonical bytes (decimal text
         // for an int coordinate), rather than by UTC value.
         let indexed: BTreeMap<_, _> = self
@@ -619,8 +659,8 @@ impl Profile {
         };
         let source = pin_space(source_definition)?;
         let target = space(
-            "month_start_local",
-            [json!({"tag": "int", "decimal": month.start().to_string()})],
+            target_axis,
+            [json!({"tag": "int", "decimal": self.anchor_local_seconds.to_string()})],
         )?;
         let time_axis = json!({
             "space_revision_id": source.id(), "axis": "utc_seconds", "tzif_hex": self.tzif_hex,
@@ -651,6 +691,16 @@ impl Profile {
         let mut required = Vec::new();
         for &index in selected.member_indices() {
             let member = ordered[index];
+            if self.week_start.is_some() {
+                // Selection already proves interval membership. Verify
+                // alignment in local time without merging the two fold slots.
+                charge((intervals.len().ilog2() as usize + 1) * 16)?;
+                let interval_index = intervals.partition_point(|i| i.end_utc <= member.utc_seconds);
+                let offset = i64::from(intervals[interval_index].offset_seconds);
+                if (member.utc_seconds.rem_euclid(3600) + offset).rem_euclid(3600) != 0 {
+                    return Err(INVALID);
+                }
+            }
             if bindings
                 .insert(member.input.clone(), member.producer.clone())
                 .is_some()
@@ -674,6 +724,9 @@ impl Profile {
         if let Some(membership_revision) = membership_revision {
             report["membership_revision"] = json!(membership_revision);
         }
+        if let Some(week_start) = self.week_start {
+            report["week_start"] = json!(week_start);
+        }
         // Keep the original window pin stable when a separate input is added.
         let mut window_profile = serde_json::to_value(self).map_err(|_| INVALID)?;
         let fields = window_profile.as_object_mut().ok_or(INVALID)?;
@@ -687,7 +740,7 @@ impl Profile {
         }
         let window_pin = blob_digest(&flow_model::identity::canonical(
             &json!({
-                "format": "rustflow/ordinary-monthly-window/v1", "profile": window_profile, "selection": report,
+                "format": pin_format, "profile": window_profile, "selection": report,
             }),
             Limits {
                 bytes: 96 * 1024,
