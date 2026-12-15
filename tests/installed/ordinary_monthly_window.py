@@ -84,7 +84,7 @@ def total(first, second, reference):
 """
 
 
-def exercise(root, flow, environment, *, mixed_output=False, two_day_output=False):
+def exercise(root, flow, environment, *, mixed_output=False, two_day_output=False, registered=None):
     profile = root / "window.json"
     source = root / "ordinary.py"
     source.write_text(SOURCE, encoding="utf-8")
@@ -928,6 +928,75 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
         require(len({row["slot"]["coordinate"] for row in (first, second, sibling)}) == 3, triple)
         require(len({row["slot"]["binding"] for row in (first, second, sibling)}) == 3, triple)
 
+        if registered:
+            registry = root / "partitions"
+            declaration_file = root / "partition-record.json"
+            serial = 0
+
+            def registry_command(verb, path, *args):
+                nonlocal serial
+                serial += 1
+                return json.loads(call("mapped", verb, path, *args, f"command:r128:{serial:032x}").stdout)
+
+            def register(kind, payload):
+                declaration_file.write_text(json.dumps({"kind": kind, "payload": payload}), encoding="utf-8")
+                declaration_file.chmod(0o600)
+                return registry_command("register-partition", registry, declaration_file)["record_id"]
+
+            def scalar(seconds):
+                return {"tag": "int", "decimal": str(seconds)}
+
+            def membership(members, previous=None, retired=()):
+                # Active but absent from every sparse space, inside the month.
+                seconds = [row["utc_seconds"] for row in members] + [1730782800]
+                return register("partition_membership", {
+                    "axis": "utc_seconds", "value_type": "INT", "previous_revision_id": previous,
+                    "active_values": [scalar(n) for n in sorted(seconds)],
+                    "retired_values": [scalar(n) for n in retired],
+                })
+
+            def space(member_revision, members):
+                return register("partition_space", {
+                    "axes": ["utc_seconds"],
+                    "members": [{"utc_seconds": scalar(row["utc_seconds"])} for row in members],
+                    "axis_definitions": {
+                        "utc_seconds": {"kind": "DYNAMIC", "membership_revision_id": member_revision},
+                    },
+                })
+
+            workspace = registry_command("init-partitions", registry)["workspace_id"]
+            original_membership = membership(fold_members)
+            original_space = space(original_membership, fold_members)
+            registry_pin = {"registry": str(registry), "workspace_id": workspace, "space_revision": original_space}
+            two_day_profile |= {"registered_source": registry_pin}
+            # Prove this exact registration with the existing scalar route,
+            # not a mock, an inline list, or a v3 profile rejected on syntax.
+            write(side_profile | {"registered_source": registry_pin})
+            source.write_text(UNPARTITIONED_SOURCE, encoding="utf-8")
+            scalar_pin = bind()
+            require(scalar_pin["membership_revision"] == original_membership, scalar_pin)
+            require(scalar_pin["source_space_revision"] == original_space, scalar_pin)
+            require(scalar_pin["required_inputs"] == triple["required_inputs"], scalar_pin)
+            print(f"registered scalar proof: {workspace=} {original_membership=} {original_space=}")
+            source.write_text(two_day_source, encoding="utf-8")
+            write(two_day_profile)
+            if registered == "baseline":
+                refused = call("mapped", "bind-window", profile, source, status=None)
+                require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in refused.stderr and not refused.stdout, refused)
+                print("registered v3 baseline refusal:", refused.stderr.strip())
+                return
+            inline = triple
+            triple = bind()
+            require(triple["window_pin"] == scalar_pin["window_pin"] != inline["window_pin"], triple)
+            require(triple["plan_revision"] != inline["plan_revision"], triple)
+            for field in ("membership_revision", "source_space_revision", "required_inputs", "exact_input_pin"):
+                require(triple[field] == scalar_pin[field], triple)
+            for request, old_request in zip(triple["requested_coverage"], inline["requested_coverage"], strict=True):
+                require(request["slot_key"] == old_request["slot_key"]
+                        and request["slot"]["coordinate"] == old_request["slot"]["coordinate"]
+                        and request["slot"]["scope"] == old_request["slot"]["scope"], request)
+            first, second, sibling = triple["requested_coverage"]
+
         def run_v3(target, store, identity, status=0):
             return paired_run("resume-window", target, store, "--incarnation", identity,
                               expected=triple, status=status)
@@ -1057,9 +1126,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--mixed-output", action="store_true")
-    parser.add_argument("--two-day-output", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--two-day-output", action="store_true")
+    modes.add_argument("--registered-v3", choices=("baseline", "candidate"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="rf-ordinary-window-") as temp:
         root = Path(temp)
         flow, env = install_sqlite_venv(root, args.wheel.resolve(strict=True))
-        exercise(root, flow, env, mixed_output=args.mixed_output, two_day_output=args.two_day_output)
+        exercise(root, flow, env, mixed_output=args.mixed_output,
+                 two_day_output=args.two_day_output or bool(args.registered_v3), registered=args.registered_v3)
