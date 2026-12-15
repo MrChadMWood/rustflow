@@ -1718,6 +1718,56 @@ For scalar execution do not set any `selected_*publication` fields. To publish
 with a registered weekly input, use the v3 route below and explicitly select
 the publication month separately from the input week.
 
+##### Bind a registered hourly week for one renamed region
+
+Use the scalar weekly profile and the independent unpartitioned `exact_input`.
+In the [owner-private registry](#bind-a-month-to-registered-dynamic-membership),
+register a source space with `axes: ["region", "utc_seconds"]` and list the
+actual tuples. For example:
+
+```json
+{"region":{"tag":"text","value":"raw-harbor"},"utc_seconds":{"tag":"int","decimal":"1730260800"}}
+```
+
+Use the exact source space in `registered_source`. Match every registered
+tuple with one profile member **in registered member order**: the example
+tuple could use `{"region":"raw-harbor","utc_seconds":1730260800,"input":"opening","producer":"a_open"}`.
+Two tuples may have the same UTC second and different regions. Do not add
+rows for missing combinations, even when both axis values occur elsewhere.
+
+Register two static `partition_space` records with `axes: ["region"]`, each
+with one tagged text member: the source label (for example `raw-harbor`) and
+the renamed target label (for example `service-coast`). Then use
+`flow mapped register-partition` to register this owner-private declaration:
+
+```json
+{
+  "kind": "partition_mapping",
+  "payload": {
+    "source_space_revision_id": "<source label space record_id>",
+    "target_space_revision_id": "<target label space record_id>",
+    "pairs": [[0, 0]]
+  }
+}
+```
+
+Set `"registered_region_mapping": "<mapping record_id>"` in the window profile.
+The planner selects only actual tuples in the pinned civil week whose region
+matches the source label of the rename. It refuses an empty window-region
+intersection; the whole side input alone does not authorize this run. The DAG
+must contain only the selected scalar producers, the whole input producer,
+and their consumer with exactly those DATA edges. It must not contain the
+unselected producers, even as disconnected tasks. This profile does not
+publish assets or support codecs, configured placement or PostgreSQL.
+
+Use `bind-window`, `run-window`, `resume-window` and `inspect-window` with the
+same pins as the scalar weekly route. `bind-window` reports the mapping
+revision, both labels, exact source member indices and the composed relation
+revision. A different rename changes the window and plan pins even when the
+ordinary edges are unchanged. Stopped inspection still needs the exact
+registered evidence; it reports the original named producer receipts without
+running Python task bodies or reading an artifact store.
+
 ##### Publish one mapped civil day on SQLite
 
 With inline sparse monthly members and one `unpartitioned` side input, add

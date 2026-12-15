@@ -368,6 +368,12 @@ pub(super) struct MappedWindowProfile {
     pub(super) members: Vec<MonthlyWindowMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) registered_source: Option<MonthlyRegisteredSource>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(super) registered_region_mapping: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) exact_input: Option<MonthlyExactInput>,
     #[serde(
@@ -476,6 +482,12 @@ pub(super) enum UnpartitionedInputKind {
 #[serde(deny_unknown_fields)]
 pub(super) struct MonthlyWindowMember {
     pub(super) utc_seconds: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(super) region: Option<String>,
     pub(super) producer: String,
     pub(super) input: String,
 }

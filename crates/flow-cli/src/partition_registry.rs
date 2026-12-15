@@ -1,7 +1,7 @@
 //! Owner-local partition declarations, separate from native task admission.
 use crate::{observation_local_profile, private_operator_config::read_private_file};
 use flow_model::{
-    Error,
+    Error, Limits,
     asset::{self, AssetPayload, PartitionSpace},
     value,
 };
@@ -26,7 +26,12 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             value::exact_fields(input.as_object().ok_or(INVALID)?, &["kind", "payload"])?;
             let kind = input["kind"]
                 .as_str()
-                .filter(|kind| matches!(*kind, "partition_membership" | "partition_space"))
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "partition_membership" | "partition_space" | "partition_mapping"
+                    )
+                })
                 .ok_or(INVALID)?;
             let record = AssetPayload::parse(kind, &input["payload"], profile.limits)?
                 .record(profile.limits)?;
@@ -51,6 +56,21 @@ pub(super) fn read_space(
     space_revision: &str,
 ) -> Result<PartitionSpace, Error> {
     asset::content_ref(space_revision, "partition_space")?;
+    read_registered(registry, workspace_id, |snapshot, limits| {
+        let record = snapshot.asset_record(space_revision)?;
+        let AssetPayload::Partitions(space) = asset::parse_record(&record["record"], limits)?
+        else {
+            return Err(INVALID);
+        };
+        Ok(space)
+    })
+}
+
+pub(super) fn read_registered<T>(
+    registry: &Path,
+    workspace_id: &str,
+    read: impl FnOnce(&flow_store::Snapshot<'_>, Limits) -> Result<T, Error>,
+) -> Result<T, Error> {
     if !flow_model::identity::is_event_id("workspace", workspace_id) {
         return Err(INVALID);
     }
@@ -60,10 +80,5 @@ pub(super) fn read_space(
     if scope["workspace_id"] != workspace_id || scope.get("restoration").is_some() {
         return Err(Error("ORDINARY_PARTITION_REGISTRY_MISMATCH"));
     }
-    let record = snapshot.asset_record(space_revision)?;
-    let AssetPayload::Partitions(space) = asset::parse_record(&record["record"], profile.limits)?
-    else {
-        return Err(INVALID);
-    };
-    Ok(space)
+    read(&snapshot, profile.limits)
 }
