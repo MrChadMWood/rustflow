@@ -91,6 +91,8 @@ pub(super) struct Group {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Profile {
+    #[serde(default, deserialize_with = "supported")]
+    pub(super) supported: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub(super) capabilities: BTreeSet<String>,
     #[serde(default = "online")]
@@ -99,6 +101,12 @@ pub(super) struct Profile {
     pub(super) allow: Option<TaskSelection>,
     #[serde(default, deserialize_with = "selection")]
     pub(super) exclude: TaskSelection,
+}
+
+fn supported<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    unique_map(d).map(Some)
 }
 
 // Authoring uses explicit lower-case scope names. Project only the shape here;

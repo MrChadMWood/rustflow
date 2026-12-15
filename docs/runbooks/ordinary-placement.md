@@ -55,12 +55,21 @@ root; mixed named codecs, shared workers, and versioned S3 are outside this rout
   groups, with duplicates collapsed. Exclusions use the same syntax and take
   precedence over every allow entry. Omit `allow` to allow all supported tasks;
   `"allow": {}` allows none. Omit `exclude` to exclude nothing.
-- The runner derives exact executable support from the validated DAG and
-  launches workers from that source; the configuration cannot supply a support
-  digest. Selection narrows eligibility: native admission still requires the
-  matching route and **all** the task's capability labels. Capabilities are
-  trusted deployment declarations, not credentials or enforced isolation. Do
-  not put secrets in the file.
+- A profile's optional `supported` object maps executable task names to exact
+  `sha256:…` definition digests. For these ordinary DAGs, use the
+  `plan_revision` reported by `flow explain` (start with an omitted
+  `supported` field). Omit `supported` to use every exact definition in the
+  validated DAG; `"supported": {}` declares no support. Unknown task names
+  and malformed digests are rejected. A well-formed but different digest,
+  including a pin from an earlier DAG revision, does not match. The runner
+  still launches workers from the validated source: a declaration only
+  narrows support and does not install code or verify another environment.
+  Explicit declarations are not supported with owned domains.
+- Executable support, allow/exclude, hard routes and **all** required
+  capability labels must match. Neither group inclusion nor preference can
+  make an unsupported revision eligible. Capabilities are trusted deployment
+  declarations, not credentials or enforced isolation. Do not put secrets in
+  the file.
 - A profile is online for this command unless it has `"online": false`. At most
   two profiles may be online; a configuration can list up to 32 total. Before
   opening a database for the command, the runner checks the complete DAG. If no
@@ -178,7 +187,7 @@ flow explain dag.py --placement placement.json --worker local_worker
 The command and `flow_sdk.local.explain()` return versioned JSON with the exact
 plan revision and matching task/profile pairs. A pair has `compatible`, the
 profile's declared `online` flag, and hard-policy `reasons`, such as
-`outside_allow_list`, `explicitly_excluded`, `slot_mismatch` or
+`unsupported_revision`, `outside_allow_list`, `explicitly_excluded`, `slot_mismatch` or
 `missing_capability`. Group members remain visible even when other constraints
 make them incompatible. An offline but compatible profile is not a routing
 conflict. The query also works when no profile could run a task.
@@ -285,7 +294,8 @@ For PostgreSQL, pass `postgres=True` instead of `db`.
 Run installs revision 1 on a fresh store. To reopen or edit policy, include the
 last inspected `placement_revision` as `"expected_revision"` in the replacement
 configuration. Use the exact original source and per-task capability requirements.
-Groups, routes and profiles can change. Changing group membership does not
+Groups, routes and profiles (including their executable support) can change.
+Changing group membership does not
 require rewriting profiles that select those groups. A successful replacement
 installs a new revision and fresh worker incarnations atomically. New claims
 use the new membership; old incarnations stop admitting new work. Already
@@ -322,6 +332,8 @@ Installed verification: `python3 -B tests/installed/ordinary_placement.py
 /absolute/path/to/preview.whl` (use `--postgres` for the local PostgreSQL fixture).
 Use `--offline-update` for just the SQLite policy update with an active
 attempt and a queued offline-only task.
+Use `--definition-update` for the focused exact worker support, offline
+distinction and original-fence replacement journey.
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
 For the focused stock SQLite named JSON preference, epoch-zero and exact
