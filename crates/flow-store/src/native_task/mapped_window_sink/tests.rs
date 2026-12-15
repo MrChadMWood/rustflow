@@ -166,7 +166,7 @@ fn exact_day_claim_and_verified_bytes_publish_only_on_the_original_fence() {
         writer.complete_bundle(&completion, &bundle).unwrap();
         root_completions.push((completion, bundle));
     }
-    assert_eq!(ready(), [pin.invocation.clone()]);
+    assert_eq!(ready().as_slice(), std::slice::from_ref(&pin.invocation));
     assert!(
         writer
             .claim(&pin.invocation, &worker, MAX_LEASE_MS)

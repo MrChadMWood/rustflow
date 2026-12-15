@@ -114,7 +114,9 @@ fn tzif(hex: &str) -> Result<Vec<u8>> {
         _ => Err(CommandError::from(Rejection::Invalid)),
     };
     hex.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| Ok(nibble(pair[0])? * 16 + nibble(pair[1])?))
         .collect()
 }
