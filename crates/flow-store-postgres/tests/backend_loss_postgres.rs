@@ -1,10 +1,15 @@
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{
-    Deployment, Invocation, InvocationId, LossPolicy, Recovery, TaskCommands,
+    Deployment, Invocation, InvocationId, LossPolicy, Recovery, Rejection, TaskCommands,
 };
 use flow_runtime::native_worker::{RunError, run_ordinary};
 use flow_store_postgres::{Error, PostgresTasks};
-use postgres::{Client, NoTls};
+use postgres::{Config, NoTls};
 
 fn invocation(task: &str, loss_policy: LossPolicy) -> Invocation {
     Invocation {
@@ -23,8 +28,14 @@ fn invocation(task: &str, loss_policy: LossPolicy) -> Invocation {
 #[test]
 #[ignore = "disposable PostgreSQL database required; run tools/test-native-postgres.sh"]
 fn lost_worker_session_cannot_publish_or_dispatch_again() {
-    let url = std::env::var("RUSTFLOW_TEST_POSTGRES").unwrap();
-    let connect = || Client::connect(&url, NoTls).unwrap();
+    let mut config: Config = std::env::var("RUSTFLOW_TEST_POSTGRES")
+        .unwrap()
+        .parse()
+        .unwrap();
+    config
+        .connect_timeout(Duration::from_secs(5))
+        .options("-c statement_timeout=10000");
+    let connect = || config.connect(NoTls).unwrap();
     let deployment = Deployment {
         namespace: "backend-loss".into(),
         incarnation: "first".into(),
@@ -50,7 +61,7 @@ fn lost_worker_session_cannot_publish_or_dispatch_again() {
         &mut doomed,
         &held.id,
         &owner,
-        60_000,
+        1_000,
         |_| {
             let gone: bool = admin
                 .query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid])
@@ -83,16 +94,34 @@ fn lost_worker_session_cannot_publish_or_dispatch_again() {
     let mut healthy = PostgresTasks::attach(connect(), deployment).unwrap();
     assert!(healthy.lookup(&request.commit).unwrap().is_none());
     assert!(healthy.pending_outcomes(1).unwrap().is_empty());
-    let other = healthy.register_worker("other").unwrap();
-    // Force eligibility by changing only the fixture's persisted deadline.
-    admin
-        .execute(
-            "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
-            &[&request.fence.attempt],
+    let unchanged = admin
+        .query_one(
+            "SELECT state, epoch FROM flow_native_v1.invocation
+             WHERE (run, revision, task) = ($1, $2, $3)",
+            &[&safe.id.run, &safe.id.revision, &safe.id.task],
         )
         .unwrap();
-    assert_eq!(healthy.recover_expired(&held.id).unwrap(), Recovery::Held);
+    assert_eq!(unchanged.get::<_, String>(0), "ready");
+    assert_eq!(unchanged.get::<_, i64>(1), 0);
+    let other = healthy.register_worker("other").unwrap();
+    // A replacement discovers the lease on the server clock without a hint or
+    // fixture edit to the stored deadline. Loss does not authorize repetition.
+    let until = Instant::now() + Duration::from_secs(5);
+    let expired = loop {
+        if let Some(id) = healthy.expired(1).unwrap().pop() {
+            break id;
+        }
+        assert!(Instant::now() < until, "the real lease did not expire");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(expired, held.id);
+    assert_eq!(healthy.recover_expired(&expired).unwrap(), Recovery::Held);
     assert!(healthy.claim(&held.id, &other, 60_000).unwrap().is_none());
+    assert!(matches!(
+        healthy.complete(&request),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(healthy.lookup(&request.commit).unwrap(), None);
     let accepted = run_ordinary(
         &mut healthy,
         &safe.id,
@@ -104,6 +133,7 @@ fn lost_worker_session_cannot_publish_or_dispatch_again() {
     .unwrap()
     .unwrap();
     assert!(!accepted.value);
+    assert_eq!(accepted.receipt.completion.fence.epoch, 1);
     assert_eq!(
         healthy.pending_outcomes(1).unwrap(),
         [accepted.receipt.completion.commit]

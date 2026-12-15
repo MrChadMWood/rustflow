@@ -6,7 +6,7 @@ use std::{
 
 use flow_model::native_task::{
     Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, MAX_DISCOVERY_PAGE,
-    OutcomeStatus, Recovery, Rejection, TaskCommands,
+    OutcomeStatus, PredecessorEvidence, ReadyPage, Recovery, Rejection, TaskCommands,
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
@@ -341,15 +341,26 @@ fn races_recovery_and_replay_on_postgres() {
     wait_until_expired(&mut observer, hold_claim.lease_until_ms);
     assert_eq!(reopened.recover_expired(&held.id).unwrap(), Recovery::Held);
     drop(reopened);
-    let (mut worker, owner, pid) = worker(url);
+    let (mut interrupted, owner, pid) = worker(url);
     assert_eq!(
-        worker.ready(None, 32).unwrap().ready,
+        interrupted.ready(None, 32).unwrap().ready,
         std::slice::from_ref(&ready.id)
     );
-    assert_eq!(worker.recover_expired(&held.id).unwrap(), Recovery::Held);
-    assert!(worker.claim(&held.id, &owner, 60_000).unwrap().is_none());
-    let progress = worker.claim(&ready.id, &owner, 60_000).unwrap().unwrap();
-    worker
+    assert_eq!(
+        interrupted.recover_expired(&held.id).unwrap(),
+        Recovery::Held
+    );
+    assert!(
+        interrupted
+            .claim(&held.id, &owner, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let progress = interrupted
+        .claim(&ready.id, &owner, 60_000)
+        .unwrap()
+        .unwrap();
+    interrupted
         .complete(&completion(&progress, "unrelated-result"))
         .unwrap();
 
@@ -362,10 +373,10 @@ fn races_recovery_and_replay_on_postgres() {
     );
     let unavailable = invocation("backend-unavailable", LossPolicy::RetrySafe);
     assert!(matches!(
-        worker.submit(&unavailable),
+        interrupted.submit(&unavailable),
         Err(Error::Database(_))
     ));
-    let replacement_client = PostgresTasks::attach(client(url), deployment()).unwrap();
+    let (mut replacement_client, replacement_owner, _) = worker(url);
     assert!(replacement_client.ready(None, 32).unwrap().ready.is_empty());
     assert_eq!(
         replacement_client
@@ -376,6 +387,40 @@ fn races_recovery_and_replay_on_postgres() {
             .fence,
         progress.fence
     );
+
+    // Leave a filtered key followed by a newly unblocked child at the crash
+    // cut. Finish the old sweep before the parent commits, then abandon it
+    // without subscribing to or passing a hint to the next process.
+    let blocked = invocation("restart-a-blocked", LossPolicy::Hold);
+    let child = invocation("restart-b-child", LossPolicy::Hold);
+    let parent = invocation("restart-z-parent", LossPolicy::Hold);
+    replacement_client.submit(&parent).unwrap();
+    for (task, predecessor) in [(&blocked, &held), (&child, &parent)] {
+        replacement_client
+            .submit_after(task, None, std::slice::from_ref(&predecessor.id.task))
+            .unwrap();
+    }
+    let parent_claim = replacement_client
+        .claim(&parent.id, &replacement_owner, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        replacement_client.ready(None, 4).unwrap(),
+        ReadyPage {
+            ready: vec![],
+            scanned: 2,
+            next: None,
+        }
+    );
+    assert!(
+        replacement_client
+            .claim(&child.id, &replacement_owner, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    replacement_client
+        .complete(&completion(&parent_claim, "restart-parent-result"))
+        .unwrap();
 }
 
 #[test]
@@ -398,6 +443,55 @@ fn acknowledged_decisions_after_restart() {
     let held = invocation("held", LossPolicy::Hold);
     assert_eq!(store.recover_expired(&held.id).unwrap(), Recovery::Held);
     assert!(store.claim(&held.id, &owner, 60_000).unwrap().is_none());
+
+    let blocked = invocation("restart-a-blocked", LossPolicy::Hold);
+    let child = invocation("restart-b-child", LossPolicy::Hold);
+    let first_page = store.ready(None, 1).unwrap();
+    assert_eq!(
+        first_page,
+        ReadyPage {
+            ready: vec![],
+            scanned: 1,
+            next: Some(blocked.id.clone()),
+        }
+    );
+    assert!(store.claim(&blocked.id, &owner, 60_000).unwrap().is_none());
+    let next = store.ready(first_page.next.as_ref(), 1).unwrap();
+    assert_eq!(next.ready, std::slice::from_ref(&child.id));
+    // A duplicate observation is the same advisory candidate, not a second
+    // grant. The authoritative claim pins the original parent acceptance.
+    let duplicate = store.ready(first_page.next.as_ref(), 1).unwrap();
+    assert_eq!(duplicate, next);
+    let claim = store
+        .claim(&next.ready[0], &owner, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.fence.epoch, 1);
+    let parent = store.lookup("restart-parent-result").unwrap().unwrap();
+    assert_eq!(parent.completion.fence.invocation.task, "restart-z-parent");
+    assert_eq!(parent.completion.outcome, digest('d'));
+    assert_eq!(
+        claim.predecessors,
+        [PredecessorEvidence {
+            task: parent.completion.fence.invocation.task,
+            commit: parent.completion.commit,
+            outcome: parent.completion.outcome,
+        }]
+    );
+    let (mut independent, owner, _) = worker(url);
+    assert!(
+        independent
+            .claim(&duplicate.ready[0], &owner, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let accepted = store
+        .complete(&completion(&claim, "restart-child-result"))
+        .unwrap();
+    assert_eq!(
+        independent.lookup("restart-child-result").unwrap(),
+        Some(accepted)
+    );
 
     discover_expired_and_validate_pins(url);
 }

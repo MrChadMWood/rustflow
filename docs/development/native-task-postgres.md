@@ -11,6 +11,55 @@ authorize writes or dispatch. A previously attached handle is rejected once the
 current incarnation changes.
 There is no peer discovery, leader, inbound worker RPC or broker in this slice.
 
+## Focused ordinary conformance on PostgreSQL 16.4
+
+Use a disposable PostgreSQL primary, accessible only on loopback, with fresh
+databases for the tests below. Enable `fsync`, `full_page_writes`, and
+`synchronous_commit`; record the actual server version, settings, and
+`pg_postmaster_start_time()` before and after restarting the same data volume.
+The native writer explicitly uses `READ COMMITTED` and transaction-local
+`synchronous_commit=on`. Attach, readiness and exact receipt reads use
+read-only `REPEATABLE READ` snapshots. The server default isolation is not a
+substitute for these native transaction settings.
+
+1. With `RUSTFLOW_TEST_POSTGRES` pointing to a fresh database, run
+   `real_postgres::races_recovery_and_replay_on_postgres`. The fixture holds an
+   invocation row lock and observes both real PostgreSQL waiters before
+   release. Other clients claim two independent branches of the same run and
+   one completes while the other stays admitted. The race creates only one
+   attempt. The late acceptance test holds the row through lease expiry on
+   the server clock; the old fence cannot accept before or after replacement.
+2. Stop the server abruptly (for example, `SIGKILL` the fixture container,
+   then start **the same** container). After recovery, use the same database
+   for `real_postgres::acknowledged_decisions_after_restart`. It reads old
+   receipts, starts a fresh bounded scan with no wake hint, traverses an empty
+   filtered page, and claims newly eligible work pinned to the exact original
+   predecessor receipt. A duplicate observation cannot grant a second claim.
+3. Use a separate fresh database for
+   `backend_loss_postgres::lost_worker_session_cannot_publish_or_dispatch_again`.
+   Kill the worker's actual PostgreSQL session after dispatch and before it
+   sends completion. The broken session cannot report acceptance or dispatch
+   another body. A healthy session scans for the unmodified lease's expiry,
+   preserves the hold and refuses stale completion. Independent work keeps
+   its first admission and can finish.
+4. On the same private server, create a fresh `acceptance_ack` database for
+   `renewal_ack_postgres::committed_acceptance_recovers_exact_original_after_reply_loss`.
+   As for the renewal control below, set `RUSTFLOW_TEST_POSTGRES_RENEWAL_ADDR`
+   to its loopback address and port. An independent reader observes the
+   accepted inline `False`, its original fence and its single pending outcome
+   while the relay withholds the server's `COMMIT` reply. The caller receives
+   a database/transport error, not a rejection. Fresh-session exact replay
+   returns the original receipt; a changed bundle conflicts, a new commit is
+   stale, and neither creates another event or dispatch.
+
+Each selector uses the pattern `cargo test --offline --locked -p
+flow-store-postgres --test TARGET CASE -- --ignored --exact`. Never point
+these fixtures at a shared or production database. The crash/restart tests
+exercise PostgreSQL process recovery with local WAL, not machine power loss,
+storage-device failure, standby acknowledgment, failover or independent-host
+replacement. Loopback clients are distinct PostgreSQL sessions, not separate
+worker hosts. These are native checks, not installed wheel qualification.
+
 ## Absolute cutoffs for the native shared object plan
 
 `submit_shared_object_plan_with_deadlines` installs the full shared object
