@@ -13,6 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
     marker::PhantomData,
+    path::PathBuf,
 };
 
 const MAX_RUN_BYTES: usize = 512 * 1024;
@@ -291,7 +292,7 @@ pub struct Plan {
     #[serde(default, skip_serializing, deserialize_with = "present_monthly_window")]
     pub monthly_window: Option<BoundWindow>,
     #[serde(default, skip_serializing, deserialize_with = "present_all_mapping")]
-    pub(super) all_mapping: Option<super::ordinary_all::BoundAll>,
+    pub(super) all_mapping: Option<BoundAll>,
     #[serde(
         default,
         deserialize_with = "present_string",
@@ -518,9 +519,23 @@ fn present_monthly_window<'de, D: Deserializer<'de>>(
     Object::deserialize(d).map(|Object(window)| Some(window))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BoundAll {
+    pub(super) profile: PathBuf,
+    pub(super) pin: String,
+    pub(super) plan_revision: String,
+}
+
+impl BoundAll {
+    pub(super) fn revision(graph: &str, pin: &str) -> String {
+        blob_digest(format!("rustflow/ordinary-all-plan/v1\0{graph}\0{pin}").as_bytes())
+    }
+}
+
 fn present_all_mapping<'de, D: Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<super::ordinary_all::BoundAll>, D::Error> {
+) -> std::result::Result<Option<BoundAll>, D::Error> {
     Object::deserialize(d).map(|Object(all)| Some(all))
 }
 
@@ -963,7 +978,7 @@ impl Plan {
     pub fn digest(&self) -> Result<String> {
         let graph_revision = self.graph_revision()?;
         if let Some(all) = &self.all_mapping {
-            return Ok(super::ordinary_all::revision(&graph_revision, &all.pin));
+            return Ok(BoundAll::revision(&graph_revision, &all.pin));
         }
         Ok(match &self.monthly_window {
             Some(window) => window.profile.scalar_revision(

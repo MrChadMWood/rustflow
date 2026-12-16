@@ -1,6 +1,6 @@
 //! Registered All inputs on the ordinary SQLite DAG. The derived revision
 //! participates in native submit and exact resume, not just CLI readback.
-use super::wire::{Plan, identifier};
+use super::wire::{BoundAll, Plan, identifier};
 use crate::{partition_registry, private_operator_config::read_private_config};
 use flow_model::{
     Error,
@@ -22,14 +22,6 @@ const MAX_MEMBERS: usize = if MAX_PREDECESSORS as u32 >= MAX_TASKS {
 } else {
     MAX_PREDECESSORS
 };
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct BoundAll {
-    profile: PathBuf,
-    pub(super) pin: String,
-    plan_revision: String,
-}
 
 impl BoundAll {
     pub(super) fn validate(&self, plan: &Plan) -> Result<(), Error> {
@@ -73,10 +65,6 @@ struct Prepared {
     pin: String,
     plan_revision: String,
     report: Value,
-}
-
-pub(super) fn revision(graph: &str, pin: &str) -> String {
-    blob_digest(format!("rustflow/ordinary-all-plan/v1\0{graph}\0{pin}").as_bytes())
 }
 
 pub(in crate::runner) fn bind(path: &Path, uid: u32) -> Result<Value, Error> {
@@ -186,7 +174,7 @@ fn prepare(path: &Path, uid: u32, plan: &Plan) -> Result<Prepared, Error> {
             });
             let pin = blob_digest(&canonical(&report, limits)?);
             Ok(Prepared {
-                plan_revision: revision(&graph, &pin),
+                plan_revision: BoundAll::revision(&graph, &pin),
                 pin,
                 report,
             })
