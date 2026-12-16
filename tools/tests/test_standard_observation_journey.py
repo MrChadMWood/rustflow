@@ -1105,6 +1105,86 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
         self.assertNotIn("MERGE INTO", json.dumps(snapshot))
         self.assertNotIn("s3://test/batch", json.dumps(snapshot))
 
+    def test_supported_standard_facet_versions_replay_from_exact_raw_bytes(self):
+        reg = self.register("jsonl")
+        standard = {}
+
+        def facet(kind, version, file=None, **body):
+            schema = f"{FACET}{version}/{file or kind}.json#/$defs/{kind}"
+            value = dict(_producer="urn:test:facets", _schemaURL=schema, **body)
+            standard[schema] = value
+            return value
+
+        origin = dict(named("landing"), type="DATASET")
+        records = [
+            event("JobEvent", job=named(f"query-{version}", facets={
+                "sql": facet("SQLJobFacet", version, query="SELECT id FROM landing"),
+            }))
+            for version in ("1-0-0", "1-1-0")
+        ]
+        records.extend(
+            event("DatasetEvent", dataset=named(f"schema-{version}", facets={
+                "schema": facet("SchemaDatasetFacet", version, fields=[{"name":"id","type":"BIGINT"}]),
+            }))
+            for version in ("1-1-1", "1-2-0")
+        )
+        explicit = facet("LineageDatasetFacet", "1-0-0", file="LineageFacet", inputs=[origin])
+        column = facet("ColumnLineageDatasetFacet", "1-2-0", fields={
+            "id": {"inputFields": [dict(named("legacy"), field="id")]},
+        })
+        records.append(event("DatasetEvent", dataset=named(
+            "dataset-target", facets={"lineage": explicit, "columnLineage": column},
+        )))
+        version = facet("DatasetVersionDatasetFacet", "1-0-0", datasetVersion="v2")
+        lifecycle = facet("LifecycleStateChangeDatasetFacet", "1-0-0", lifecycleStateChange="RENAME",
+                          previousIdentifier=named("before"))
+        job_lineage = facet("LineageJobFacet", "1-0-0", file="LineageFacet",
+                            entries=[dict(named("after"), type="DATASET", inputs=[origin])])
+        input_subset = facet("InputSubsetDatasetFacet", "1-1-0", file="BaseSubsetDatasetFacet",
+                             inputCondition={"type":"location","locations":["file:///input"]})
+        output_subset = facet("OutputSubsetDatasetFacet", "1-1-0", file="BaseSubsetDatasetFacet",
+                              outputCondition={"type":"location","locations":["file:///output"]})
+        opaque = {"_producer":"urn:test:custom", "_schemaURL":"urn:test:opaque", "details":{"kept":True}}
+        records.append(event(
+            "RunEvent", eventType="OTHER", run=RUN, job=named("transform", facets={"lineage":job_lineage}),
+            inputs=[named("landing", inputFacets={"subset":input_subset})],
+            outputs=[named(
+                "after", facets={"version":version, "lifecycleStateChange":lifecycle, "custom":opaque},
+                outputFacets={"subset":output_subset},
+            )],
+        ))
+        records.append(records[-1])
+        raw = b"\n".join(records) + b"\n"
+        publish_openlineage_segment(
+            self.source, reg, raw, locator="facet-versions.jsonl", maximum_bytes=16384,
+        )
+        original = self.step(4)["turn"]
+        applied = original["record"]["payload"]["data"]
+        self.assertEqual(applied["status"], "APPLIED")
+        self.assertEqual(applied["capture_bytes"].encode("latin1"), raw)
+        self.assertEqual([part["payload_digest"] for part in applied["occurrences"]],
+                         [digest(record) for record in records])
+
+        view = self.inspect()
+        payloads = [a["payload"] for row in view["projection"] for a in row["alternatives"]]
+        observed = [p for p in payloads if p.get("support") == "NORMALIZED"]
+        self.assertEqual({p["schema_url"] for p in observed}, set(standard))
+        for p in observed:
+            self.assertEqual(p["raw"], json.dumps(standard[p["schema_url"]], separators=(",", ":")))
+        unknown = [p for p in payloads if p.get("schema_url") == opaque["_schemaURL"]]
+        self.assertEqual(len(unknown), 2)
+        for p in unknown:
+            self.assertEqual(p["support"], "UNKNOWN")
+            self.assertEqual(p["raw"], json.dumps(opaque, separators=(",", ":")))
+        edges = {(e["from"]["name"], e["to"]["name"])
+                 for claim in self.lineage_snapshot()["edge_claims"] for e in claim["edges"]}
+        self.assertIn(("landing", "dataset-target"), edges)
+        self.assertNotIn(("legacy", "dataset-target"), edges)
+        self.source.rename(self.root / "offline")
+        self.assertEqual(self.step(4), {"source_access":"NOT_REQUIRED","turn":original})
+        self.assert_same_inspection(view)
+        self.assert_no_execution()
+
     def test_malformed_segment_does_not_commit_a_valid_prefix(self):
         reg = self.register("jsonl")
         original = event("RunEvent", eventType="COMPLETE", run=RUN, job=named("build")) + b"\n"
