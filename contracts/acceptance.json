@@ -1893,7 +1893,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --extended && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_deadline.py /absolute/path/to/preview.whl --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placed_json_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placed_json_retry.py /absolute/path/to/preview.whl --yaml && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_placed_json_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_placed_json_retry.py /absolute/path/to/preview.whl --yaml",
         "covers": "The fixed retry and extended SQLite retry retain eligibility and budget through shutdown, early reopen and exact resume. Configured Python and YAML JSON preserve retry policy, accepted inputs and original fences through replacement on both local stores; stale placement, changed plans and damaged inputs refuse. SQLite and dedicated PostgreSQL scalar deferral preserve the original checkpoint, writer fence and wake time through replacement; an eligible successor receives a fresh fence without charging a retry. PostgreSQL recovers uncertainty at both commit boundaries without a cold start, admits one continuation under competition, and holds uncertain continuation loss while independent work advances. For unconfigured scalar Python and YAML, both local backends enforce the original absolute cutoff across continuation. Expired unclaimed work has no attempt or receipt; late PostgreSQL work stays held and timely receipts remain reusable.",
@@ -1971,12 +1971,12 @@
         "R32-M1-02",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator wheel_installed_public_manual_schedule_handoff -- --ignored --exact",
-        "covers": "A second installed manual wake accepts day two but returns waiting while the first root holds the slot. Resolve reports retained acceptance and inconclusive admission even after pre-dispatch cancellation frees the slot; it does not create a root or replace the retained commands. A later explicit wake on a fresh handoff can admit the original pending request.",
-        "limitations": "One pending schedule request on Linux SQLite. No evaluator/dispatcher crash injection, general request-backlog coverage, task execution, timers, PostgreSQL or restore qualification.",
-        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required; the test provisions its own SQLite deployment."
+        "command": "cargo test --locked --offline -p flow-store --lib catalog_trigger_recovers_after_accept_and_run_commit_without_reply -- --test-threads=1 && python3 -B tests/installed/ordinary_sensor_atomic.py \"$wheel\"",
+        "covers": "The native evaluator exits at the SQLite WAL commit before replying. Reopen finds both accepted intents and their original cursor and receipt. A restarted dispatcher with no occurrence, request key or wake hint discovers both through a one-row durable queue scan. The installed evaluator independently proves that stopping and reopening retains the exact pending intent and replays the original evaluator receipt.",
+        "limitations": "Process-exit injection uses the native SQLite sensor fixture; the stock installed journey tests stopped reopen and exact replay without injecting that crash into the wheel process. No PostgreSQL, restore or power-loss claim.",
+        "inputs": "Linux, locked Cargo dependencies, matching stock wheel, and fresh private SQLite and artifact storage."
       }
     },
     {
@@ -1994,12 +1994,12 @@
         "R32-M1-02",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator wheel_installed_public_manual_schedule_handoff -- --ignored --exact",
-        "covers": "Discard a later installed wake reply after admission, then resolve that handoff to the same request and invocation as an independently reopened SQLite store. With no new evaluation on that wake, acceptance remains inconclusive. On the original handoff, a repeat wake is refused and inspect accepts the exact pair recovered from retained admission evidence.",
-        "limitations": "Lost caller reply after an atomic SQLite schedule admission, not failure between separate run creation and an internal dispatcher acknowledgement. No process crash, task dispatch, timers, PostgreSQL or restore qualification.",
-        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required; the test provisions its own SQLite deployment."
+        "command": "cargo test --locked --offline -p flow-store --lib catalog_trigger_recovers_after_accept_and_run_commit_without_reply -- --test-threads=1 && python3 -B tests/installed/ordinary_sensor_atomic.py \"$wheel\"",
+        "covers": "Run creation commits and the native dispatcher exits before receiving its reply or acknowledging delivery. Reopen finds the pending intent and the already-created run by its original request key. Creation replay returns the same run; the replacement completes and acknowledges that run while preserving the earlier completed receipt. The installed evaluator separately verifies stable request and invocation identity on restart.",
+        "limitations": "Process-exit injection uses the native SQLite sensor fixture; the stock installed journey verifies restart and receipt identity. No PostgreSQL, restore or power-loss claim.",
+        "inputs": "Linux, locked Cargo dependencies, matching stock wheel, and fresh private SQLite and artifact storage."
       }
     },
     {

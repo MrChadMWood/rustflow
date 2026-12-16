@@ -81,7 +81,7 @@ class AcceptanceBindings(CatalogFixture):
 
 
 class PublicScheduleBinding(unittest.TestCase):
-    def test_task_report_selects_the_exact_installed_schedule_routes(self):
+    def test_task_report_selects_exact_automation_routes(self):
         result = command(ROOT, 'task', 'R32-M4-05', '--tests')
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
@@ -89,6 +89,16 @@ class PublicScheduleBinding(unittest.TestCase):
 
         registered = {row['acceptance_id']: row['current_binding']
                       for row in report['acceptance_rows']}
+        trigger_selector = 'catalog_trigger_recovers_after_accept_and_run_commit_without_reply'
+        trigger_source = ROOT / 'crates/flow-store/src/native_task/trigger/journey.rs'
+        self.assertIn(f'fn {trigger_selector}()', trigger_source.read_text())
+        for acceptance_id in ('R32-P10', 'R32-P11'):
+            with self.subTest(acceptance_id=acceptance_id):
+                self.assertEqual(
+                    registered[acceptance_id]['command'],
+                    f'cargo test --locked --offline -p flow-store --lib {trigger_selector} '
+                    '-- --test-threads=1 && python3 -B tests/installed/ordinary_sensor_atomic.py "$wheel"',
+                )
         target = ROOT / 'crates/flow-cli/tests/schedule_operator.rs'
         source = target.read_text()
         manual = 'wheel_installed_public_manual_schedule_handoff'
@@ -101,8 +111,6 @@ class PublicScheduleBinding(unittest.TestCase):
         )
         for acceptance_id, case, setup, jobs in (
             ('R32-E', manual, installed_flow, 2),
-            ('R32-P10', manual, installed_flow, 2),
-            ('R32-P11', manual, installed_flow, 2),
             ('R32-S16', timer, installed_flow, 1),
         ):
             with self.subTest(acceptance_id=acceptance_id):
