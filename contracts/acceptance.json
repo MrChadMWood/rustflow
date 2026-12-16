@@ -2247,12 +2247,12 @@
       "task_ids": [
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "RF_M405_INSTALLED_FLOW=\"${RF_M405_INSTALLED_FLOW:?set the matching wheel-installed flow}\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_empty_capture::wheel_installed_public_schedule_accepts_one_exact_empty_poll",
+        "command": "RF_M405_INSTALLED_FLOW=\"${RF_M405_INSTALLED_FLOW:?set the matching wheel-installed flow}\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_batch_capture::wheel_installed_public_schedule_batch_then_empty && python3 -B tests/installed/incremental_capture.py \"$wheel\"",
         "inputs": "Linux, cached locked Cargo inputs, private absolute Cargo target and scratch, and the verified matching local preview wheel installed outside the checkout.",
-        "covers": "Public capture init, typed poll and schedule provision/wake accept one typed empty capture on the original occurrence. Exact repeat provisioning succeeds and conflicts refuse without mutation. The source window, schema and checkpoint remain with no landing, older backlog is preserved, and source removal does not prevent exact receipt read-back.",
-        "limitations": "Linux SQLite with an owner-private profile for one exact civil occurrence and an explicit wake. No nonempty scheduled output, general timer service, independent-host or power-loss claim."
+        "covers": "The installed schedule accepts a nonempty interval followed by an exact empty occurrence. Its original receipt resolves after the source and CAS are offline. Installed typed capture verifies the later window, advanced checkpoint and changed schema without a landing materialization or loss of earlier backlog.",
+        "limitations": "Linux SQLite with owner-prepared sealed orders snapshots and explicit wakes. No general timer service, independent-host or power-loss claim."
       }
     },
     {
@@ -2314,12 +2314,12 @@
       "task_ids": [
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "( set -e; export CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0; fixture=$(cargo test --offline --locked -j1 -p flow-runtime --test local_merge_binding --no-run --message-format=json | python3 -B -c 'import json,sys; [path]=[row[\"executable\"] for row in map(json.loads, sys.stdin) if row.get(\"executable\") and row[\"target\"][\"name\"]==\"local_merge_binding\"]; print(path)'); unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"${RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE:?set the separately installed matching orders_merge_operator}\" )",
-        "inputs": "Linux with unprivileged user, mount, PID and network namespaces, existing subordinate UID/GID mappings, Python 3, mount, umount and ldd. Use cached locked Cargo inputs, private absolute Cargo target and scratch on a supported local CAS filesystem, and a verified orders_merge_operator installed outside the checkout from the same source. See docs/development/scopes/store.md.",
-        "covers": "The private operator applies the exact input once, changes zero rows, and atomically persists its original receipt. After confirmation loss, the independently authenticated read-only receipt role supplies that receipt and audited reconciliation advances only the original held attempt and selected input, without repeat or a target materialization. Wrong peers and substituted role or endpoint evidence cannot settle the hold.",
-        "limitations": "Disposable locally mapped Linux SQLite roles with native fixture setup. No stock merge dispatch, automatic schedule-to-load composition, PostgreSQL, production role provisioning, independent-host or power-loss claim."
+        "command": "python3 -B tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --scheduled --image postgres:16.4",
+        "inputs": "Linux, a matching verified stock wheel, private local artifact and destination storage, and cached disposable PostgreSQL 16.4.",
+        "covers": "A distinct nonempty scheduled capture commits zero business-row changes and retains the unchanged target version and original destination receipt. After a lost reply, the exact held attempt reconciles without repeating the effect; its consumer progress advances with no new target materialization.",
+        "limitations": "Dedicated same-host PostgreSQL and a fixed SQLite orders destination. No general destination adapter, independent-host deployment or power-loss qualification."
       }
     },
     {
