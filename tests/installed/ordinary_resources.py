@@ -169,11 +169,12 @@ def exercise_named(journey, postgres, *, cleanup_fails):
     storage, env, snapshot = storage_for(journey, cwd, postgres)
     cas = cwd / "cas"
     cas.mkdir(mode=0o700)
-    storage += ["--artifact-root", cas]
+    execution = [*storage, "--artifact-root", cas]
 
     def flow(verb, *args, code=0):
+        options = storage if verb == "inspect" else execution
         return json.loads(journey.command(
-            f"{name}: {verb}", [journey.flow, verb, *args, *storage], cwd=cwd, env=env, code=code,
+            f"{name}: {verb}", [journey.flow, verb, *args, *options], cwd=cwd, env=env, code=code,
         ))
 
     authored = NAMED.replace('"connection": "dependent"', '"connection": "cannot_close"') if cleanup_fails else NAMED
