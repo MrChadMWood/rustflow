@@ -617,7 +617,7 @@ impl SqliteTaskStore {
                     .as_ref()
                     .and_then(|plan| plan.objects.outputs.get(&id.task));
                 if let Some(rule) = terminal_rule
-                    && (!rule.valid_parent_count(predecessors.len())
+                    && (predecessors.is_empty()
                         || retry.is_some()
                         || (rule.is_hook()
                             && (epoch > 1

@@ -133,7 +133,7 @@ reports `failed` and `finish` reports `blocked` without executing. Raise
 This preview supports static all-success dependencies, not tolerant joins,
 dynamic expansion, task-group selection, or arbitrary reprocessing.
 
-## Run a follow-up on one task's accepted outcome
+## Run a follow-up after accepted parent outcomes
 
 On unconfigured scalar SQLite or dedicated Unix-socket PostgreSQL, add a
 regular Python task for each outcome you want to handle:
@@ -147,34 +147,39 @@ def load():
     return False
 
 
-@task(after=["load"], trigger_rule="on_success")
+@task
+def verify():
+    return None
+
+
+@task(after=["load", "verify"], trigger_rule="on_success")
 def notify_loaded():
     print("Load succeeded")
     return None
 
 
-@task(after=["load"], trigger_rule="on_failure")
+@task(after=["load", "verify"], trigger_rule="on_failure")
 def notify_failed():
     print("Load failed")
     return None
 ```
 
-Exactly one `after` parent is required per hook; several hooks
-may name the same parent. Hooks are control-only, with no inputs, asset
+Each hook names one or more `after` parents. Hooks are control-only, with no inputs, asset
 declarations, or retry policy of their own. On SQLite, the same declaration
 can be written [in YAML](ordinary-yaml.md#run-an-ordinary-follow-up).
 
-`False` and `None` are successful parent returns. A hook is eligible only
-after a matching native accepted success or definitive failure; waiting to
-retry, being held, or never starting is not a definitive failure. After
+`False` and `None` are successful parent returns. Every parent must have a
+definitive accepted outcome before a hook is eligible. A success hook runs
+when all parents succeeded; a failure hook runs when at least one failed.
+Waiting to retry, being held, or never starting is not a definitive failure. After
 `flow resume` the scheduler reuses accepted parent and hook receipts, and
 does not repeat accepted bodies. A lost, unaccepted attempt is subject to
 the ordinary hold policy, not an exactly-once guarantee for external effects.
 
-Reports list hooks in `follow_ups`. An opposite accepted parent outcome
-reports `not_applicable` for the hook, without creating a task attempt or
+Reports list hooks in `follow_ups`. Once all parents have finished, a condition
+that does not match reports `not_applicable` without creating a task attempt or
 receipt. A hook's own failure is retained separately and does not by itself
-fail the run or change the parent's receipt. To make a successful hook a
+fail the run or change the parents' receipts. To make a successful hook a
 required postcondition, have an ordinary task depend on it with `after`;
 that ordinary task will be blocked if the hook fails or does not apply.
 Graphs without hook declarations keep their existing behavior and report

@@ -743,8 +743,7 @@ impl Plan {
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
                     || (task.trigger_rule.is_some_and(|rule| {
-                        !rule.valid_parent_count(task.after.len())
-                            || (rule.is_hook() && plan.tasks.iter().any(|t| !t.assets.is_empty()))
+                        rule.is_hook() && plan.tasks.iter().any(|t| !t.assets.is_empty())
                     }))
                     || (task.trigger_rule.is_some()
                         && (materialization

@@ -106,19 +106,17 @@ impl TerminalRule {
         }
     }
 
-    pub fn accepts(self, succeeded: bool) -> bool {
+    /// Evaluate a complete set of definitive parent outcomes.
+    pub fn applies(self, succeeded: usize, total: usize) -> bool {
         match self {
             Self::AllDone => true,
-            Self::OnSuccess => succeeded,
-            Self::OnFailure => !succeeded,
+            Self::OnSuccess => succeeded == total,
+            Self::OnFailure => succeeded < total,
         }
     }
 
-    pub fn valid_parent_count(self, count: usize) -> bool {
-        match self {
-            Self::AllDone => count > 0,
-            _ => count == 1,
-        }
+    pub fn accepts_failed_parent(self) -> bool {
+        self != Self::OnSuccess
     }
 
     pub fn is_hook(self) -> bool {

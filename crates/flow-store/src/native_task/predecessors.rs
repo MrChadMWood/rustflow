@@ -109,9 +109,7 @@ pub(super) fn terminal(
     )?;
     let rule = TerminalRule::from_code(rule).ok_or(CommandError::Format)?;
     let tasks: Vec<String> = serde_json::from_str(keys).map_err(|_| CommandError::Format)?;
-    if !rule.valid_parent_count(tasks.len())
-        || canonical_predecessors(id, &tasks).as_deref() != Some(&tasks)
-    {
+    if tasks.is_empty() || canonical_predecessors(id, &tasks).as_deref() != Some(&tasks) {
         return Err(CommandError::Format);
     }
     let mut query = tx.prepare(
@@ -135,7 +133,7 @@ pub(super) fn terminal(
         local_preview::output_contract()
     ])?;
     let mut evidence = Vec::with_capacity(tasks.len());
-    let mut matched = true;
+    let mut successes = 0;
     let mut parents = tasks.iter().peekable();
     while let Some(row) = rows.next()? {
         let task: String = row.get(0)?;
@@ -175,14 +173,14 @@ pub(super) fn terminal(
             (false, false) if outcome == local_preview::failed_outcome() => false,
             _ => return Err(CommandError::Format),
         };
-        matched &= rule.accepts(succeeded);
+        successes += usize::from(succeeded);
         evidence.push(PredecessorEvidence {
             task,
             commit,
             outcome,
         });
     }
-    Ok((matched && evidence.len() == tasks.len()).then_some(evidence))
+    Ok((evidence.len() == tasks.len() && rule.applies(successes, tasks.len())).then_some(evidence))
 }
 
 #[cfg(not(target_os = "linux"))]

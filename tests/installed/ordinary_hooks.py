@@ -69,7 +69,7 @@ class Graph:
     def task(self, name, body="return None", *, parent=None, rule=None, retry_ms=None, data_from=None):
         options = {}
         if parent:
-            options["after"] = [parent]
+            options["after"] = [parent] if isinstance(parent, str) else list(parent)
         if rule:
             self.hooks[name] = rule
             options["trigger_rule"] = rule
@@ -156,23 +156,34 @@ def retry_parent(journey, postgres, yaml, *, recovers):
     name = ("recovered" if recovers else "exhausted") + ("_yaml" if yaml else "_python")
     graph = Graph(journey, name, postgres=postgres, yaml=yaml)
     delay_ms = 12_000 if postgres else 5_000
+    graph.task("a_sibling", "return False")
+    parents = ["a_sibling", "parent"]
+    parent_outcomes = {"a_sibling": ("succeeded", False)}
+    original_parents = {"a_sibling": True}
+    if not recovers:
+        graph.task("a_failed", 'raise ValueError("definitive sibling failure")')
+        parents.append("a_failed")
+        parent_outcomes["a_failed"] = FAILED
+        original_parents["a_failed"] = False
     graph.task("parent", """\
 if Path("ready").exists():
     return None
 raise RetryTask()
 """, retry_ms=delay_ms)
-    graph.task("success_hook", parent="parent", rule="on_success")
-    graph.task("failure_hook", parent="parent", rule="on_failure")
+    graph.task("success_hook", parent=parents, rule="on_success")
+    graph.task("failure_hook", parent=parents, rule="on_failure")
     graph.write()
     start = now_ms()
     waiting = graph.run("run", code=1)
     graph.check_report(waiting, {
+        **parent_outcomes,
         "parent": ("retry_waiting", NO_VALUE), "success_hook": PENDING, "failure_hook": PENDING,
     })
     eligible = waiting["tasks"]["parent"]["eligible_at_ms"]
     require(start + delay_ms <= eligible <= now_ms() + delay_ms, "wrong retained retry eligibility")
-    graph.effects({"parent": 1})
-    require(not graph.read(), "scheduled retry or a hook accepted prematurely")
+    graph.effects({**dict.fromkeys(original_parents, 1), "parent": 1})
+    first = check_receipts(graph.read, original_parents)
+    graph.reopen(waiting)
     require(graph.run("resume", code=1, sdk=True) == waiting and now_ms() < eligible,
             "early reopen changed retry eligibility or ran work")
     if recovers:
@@ -181,14 +192,17 @@ raise RetryTask()
     result = graph.run("resume", code=0 if recovers else 1, sdk=True)
     chosen, excluded = ("success_hook", "failure_hook") if recovers else ("failure_hook", "success_hook")
     graph.check_report(result, {
+        **parent_outcomes,
         "parent": ("succeeded", None) if recovers else FAILED,
         chosen: ("succeeded", None), excluded: SKIPPED,
     })
-    accepted = check_receipts(graph.read, {"parent": recovers, chosen: True})
+    accepted = check_receipts(graph.read, {**original_parents, "parent": recovers, chosen: True})
+    require(all(accepted[name] == row for name, row in first.items()),
+            "resume replaced a sibling receipt")
     graph.reopen(result)
     require(graph.run("resume", code=0 if recovers else 1) == result, "settled retry replay changed")
     require(graph.read() == accepted, "original retry/hook receipts were replaced")
-    graph.effects({"parent": 2, chosen: 1})
+    graph.effects({**dict.fromkeys(original_parents, 1), "parent": 2, chosen: 1})
 
 
 def crash_after_hook(journey, postgres, yaml):
@@ -204,7 +218,7 @@ while not Path("release").exists():
     sleep(0.01)
 record("late_return")
 """, parent="b_failure_hook")
-    graph.task("z_barrier_hook", parent="z_barrier", rule="on_failure")
+    graph.task("z_barrier_hook", parent=("a_parent", "z_barrier"), rule="on_failure")
     graph.task("zz_remaining", "return 9", parent="b_failure_hook")
     graph.write()
     retained = {}

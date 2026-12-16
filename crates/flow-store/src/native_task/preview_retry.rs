@@ -408,7 +408,7 @@ fn validate_control_plan(
         for (join, rule) in rules {
             require(tasks.iter().any(|task| {
                 task.invocation.id.task == *join
-                    && rule.valid_parent_count(task.predecessors.len())
+                    && !task.predecessors.is_empty()
                     && (!rule.is_hook() || task.invocation.inputs == empty)
                     && task.retry.is_none()
             }))?;

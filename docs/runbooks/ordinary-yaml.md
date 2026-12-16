@@ -328,8 +328,8 @@ rules are not supported. `flow plan --json` and `flow list --json` show
 
 ### Run an ordinary follow-up
 
-On unconfigured scalar SQLite, use `on_success` or `on_failure` with exactly
-one `after` parent. The entries name separate ordinary Python functions in
+On unconfigured scalar SQLite, use `on_success` or `on_failure` with one or
+more `after` parents. The entries name separate ordinary Python functions in
 the implementation file:
 
 ```yaml
@@ -348,7 +348,7 @@ producers:
 ```
 
 Omit `inputs` and `retry` on the hooks. The normal `flow run` and `flow resume`
-commands use the same [accepted-result semantics](control-dag.md#run-a-follow-up-on-one-tasks-accepted-outcome)
+commands use the same [accepted-result semantics](control-dag.md#run-a-follow-up-after-accepted-parent-outcomes)
 as the Python form. PostgreSQL hooks use Python declarations on the
 dedicated socket-only scalar route.
 

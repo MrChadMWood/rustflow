@@ -78,9 +78,7 @@ pub(super) fn terminal(
         &[&id.run, &id.revision, &id.task],
     )?.try_get(0)?;
     let rule = TerminalRule::from_code(rule).ok_or(Error::Invariant)?;
-    if !rule.valid_parent_count(tasks.len())
-        || canonical_predecessors(id, tasks).as_deref() != Some(tasks)
-    {
+    if tasks.is_empty() || canonical_predecessors(id, tasks).as_deref() != Some(tasks) {
         return Err(Error::Invariant);
     }
     let rows = tx.query(
@@ -88,7 +86,7 @@ pub(super) fn terminal(
         &[&id.run, &id.revision, &tasks, &output_contract()],
     )?;
     let mut evidence = Vec::with_capacity(tasks.len());
-    let mut matched = true;
+    let mut successes = 0;
     let mut parents = rows.into_iter().peekable();
     for task in tasks {
         let Some(row) = parents.next_if(|row| row.get::<_, &str>(2) == task) else {
@@ -109,7 +107,7 @@ pub(super) fn terminal(
             bundle.as_ref(),
         )
         .map_err(|_| Error::Invariant)?;
-        matched &= rule.accepts(completion.status == OutcomeStatus::Succeeded);
+        successes += usize::from(completion.status == OutcomeStatus::Succeeded);
         evidence.push(PredecessorEvidence {
             task: task.clone(),
             commit: completion.commit,
@@ -119,5 +117,5 @@ pub(super) fn terminal(
     if parents.next().is_some() {
         return Err(Error::Invariant);
     }
-    Ok((matched && evidence.len() == tasks.len()).then_some(evidence))
+    Ok((evidence.len() == tasks.len() && rule.applies(successes, tasks.len())).then_some(evidence))
 }
