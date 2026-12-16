@@ -740,8 +740,13 @@
         "R32-M5-01",
         "R32-M5-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "FLOW_INSTALLED_OBSERVATION=\"$installed_flow\" \"$installed_python\" -IB -c 'import sys, unittest; sys.path.insert(0, \".\"); unittest.main(module=None)' -v -k supported_standard_facet -k jsonl_acceptance -k transform_projection -k framed_conflicting -k ordered_replacement -k run_output_rename tools.tests.test_standard_observation_journey",
+        "covers": "The installed local importer accepts all three event families and fixtures for each standard facet version in its pinned compatibility bundle. It retains exact raw bytes for normalized and opaque custom facets and every duplicate occurrence. Late OTHER, conflicting producer order, whole-facet replacement, rename/tombstone, and explicit-lineage precedence reproduce their original receipts and projections with the source offline.",
+        "limitations": "Local JSONL and indexed envelopes and the pinned OpenLineage 2-0-2 compatibility bundle. Facets outside the advertised interpretation are retained raw. No remote transport, independent-host projector failover, or native task authority.",
+        "inputs": "Run from the source checkout with a matching stock Linux wheel in a fresh offline venv. Set installed_python and installed_flow to the absolute Python and flow executables from that venv."
+      }
     },
     {
       "acceptance_id": "R32-S21",
