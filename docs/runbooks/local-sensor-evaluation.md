@@ -123,6 +123,11 @@ flow-local sensor dispatch /private/sensor/dispatch.json \
   --python /private/venv/bin/python
 ```
 
+The accepted evaluation response lists `requests` with each accepted `key`
+and `catalog_cut`. An exact evaluation replay returns the same list even
+after those requests have been delivered. Use the reported `key` to select
+one request for dispatch.
+
 The owner-private version 1 dispatch profile contains `database`, `namespace`,
 `incarnation`, `trigger`, `request` (the accepted request key), `target_plan`,
 `target_task`, and `target_inputs`. The target must reproduce the exact cut

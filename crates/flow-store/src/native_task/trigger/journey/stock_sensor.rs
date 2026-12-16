@@ -752,7 +752,9 @@ fn atomic_sensor_stock_installed_multiple_targets() {
 
     let requests = json!([["alpha", 0], ["beta", 1]]);
     let original = profile("original", "multi", &[], requests.clone(), &[0, 1, 2]);
-    let receipt = accepted(&evaluate(&original));
+    let reply = evaluate(&original);
+    let receipt = accepted(&reply);
+    let initial: Value = serde_json::from_slice(&reply.stdout).unwrap();
     let after = progress(&f.view());
     assert_eq!(after.cursor.revision, 1);
     assert_eq!(after.cursor.value, [7]);
@@ -785,6 +787,18 @@ fn atomic_sensor_stock_installed_multiple_targets() {
         .map(|intent| intent.request.key.as_str())
         .collect();
     assert_eq!(keys, ["alpha", "beta"]);
+    assert_eq!(
+        initial["requests"],
+        json!(
+            pending
+                .iter()
+                .map(|intent| json!({
+                    "key": intent.request.key,
+                    "catalog_cut": intent.request.catalog_cut().unwrap().unwrap(),
+                }))
+                .collect::<Vec<_>>()
+        )
+    );
     for (index, intent) in pending.iter().enumerate() {
         let dispatch = json_file(
             root,
@@ -819,4 +833,10 @@ fn atomic_sensor_stock_installed_multiple_targets() {
     }
     assert!(f.view().pending_trigger_requests(3).unwrap().is_empty());
     assert_eq!(progress(&f.view()).counts, [1, 2, 2, 2, 1, 4, 4, 2, 0]);
+    let replay = evaluate(&original);
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&replay.stdout).unwrap(),
+        initial
+    );
 }

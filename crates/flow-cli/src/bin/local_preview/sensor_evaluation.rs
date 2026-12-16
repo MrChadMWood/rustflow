@@ -10,7 +10,7 @@ use crate::private_operator_config::{
 use flow_model::{
     Error,
     identity::{blob_digest, is_event_id},
-    native_task::{Completion, Invocation, OutcomeStatus, Rejection, TaskCommands},
+    native_task::{Completion, Invocation, OutcomeStatus, Receipt, Rejection, TaskCommands},
     native_trigger::TriggerCursor,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
@@ -240,7 +240,7 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
                 None,
             )
             .map_err(native_error)?;
-        return Ok(json!({"status":"accepted","receipt":receipt}));
+        return accepted_report(&store, &origin, &receipt);
     }
 
     let mut packet = json!({
@@ -279,12 +279,33 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
         None => store.complete(&completion),
     }
     .map_err(native_error)?;
-    let status = if receipt.completion.status == OutcomeStatus::Succeeded {
-        "accepted"
+    if receipt.completion.status == OutcomeStatus::Succeeded {
+        accepted_report(&store, &origin, &receipt)
     } else {
-        "failed"
-    };
-    Ok(json!({"status":status,"receipt":receipt}))
+        Ok(json!({"status":"failed","receipt":receipt}))
+    }
+}
+
+fn accepted_report(
+    store: &SqliteTaskStore,
+    origin: &SensorEvaluationOrigin<'_>,
+    receipt: &Receipt,
+) -> Result<Value, Error> {
+    // The successful receipt has already been bound to this evaluation by
+    // the native writer. Read the immutable requests, including after ACK.
+    let evaluation = store
+        .lookup_trigger_evaluation(origin.trigger, origin.occurrence)
+        .map_err(native_error)?
+        .ok_or(NATIVE)?;
+    let requests = evaluation
+        .requests
+        .iter()
+        .map(|request| {
+            let cut = request.catalog_cut().map_err(|_| NATIVE)?.ok_or(NATIVE)?;
+            Ok(json!({"key":request.key,"catalog_cut":cut}))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(json!({"status":"accepted","receipt":receipt,"requests":requests}))
 }
 
 fn run(
