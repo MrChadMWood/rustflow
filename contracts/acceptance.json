@@ -617,12 +617,12 @@
       "task_ids": [
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "cargo test --locked -p flow-store --lib catalog_trigger_recovers_after_accept_and_run_commit_without_reply -- --test-threads=1",
-        "covers": "Linux SQLite native restart fixture: reopen the exact ordinary evaluator receipt and structured CAS result, reject substitutions, and drain two catalog-pinned requests through native acknowledgment. Exact evaluation and run creation replay recover the original identities after separate lost SQLite commit replies. A changed payload under an existing request key cannot queue work, change the cursor or repeat accepted work.",
-        "limitations": "The private native SQLite fixture uses a bounded trusted evaluator binding and atomic acceptance. It does not qualify an installed sensor, an actual external effect, cursor reset, PostgreSQL, or independent-host recovery.",
-        "inputs": "Linux host with locked Rust dependencies and temporary SQLite/CAS storage."
+        "command": "cargo test --locked --offline -p flow-store --lib catalog_trigger_recovers_after_accept_and_run_commit_without_reply -- --test-threads=1 && python3 -B tests/installed/ordinary_sensor_atomic.py \"$wheel\" --cursor-reset",
+        "covers": "Native evaluation and run creation replay recover their original identities after separate lost SQLite commit replies. The installed owner resets the exact original cursor without clearing an acknowledged request. Exact reset and original evaluator replays recover their original results. A changed payload under the same key refuses the complete evaluation; an equal payload after reset leaves one original logical run and no new delivery or runnable work.",
+        "limitations": "Ordinary local SQLite with a bounded owner-prepared target. The fixture observes the durable dispatch boundary; arbitrary external destination effects and cross-host replay are outside this binding.",
+        "inputs": "Linux, locked Rust dependencies, matching stock CPython wheel, and fresh private SQLite/CAS storage."
       }
     },
     {
