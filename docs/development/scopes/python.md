@@ -31,6 +31,11 @@ slots. User-managed external writes can also remain visible after failure.
 Resuming a settled failed run does not repeat those effects or reopen the
 resource.
 
+A resource key selects a factory; it does not serialize claims. An ordinary
+compactor and an ingester can both declare the same resource while each runs
+under its own native claim. Returning a scalar from either task records an
+ordinary result without manufacturing asset or check evidence.
+
 ### Exact-key expansion discovery (S18 development boundary)
 
 The source fixture uses a private `flow_sdk.authoring._encode_keyed_rows` helper

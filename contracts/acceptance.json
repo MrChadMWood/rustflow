@@ -830,8 +830,13 @@
         "R32-M3-01",
         "R32-M4-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_resources.py \"$wheel\" && python3 -B tests/installed/ordinary_resources.py \"$wheel\" --postgres",
+        "covers": "An ordinary journal compactor and ingester declare the same resource factory and rendezvous under two independent native claims. Both settle in the ordinary run at epoch one with scalar results, no asset outputs and no check evidence. Resume preserves the receipts and the compacted journal and ingestion segment without repeated effects.",
+        "limitations": "Installed Python on local SQLite and dedicated PostgreSQL. The fixture uses user-authored local journal compaction; it does not qualify managed archive compaction, shared service recovery, or process-scoped resources.",
+        "inputs": "Linux, a matching stock CPython wheel, private journal files, and a cached disposable PostgreSQL 16.4 image for the PostgreSQL lane."
+      }
     },
     {
       "acceptance_id": "R32-W01",
