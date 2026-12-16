@@ -13,7 +13,7 @@ from local_preview import NO_VALUE, ROOT, check_report, require
 from postgres_preview import Journey
 
 
-SOURCE = """\
+FACTORIES = """\
 from contextlib import contextmanager
 from pathlib import Path
 from flow_sdk.local import RetryTask, resource, task
@@ -55,8 +55,9 @@ def cannot_open(base):
 @resource
 def cannot_close(base):
     return contextmanager(managed)("cannot-close", base, True)
+"""
 
-
+SOURCE = FACTORIES + """
 @task(resources={"connection": "dependent", "shared": "base"})
 def a_produce(connection, shared):
     assert connection is shared
@@ -86,6 +87,21 @@ def d_cleanup_failure(connection):
 def e_body_failure(connection):
     record("failed-body")
     raise ValueError("a resource cannot suppress an ordinary task failure")
+"""
+
+NAMED = FACTORIES + """
+@task(outputs={"left": "json", "right": "json"}, resources={"connection": "dependent"})
+def producer(connection):
+    record("produced")
+    connection.extend([19, 23])
+    return {"left": False, "right": {"numbers": connection.copy()}}
+
+
+@task(inputs={"value": {"task": producer, "output": "right"}}, resources={"connection": "base"})
+def consumer(value, connection):
+    assert not connection
+    record("consumed")
+    return sum(value["numbers"])
 """
 
 EXPECTED = {
@@ -147,6 +163,56 @@ def exercise(journey, postgres):
             "resume or inspection reopened a settled resource")
 
 
+def exercise_named(journey, postgres, *, cleanup_fails):
+    name = "named_cleanup" if cleanup_fails else "named_resource"
+    cwd, source = case(journey, name)
+    storage, env, snapshot = storage_for(journey, cwd, postgres)
+    cas = cwd / "cas"
+    cas.mkdir(mode=0o700)
+    storage += ["--artifact-root", cas]
+
+    def flow(verb, *args, code=0):
+        return json.loads(journey.command(
+            f"{name}: {verb}", [journey.flow, verb, *args, *storage], cwd=cwd, env=env, code=code,
+        ))
+
+    authored = NAMED.replace('"connection": "dependent"', '"connection": "cannot_close"') if cleanup_fails else NAMED
+    source.write_text(authored, encoding="utf-8")
+    first = flow("run", source, "--max-attempts", "1", code=1)
+    producer = first["tasks"]["producer"]
+    if cleanup_fails:
+        require(producer["status"] == "failed" and "named_outputs" not in producer,
+                "a failed cleanup accepted named outputs")
+        require(first["tasks"]["consumer"] == {"status": "blocked"} and not list(cas.rglob("blob-*")),
+                "a failed cleanup published bytes or released the consumer")
+        final = flow("resume", source, code=1)
+        require(final == first, "resume altered the failed producer")
+        expected_events = [
+            "open-base", "open-cannot-close", "produced", "close-cannot-close", "close-base",
+        ]
+    else:
+        require(producer["status"] == "succeeded" and producer["named_outputs"].keys() == {"left", "right"},
+                "producer did not accept the complete named bundle")
+        require(first["tasks"]["consumer"] == {"status": "pending"}, "producer ran the consumer early")
+        final = flow("resume", source)
+        require(final["tasks"]["producer"] == producer and final["tasks"]["consumer"].get("value") == 42,
+                "resume did not use the original named output")
+        retained = snapshot()
+        require(flow("resume", source) == final and snapshot() == retained,
+                "settled named resume changed receipts")
+        expected_events = [
+            "open-base", "open-dependent", "produced", "close-dependent", "close-base",
+            "open-base", "consumed", "close-base",
+        ]
+    source.unlink()
+    cas.rename(cwd / "cas-offline")
+    retained = snapshot()
+    require(flow("inspect") == final and snapshot() == retained,
+            "source-free inspection altered the named result")
+    require((cwd / "events").read_text().splitlines() == expected_events,
+            "named task opened or closed a resource at the wrong time")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -165,6 +231,8 @@ def main():
         server = journey.server(args.image, expected_major=16) if args.postgres else nullcontext()
         with server:
             exercise(journey, args.postgres)
+            exercise_named(journey, args.postgres, cleanup_fails=False)
+            exercise_named(journey, args.postgres, cleanup_fails=True)
     print(f"PASS installed attempt-local resources ({'PostgreSQL' if args.postgres else 'SQLite'} Python): {wheel}")
 
 

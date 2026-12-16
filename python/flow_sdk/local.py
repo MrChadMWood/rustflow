@@ -1588,11 +1588,11 @@ def _validate_named_graph(tasks):
         raise ValueError(message)
     producer = producers[0]
     root = tasks[producer]
-    if root.keys() != {"inputs", "named_outputs"} or root["inputs"]:
+    if root.keys() - {"resources"} != {"inputs", "named_outputs"} or root["inputs"]:
         raise ValueError(message)
     for consumer in tasks.keys() - {producer}:
         sink = tasks[consumer]
-        if (sink.keys() != {"inputs", "input_slots"} or len(sink["inputs"]) != 1
+        if (sink.keys() - {"resources"} != {"inputs", "input_slots"} or len(sink["inputs"]) != 1
                 or sink["inputs"].keys() != sink["input_slots"].keys()):
             raise ValueError(message)
         parameter, = sink["inputs"]

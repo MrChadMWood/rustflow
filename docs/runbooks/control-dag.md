@@ -243,6 +243,8 @@ Resource handles are local to the attempt. Return ordinary values that remain
 valid after cleanup. The graph pins the factory names and source. Keep
 credentials out of source and returned values; an ordinary worker does not
 inherit the submitter's environment. Exact resume of an accepted task does
-not reopen its resources. This route covers ordinary Python DAGs; YAML resource
-declarations, process-scoped resources, named output graphs, and checkpoint or
-asset plans with resources are not supported.
+not reopen its resources. A Python producer or consumer in a supported named
+output graph can bind resources. Cleanup must succeed before encoding the
+producer's returned values, so a failed cleanup cannot publish a partial
+bundle or release a consumer. YAML resource declarations, process-scoped
+resources, and checkpoint or asset plans with resources are not supported.
