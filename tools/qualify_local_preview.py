@@ -354,10 +354,12 @@ JOURNEYS = (
             journey("ordinary_daily_schedule"),
             journey("ordinary_monthly_window"),
             journey("ordinary_dynamic_membership"),
+            journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_registered_membership"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_capture_link"),
+            journey("ordinary_sensor_atomic"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             postgres("control_all_done"),
             journey("ordinary_hooks"),
@@ -1135,6 +1137,10 @@ class Gate:
                     ).stdout.strip()).resolve(strict=True)
                     require(engine.is_relative_to(work), "expected the wheel-installed flow-local")
                     self.sealed_json_stopped(work / "sealed-json", flow, engine, browser, log)
+                    self.command(
+                        (browser, "-B", catalog / "stopped_transitive_browser_test.py", flow),
+                        log,
+                    )
                     mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
                     ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
                     self.command((*ordered, "--two-ordered-consumers", engine), log)

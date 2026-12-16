@@ -131,7 +131,9 @@ run.
 Each installed lane also checks one-shot timer restart, original wake recovery
 after a lost reply, ordinary catch-up and scheduled empty capture. These
 journeys use the wheel's timer SDK and native queue with a fixture-supplied
-clock sample.
+clock sample. Each lane also checks atomic sensor delivery under a competing
+evaluation and restart, and ordinary All-upstream mapping across concurrent
+membership changes, exact reopen and fresh admission.
 
 The PostgreSQL pre-provisioning journey uses the pinned stock 16.4 fixture
 on both wheel lanes, including concurrent first launch and original receipt
@@ -146,6 +148,8 @@ stock backfill, daily policy, lost replies, inactive restore, and stopped
 GET-only browsing of separate hold and confirmation evidence for two destinations.
 It also verifies capture recency at the sealed owner clock cut, including
 preservation of a pinned predecessor across a serving-head switch.
+The stopped browser follows two-hop receipt lineage and impact through exact
+GETs and refuses inconsistent edges or a crossed generation.
 The same wheels also verify original PostgreSQL archive
 acknowledgements and stopped catalog evidence; the 3.14 lane includes exact
 configured input ancestry. This option needs mapped Linux user namespaces,

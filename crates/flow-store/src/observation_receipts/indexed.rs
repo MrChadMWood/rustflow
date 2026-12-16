@@ -1691,11 +1691,10 @@ fn project(
     check_locator(c, p, &input, birth, b)?;
     let ProjectionInput {
         catalog,
-        source,
         registration: r,
         segment,
         raw,
-        file: _,
+        ..
     } = input;
     let mut projection = object!([]);
     let mut occurrences = Vec::new();
