@@ -97,3 +97,27 @@ or acknowledging the intent. On reopen the pending intent and original run
 are both visible; only exact replay admits the root and acknowledges delivery.
 This exercises the stock SQLite store and the installed evaluator. It does not
 exercise an external destination effect.
+
+## Dispatch one accepted request
+
+```sh
+flow-local sensor dispatch /private/sensor/dispatch.json \
+  --python /private/venv/bin/python
+```
+
+The owner-private version 1 dispatch profile contains `database`, `namespace`,
+`incarnation`, `trigger`, `request` (the accepted request key), `target_plan`,
+`target_task`, and `target_inputs`. The target must reproduce the exact cut
+accepted for that request. An unknown key or crossed target is refused before
+creating a run. The dispatcher creates or finds the original run, admits its
+root, and acknowledges delivery using the native trigger ledger.
+
+An ordinary scalar return settles under the existing claim and is reported
+with its receipt. Exact replay returns that receipt and value without running
+the task again. Concurrent dispatchers use the same native claim; a live
+unsettled attempt reports `waiting`, and an expired uncertain attempt is held.
+Run explicitly; a completed evaluation still does not start a dispatcher.
+
+The installed `ordinary_sensor_atomic.py "$wheel" --dispatch` journey covers
+the normal command, crossed-target refusal, recovery after a lost run-creation
+reply, and replay of an accepted `False` without repeating the task body.

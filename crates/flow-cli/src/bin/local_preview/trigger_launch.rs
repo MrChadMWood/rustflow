@@ -2,6 +2,19 @@
 
 #[path = "sensor_evaluation.rs"]
 pub(crate) mod sensor;
+#[path = "sensor_dispatch.rs"]
+mod sensor_dispatch;
+
+pub(crate) fn sensor_command(
+    args: &[std::ffi::OsString],
+) -> std::result::Result<serde_json::Value, flow_model::Error> {
+    match args {
+        [mode, profile, flag, python] if mode == "dispatch" && flag == "--python" => {
+            sensor_dispatch::execute(Path::new(profile), Path::new(python))
+        }
+        _ => sensor::command(args),
+    }
+}
 
 pub(crate) use super::wire::Scalar;
 use super::{

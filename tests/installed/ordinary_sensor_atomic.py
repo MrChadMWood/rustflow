@@ -13,7 +13,9 @@ from ordinary_retry import install_sqlite_venv
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    parser.add_argument("--cursor-reset", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cursor-reset", action="store_true")
+    mode.add_argument("--dispatch", action="store_true")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     require(wheel.is_file() and wheel.suffix == ".whl", "expected a stock wheel")
@@ -26,10 +28,11 @@ def main():
             cwd=root, env=env, text=True, timeout=10,
         ).strip()
         require(Path(native).is_relative_to(root / "venv"), "native binary is not wheel installed")
-        selector = (
-            "atomic_sensor_stock_installed_cursor_reset_retains_request_identity"
-            if args.cursor_reset else "atomic_sensor_stock_installed_race_restart"
-        )
+        selector = "atomic_sensor_stock_installed_race_restart"
+        if args.cursor_reset:
+            selector = "atomic_sensor_stock_installed_cursor_reset_retains_request_identity"
+        elif args.dispatch:
+            selector = "atomic_sensor_stock_installed_dispatch"
         result = subprocess.run(
             [
                 "cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-store",

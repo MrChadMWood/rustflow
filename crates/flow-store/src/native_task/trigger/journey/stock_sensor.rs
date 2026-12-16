@@ -14,6 +14,9 @@ use std::{
 const WORKSPACE: &str = "workspace:r128:f408e4db11eeed42cbbef7db64882fba";
 const TRIGGER: &str = "ordinary-sensor-v1:orders";
 
+#[path = "stock_sensor_dispatch.rs"]
+mod dispatcher;
+
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
