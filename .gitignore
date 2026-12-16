@@ -1,4 +1,4 @@
-# Runtime/build/development outputs; never ignore the writable progress ledger.
+# Runtime, build and development outputs.
 /target/
 /dist/
 /.venv/

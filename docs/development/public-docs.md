@@ -9,10 +9,10 @@ implementation. After this update, rebuild old derived indexes before using them
 direct canonical-file search is sufficient to continue development.
 
 These are contributor tools, not RustFlow runtime or installation requirements.
-Run from the product checkout with `uv` and an installed CPython 3.13. The
-following `out` path is for a checkout under the outer workspace's `worktrees/`;
-use `../.cache/rs-docs-tools` instead from the workspace's main product checkout.
+Run from the product checkout with `uv` and an installed CPython 3.13.
 Environments, dependency cache and generated outputs stay outside the checkout.
+The default output root is `$HOME/.cache/rustflow-docs`. Set
+`RUSTFLOW_DOCS_OUTPUT_ROOT` to choose another directory outside the checkout.
 
 ## Requirements for user-facing documentation
 
@@ -39,7 +39,7 @@ without runnable steps, use the relevant link and site checks below.
 ## Build and preview
 
 ```sh
-out=$(realpath -m ../../.cache/rs-docs-tools)
+out="${RUSTFLOW_DOCS_OUTPUT_ROOT:-$HOME/.cache/rustflow-docs}"
 UV_PROJECT_ENVIRONMENT="$out/docs-env" uv --cache-dir "$out/uv" sync \
   --locked --no-python-downloads --python 3.13 --only-group docs
 site=$("$out/docs-env/bin/python" -B tools/public_docs.py build \

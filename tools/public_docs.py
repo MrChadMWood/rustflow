@@ -14,8 +14,11 @@ from tempfile import mkdtemp
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE = ROOT.parent.parent if ROOT.parent.name == "worktrees" else ROOT.parent
-OUTPUT_ROOT = WORKSPACE / ".cache/rs-docs-tools"
+OUTPUT_ROOT = (
+    Path(os.environ["RUSTFLOW_DOCS_OUTPUT_ROOT"]).expanduser().resolve()
+    if "RUSTFLOW_DOCS_OUTPUT_ROOT" in os.environ
+    else (Path.home() / ".cache/rustflow-docs").resolve()
+)
 PUBLIC_PAGES = {
     "Home": "index.md",
     "Run and resume your first workflow": "tutorials/first-workflow.md",
@@ -447,6 +450,8 @@ def search_memory(root, run, query):
 
 def output_path(path):
     path = path.resolve()
+    if path.is_relative_to(ROOT):
+        raise ValueError("output and index paths must be outside the product checkout")
     if not path.is_relative_to(OUTPUT_ROOT):
         raise ValueError(f"output and index paths must be under {OUTPUT_ROOT}")
     return path

@@ -7,10 +7,8 @@ The review is a replacement scope. Old LF tasks, qualification programs, candida
 restrictions and decision trees do not add requirements to it.
 
 `contracts/work-items.json` owns the current development deliverables;
-`contracts/acceptance.json` maps their acceptance cases. A supplied coordinator
-state file owns progress and assignments. An independent checkout needs no outer
-workspace, private archive or memory service. Use an assigned isolated checkout;
-preserve the user's work, index and existing running jobs.
+`contracts/acceptance.json` maps their acceptance cases. Use an isolated checkout
+for concurrent changes; preserve the user's work, index and running jobs.
 
 Tasks execute; assets and partitions describe data. Keep one native transition
 implementation with concurrent per-task claims, SQLite locally and PostgreSQL

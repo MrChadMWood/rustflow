@@ -14,8 +14,7 @@ python3 -B tools/project.py task R32-M4-03 --tests
 ```
 
 These commands inspect the current task and acceptance catalogs. They do not run
-product tests or mark work complete. A coordinator may provide an explicit state
-file; an independent checkout does not need it.
+product tests or mark work complete.
 
 Use the source toolchain in `rust-toolchain.toml` and provision locked dependencies
 normally. Run focused tests for changed behavior, then the affected integration
@@ -39,9 +38,8 @@ change that removes the old restriction while retaining useful safety oracles.
 Old-reader and archive-replay selections are historical diagnostics, never a
 mandatory initial-release gate. See [build and test](docs/development/build-and-test.md).
 
-When changing current catalogs, run `check-contracts`. When changing the generated
-handoff, validate and render the explicit state with `tools/workspace_state.py`.
-When changing public documentation, run the bounded source/link checks and the
+When changing current catalogs, run `check-contracts`. When changing public
+documentation, run the bounded source/link checks and the
 strict site build when its optional dependencies are available; see
 [public docs](docs/development/public-docs.md). Basic Memory is an optional search
 aid; reopen canonical documents before relying on a search hit.

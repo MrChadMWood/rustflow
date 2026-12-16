@@ -241,9 +241,8 @@ no milestone, approval program or implementation/test-pass credit from this text
 ## Development control
 
 The maintained `contracts/work-items.json` and `contracts/acceptance.json` name
-the current deliverables and cases. The workspace's explicit `.todo/state.json`
-owns progress; it does not own architecture. No old catalog is an inherited live
-contract. Independent contributors can use the catalogs without an outer ledger.
+the current deliverables and cases. No old catalog is an inherited live contract.
+The catalogs are self-contained and do not track assignments or progress.
 
 Old decision trees, diaries and source-specific procedures are non-authoritative
 reference material. Exact original documents/catalogs are retained in

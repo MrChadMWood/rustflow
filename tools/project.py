@@ -567,8 +567,6 @@ def main(argv: list[str] | None = None) -> int:
                         help='project root; defaults to the directory containing this tools folder')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('check-contracts', help='validate the current task and acceptance catalogs')
-    progress = commands.add_parser('check-progress', help='validate an explicitly selected workspace state')
-    progress.add_argument('--state', type=Path, required=True)
     task = commands.add_parser('task', help='show the current initial-release contract for one task')
     task.add_argument('task_id')
     task.add_argument('--tests', action='store_true', help='include all joined acceptance-register rows')
@@ -627,9 +625,6 @@ def main(argv: list[str] | None = None) -> int:
             report = task_contract_report(root, args.task_id, args.tests)
             print(json.dumps(report, indent=2, ensure_ascii=False))
             return 0
-        if args.command == 'check-progress':
-            from workspace_state import main as check_state
-            return check_state(['--state', str(args.state), 'check'])
         if args.command == 'check-contracts':
             items, acceptance, tasks, cases = validate_contracts(root)
             print(json.dumps({'status': 'PASS', 'scope': 'STATIC_CONTRACT_STRUCTURE_ONLY',
