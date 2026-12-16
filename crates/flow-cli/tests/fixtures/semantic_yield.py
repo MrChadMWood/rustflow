@@ -3,12 +3,17 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from time import monotonic, sleep
 
 from flow_sdk.local import task
 
 
 def root():
     return Path("FIXTURE_ROOT")
+
+
+def postgres():
+    return "FIXTURE_BACKEND" == "postgres"
 
 
 def mark(event):
@@ -36,13 +41,20 @@ def producer():
 
     # Independent, read-only observation while the callable is still live.
     # In the raise and success cases the collector already has the full batch.
-    with closing(sqlite3.connect((root() / "tasks.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
-        assert db.execute("SELECT task, state FROM attempt").fetchall() == [
-            ("producer", "dispatch")
-        ]
-        assert db.execute("SELECT count(*) FROM accepted").fetchone() == (0,)
-        assert db.execute("SELECT count(*) FROM outcome_outbox").fetchone() == (0,)
-        assert all(not list(namespace.iterdir()) for namespace in (root() / "cas").iterdir())
+    if postgres():
+        (root() / "emitted").write_bytes(b"once\n")
+        until = monotonic() + 15
+        while not (root() / "release").exists():
+            assert monotonic() < until, "fixture did not observe the in-flight producer"
+            sleep(0.01)
+    else:
+        with closing(sqlite3.connect((root() / "tasks.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            assert db.execute("SELECT task, state FROM attempt").fetchall() == [
+                ("producer", "dispatch")
+            ]
+            assert db.execute("SELECT count(*) FROM accepted").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM outcome_outbox").fetchone() == (0,)
+    assert all(not list(namespace.iterdir()) for namespace in (root() / "cas").iterdir())
     mark("nothing accepted before terminal")
     if mode == "raises":
         mark("raise after both yields")
@@ -54,8 +66,9 @@ def producer():
 
 @task(after=["producer"])
 def follower():
-    with closing(sqlite3.connect((root() / "tasks.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
-        assert db.execute("SELECT count(*) FROM accepted").fetchone() == (1,)
-        assert db.execute("SELECT count(*) FROM outcome_outbox").fetchone() == (1,)
+    if not postgres():
+        with closing(sqlite3.connect((root() / "tasks.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            assert db.execute("SELECT count(*) FROM accepted").fetchone() == (1,)
+            assert db.execute("SELECT count(*) FROM outcome_outbox").fetchone() == (1,)
     mark("follower ran")
     return False
