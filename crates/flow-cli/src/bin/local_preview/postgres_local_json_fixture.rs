@@ -304,8 +304,10 @@ def consumer(value):
             AttemptResult::Finished(value, limit) if case == "json_exact" => {
                 (Some(value), None, limit)
             }
-            AttemptResult::Failed(Some(ObjectFailure::InputRead)) if case == "json_corrupt" => {
-                (None, Some(ObjectFailure::InputRead), None)
+            AttemptResult::Failed(Some(stage))
+                if case == "json_corrupt" && stage == ObjectFailure::InputRead.into() =>
+            {
+                (None, Some(stage), None)
             }
             _ => panic!("unexpected consumer result for {case}"),
         };

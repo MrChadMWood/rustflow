@@ -661,6 +661,9 @@ def cooperative_reply(value, *, first):
 class _ResourceError(Exception):
     """Setup or cleanup failed; keep the provider exception out of reports."""
 
+    def __init__(self, stage):
+        self.stage = stage
+
 
 def _enter_resource(stack, factory, dependencies):
     try:
@@ -668,7 +671,7 @@ def _enter_resource(stack, factory, dependencies):
         exit_manager = type(manager).__exit__
         value = type(manager).__enter__(manager)
     except Exception:
-        raise _ResourceError from None
+        raise _ResourceError("resource_setup") from None
 
     def close(*exception):
         try:
@@ -677,7 +680,10 @@ def _enter_resource(stack, factory, dependencies):
         except Exception:
             if exception[1] is not None and not isinstance(exception[1], Exception):
                 return  # Preserve interruption as an ambiguous attempt.
-            raise _ResourceError from None
+            active = exception[1]
+            if isinstance(active, _ResourceError) and active.stage != "resource_cleanup":
+                raise _ResourceError("resource_setup_and_cleanup") from None
+            raise _ResourceError("resource_cleanup") from None
 
     stack.push(close)
     return value
@@ -776,8 +782,8 @@ def _execute(
                 # Nothing leaves the worker until normal exhaustion. Exact slot
                 # membership and uniqueness bound the record count as we iterate.
                 value = _collect_yields(value, materialization_assets)
-    except _ResourceError:
-        return {"version": 1, "status": "failed"}
+    except _ResourceError as exc:
+        return {"version": 1, "status": "resource_failed", "stage": exc.stage}
     except RetryTask as exc:
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}

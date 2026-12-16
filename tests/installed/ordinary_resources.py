@@ -57,6 +57,12 @@ def cannot_open(base):
 @resource
 def cannot_close(base):
     return contextmanager(managed)("cannot-close", base, True)
+
+
+@resource
+def cannot_open_or_close(cannot_close):
+    record("setup-after-open-failed")
+    raise RetryTask()
 """
 
 SOURCE = FACTORIES + """
@@ -82,6 +88,8 @@ def c_setup_failure(connection):
 @task(resources={"connection": "cannot_close"}, retry={"delay_ms": 1})
 def d_cleanup_failure(connection):
     record("cleanup-body")
+    with Path("external-write").open("a") as stream:
+        stream.write("partial write\\n")
     return None
 
 
@@ -89,6 +97,11 @@ def d_cleanup_failure(connection):
 def e_body_failure(connection):
     record("failed-body")
     raise ValueError("a resource cannot suppress an ordinary task failure")
+
+
+@task(resources={"connection": "cannot_open_or_close"}, retry={"delay_ms": 1})
+def f_setup_and_cleanup_failure(connection):
+    record("unexpected-body")
 """
 
 NAMED = FACTORIES + """
@@ -112,6 +125,7 @@ EXPECTED = {
     "c_setup_failure": ("failed", NO_VALUE),
     "d_cleanup_failure": ("failed", NO_VALUE),
     "e_body_failure": ("failed", NO_VALUE),
+    "f_setup_and_cleanup_failure": ("failed", NO_VALUE),
 }
 
 
@@ -147,8 +161,19 @@ def exercise(journey, postgres):
 
     source.write_text(SOURCE, encoding="utf-8")
     result = flow("run ordinary resources", "run", source, *storage, "--workers", "1", code=1)
-    check_report(result, EXPECTED)
+    report = json.loads(result)
+    stages = {
+        name: row.pop("stage") for name, row in report["tasks"].items() if "stage" in row
+    }
+    require(stages == {
+        "c_setup_failure": "resource_setup",
+        "d_cleanup_failure": "resource_cleanup",
+        "f_setup_and_cleanup_failure": "resource_setup_and_cleanup",
+    }, f"incorrect failure stages: {stages}")
+    check_report(json.dumps(report), EXPECTED)
     accepted = check_receipts(read, {name: status == "succeeded" for name, (status, _) in EXPECTED.items()})
+    require(len({accepted[name][1] for name in [*stages, "e_body_failure"]}) == 4,
+            "native receipts collapsed distinct failure stages")
     events = (cwd / "events").read_text().splitlines()
     require(events == [
         "open-base", "open-dependent", "produced", "close-dependent", "close-base",
@@ -156,6 +181,7 @@ def exercise(journey, postgres):
         "open-base", "setup-failed", "close-base",
         "open-base", "open-cannot-close", "cleanup-body", "close-cannot-close", "close-base",
         "open-base", "failed-body", "close-base",
+        "open-base", "open-cannot-close", "setup-after-open-failed", "close-cannot-close", "close-base",
     ], f"incorrect setup or cleanup: {events}")
     source.write_text(SOURCE.replace("limit: int = 12", "limit: int = 13"), encoding="utf-8")
     before = snapshot()
@@ -174,10 +200,12 @@ def exercise(journey, postgres):
             "passive inspection changed the retained run")
     require((cwd / "events").read_text().splitlines() == events,
             "resume or inspection reopened a settled resource")
+    require((cwd / "external-write").read_text() == "partial write\n",
+            "a cleanup failure lost or repeated a visible external effect")
 
 
-def exercise_named(journey, postgres, *, cleanup_fails):
-    name = "named_cleanup" if cleanup_fails else "named_resource"
+def exercise_named(journey, postgres, *, failure=None, original_paths=None):
+    name = f"named_{failure}" if failure else "named_resource"
     cwd, source = case(journey, name)
     storage, env, snapshot = storage_for(journey, cwd, postgres)
     cas = cwd / "cas"
@@ -190,20 +218,34 @@ def exercise_named(journey, postgres, *, cleanup_fails):
             f"{name}: {verb}", [journey.flow, verb, *args, *options], cwd=cwd, env=env, code=code,
         ))
 
-    authored = NAMED.replace('"connection": "dependent"', '"connection": "cannot_close"') if cleanup_fails else NAMED
+    authored = NAMED
+    if failure == "resource_cleanup":
+        authored = NAMED.replace('"connection": "dependent"', '"connection": "cannot_close"')
+    if failure == "output_write":
+        left, right = (cas / original_paths[slot] for slot in ("left", "right"))
+        right.parent.mkdir(mode=0o700)
+        right.write_bytes(b"!" * len(b'{"numbers":[19,23]}'))
+        right.chmod(0o400)
     source.write_text(authored, encoding="utf-8")
     first = flow("run", source, "--max-attempts", "1", code=1)
     producer = first["tasks"]["producer"]
-    if cleanup_fails:
-        require(producer["status"] == "failed" and "named_outputs" not in producer,
-                "a failed cleanup accepted named outputs")
-        require(first["tasks"]["consumer"] == {"status": "blocked"} and not list(cas.rglob("blob-*")),
-                "a failed cleanup published bytes or released the consumer")
+    if failure:
+        require(producer["status"] == "failed" and producer.get("stage") == failure
+                and "named_outputs" not in producer,
+                "a failed producer accepted named outputs")
+        require(first["tasks"]["consumer"] == {"status": "blocked"},
+                "a failed producer released the consumer")
         final = flow("resume", source, code=1)
         require(final == first, "resume altered the failed producer")
-        expected_events = [
-            "open-base", "open-cannot-close", "produced", "close-cannot-close", "close-base",
-        ]
+        if failure == "resource_cleanup":
+            require(not list(cas.rglob("blob-*")), "a failed cleanup published bytes")
+            expected_events = [
+                "open-base", "open-cannot-close", "produced", "close-cannot-close", "close-base",
+            ]
+        else:
+            require(left.read_bytes() == b"false" and right.read_bytes() == b"!" * len(b'{"numbers":[19,23]}'),
+                    "the exact first slot or existing conflicting second slot changed")
+            expected_events = ["open-base", "open-dependent", "produced", "close-dependent", "close-base"]
     else:
         require(producer["status"] == "succeeded" and producer["named_outputs"].keys() == {"left", "right"},
                 "producer did not accept the complete named bundle")
@@ -225,6 +267,12 @@ def exercise_named(journey, postgres, *, cleanup_fails):
             "source-free inspection altered the named result")
     require((cwd / "events").read_text().splitlines() == expected_events,
             "named task opened or closed a resource at the wrong time")
+    if not failure:
+        paths = {}
+        for slot, output in producer["named_outputs"].items():
+            ref = output["artifact"]
+            paths[slot] = Path(ref["workspace_id"]) / ("blob-" + ref["blob_digest"].removeprefix("sha256:"))
+        return paths
 
 
 def main():
@@ -245,8 +293,9 @@ def main():
         server = journey.server(args.image, expected_major=16) if args.postgres else nullcontext()
         with server:
             exercise(journey, args.postgres)
-            exercise_named(journey, args.postgres, cleanup_fails=False)
-            exercise_named(journey, args.postgres, cleanup_fails=True)
+            original_paths = exercise_named(journey, args.postgres)
+            exercise_named(journey, args.postgres, failure="resource_cleanup")
+            exercise_named(journey, args.postgres, failure="output_write", original_paths=original_paths)
     print(f"PASS installed attempt-local resources ({'PostgreSQL' if args.postgres else 'SQLite'} Python): {wheel}")
 
 

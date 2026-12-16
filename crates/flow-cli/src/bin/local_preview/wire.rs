@@ -22,7 +22,9 @@ pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 2048;
 pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 1024;
 
-use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan};
+use flow_model::ordinary_object::{
+    AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan, ResourceFailure,
+};
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -1192,7 +1194,7 @@ struct Reply {
     version: u8,
     status: Status,
     #[serde(default, deserialize_with = "present_failure")]
-    stage: Option<ObjectFailure>,
+    stage: Option<AttemptFailure>,
     #[serde(default, deserialize_with = "present_size")]
     size: Option<u64>,
     #[serde(default, deserialize_with = "present_sizes")]
@@ -1214,8 +1216,8 @@ fn present_sizes<'de, D: Deserializer<'de>>(
 }
 fn present_failure<'de, D: Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<ObjectFailure>, D::Error> {
-    ObjectFailure::deserialize(d).map(Some)
+) -> std::result::Result<Option<AttemptFailure>, D::Error> {
+    AttemptFailure::deserialize(d).map(Some)
 }
 
 fn present_size<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<u64>, D::Error> {
@@ -1315,6 +1317,7 @@ enum Status {
     Object,
     NamedObjects,
     ObjectFailed,
+    ResourceFailed,
     CompletedEmpty,
     Mixed,
     Failed,
@@ -1333,6 +1336,7 @@ pub enum AttemptReply {
     Object(u64),
     NamedObjects(BTreeMap<String, u64>),
     ObjectFailed(ObjectFailure),
+    ResourceFailed(ResourceFailure),
     CompletedEmpty,
     Mixed {
         asset: String,
@@ -1431,7 +1435,9 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         (Status::Object, None) | (_, Some(_)) => return Err(Error::Child),
         _ => {}
     }
-    if matches!(reply.status, Status::ObjectFailed) || reply.stage.is_some() {
+    if matches!(reply.status, Status::ObjectFailed | Status::ResourceFailed)
+        || reply.stage.is_some()
+    {
         return match (
             reply.version,
             reply.status,
@@ -1441,9 +1447,24 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
             reply.asset,
             reply.empty_asset,
         ) {
-            (1, Status::ObjectFailed, Some(stage), None, None, None, None) => {
-                Ok(AttemptReply::ObjectFailed(stage))
-            }
+            (
+                1,
+                Status::ObjectFailed,
+                Some(AttemptFailure::Object(stage)),
+                None,
+                None,
+                None,
+                None,
+            ) => Ok(AttemptReply::ObjectFailed(stage)),
+            (
+                1,
+                Status::ResourceFailed,
+                Some(AttemptFailure::Resource(stage)),
+                None,
+                None,
+                None,
+                None,
+            ) => Ok(AttemptReply::ResourceFailed(stage)),
             _ => Err(Error::Child),
         };
     }
@@ -1550,6 +1571,25 @@ mod tests {
             br#"{"version":1,"status":"succeeded","value":1,"size":0}"#,
             br#"{"version":1,"status":"object_failed","stage":"unrecognized"}"#,
             br#"{"version":1,"status":"object_failed","stage":null}"#,
+        ] {
+            assert!(parse_reply(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn resource_reply_carries_only_a_fixed_resource_stage() {
+        assert_eq!(
+            parse_reply(
+                br#"{"version":1,"status":"resource_failed","stage":"resource_setup_and_cleanup"}"#
+            )
+            .unwrap(),
+            AttemptReply::ResourceFailed(ResourceFailure::SetupAndCleanup)
+        );
+        for bad in [
+            br#"{"version":1,"status":"resource_failed","stage":"decode"}"#.as_slice(),
+            br#"{"version":1,"status":"resource_failed","stage":"resource_setup","value":null}"#,
+            br#"{"version":1,"status":"resource_failed","stage":"resource_setup","error":"secret"}"#,
+            br#"{"version":1,"status":"object_failed","stage":"resource_cleanup"}"#,
         ] {
             assert!(parse_reply(bad).is_err());
         }

@@ -926,7 +926,9 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         assert_eq!(worker, owner);
         assert_eq!(bundle.canonical_bytes(), expected.canonical_bytes());
     }
-    assert!(matches!(state(&rows, "fail"), TaskState::Failed {worker} if worker == &one));
+    assert!(
+        matches!(state(&rows, "fail"), TaskState::Failed {worker, resource: None} if worker == &one)
+    );
     assert!(matches!(state(&rows, "blocked"), TaskState::Queued));
     assert!(matches!(state(&rows, "lost"), TaskState::Held));
 

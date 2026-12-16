@@ -123,6 +123,58 @@ impl ObjectFailure {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResourceFailure {
+    #[serde(rename = "resource_setup")]
+    Setup,
+    #[serde(rename = "resource_cleanup")]
+    Cleanup,
+    #[serde(rename = "resource_setup_and_cleanup")]
+    SetupAndCleanup,
+}
+
+impl ResourceFailure {
+    pub const ALL: [Self; 3] = [Self::Setup, Self::Cleanup, Self::SetupAndCleanup];
+
+    pub fn digest(self) -> String {
+        let code = match self {
+            Self::Setup => "setup",
+            Self::Cleanup => "cleanup",
+            Self::SetupAndCleanup => "setup-and-cleanup",
+        };
+        crate::identity::blob_digest(
+            format!("rustflow/local-preview/resource-failure/v1\0{code}").as_bytes(),
+        )
+    }
+
+    pub fn from_digest(digest: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.digest() == digest)
+    }
+}
+
+/// The narrow, redacted stage of a definitive ordinary-attempt failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AttemptFailure {
+    Object(ObjectFailure),
+    Resource(ResourceFailure),
+}
+
+impl AttemptFailure {
+    pub fn digest(self) -> String {
+        match self {
+            Self::Object(stage) => stage.digest(),
+            Self::Resource(stage) => stage.digest(),
+        }
+    }
+}
+
+impl From<ObjectFailure> for AttemptFailure {
+    fn from(stage: ObjectFailure) -> Self {
+        Self::Object(stage)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

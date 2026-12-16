@@ -417,7 +417,7 @@ fn exact_source_pin_verifies_only_repaired_selected_slot_and_preserves_parent() 
             .is_err()
     );
     let failed = store
-        .complete_local_named_consumer(&failed_attempt, None, Some(ObjectFailure::InputRead))
+        .complete_local_named_consumer(&failed_attempt, None, Some(ObjectFailure::InputRead.into()))
         .unwrap();
 
     // Selection does not guess how to handle unsettled siblings.
@@ -592,8 +592,8 @@ fn exact_source_pin_verifies_only_repaired_selected_slot_and_preserves_parent() 
 fn refuses_held_lost_decode_and_mixed_codecs() {
     for (codec, failure) in [
         (CodecId::Json, None),
-        (CodecId::Json, Some(ObjectFailure::Decode)),
-        (CodecId::Pickle, Some(ObjectFailure::InputRead)),
+        (CodecId::Json, Some(ObjectFailure::Decode.into())),
+        (CodecId::Pickle, Some(ObjectFailure::InputRead.into())),
     ] {
         let scratch = Scratch::new("named-rerun-refuse");
         let path = scratch.path().join("parent.sqlite");

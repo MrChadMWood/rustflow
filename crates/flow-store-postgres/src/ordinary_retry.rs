@@ -2,7 +2,8 @@
 
 use super::*;
 use flow_store::native_task::local_preview::{
-    NAMESPACE, RUN, artifact_output_contract, failed_outcome, output_contract, preview_artifact,
+    NAMESPACE, RUN, artifact_output_contract, failed_outcome, matches_scalar_failure,
+    output_contract, preview_artifact,
 };
 
 impl PostgresTasks {
@@ -262,7 +263,9 @@ pub(super) fn validate_completion(
 ) -> Result<(), Error> {
     if invocation.retry.is_some()
         && !(match completion.status {
-            OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
+            OutcomeStatus::Failed => {
+                bundle.is_none() && matches_scalar_failure(&completion.outcome)
+            }
             OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| {
                 bundle.is_inline_ordinary()
                     || invocation.ordinary
@@ -279,15 +282,13 @@ pub(super) fn validate_completion(
 }
 
 pub(super) fn validate_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+    let failed = std::iter::once(failed_outcome())
+        .chain(flow_model::ordinary_object::ResourceFailure::ALL.map(|stage| stage.digest()))
+        .collect::<Vec<_>>();
     if !tx
         .query_one(
             include_str!("ordinary_retry_restore.sql"),
-            &[
-                &copied.namespace,
-                &NAMESPACE,
-                &output_contract(),
-                &failed_outcome(),
-            ],
+            &[&copied.namespace, &NAMESPACE, &output_contract(), &failed],
         )?
         .try_get::<_, bool>(0)?
     {

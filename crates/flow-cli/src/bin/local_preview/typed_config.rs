@@ -128,7 +128,7 @@ impl<'a> BoundPlan<'a> {
             .and_then(|frame| launch.run(frame, started, claim.lease_until_ms))
         {
             Ok(AttemptReply::Succeeded(value @ WireValue::Scalar(_))) => Some(value),
-            Ok(AttemptReply::Failed) => None, // Exact child proved definitive ordinary failure.
+            Ok(AttemptReply::Failed | AttemptReply::ResourceFailed(_)) => None,
             _ => {
                 // The ordinary loss path preserves the attempt as Held; it
                 // does not invent a failure, a result, or permission to repeat.

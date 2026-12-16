@@ -270,7 +270,7 @@ fn execute_attempt(
                 checks: vec![],
             },
         )?),
-        AttemptReply::Failed => None,
+        AttemptReply::Failed | AttemptReply::ResourceFailed(_) => None,
         _ => return Err(Error("PORT_EXECUTABLE_WORKER_REFUSED")),
     };
     store

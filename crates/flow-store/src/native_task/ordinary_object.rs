@@ -229,7 +229,7 @@ pub(super) fn matches_success(bundle: &ResultBundle, codec: Option<&ObjectCodec>
 }
 
 pub(super) fn matches_failure(digest: &str) -> bool {
-    digest == local_preview::failed_outcome() || ObjectFailure::from_digest(digest).is_some()
+    local_preview::matches_scalar_failure(digest) || ObjectFailure::from_digest(digest).is_some()
 }
 
 impl RetainedPlan {

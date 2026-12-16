@@ -8,7 +8,7 @@ use flow_model::{
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::OrdinaryInputBindings;
-use flow_store::native_task::local_preview::{NAMESPACE, RUN, TaskSnapshot, failed_outcome};
+use flow_store::native_task::local_preview::{NAMESPACE, RUN, TaskSnapshot};
 use std::collections::BTreeMap;
 
 const MAX_PLAN_BYTES: usize = 65_536;
@@ -487,7 +487,8 @@ pub(super) fn preview_json(
 }
 
 pub(super) fn matches_failure(digest: &str) -> bool {
-    digest == failed_outcome() || ObjectFailure::from_digest(digest).is_some()
+    flow_store::native_task::local_preview::matches_scalar_failure(digest)
+        || ObjectFailure::from_digest(digest).is_some()
 }
 
 impl RetainedPlan {

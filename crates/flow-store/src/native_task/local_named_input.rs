@@ -7,7 +7,7 @@ use super::*;
 use crate::native_artifacts::LocalArtifacts;
 use flow_model::{
     artifact_ref::ArtifactRef,
-    ordinary_object::{ObjectCodec, ObjectFailure},
+    ordinary_object::{AttemptFailure, ObjectCodec},
     result_bundle::{NamedReturnContract, ResultBundle},
     workflow::partitions::ports::TaskPort,
 };
@@ -430,7 +430,7 @@ impl LocalNamedConsumer {
     pub fn expected_completion(
         &self,
         bundle: Option<&ResultBundle>,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> Completion {
         super::local_named_attempt::completion(
             &self.admission,
@@ -440,7 +440,7 @@ impl LocalNamedConsumer {
                 OutcomeStatus::Failed
             },
             bundle.map_or_else(
-                || failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
+                || failure.map_or_else(local_preview::failed_outcome, AttemptFailure::digest),
                 ResultBundle::outcome_digest,
             ),
         )
@@ -968,7 +968,7 @@ impl SqliteTaskStore {
         &mut self,
         attempt: &LocalNamedConsumer,
         bundle: Option<&ResultBundle>,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> Result<Receipt> {
         let completion = attempt.expected_completion(bundle, failure);
         self.complete_with(
@@ -987,7 +987,7 @@ impl SqliteTaskStore {
         &self,
         attempt: &LocalNamedConsumer,
         bundle: Option<&ResultBundle>,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> Result<bool> {
         let expected = attempt.expected_completion(bundle, failure);
         let tx = self.conn.unchecked_transaction()?;

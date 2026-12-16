@@ -12,7 +12,7 @@ pub use super::preview_revision::{
 use super::*;
 use flow_model::{
     artifact_ref::ArtifactRef,
-    ordinary_object::{ObjectCodec, ObjectFailure},
+    ordinary_object::{ObjectCodec, ObjectFailure, ResourceFailure},
     preview_submission::TerminalRule,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
@@ -122,6 +122,7 @@ pub enum TaskState {
     Held,
     Failed {
         worker: String,
+        resource: Option<ResourceFailure>,
     },
     Succeeded {
         worker: String,
@@ -715,26 +716,15 @@ impl SqliteTaskStore {
                             }
                             (OutcomeStatus::Failed, None) if named => {
                                 super::named_returns::read_accepted(tx, &commit, NAMESPACE)?;
-                                if receipt.outcome == failed_outcome() {
-                                    TaskState::Failed { worker }
-                                } else {
-                                    TaskState::ObjectFailed {
-                                        worker,
-                                        stage: ObjectFailure::from_digest(&receipt.outcome)
-                                            .ok_or(CommandError::Format)?,
-                                    }
-                                }
+                                failure_state(worker, &receipt.outcome, true)
+                                    .ok_or(CommandError::Format)?
                             }
-                            (OutcomeStatus::Failed, None)
-                                if receipt.outcome == failed_outcome() =>
-                            {
-                                TaskState::Failed { worker }
-                            }
-                            (OutcomeStatus::Failed, None) if objects.is_some() || named_graph => {
-                                let stage = ObjectFailure::from_digest(&receipt.outcome)
-                                    .ok_or(CommandError::Format)?;
-                                TaskState::ObjectFailed { worker, stage }
-                            }
+                            (OutcomeStatus::Failed, None) => failure_state(
+                                worker,
+                                &receipt.outcome,
+                                objects.is_some() || named_graph,
+                            )
+                            .ok_or(CommandError::Format)?,
                             (OutcomeStatus::Succeeded, Some(bytes)) => {
                                 let bundle = bundle::decode_retained_bundle(
                                     &bytes,
@@ -982,6 +972,31 @@ pub(super) fn require_fresh(tx: &Connection) -> Result<()> {
 
 pub fn failed_outcome() -> String {
     flow_model::identity::blob_digest(b"rustflow/local-preview/v1/redacted-failure")
+}
+
+pub fn matches_scalar_failure(digest: &str) -> bool {
+    digest == failed_outcome() || ResourceFailure::from_digest(digest).is_some()
+}
+
+#[doc(hidden)]
+pub fn failure_state(worker: String, digest: &str, object: bool) -> Option<TaskState> {
+    if digest == failed_outcome() {
+        return Some(TaskState::Failed {
+            worker,
+            resource: None,
+        });
+    }
+    if let Some(resource) = ResourceFailure::from_digest(digest) {
+        return Some(TaskState::Failed {
+            worker,
+            resource: Some(resource),
+        });
+    }
+    if object {
+        let stage = ObjectFailure::from_digest(digest)?;
+        return Some(TaskState::ObjectFailed { worker, stage });
+    }
+    None
 }
 
 #[cfg(test)]

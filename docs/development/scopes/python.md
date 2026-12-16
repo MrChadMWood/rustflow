@@ -15,6 +15,22 @@ and factories lower to the common lifecycle. Ordinary packages supply integratio
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
+### Ordinary resource failures
+
+Ordinary scalar and named runs on SQLite and PostgreSQL retain
+`resource_setup`, `resource_cleanup`, or `resource_setup_and_cleanup` as a
+failed task's `stage`. Only these fixed labels are retained; provider exception
+text and live values are not part of the outcome. Already-open resources
+still close in reverse order when setup fails. Lifecycle failure does not
+honor a provider's `RetryTask` and does not release success dependents.
+
+Cleanup must succeed before ordinary output publication. An object
+`output_write` failure is separate: an earlier immutable blob may have been
+installed by that attempt, but a failed required named bundle has no accepted
+slots. User-managed external writes can also remain visible after failure.
+Resuming a settled failed run does not repeat those effects or reopen the
+resource.
+
 ### Exact-key expansion discovery (S18 development boundary)
 
 The source fixture uses a private `flow_sdk.authoring._encode_keyed_rows` helper

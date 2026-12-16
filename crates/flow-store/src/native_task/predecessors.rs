@@ -170,7 +170,7 @@ pub(super) fn terminal(
             {
                 true
             }
-            (false, false) if outcome == local_preview::failed_outcome() => false,
+            (false, false) if local_preview::matches_scalar_failure(&outcome) => false,
             _ => return Err(CommandError::Format),
         };
         successes += usize::from(succeeded);
