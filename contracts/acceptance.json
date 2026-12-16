@@ -585,8 +585,13 @@
       "task_ids": [
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store --lib native_task::trigger::journey::atomic:: && cargo test --offline --locked -p flow-store --lib atomic_sensor_stock_stages_catalog_and_acceptance_together && python3 -B tests/installed/ordinary_sensor_atomic.py \"$wheel\"",
+        "covers": "Abort after the stock cursor, catalog, and requests are staged and verify that none survive; recover original requests after native WAL commit reply loss. Two installed evaluations reach the same original cursor; only one can commit. A stopped restart reads the original winning receipt and pending request without rerunning the evaluator or consuming the intent.",
+        "limitations": "Local SQLite. WAL interruption is exercised in the native fixture; stock installation exercises concurrent evaluations and stopped restart. No independent-host coordinator or distributed recovery.",
+        "inputs": "Linux, locked Cargo dependencies, a matching stock CPython wheel, and fresh private SQLite and local artifact roots."
+      }
     },
     {
       "acceptance_id": "R32-S14",
