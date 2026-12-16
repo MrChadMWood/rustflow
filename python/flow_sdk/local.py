@@ -3659,7 +3659,7 @@ def materialize(
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
-    On SQLite, a no-input producer can instead declare
+    On either local backend, a no-input producer can instead declare
     ``semantic_yield="bytes_v1"`` and yield each required ``(asset, bytes)``
     pair. The complete batch is published only after the generator exhausts
     normally. Effects performed by the user function are not rolled back.
@@ -3738,8 +3738,8 @@ def materialize(
         source, subset_parameter=parameter, allow_semantic_yield=True,
     )
     if any("semantic_yield" in entry for entry in plan["tasks"]):
-        if postgres or selected is not None or completed_empty or empty_asset is not None:
-            raise ValueError("semantic_yield requires all-required SQLite materialization")
+        if selected is not None or completed_empty or empty_asset is not None:
+            raise ValueError("semantic_yield requires all-required materialization")
         _semantic_yield_producer(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
     _reject_objects(plan["tasks"])

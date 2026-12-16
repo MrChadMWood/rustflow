@@ -63,7 +63,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     if private_opt_in && task.semantic_yield.is_none() {
         return Err(Error::Contract);
     }
-    validate_semantic_yield(&backend, &plan, task, &prerequisites)?;
+    validate_semantic_yield(&plan, task, &prerequisites)?;
     if plan.completed_empty {
         if artifact_root.is_some() {
             return Err(Error::Contract);
@@ -335,19 +335,13 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     Ok(u8::from(!complete))
 }
 
-fn validate_semantic_yield(
-    backend: &Backend,
-    plan: &Plan,
-    producer: &Task,
-    prerequisites: &[&Task],
-) -> Result<()> {
+fn validate_semantic_yield(plan: &Plan, producer: &Task, prerequisites: &[&Task]) -> Result<()> {
     let mut declared = plan
         .tasks
         .iter()
         .filter(|task| task.semantic_yield.is_some());
     if let Some(first) = declared.next()
-        && (!matches!(backend, Backend::Sqlite(_))
-            || !plan.artifacts
+        && (!plan.artifacts
             || plan.completed_empty
             || plan.empty_asset.is_some()
             || selected_assets(plan).is_some()

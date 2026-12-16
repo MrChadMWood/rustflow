@@ -587,7 +587,7 @@ artifact reference without loading the source or attesting current byte
 availability. For multiple outputs, inspecting by any declared key returns
 the same complete `materializations` map, with the requested key in `asset`.
 A failed or uncertain attempt does not materialize any of the assets.
-On SQLite, a no-input producer can also yield provisional bytes:
+On either local backend, a no-input producer can also yield provisional bytes:
 
 ```python
 @task(assets=["sales:daily/totals", "sales:daily/audit"], semantic_yield="bytes_v1")
@@ -600,8 +600,8 @@ The same `flow materialize` command publishes the batch only after normal
 exhaustion. Every declared key must occur once and the same 2 KiB total
 budget applies. A raise, missing key, or malformed record accepts no
 materialization. Effects already performed by the task are still visible.
-This mode requires an all-required batch; selected, completed-empty, and
-PostgreSQL materializations use terminal returns.
+This mode requires an all-required batch; selected and completed-empty
+materializations use terminal returns.
 Loss or expiry does not prove that task code stopped. If acknowledgement is
 missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.

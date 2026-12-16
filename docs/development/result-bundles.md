@@ -263,7 +263,8 @@ destination consumption. Ordinary materialization does not advance a checkpoint.
 
 ### Provisional-yield materialization (R32-S04/P07)
 
-On Linux/SQLite, `flow materialize` and `flow_sdk.local.materialize` accept a
+On Linux SQLite and dedicated local PostgreSQL, `flow materialize` and
+`flow_sdk.local.materialize` accept a
 synchronous generator task authored as
 `@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")`. It permits one
 no-input root with two to four required byte slots, standalone or with
@@ -271,7 +272,7 @@ ordinary `after` followers in the existing bounded materialization DAG. An
 unmarked generator and a generator submitted through ordinary `flow run`
 are refused.
 
-The native caller checks SQLite and the ordinary all-required batch shape
+The native caller checks the ordinary all-required batch shape
 before touching the database or CAS. The existing static source verifier
 re-derives the exact declarations. The canonical plan digest binds both the
 source and literal mode to the existing revision, definition and output
@@ -300,8 +301,10 @@ leaves one failed receipt and event, no bundle, materializations, checks or CAS
 objects, and native claim still refuses the follower. Normal exhaustion at the
 limit publishes both exact CAS payloads in one accepted batch; an ordinary
 follower then starts with producer acceptance already visible. Additional
-controls exercise malformed records, declaration/slot substitution,
-PostgreSQL refusal, and generators without the decorator opt-in.
+controls exercise malformed records, declaration/slot substitution, missing
+PostgreSQL configuration, and generators without the decorator opt-in.
+The installed PostgreSQL fixture observes zero acceptance, outbox records,
+and stored bytes from a separate connection while the producer is suspended.
 
 The local wheel builder can still select the historical private companion
 with `--semantic-yield --offline --jobs 1`. The `.semantic.yield` wheel also
@@ -317,7 +320,7 @@ this is not a sandbox, independent interpreter pin or substitution-resistant
 launcher. The wheel provenance identifies the feature and payload digests.
 
 Stock builds need no private launcher or sidecar. The contract does not
-cover yielded checks, PostgreSQL, selected outputs, or checkpoints.
+cover yielded checks, selected outputs, or checkpoints.
 A failed batch leaves external effects visible.
 
 The maintained stock selector is

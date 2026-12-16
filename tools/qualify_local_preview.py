@@ -367,6 +367,7 @@ JOURNEYS = (
             journey("ordinary_resources"),
             postgres("ordinary_resources"),
             journey("ordinary_provisional_yields"),
+            postgres("ordinary_provisional_yields"),
             journey("ordinary_environment"),
             journey("ordinary_objects"),
             journey("ordinary_objects", "--placed-custom", name="sqlite-placed-custom-codec"),

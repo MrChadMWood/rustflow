@@ -110,7 +110,7 @@ fn stock_engine_refuses_the_legacy_private_flag() {
 
 #[test]
 #[ignore = "requires P07_PYTHON (isolated source SDK) and P07_ROOT (fresh private disk directory)"]
-fn ordinary_materialization_refuses_unbound_yields_and_postgres() {
+fn ordinary_materialization_refuses_unbound_yields_and_missing_postgres_configuration() {
     let (python, root) = fixture();
     let dir = directory(&root, "refusals");
     let mut plan = authored(&python, &dir);
