@@ -240,9 +240,9 @@ cleanup; native recovery still classifies its attempt under the task's
 existing loss policy.
 
 Resource handles are local to the attempt. Return ordinary values that remain
-valid after cleanup. The graph records the factory names and source, not live
-handles; read credentials in the factory and keep them out of source and
-returned values. Exact resume of an accepted task does not reopen its
-resources. This route covers ordinary Python DAGs; YAML resource declarations,
-process-scoped resources, named output graphs, and checkpoint or asset plans
-with resources are not supported.
+valid after cleanup. The graph pins the factory names and source. Keep
+credentials out of source and returned values; an ordinary worker does not
+inherit the submitter's environment. Exact resume of an accepted task does
+not reopen its resources. This route covers ordinary Python DAGs; YAML resource
+declarations, process-scoped resources, named output graphs, and checkpoint or
+asset plans with resources are not supported.
