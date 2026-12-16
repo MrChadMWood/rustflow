@@ -90,4 +90,52 @@ fn atomic_sensor_stock_installed_dispatch() {
     );
     assert_eq!(progress(&f.view()), after);
     assert_eq!(fs::read(root.join("loaded")).unwrap(), b"one\n");
+
+    let source = json_file(
+        root,
+        "loss.input",
+        json!({"prior":[7],"next":[8],"keys":["lost"]}),
+    );
+    accepted(
+        &f.start(&f.profile("loss", &target, &source))
+            .wait_with_output()
+            .unwrap(),
+    );
+    let mut store = SqliteTaskStore::open(&f.db).unwrap();
+    let pending = store.pending_trigger_requests(2).unwrap();
+    let [intent] = pending.as_slice() else {
+        panic!("expected one accepted intent for the uncertain dispatch");
+    };
+    let run = store
+        .create_or_get_trigger_run(TRIGGER, &intent.request)
+        .unwrap();
+    let invocation = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
+    store.acknowledge_trigger_request(&run).unwrap();
+    let worker = store.register_worker("lost-dispatch").unwrap();
+    let claim = store.claim(&invocation.id, &worker, 1).unwrap().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while store.expired(4).unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "fixture claim did not expire");
+        thread::sleep(Duration::from_millis(1));
+    }
+    drop(store);
+    let lost = profile("lost-dispatch", "lost", &target);
+    for _ in 0..2 {
+        let held = launch(&lost);
+        assert!(held.status.success(), "{held:?}");
+        let held: Value = serde_json::from_slice(&held.stdout).unwrap();
+        assert_eq!(held, json!({"status":"held","invocation":invocation.id}));
+    }
+    let evidence = f
+        .view()
+        .read_catalog_invocation(&invocation.id)
+        .unwrap()
+        .unwrap();
+    assert!(evidence.accepted.is_none());
+    assert!(matches!(
+        evidence.recovery_hold,
+        Some(crate::native_task::CatalogRecoveryHold::Unscoped { attempt, epoch: 1, .. })
+            if attempt == claim.fence.attempt
+    ));
+    assert_eq!(fs::read(root.join("loaded")).unwrap(), b"one\n");
 }
