@@ -3,6 +3,7 @@ use super::{LOADER, Snapshot, prepare};
 use crate::private_operator_config::{
     read_private_config, read_private_file, validate_private_database,
 };
+use flow_model::workflow::partitions::ports::PortCut;
 use flow_model::{
     Error,
     identity::{BlobHasher, blob_digest},
@@ -17,6 +18,7 @@ use flow_store::native_task::{
     local_preview::NAMESPACE,
     mapped_admission::{MappedState, OwnerMappedInput},
 };
+use flow_store::{MappedConditionQuery, MappedHistoryCut};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -62,6 +64,29 @@ struct MonthlyExplanation {
     workflow_id: String,
     task: String,
     window: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionExplanation {
+    version: u8,
+    workspace: PathBuf,
+    workspace_id: String,
+    incarnation: String,
+    workflow_id: String,
+    task: String,
+    input: String,
+    asset_binding: String,
+    materialization: Option<String>,
+    at: String,
+    since: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Explanation {
+    Monthly(MonthlyExplanation),
+    Condition(ConditionExplanation),
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
@@ -189,18 +214,47 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
 }
 
 fn explain(path: &Path, uid: u32) -> Result<Value, Error> {
-    let request: MonthlyExplanation = read_private_config(path, uid, 4096).map_err(|_| REFUSED)?;
-    if request.version != 1 {
-        return Err(REFUSED);
-    }
-    private_directory(&request.workspace, uid)?;
+    let request: Explanation = read_private_config(path, uid, 4096).map_err(|_| REFUSED)?;
     let profile = profile::parse(MONTHLY_PROFILE, true)?;
-    Snapshot::open(&request.workspace, &profile)?.explain_monthly_input_window(
-        &request.workspace_id,
-        &request.workflow_id,
-        &request.task,
-        &request.window,
-    )
+    match request {
+        Explanation::Monthly(request) if request.version == 1 => {
+            private_directory(&request.workspace, uid)?;
+            Snapshot::open(&request.workspace, &profile)?.explain_monthly_input_window(
+                &request.workspace_id,
+                &request.workflow_id,
+                &request.task,
+                &request.window,
+            )
+        }
+        Explanation::Condition(request) if request.version == 2 => {
+            let sequence = |value: &str| {
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| n.to_string() == value)
+                    .ok_or(REFUSED)
+            };
+            private_directory(&request.workspace, uid)?;
+            Snapshot::open(&request.workspace, &profile)?.explain_mapped_condition(
+                MappedConditionQuery {
+                    at: MappedHistoryCut {
+                        cut: PortCut {
+                            namespace: &request.workspace_id,
+                            sequence: sequence(&request.at)?,
+                        },
+                        incarnation: &request.incarnation,
+                    },
+                    since: sequence(&request.since)?,
+                    workflow: &request.workflow_id,
+                    task: &request.task,
+                    input: &request.input,
+                    asset_binding: &request.asset_binding,
+                    materialization: request.materialization.as_deref(),
+                },
+            )
+        }
+        _ => Err(REFUSED),
+    }
 }
 
 fn private_directory(path: &Path, uid: u32) -> Result<(), Error> {

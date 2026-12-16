@@ -132,6 +132,60 @@ It works with the original authoring files and ambient timezone data absent.
 It does not load project code or admit work. Restored workspaces and
 PostgreSQL are outside this route.
 
+### Inspect a mapped condition at an exact workspace cut
+
+The same `flow mapped explain PROFILE` command accepts the following
+owner-private (mode `0600`) version-2 profile for one named mapped DATA input
+in a prepared local SQLite workspace:
+
+```json
+{
+  "version": 2,
+  "workspace": "/absolute/private/workspace",
+  "workspace_id": "<workspace ID>",
+  "incarnation": "<workspace incarnation>",
+  "workflow_id": "<workflow command ID>",
+  "task": "down",
+  "input": "payload",
+  "asset_binding": "<registered asset binding ID for the assigned source slice>",
+  "materialization": "<exact materialization ID>",
+  "at": "42",
+  "since": "40"
+}
+```
+
+Use the workspace inspection's identity and sequence domain and the original
+workflow's command ID. Set `at` to the exact committed workspace cut to
+inspect and `since` to an earlier or equal committed cut from the same
+workspace history at or after workflow intention. The delta interval is
+`(since, at]`; the lower cut is a comparison point, independent of any
+sensor evaluation history. The workflow supplies its original target
+assignment, named producer output, TIME pins and registered relation; the
+reader enumerates the relation's source slices for that assignment. It
+validates that the selected binding names the exact producer Definition,
+environment, output and source coordinate. Use the binding and receipt IDs from the
+[native asset registry](../formats/native-assets-candidate.md). You can omit
+`materialization` when no exact receipt is known.
+
+The report evaluates `(missing OR newly_accepted) AND NOT in_flight` over
+those slices. Coverage and activity apply only to the original workflow's
+assigned producer child. Before that child's completion, native history
+proves that the child has no materialization. A retained permitted launch is
+`in_flight`; a proven quiescent completion is `idle`. A successful named
+output alone leaves materialization coverage `unknown`. An exact supplied
+materialization is verified against the original child and named output,
+then classified using its registration sequence rather than the earlier task
+completion sequence. Its `accepted.commit` is the workspace producer
+command ID. Other mapped members remain `unknown`. Aggregate
+`any_updated` and `any_in_flight` use `null` for unknown. Invalid or crossed
+selectors refuse rather than falling back to a newer cut.
+
+The reader supports a single explicitly assigned input in an un-restored
+workspace. Monthly windows use the existing version-1 profile above.
+Cross-workflow coverage, activity in other runs, automatic materialization
+discovery, queued reservations and same-tick proposals are outside this
+read. The response grants no sensor, queue or execution authority.
+
 ## Native lifecycle
 
 - **Admission:** In the native immediate transaction, check active deployment,

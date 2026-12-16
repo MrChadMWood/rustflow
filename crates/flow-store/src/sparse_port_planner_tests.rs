@@ -244,7 +244,202 @@ fn exercise_sparse(executable: bool) {
     exercise(PartitionPlannerFixture::SparseRegions { executable });
 }
 
+fn check_stock_condition(
+    path: &std::path::Path,
+    profile: &OperationalProfile,
+    [active, completed, accepted, fresh]: [i64; 4],
+    workflow: &str,
+    asset_binding: &str,
+    materialization: &str,
+) {
+    let reader = Snapshot::open(path, profile).unwrap();
+    let incarnation = reader.header["incarnation"].as_str().unwrap().to_owned();
+    let workspace = reader.header["workspace_id"].as_str().unwrap().to_owned();
+    let sibling_binding: String = reader
+        .connection
+        .query_row(
+            "SELECT record_id FROM records WHERE domain='asset_binding' AND record_id<>?1",
+            [asset_binding],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(reader);
+    let query = MappedConditionQuery {
+        at: MappedHistoryCut {
+            incarnation: &incarnation,
+            cut: PortCut {
+                namespace: &workspace,
+                sequence: fresh.try_into().unwrap(),
+            },
+        },
+        since: accepted.try_into().unwrap(),
+        workflow,
+        task: "down",
+        input: "x",
+        asset_binding,
+        materialization: Some(materialization),
+    };
+    let read = |query| {
+        let reader = Snapshot::open(path, profile).unwrap();
+        let result = reader.explain_mapped_condition(query);
+        assert_eq!(reader.connection.total_changes(), 0);
+        result
+    };
+    let at = |sequence: i64| MappedHistoryCut {
+        cut: PortCut {
+            sequence: sequence.try_into().unwrap(),
+            ..query.at.cut
+        },
+        ..query.at
+    };
+    let active_report = read(MappedConditionQuery {
+        at: at(active),
+        since: active.try_into().unwrap(),
+        materialization: None,
+        ..query
+    })
+    .unwrap();
+    assert_eq!(active_report["candidates"][0]["coverage"], "missing");
+    assert_eq!(
+        active_report["candidates"][0]["decision"],
+        "false_in_flight"
+    );
+    assert_eq!(active_report["any_in_flight"], true);
+    let completed_report = read(MappedConditionQuery {
+        at: at(completed),
+        since: active.try_into().unwrap(),
+        materialization: None,
+        ..query
+    })
+    .unwrap();
+    assert_eq!(completed_report["candidates"][0]["coverage"], "unknown");
+    assert_eq!(completed_report["candidates"][0]["activity"], "idle");
+    let accepted_query = MappedConditionQuery {
+        at: at(accepted),
+        since: completed.try_into().unwrap(),
+        ..query
+    };
+    let accepted_report = read(accepted_query).unwrap();
+    assert_eq!(
+        accepted_report["candidates"][0]["coverage"],
+        "newly_accepted"
+    );
+    assert_eq!(
+        accepted_report["candidates"][0]["materialized_at"],
+        accepted.to_string()
+    );
+    assert_eq!(accepted_report["candidates"][0]["decision"], "eligible");
+    assert_eq!(accepted_report["any_updated"], true);
+    // The unassigned east hour is in the registered relation; its binding
+    // and any other child evidence do not cover this selected child.
+    assert_eq!(accepted_report["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(accepted_report["candidates"][1]["coverage"], "unknown");
+    assert_eq!(accepted_report["candidates"][1]["activity"], "unknown");
+    assert_eq!(accepted_report["execution_authorized"], false);
+    let current_report = read(query).unwrap();
+    assert_eq!(current_report["candidates"][0]["decision"], "false_current");
+    assert!(current_report["any_updated"].is_null());
+    assert_eq!(
+        read(MappedConditionQuery {
+            input: "y",
+            ..query
+        })
+        .unwrap()["candidates"],
+        current_report["candidates"]
+    );
+    assert!(
+        read(MappedConditionQuery {
+            task: "up",
+            ..query
+        })
+        .is_err()
+    );
+    assert_eq!(
+        read(MappedConditionQuery {
+            asset_binding: &sibling_binding,
+            ..query
+        }),
+        Err(Error("MAPPED_CONDITION_EVIDENCE_MISMATCH")),
+    );
+    for invalid in [
+        MappedConditionQuery {
+            at: at(completed),
+            since: completed.try_into().unwrap(),
+            ..query
+        },
+        MappedConditionQuery {
+            at: at(fresh + 1),
+            ..query
+        },
+        MappedConditionQuery {
+            at: MappedHistoryCut {
+                incarnation: "other",
+                ..query.at
+            },
+            ..query
+        },
+        MappedConditionQuery { since: 1, ..query },
+        MappedConditionQuery {
+            // The output-slot fact is inside the completion commit.
+            since: (completed - 1).try_into().unwrap(),
+            ..query
+        },
+        MappedConditionQuery {
+            since: fresh as u64 + 1,
+            ..query
+        },
+    ] {
+        assert_eq!(
+            read(invalid),
+            Err(Error("MAPPED_CONDITION_CUT_UNAVAILABLE"))
+        );
+    }
+    assert_eq!(read(accepted_query).unwrap(), accepted_report);
+    if let Some(flow) = std::env::var_os("RF_MAPPED_CONDITION_FLOW") {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+        let profile = path.parent().unwrap().join("condition.json");
+        let mut request = object!({
+            "version":2, "workspace":path, "workspace_id":workspace, "incarnation":incarnation,
+            "workflow_id":workflow, "task":"down", "input":"x", "asset_binding":asset_binding,
+            "materialization":materialization, "at":accepted.to_string(), "since":completed.to_string()
+        });
+        let invoke = |request: &Value| {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&profile)
+                .unwrap();
+            write!(file, "{request}").unwrap();
+            drop(file);
+            std::process::Command::new(&flow)
+                .args(["mapped", "explain"])
+                .arg(&profile)
+                .output()
+                .unwrap()
+        };
+        let output = invoke(&request);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            accepted_report
+        );
+        request["activity"] = "idle".into();
+        assert!(!invoke(&request).status.success());
+    }
+}
+
 fn exercise(fixture: PartitionPlannerFixture) {
+    let profile = if matches!(
+        fixture,
+        PartitionPlannerFixture::SparseRegions { executable: false }
+    ) {
+        include_bytes!("../../../profiles/candidates/prepared-python-linux-dx008.json").as_slice()
+    } else {
+        TASK_CANDIDATE_PROFILE
+    };
     genuine_fixture_mode(
         FixtureSettings {
             pure: false,
@@ -260,7 +455,7 @@ fn exercise(fixture: PartitionPlannerFixture) {
             discovery: None,
             discovery_inputs: &[],
         },
-        TASK_CANDIDATE_PROFILE,
+        profile,
         None,
         Some(fixture),
     );
@@ -580,6 +775,14 @@ impl Sparse {
         drop(fresh);
 
         self.check_condition(
+            path,
+            profile,
+            [active_cut, before_cut, original_cut, fresh_cut],
+            workflow,
+            binding,
+            id,
+        );
+        check_stock_condition(
             path,
             profile,
             [active_cut, before_cut, original_cut, fresh_cut],
