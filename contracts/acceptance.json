@@ -478,11 +478,11 @@
         "R32-M4-04",
         "R32-M5-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --offline --locked -p flow-store --lib r32_s08_ordinary_prerequisite_requires_an_exact_version_pass && unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --exact-pass-sensor \"$installed_flow_local\"",
         "covers": "Native SQLite admission accepts the first version's exact PASS, then refuses downstream admission for a new materialization with the same bytes when the new evaluation is absent, failed, or crossed. Independent work can complete. The new version becomes eligible only with its own matching PASS, and later accepted evidence cannot change a pinned catalog cut. The installed ordered sensor admits and reconciles the original exact PASS under an owner-pinned policy; missing, failed, crossed and downgraded evidence cannot create requests or progress.",
-        "limitations": "Trusted local SQLite. Stock scheduled capture retains one approved evaluator; later versions cannot borrow it and are not newly approved through this route. PASS-gated passive restore, broader authoring and PostgreSQL gate are outside the installed sensor fixture.",
+        "limitations": "The installed sensor fixture uses trusted local SQLite with one owner-pinned evaluator. It exercises passive restore of settled PASS-gated history, not activation. Native PostgreSQL also checks exact version admission; general check authoring and distributed execution are outside this installed binding.",
         "inputs": "Linux mapped roles, locked Cargo dependencies, exact local_merge_binding test executable and orders_merge_operator, matching wheel-installed flow-local, and a disposable local SQLite/CAS fixture."
       }
     },
