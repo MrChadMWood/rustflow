@@ -2,8 +2,9 @@
 //! proposal is not an acceptance receipt and this module cannot enqueue it.
 
 use super::{
-    MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUESTS, Rejection, Result, SqliteTaskStore,
-    TriggerCursor, TriggerEvaluation, TriggerRequest, require, valid_key,
+    EvaluationKind, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUESTS, Rejection, Result,
+    SqliteTaskStore, TriggerCursor, TriggerEvaluation, TriggerRequest, accept_in_transaction,
+    require, valid_key,
 };
 use crate::{
     native_artifacts::LocalArtifacts,
@@ -21,9 +22,14 @@ use std::time::Instant;
 
 const FORMAT: &str = "sensor-evaluation-v1";
 const CATALOG_PREFIX: &str = "ordinary-sensor-v1:";
+const RESET_PREFIX: &str = "sensor-reset-v1:";
 
 pub(super) fn is_catalog_sensor(trigger: &str) -> bool {
     trigger.strip_prefix(CATALOG_PREFIX).is_some_and(valid_key)
+}
+
+pub(super) fn is_reset_id(id: &str) -> bool {
+    id.starts_with(RESET_PREFIX)
 }
 pub(super) const WIRE: Limits = Limits {
     bytes: 32 * 1024,
@@ -57,7 +63,7 @@ impl SensorEvaluationOrigin<'_> {
         definition: &str,
         target: &CatalogTaskCut,
     ) -> Result<Invocation> {
-        require(is_catalog_sensor(self.trigger))?;
+        require(is_catalog_sensor(self.trigger) && !is_reset_id(self.occurrence))?;
         let occurrence = flow_model::native_task::trigger_run_id(
             &self.deployment.namespace,
             self.trigger,
@@ -247,6 +253,48 @@ fn cursor_at(tx: &Connection, trigger: &str, revision: i64) -> Result<Option<Vec
 }
 
 impl SqliteTaskStore {
+    /// Append an owner-requested reset to a stock sensor's history. Rewind
+    /// the evaluator's bytes, never the native revision or request identity.
+    pub fn reset_catalog_sensor_cursor(
+        &mut self,
+        trigger: &str,
+        reset_id: &str,
+        original: &TriggerCursor,
+    ) -> Result<TriggerCursor> {
+        require(
+            matches!(self.schema, super::super::NativeSchema::Configured)
+                && is_catalog_sensor(trigger)
+                && valid_key(reset_id)
+                && original.revision > 0
+                && original.value.len() <= MAX_TRIGGER_CURSOR_BYTES,
+        )?;
+        let evaluation = TriggerEvaluation {
+            trigger: trigger.into(),
+            id: format!("{RESET_PREFIX}{reset_id}"),
+            expected_revision: original.revision,
+            next_cursor: Vec::new(),
+            requests: Vec::new(),
+        };
+        let revision = evaluation
+            .validated_next_revision()
+            .ok_or(Rejection::Invalid)?;
+        self.write(|tx, deployment| {
+            // Check the full original cursor even when replaying an older
+            // reset that has already been followed by a new evaluation.
+            if cursor_at(tx, trigger, original.revision)?.as_ref() != Some(&original.value) {
+                return Err(Rejection::Stale.into());
+            }
+            accept_in_transaction(
+                tx,
+                deployment,
+                &evaluation,
+                revision,
+                EvaluationKind::SensorReset(original),
+            )
+            .map(|(cursor, _)| cursor)
+        })
+    }
+
     /// Select the exact original cursor on a retained occurrence; otherwise
     /// read the head. No admission, body execution or delivery occurs here.
     pub fn catalog_sensor_cursor(
@@ -258,7 +306,8 @@ impl SqliteTaskStore {
             matches!(self.schema, super::super::NativeSchema::Configured)
                 && is_catalog_sensor(trigger)
                 && valid_key(trigger)
-                && valid_key(occurrence),
+                && valid_key(occurrence)
+                && !is_reset_id(occurrence),
         )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
