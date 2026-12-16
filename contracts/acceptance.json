@@ -456,8 +456,13 @@
         "R32-M2-02",
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_placed_json_retry.py \"$wheel\" && python3 -B tests/installed/ordinary_placed_json_retry.py \"$wheel\" --yaml && python3 -B tests/installed/ordinary_postgres_placed_json_retry.py \"$wheel\" && python3 -B tests/installed/ordinary_postgres_placed_json_retry.py \"$wheel\" --yaml",
+        "covers": "Replace the source pathname with new bytes while a configured retry waits. SQLite Python refuses changing the producer from JSON to pickle, and the Python/YAML paths refuse drift in the retained codec contract. On both stores a compatible retry uses the original producer receipt, bytes, and decoder through worker placement changes; missing or corrupt bytes refuse before the task body.",
+        "limitations": "Local artifact storage and dedicated Unix-socket PostgreSQL. The PostgreSQL route supports JSON only; the codec-ID substitution control runs on SQLite. No independent-host artifact read or protected replay.",
+        "inputs": "Exact Linux stock CPython wheel and private local artifact storage. PostgreSQL uses the cached disposable PostgreSQL 16 fixture."
+      },
       "adjustments": [
         "Exercise changed object pointers and default codec changes without changing the receipt-pinned bytes or interpretation across retry."
       ]
