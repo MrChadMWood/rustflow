@@ -38,6 +38,67 @@ const MAX_PROFILE_BYTES: u64 = 32 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CheckProfile {
+    version: u8,
+    reader: SocketReader,
+    namespace: String,
+    deployment_incarnation: String,
+    subject_commit: String,
+    materialization_id: String,
+    evaluation_commit: String,
+}
+
+pub(crate) fn check_postgres(args: &[OsString]) -> Result<Value, Error> {
+    let [path] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let uid = rustix::process::geteuid().as_raw();
+    let profile: CheckProfile =
+        read_private_config(Path::new(path), uid, 8192).map_err(|_| INVALID)?;
+    if profile.version != 1
+        || !profile.reader.is_valid()
+        || ![
+            &profile.namespace,
+            &profile.deployment_incarnation,
+            &profile.subject_commit,
+            &profile.evaluation_commit,
+        ]
+        .into_iter()
+        .all(|key| valid_key(key))
+        || !profile
+            .materialization_id
+            .strip_prefix("materialization:")
+            .is_some_and(valid_digest)
+    {
+        return Err(INVALID);
+    }
+    let deployment = Deployment {
+        namespace: profile.namespace,
+        incarnation: profile.deployment_incarnation,
+    };
+    let mut client = profile
+        .reader
+        .connect("rustflow_exact_version_check", SOURCE)?;
+    let (materialization, evaluation) = PostgresTasks::read_catalog_version_check(
+        &mut client,
+        &deployment,
+        &profile.subject_commit,
+        &profile.materialization_id,
+        &profile.evaluation_commit,
+    )
+    .map_err(|_| SOURCE)?
+    .ok_or(Error("CATALOG_VERSION_UNAVAILABLE"))?;
+    flow_inspect::catalog::version_check_detail(
+        &materialization,
+        &profile.evaluation_commit,
+        evaluation
+            .as_ref()
+            .map(|(receipt, checks)| (receipt, checks.as_slice())),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProfileInvocation {
     run: String,
     revision: String,

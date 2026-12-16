@@ -112,6 +112,8 @@ fn main() -> std::process::ExitCode {
         #[cfg(not(test))]
         Some("__catalog_check_sqlite") => catalog_publication::catalog::check_sqlite,
         #[cfg(not(test))]
+        Some("__catalog_check_postgres") => catalog_publication::postgres::check_postgres,
+        #[cfg(not(test))]
         Some("__catalog_publish_managed") => history_operator::publish_catalog,
         Some("__catalog_ordinary_upstream") => ordinary_ancestry::execute,
         Some("__daily_schedule_operator") => schedule_task::execute,

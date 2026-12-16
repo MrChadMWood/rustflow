@@ -253,6 +253,10 @@ def main(argv=None):
     check_sqlite.add_argument("subject_commit", metavar="SUBJECT_COMMIT")
     check_sqlite.add_argument("materialization_id", metavar="MATERIALIZATION_ID")
     check_sqlite.add_argument("evaluation_commit", metavar="EVALUATION_COMMIT")
+    check_postgres = catalog_commands.add_parser(
+        "check-postgres", help="inspect one exact PostgreSQL version and check", allow_abbrev=False
+    )
+    check_postgres.add_argument("profile", metavar="PROFILE", help="owner-private exact check reader profile")
     publish_managed = catalog_commands.add_parser(
         "publish-managed", help="publish one generation from an enrolled SQLite history scope",
         allow_abbrev=False,
@@ -1368,6 +1372,8 @@ def main(argv=None):
                 options.materialization_id,
                 options.evaluation_commit,
             ], None
+        elif options.command == "catalog" and options.operation == "check-postgres":
+            request = ["__catalog_check_postgres", os.path.abspath(options.profile)], None
         elif options.command == "catalog" and options.operation == "ordinary-upstream":
             if sum((options.postgres, options.postgres_profile is not None, options.db is not None)) != 1:
                 ordinary_upstream.error("select an existing SQLite DB, --postgres or --postgres-profile")

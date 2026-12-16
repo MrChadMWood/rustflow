@@ -22,7 +22,14 @@ use flow_model::{
 use flow_store::artifact_verification::{S3VersionRead, S3VersionReadError, S3VersionReader};
 use postgres::{Config, NoTls};
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::{
+    fs::{self, OpenOptions},
+    io::{Seek, SeekFrom, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const BUCKET: &str = "catalog-check-fixture";
@@ -81,7 +88,9 @@ fn catalog_postgres_exact_version_check_parity() {
     PostgresTasks::initialize(&mut setup, &deployment).unwrap();
     setup
         .batch_execute(
-            "CREATE ROLE catalog_check_reader NOLOGIN;
+            "CREATE ROLE catalog_check_reader LOGIN NOINHERIT;
+             REVOKE ALL ON DATABASE catalog_checks FROM PUBLIC;
+             GRANT CONNECT ON DATABASE catalog_checks TO catalog_check_reader;
              GRANT USAGE ON SCHEMA flow_native_v1 TO catalog_check_reader;
              GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO catalog_check_reader",
         )
@@ -361,4 +370,71 @@ fn catalog_postgres_exact_version_check_parity() {
         ),
         Err(Error::Rejected(Rejection::Invalid))
     ));
+
+    if let Some(flow) = std::env::var_os("CATALOG_CHECK_INSTALLED_FLOW") {
+        let socket_dir = PathBuf::from(std::env::var_os("CATALOG_CHECK_PG_SOCKET").unwrap());
+        let profile = socket_dir.parent().unwrap().join("check-operator.json");
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&profile)
+            .unwrap();
+        let pins = |subject: &NativeMaterialization, evaluation| {
+            json!({
+                "version": 1,
+                "reader": {
+                    "socket_dir": socket_dir,
+                    "socket_owner_uid": fs::symlink_metadata(&socket_dir).unwrap().uid(),
+                    "port": 5432,
+                    "database": "catalog_checks",
+                    "reader_role": "catalog_check_reader",
+                },
+                "namespace": deployment.namespace,
+                "deployment_incarnation": deployment.incarnation,
+                "subject_commit": subject.commit,
+                "materialization_id": subject.id,
+                "evaluation_commit": evaluation,
+            })
+        };
+        let mut query = |pins: serde_json::Value| {
+            file.set_len(0).unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(pins.to_string().as_bytes()).unwrap();
+            Command::new(&flow)
+                .args(["catalog", "check-postgres"])
+                .arg(&profile)
+                .output()
+                .unwrap()
+        };
+        for (pins, expected) in [
+            (pins(&old, request.commit.as_str()), old_read),
+            (pins(&new, request.commit.as_str()), new_read),
+            (pins(&old, "absent"), absent),
+            (pins(&old, failed.commit.as_str()), failed_read),
+        ] {
+            let result = query(pins);
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+                expected,
+            );
+        }
+        for (field, value) in [
+            ("subject_commit", json!(new.commit)),
+            ("deployment_incarnation", json!("wrong")),
+            ("extra", json!(true)),
+        ] {
+            let mut selection = pins(&old, request.commit.as_str());
+            selection[field] = value;
+            let result = query(selection);
+            assert!(!result.status.success(), "{result:?}");
+            assert!(result.stdout.is_empty());
+        }
+        let mut writable = pins(&old, request.commit.as_str());
+        writable["reader"]["reader_role"] = json!("postgres");
+        let result = query(writable);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(result.stdout.is_empty());
+    }
 }

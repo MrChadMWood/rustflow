@@ -64,6 +64,37 @@ and on a supported inactive copy or after stock source-only recovery.
 The selected version's Result ID is in `subject`. Those fields help an owner
 identify what they are approving; the read itself records no approval.
 
+### PostgreSQL exact check read
+
+Use `flow catalog check-postgres PROFILE` to read an exact accepted version
+and evaluation from an active PostgreSQL deployment. The owner-private JSON
+profile (mode `0600`) pins the deployment and both commits:
+
+```json
+{
+  "version": 1,
+  "reader": {
+    "socket_dir": "/absolute/path/to/socket",
+    "socket_owner_uid": 1000,
+    "port": 5432,
+    "database": "rustflow_catalog",
+    "reader_role": "catalog_reader"
+  },
+  "namespace": "workspace:r128:0123456789abcdef0123456789abcdef",
+  "deployment_incarnation": "catalog-incarnation",
+  "subject_commit": "accepted-version",
+  "materialization_id": "materialization:sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "evaluation_commit": "accepted-evaluation"
+}
+```
+
+The owner provisions local peer authentication and a SELECT-only role using
+the same private Unix socket rules as the PostgreSQL catalog exporter.
+The result distinguishes an absent evaluation, an accepted evaluation without
+a verdict for the selected version, and a matching verdict. It reads retained
+check evidence without contacting artifact storage. It does not evaluate a
+check or return the SQLite-specific capture and diagnostic artifact fields.
+
 ## Installed producer boundary
 
 `flow materialize` owns a closed preview graph. Its inspection validates
