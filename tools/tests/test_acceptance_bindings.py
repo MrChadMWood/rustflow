@@ -184,15 +184,19 @@ class PublicScheduleBinding(unittest.TestCase):
                     )
                 if acceptance_id == 'R32-S16':
                     catchup = 'wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds'
+                    missed_policy = 'wheel_installed_missed_tick_policy_across_fall_fold'
                     lost_reply = 'wheel_installed_timer_launches_original_daily_root_once'
                     catchup_source = target.with_suffix('') / 'ordinary_catchup.rs'
                     self.assertRegex(catchup_source.read_text(), rf'#\[ignore = "[^"]+"\]\s+fn {catchup}\(\)')
+                    self.assertRegex(catchup_source.read_text(), rf'#\[ignore = "[^"]+"\]\s+fn {missed_policy}\(\)')
                     self.assertRegex(source, rf'#\[ignore = "[^"]+"\]\s+fn {lost_reply}\(\)')
                     expected += (
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
                         f'-p flow-cli --test schedule_operator {lost_reply} -- --ignored --exact'
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
                         f'-p flow-cli --test schedule_operator ordinary_catchup::{catchup} -- --ignored --exact'
+                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
+                        f'-p flow-cli --test schedule_operator ordinary_catchup::{missed_policy} -- --ignored --exact'
                     )
                 self.assertEqual(binding['command'], expected)
                 self.assertIn('verified exact-source Linux release wheel', binding['inputs'])

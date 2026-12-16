@@ -129,7 +129,8 @@ keep test binaries and intermediate build output from other cuts out of the
 run.
 
 Each installed lane also checks one-shot timer restart, original wake recovery
-after a lost reply, ordinary catch-up and scheduled empty capture. These
+after a lost reply, ordinary catch-up, skip and coalesce across the DST fold,
+and scheduled empty capture. These
 journeys use the wheel's timer SDK and native queue with a fixture-supplied
 clock sample. Each lane also checks atomic sensor delivery under a competing
 evaluation and restart, and ordinary All-upstream mapping across concurrent

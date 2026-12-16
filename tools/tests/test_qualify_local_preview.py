@@ -216,7 +216,10 @@ class QualificationTests(unittest.TestCase):
         ):
             self.gate.installed_native_consumers("/mock/python3.13", lane, wheel)
 
-        self.assertEqual(len(check.call_args_list), 6)
+        self.assertEqual(
+            [call.args[1].name for call in check.call_args_list],
+            [f"{lane.name}-{spec.name}" for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE)],
+        )
         for call in check.call_args_list:
             _, spec, env = call.args
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))

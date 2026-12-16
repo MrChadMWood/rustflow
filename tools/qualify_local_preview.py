@@ -80,6 +80,7 @@ INSTALLED_TIMER = tuple(
         "wheel_installed_schedule_timer_restart",
         "wheel_installed_timer_launches_original_daily_root_once",
         "ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds",
+        "ordinary_catchup::wheel_installed_missed_tick_policy_across_fall_fold",
         "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
     )
 )
