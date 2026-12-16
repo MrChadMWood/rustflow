@@ -718,7 +718,8 @@ fn atomic_sensor_stock_installed_race_restart() {
 fn atomic_sensor_stock_installed_multiple_targets() {
     let f = Installed::new();
     let root = f.scratch.path();
-    let targets = ["first", "second", "unused"].map(|name| f.target(name, name.len() as i64));
+    let targets =
+        [("first", 5), ("second", 6), ("unused", 7)].map(|(name, value)| f.target(name, value));
     let target = |index: usize| {
         json!({
             "plan": targets[index],
