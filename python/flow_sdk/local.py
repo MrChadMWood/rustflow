@@ -731,13 +731,13 @@ def _literal_retry_policy(fields):
     return policy
 
 
-def _parameters(node):
+def _parameters(node, *, typed_defaults=()):
     args = node.args
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
     if (
         node.returns is not None
-        or any(arg.annotation is not None for arg in parameters)
+        or any(arg.annotation is not None and arg.arg not in typed_defaults for arg in parameters)
         or getattr(node, "type_params", ())
     ):
         raise _declaration_error(
@@ -765,6 +765,34 @@ def _required_parameters(node):
         argument.arg for argument, default in zip(args.kwonlyargs, args.kw_defaults)
         if default is None
     }
+
+
+def _resource_dependencies(node):
+    from .local_config import ConfigSnapshot
+
+    args = node.args
+    if args.posonlyargs or args.vararg or args.kwarg or args.defaults:
+        raise _declaration_error(node, "resource configuration must use keyword-only defaults")
+    types = {"bool": bool, "int": int, "str": str}
+    schema, configuration = {}, {}
+    for parameter, default in zip(args.kwonlyargs, args.kw_defaults):
+        if default is None:
+            continue
+        annotation = parameter.annotation
+        if not isinstance(annotation, ast.Name) or annotation.id not in types:
+            raise _declaration_error(parameter, "resource config needs a bool, int, or str annotation")
+        try:
+            configuration[parameter.arg] = ast.literal_eval(default)
+        except (ValueError, TypeError, RecursionError):
+            raise _declaration_error(parameter, "resource config needs a literal default") from None
+        schema[parameter.arg] = types[annotation.id]
+    if configuration:
+        try:
+            ConfigSnapshot(configuration, schema=schema)
+        except ValueError as exc:
+            raise _declaration_error(node, str(exc)) from None
+    _parameters(node, typed_defaults=schema)
+    return _required_parameters(node)
 
 
 def _imports(node):
@@ -868,18 +896,15 @@ def _plan(
                     node, "task is reserved for the local decorator"
                 )
             names = [node.name]
-            parameters = _parameters(node)
-            if (
+            is_resource = (
                 len(node.decorator_list) == 1
                 and isinstance(node.decorator_list[0], ast.Name)
                 and node.decorator_list[0].id == "resource"
-            ):
-                if (
-                    not resource_imported or node.args.posonlyargs or node.args.vararg
-                    or node.args.kwarg or _required_parameters(node) != parameters
-                    or node.name in generators
-                ):
-                    raise _declaration_error(node, "resource factories need required keyword bindings and a context manager return")
+            )
+            parameters = _resource_dependencies(node) if is_resource else _parameters(node)
+            if is_resource:
+                if not resource_imported or node.name in generators:
+                    raise _declaration_error(node, "import resource from flow_sdk.local and return a context manager")
                 factories[node.name] = (node, parameters)
                 if len(factories) > _RESOURCE_LIMIT:
                     raise _declaration_error(node, "at most sixteen resource factories are supported")

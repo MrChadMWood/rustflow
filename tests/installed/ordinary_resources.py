@@ -42,7 +42,9 @@ def base():
 
 
 @resource
-def dependent(base):
+def dependent(base, *, limit: int = 12, label: str = "fixture", enabled: bool = True):
+    assert type(limit) is int and limit == 12
+    assert label == "fixture" and enabled is True
     return contextmanager(managed)("dependent", base)
 
 
@@ -133,11 +135,15 @@ def exercise(journey, postgres):
     require(tasks["a_produce"]["inputs"] == {} and not (cwd / "events").exists(),
             "listing ran a factory or declared a task-data dependency")
     before = snapshot()
-    source.write_text(SOURCE.replace("def base():", "def base(dependent):"), encoding="utf-8")
-    flow("refuse a resource cycle", "run", source, *storage, code=2,
-         error="resource dependency graph contains a cycle")
-    require(snapshot() == before and not (cwd / "events").exists(),
-            "an invalid resource graph opened the store or ran a factory")
+    for before_source, after_source, error in (
+        ("def base():", "def base(dependent):", "resource dependency graph contains a cycle"),
+        ("limit: int = 12", "limit: int = True", "configuration field limit requires int"),
+        ("label: str = \"fixture\"", "label: str = str(1)", "resource config needs a literal default"),
+    ):
+        source.write_text(SOURCE.replace(before_source, after_source), encoding="utf-8")
+        flow("refuse invalid resource declaration", "run", source, *storage, code=2, error=error)
+        require(snapshot() == before and not (cwd / "events").exists(),
+                "an invalid resource declaration opened the store or ran a factory")
 
     source.write_text(SOURCE, encoding="utf-8")
     result = flow("run ordinary resources", "run", source, *storage, "--workers", "1", code=1)
@@ -151,6 +157,13 @@ def exercise(journey, postgres):
         "open-base", "open-cannot-close", "cleanup-body", "close-cannot-close", "close-base",
         "open-base", "failed-body", "close-base",
     ], f"incorrect setup or cleanup: {events}")
+    source.write_text(SOURCE.replace("limit: int = 12", "limit: int = 13"), encoding="utf-8")
+    before = snapshot()
+    flow("reject changed resource config", "resume", source, *storage, code=2,
+         error="resume plan does not match the retained ordinary DAG")
+    require(snapshot() == before and (cwd / "events").read_text().splitlines() == events,
+            "changed resource config affected the retained run")
+    source.write_text(SOURCE, encoding="utf-8")
     replay = flow("exact resume", "resume", source, *storage, "--workers", "1", code=1)
     require(json.loads(replay) == json.loads(result) and read() == accepted,
             "resume changed the accepted results")

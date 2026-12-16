@@ -212,6 +212,11 @@ Use `@resource` on a top-level factory that returns a synchronous context
 manager. A factory's required parameters refer to other factories by name.
 Use `resources` on `@task` to bind the resulting handles; DATA inputs still
 come from accepted upstream results in `inputs`.
+Nonsecret factory settings use keyword-only defaults annotated as `bool`,
+`int`, or `str`. For example, `def buffer(*, lines: int = 2):` initializes
+an integer setting instead of depending on a `lines` resource. The planner
+checks the literal types and bounds without running the factory. The exact
+definition pins the defaults; changing one requires a fresh run.
 
 ```python
 from contextlib import closing

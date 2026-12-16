@@ -9,7 +9,7 @@ import socket
 import sys
 import types
 from contextlib import ExitStack, contextmanager
-from inspect import signature
+from inspect import Parameter, signature
 
 from . import _local_object
 from .local import (
@@ -695,7 +695,11 @@ def _bind_resources(function, inputs):
         def load(name):
             if name not in values:
                 factory = function.__globals__[name]
-                dependencies = {key: load(key) for key in sorted(signature(factory).parameters)}
+                dependencies = {
+                    key: load(key)
+                    for key, parameter in sorted(signature(factory).parameters.items())
+                    if parameter.default is Parameter.empty
+                }
                 values[name] = _enter_resource(stack, factory, dependencies)
             return values[name]
 
