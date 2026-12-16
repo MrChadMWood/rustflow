@@ -9,6 +9,29 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub use flow_model::native_trigger::TriggerRun;
 
 impl SqliteTaskStore {
+    /// Read one accepted ordinary sensor intent, including after delivery.
+    /// The result is a selector for native replay, not a new request.
+    #[cfg(target_os = "linux")]
+    pub fn lookup_catalog_sensor_request(
+        &self,
+        trigger: &str,
+        key: &str,
+    ) -> Result<Option<TriggerRequest>> {
+        require(super::sensor::is_catalog_sensor(trigger) && valid_key(key))?;
+        let tx = self.conn.unchecked_transaction()?;
+        super::super::require_active(&tx, &self.deployment)?;
+        let request = read_binding(&tx, trigger, key)?.map(|binding| TriggerRequest {
+            key: key.to_owned(),
+            payload: binding.payload,
+        });
+        if let Some(request) = &request {
+            require(request.is_valid() && request.catalog_cut()?.is_some())?;
+            super::catalog::require_generic_delivery(&tx, trigger, request)?;
+        }
+        tx.commit()?;
+        Ok(request)
+    }
+
     /// Read the oldest pending ordinary intents, including any whose run already exists.
     /// Schedule-marked requests and registered schedule triggers are excluded.
     /// This is not a claim. Poll again after processing; never persist a scan

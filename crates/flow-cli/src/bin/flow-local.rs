@@ -119,7 +119,7 @@ fn main() -> std::process::ExitCode {
         Some("__daily_schedule_operator") => schedule_task::execute,
         Some("__daily_backfill_operator") => backfill_operator::execute,
         Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
-        Some("sensor") => runner::trigger_launch::sensor::command,
+        Some("sensor") => runner::trigger_launch::sensor_command,
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,
         Some("__ordered_postgres_status") => ordered_status_operator::execute,

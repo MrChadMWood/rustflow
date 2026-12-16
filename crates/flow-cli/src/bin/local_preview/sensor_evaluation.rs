@@ -194,24 +194,12 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
     }
     let mut targets = Vec::with_capacity(target_configs.len());
     for target in target_configs {
-        let target = PreparedRoot::parse(
+        let target = PreparedRoot::parse_sensor(
             &read(&target.plan, PLAN_BYTES)?,
             &target.task,
             &read(&target.inputs, super::MAX_RETAINED_BYTES as u64)?,
         )
         .map_err(|_| BINDING)?;
-        if target.plan.monthly_window.is_some()
-            || target.plan.requested_asset.is_some()
-            || target.plan.requested_assets.is_some()
-            || target.plan.completed_empty
-            || target.plan.empty_asset.is_some()
-            || !target.plan.codec_origins.is_empty()
-            || target.plan.tasks.iter().any(|task| {
-                task.loss_policy.is_some() || task.deferral.is_some() || task.subsettable
-            })
-        {
-            return Err(BINDING);
-        }
         targets.push(target);
     }
     let cuts: Vec<_> = targets.iter().map(PreparedRoot::catalog_cut).collect();

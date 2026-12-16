@@ -14,6 +14,9 @@ use std::{
 const WORKSPACE: &str = "workspace:r128:f408e4db11eeed42cbbef7db64882fba";
 const TRIGGER: &str = "ordinary-sensor-v1:orders";
 
+#[path = "stock_sensor_dispatch.rs"]
+mod dispatcher;
+
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
@@ -775,27 +778,44 @@ fn atomic_sensor_stock_installed_multiple_targets() {
         None
     );
 
-    let mut store = SqliteTaskStore::open(&f.db).unwrap();
-    let pending = store.pending_trigger_requests(3).unwrap();
+    let pending = f.view().pending_trigger_requests(3).unwrap();
     let keys: Vec<_> = pending
         .iter()
         .map(|intent| intent.request.key.as_str())
         .collect();
     assert_eq!(keys, ["alpha", "beta"]);
-    let mut definitions = std::collections::BTreeSet::new();
-    for intent in pending {
-        let run = store
-            .create_or_get_trigger_run(TRIGGER, &intent.request)
+    for (index, intent) in pending.iter().enumerate() {
+        let dispatch = json_file(
+            root,
+            &format!("dispatch-{index}.json"),
+            json!({
+                "version":1,"database":f.db,
+                "namespace":f.profile["namespace"],"incarnation":f.profile["incarnation"],
+                "trigger":TRIGGER,"request":intent.request.key,"target_plan":targets[index],
+                "target_task":"load","target_inputs":f.profile["target_inputs"],
+            }),
+        );
+        let result = Command::new(&f.flow)
+            .args(["sensor", "dispatch"])
+            .arg(dispatch)
+            .arg("--python")
+            .arg(&f.python)
+            .output()
             .unwrap();
-        let task = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
-        assert_eq!(task.id.run, run.id);
+        let receipt = accepted(&result);
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["value"], 5 + index);
+        let run = f
+            .view()
+            .lookup_trigger_run(TRIGGER, &intent.request.key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.completion.fence.invocation.run, run.id);
         assert_eq!(
-            Some(task.id.revision.as_str()),
+            Some(receipt.completion.fence.invocation.revision.as_str()),
             intent.request.catalog_cut().unwrap()
         );
-        assert!(definitions.insert(task.definition));
-        store.acknowledge_trigger_request(&run).unwrap();
     }
-    assert!(store.pending_trigger_requests(3).unwrap().is_empty());
-    assert_eq!(store.ready(None, 4).unwrap().ready.len(), 2);
+    assert!(f.view().pending_trigger_requests(3).unwrap().is_empty());
+    assert_eq!(progress(&f.view()).counts, [1, 2, 2, 2, 1, 4, 4, 2, 0]);
 }

@@ -16,6 +16,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cursor-reset", action="store_true")
     mode.add_argument("--multiple-targets", action="store_true")
+    mode.add_argument("--dispatch", action="store_true")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     require(wheel.is_file() and wheel.suffix == ".whl", "expected a stock wheel")
@@ -33,6 +34,8 @@ def main():
             selector = "atomic_sensor_stock_installed_cursor_reset_retains_request_identity"
         elif args.multiple_targets:
             selector = "atomic_sensor_stock_installed_multiple_targets"
+        elif args.dispatch:
+            selector = "atomic_sensor_stock_installed_dispatch"
         result = subprocess.run(
             [
                 "cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-store",

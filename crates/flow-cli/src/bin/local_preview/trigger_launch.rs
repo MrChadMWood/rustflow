@@ -2,6 +2,19 @@
 
 #[path = "sensor_evaluation.rs"]
 pub(crate) mod sensor;
+#[path = "sensor_dispatch.rs"]
+mod sensor_dispatch;
+
+pub(crate) fn sensor_command(
+    args: &[std::ffi::OsString],
+) -> std::result::Result<serde_json::Value, flow_model::Error> {
+    match args {
+        [mode, profile, flag, python] if mode == "dispatch" && flag == "--python" => {
+            sensor_dispatch::execute(Path::new(profile), Path::new(python))
+        }
+        _ => sensor::command(args),
+    }
+}
 
 pub(crate) use super::wire::Scalar;
 use super::{
@@ -97,6 +110,25 @@ impl PreparedRoot {
             retained,
             cut,
         })
+    }
+
+    /// The evaluator and dispatcher must agree on which ordinary prepared
+    /// roots can cross a sensor request.
+    fn parse_sensor(ordinary_plan: &[u8], task: &str, retained_inputs: &[u8]) -> Result<Self> {
+        let target = Self::parse(ordinary_plan, task, retained_inputs)?;
+        if target.plan.monthly_window.is_some()
+            || target.plan.requested_asset.is_some()
+            || target.plan.requested_assets.is_some()
+            || target.plan.completed_empty
+            || target.plan.empty_asset.is_some()
+            || !target.plan.codec_origins.is_empty()
+            || target.plan.tasks.iter().any(|task| {
+                task.loss_policy.is_some() || task.deferral.is_some() || task.subsettable
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(target)
     }
 
     pub(crate) fn verify_declarations(&self, python: &Path) -> Result<()> {
