@@ -560,7 +560,7 @@ fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
         };
         assert_eq!(
             store.ready(None, MAX_TASKS).unwrap().ready,
-            [chosen.id.clone()]
+            std::slice::from_ref(&chosen.id)
         );
         assert!(
             store

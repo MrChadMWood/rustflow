@@ -20,7 +20,7 @@ const BINDING: Error = Error("ORDINARY_ALL_MAPPING_BINDING_MISMATCH");
 const MAX_MEMBERS: usize = if MAX_PREDECESSORS as u32 >= MAX_TASKS {
     MAX_TASKS as usize - 1
 } else {
-    MAX_PREDECESSORS as usize
+    MAX_PREDECESSORS
 };
 
 #[derive(Deserialize)]
