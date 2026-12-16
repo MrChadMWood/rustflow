@@ -81,6 +81,11 @@ INSTALLED_TIMER = tuple(
         "wheel_installed_timer_launches_original_daily_root_once",
         "ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds",
         "ordinary_catchup::wheel_installed_missed_tick_policy_across_fall_fold",
+        "ordinary_catchup::hourly::wheel_installed_ordinary_hourly_drains_original_pinned_occurrences",
+        "ordinary_catchup::hourly::wheel_installed_ordinary_hourly_civil_fold_retains_only_the_first_instant",
+        "ordinary_catchup::hourly::wheel_installed_ordinary_hourly_civil_gap_tie_restarts_and_drains_original_queue",
+        "ordinary_catchup::wheel_installed_ordinary_weekly_retains_only_its_weekday_and_drains_in_order",
+        "ordinary_catchup::wheel_installed_ordinary_monthly_uses_real_dates_and_replays_original_dispositions",
         "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
     )
 )
