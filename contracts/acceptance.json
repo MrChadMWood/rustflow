@@ -381,7 +381,7 @@
         "R32-M3-01",
         "R32-M4-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/ordinary_provisional_yields.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl --postgres",
         "covers": "After yielding both required byte outputs, an ordinary installed SQLite producer still has no accepted coverage. If it raises, external effects remain visible, neither sibling is published or staged in the artifact store, and the follower stays blocked. Normal exhaustion publishes both outputs together. The existing return-based required output route retains the same all-or-none acceptance on SQLite and local PostgreSQL.",
