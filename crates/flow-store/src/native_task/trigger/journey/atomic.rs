@@ -225,19 +225,8 @@ fn atomic_sensor_acceptance_recovers_both_requests_after_wal_commit_loss() {
     drop(store); // Removes only the injected failure; the original attempt lives.
 
     let expected_receipt = Receipt { completion };
-    lose_restart_reply(
-        &path,
-        RestartMode::Atomic,
-        Some((&expected_receipt, &bundle)),
-    );
-    recover_restart_journey(
-        &path,
-        &cas,
-        &expected_receipt,
-        &bundle,
-        &alternate,
-        RestartMode::Atomic,
-    );
+    lose_restart_reply(&path, Some((&expected_receipt, &bundle)));
+    recover_restart_journey(&path, &cas, &expected_receipt, &bundle, &alternate);
     let mut store = SqliteTaskStore::open_sensor_fixture(&path, false).unwrap();
     let newer = store
         .accept_trigger_evaluation(&TriggerEvaluation {

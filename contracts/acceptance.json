@@ -601,7 +601,7 @@
       "current_binding": {
         "command": "cargo test --locked -p flow-store --lib catalog_trigger_recovers_after_accept_and_run_commit_without_reply -- --test-threads=1",
         "covers": "Linux SQLite native restart fixture: reopen the exact ordinary evaluator receipt and structured CAS result, reject substitutions, and drain two catalog-pinned requests through native acknowledgment. Exact evaluation and run creation replay recover the original identities after separate lost SQLite commit replies. A changed payload under an existing request key cannot queue work, change the cursor or repeat accepted work.",
-        "limitations": "The fixture uses a bounded trusted evaluator binding, not installed sensors or atomic evaluator-to-trigger acceptance. It does not qualify an actual external effect, cursor reset, PostgreSQL, or independent-host recovery.",
+        "limitations": "The private native SQLite fixture uses a bounded trusted evaluator binding and atomic acceptance. It does not qualify an installed sensor, an actual external effect, cursor reset, PostgreSQL, or independent-host recovery.",
         "inputs": "Linux host with locked Rust dependencies and temporary SQLite/CAS storage."
       }
     },

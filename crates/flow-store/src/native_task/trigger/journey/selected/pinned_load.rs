@@ -717,7 +717,7 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
 
     // Existing subprocess exits from the SQLite WAL hook before replying.
     // It discovers the original intent from the DB, with no recipe or wake.
-    lose_restart_reply(&path, RestartMode::Atomic, None);
+    lose_restart_reply(&path, None);
     let reader = SqliteTaskStore::open_sensor_fixture(&path, true).unwrap();
     let reopened_page = reader.pending_trigger_requests(1).unwrap();
     assert_eq!(reopened_page, pending);

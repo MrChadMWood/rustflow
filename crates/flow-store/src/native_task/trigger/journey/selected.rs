@@ -341,7 +341,7 @@ fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intent
     drop(store);
 
     // Create the first logical run in a fresh process that loses its ACK.
-    lose_restart_reply(&path, RestartMode::Atomic, None);
+    lose_restart_reply(&path, None);
     let mut store = SqliteTaskStore::open_sensor_fixture(&path, false).unwrap();
     let first = store
         .lookup_trigger_run(RESTART_TRIGGER, &original[0].key)

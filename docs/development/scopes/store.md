@@ -2299,17 +2299,16 @@ The native SQLite journey
 `catalog_trigger_recovers_after_accept_and_run_commit_without_reply` exercises
 the bounded native **R32-E/P10/P11 and S14 replay/conflict** paths. One
 ordinary evaluator claims a task over a fixed two-item input and returns
-structured JSON through the ordinary local CAS `ResultBundle` artifact path.
-After the producer closes SQLite, a read-only connection checks the original
-invocation, fenced receipt, retained bundle and exact object before deriving
+structured JSON through the local CAS `ResultBundle` artifact path. The native
+sensor fixture accepts the evaluator receipt, next cursor and requests in one
+transaction. After reply loss, a read-only connection checks the original
+invocation, fenced receipt, retained bundle and exact object before reconstructing
 the `TriggerEvaluation`. The object itself supplies the next cursor and two
 ordered, catalog-pinned requests; no scalar offset is expanded by the reader.
 Valid but substituted same-length result bytes, a changed occurrence, changed
 cursor bytes or revision, a different deployment incarnation, definition or
-attempt all refuse before any request exists. The exact original receipt
-reopens without rerunning the evaluator, both before and after trigger
-acceptance. Until trigger acceptance, the ordinary receipt has not advanced
-the cursor or queued work.
+attempt all refuse without changing the accepted cursor or requests. The exact
+original receipt reopens without rerunning the evaluator.
 
 In separate children, a connection-local test hook exits after SQLite commits
 evaluation acceptance and after it commits the second logical run's creation,
@@ -2336,10 +2335,8 @@ cargo test --offline --locked -j 1 -p flow-store --lib catalog_trigger_recovers_
 
 This is native process-loss evidence with trusted in-process fixture bodies,
 not an installed sensor, a runtime supervisor, host or power-loss evidence,
-or PostgreSQL qualification. The fixture demonstrates that a caller with the
-original inputs and receipt can resume the handoff across a close/reopen
-between ordinary completion and the trigger commit. It does not make the
-two commits atomic or provide a production scan for interrupted producers.
+or PostgreSQL qualification. The fixture demonstrates atomic evaluator
+acceptance and independent recovery of the later run-creation commit.
 
 #### Native SQLite evaluator contract and atomic acceptance fixture
 
