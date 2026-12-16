@@ -104,7 +104,6 @@ impl<'a> KeyedExpansions<'a> {
             }
             let names = row["input_names"]
                 .as_array()
-                .filter(|names| !names.is_empty())
                 .ok_or(Error("INVALID_KEYED_EXPANSIONS"))?;
             let mut input_names = Vec::new();
             for name in names {

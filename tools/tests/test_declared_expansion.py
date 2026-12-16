@@ -30,6 +30,7 @@ class DeclaredExpansion(files.FileWorkflow):
     def setUp(self):
         if self._testMethodName in {
             'test_exact_keyed_producer_restarts_on_original_plan_after_first_durable_child',
+            'test_key_only_discovery_keeps_literal_inputs_on_distinct_children',
             'test_native_stepper_discovers_seals_and_runs_ordered_children_without_controller_calls',
         }:
             # These journeys launch four or five real workers on an
@@ -141,6 +142,41 @@ with DAG('declared') as workflow:
         inspected = self.run_workflow('inspect', interpreter='/nonexistent')
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), outcome)
+        self.assertEqual(self.task_marker.read_text(), marker)
+        self.passed = True
+
+    def test_key_only_discovery_keeps_literal_inputs_on_distinct_children(self):
+        rows = b'{"key":"z","inputs":{}}\n{"key":"a","inputs":{}}\n'
+        self.construct_declared(
+            rows=rows,
+            transform=lambda source: (source
+                .replace("input_names=['chunk']", "input_names=[]")
+                .replace("work(chunk=None)", "work(chunk='one')")
+                .replace("assert result == ['one', 'two']", "assert result == ['one', 'one']")
+                .replace("    assert result", "    assert [slot['key'] for slot in values] == ['z', 'a']\n    assert result")),
+        )
+        result = self.run_workflow()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome['execution'], 'SUCCEEDED')
+        marker = 'rows\nwork:one\nwork:one\ngather\n'
+        self.assertEqual(self.task_marker.read_text(), marker)
+        with database(self.workspace / 'metadata.sqlite') as connection:
+            allocations = [
+                json.loads(body)['child'] for (body,) in connection.execute(
+                    "SELECT canonical_body FROM facts WHERE kind='WORKFLOW_EXPANSION_CHILD_ALLOCATED'"
+                )
+            ]
+        self.assertCountEqual([child['row']['key'] for child in allocations], ['z', 'a'])
+        self.assertEqual(len({child['command_id'] for child in allocations}), 2)
+        for child in allocations:
+            self.assertEqual(
+                child['task']['bindings']['chunk'],
+                {'kind': 'literal', 'value': {'tag': 'text', 'value': 'one'}},
+            )
+        replay = self.run_workflow()
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+        self.assertEqual(json.loads(replay.stdout), outcome)
         self.assertEqual(self.task_marker.read_text(), marker)
         self.passed = True
 

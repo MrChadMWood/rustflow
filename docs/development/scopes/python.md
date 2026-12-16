@@ -42,10 +42,10 @@ batch produces a zero-byte file. The helper is not exported as public SDK API:
 the Python interpreter and native validator may use different Unicode tables,
 and authoring limits do not represent native profile-dependent admission. Native
 validates the accepted file independently and uses NFC for identity, not to
-rewrite row or payload bytes. The transport accepts key-only rows, but the
-current SDK `DAG.keyed_map` declaration still requires a nonempty input list.
-Fixture sorting is not a change to the existing discovery transport's
-source-order semantics. See
+rewrite row or payload bytes. For key-only discovery, declare `input_names=[]`
+and pass `(key, {})` rows.
+Children keep the existing template input bindings. Fixture sorting is not
+a change to the existing discovery transport's source-order semantics. See
 the [Definition-declared keyed expansion reference](../../formats/workflow-declared-keyed-expansions-candidate.md)
 for the template and producer declaration.
 

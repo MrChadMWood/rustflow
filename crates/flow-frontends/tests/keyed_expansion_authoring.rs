@@ -79,3 +79,26 @@ fn declared_keyed_yaml_refuses_a_late_unknown_or_duplicate_role_without_partial_
     );
     assert!(validate(&source(TEMPLATE), Mode::AssetWorkflow, admission()).is_ok());
 }
+
+#[test]
+fn key_only_yaml_preserves_static_bindings() {
+    let manifest = source(TEMPLATE).replace("input_names: [chunk]", "input_names: []");
+    let report: Value =
+        serde_json::from_str(&validate(&manifest, Mode::AssetWorkflow, admission()).unwrap())
+            .unwrap();
+    assert_eq!(
+        report["manifest"]["keyed_expansions"]["templates"][0]["input_names"],
+        json!([])
+    );
+    let work = report["manifest"]["producers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["path"] == "work")
+        .unwrap();
+    assert_eq!(work["after"], json!(["rows"]));
+    assert_eq!(
+        work["bindings"]["chunk"],
+        json!({"kind":"literal","value":{"tag":"null"}})
+    );
+}

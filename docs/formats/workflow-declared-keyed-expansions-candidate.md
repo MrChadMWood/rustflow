@@ -85,7 +85,11 @@ required. Passive YAML parsing alone is not execution evidence.
 
 The optional `Definition.payload.keyed_expansions` has exactly `format_version`
 and a nonempty `templates` array. Each template has exactly `task_path`,
-`producer: {task_path, output_name}`, and nonempty `input_names`. Omission keeps
+`producer: {task_path, output_name}`, and `input_names`. Use `input_names: []`
+in YAML or `input_names=[]` in Python when discovery supplies child keys but
+does not replace any template bindings. Each discovery row then has an empty
+`inputs` object. Native still creates a separate invocation for each stable
+key with the original template bindings. Omission of `keyed_expansions` keeps
 historical Definition bytes; null, unknown fields, duplicate templates and
 invalid identifiers refuse. Native validation additionally checks the required
 managed file source, literal substitutions, CONTROL dependency, independent

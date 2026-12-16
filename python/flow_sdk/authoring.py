@@ -2009,7 +2009,7 @@ def _keyed_expansion_specs(value):
         port = _identifier(producer["output_name"])
         _require(source != path)
         names = item["input_names"]
-        _require(type(names) is list and names)
+        _require(type(names) is list)
         _require(len(names) <= _construction_limits.get().edges, _LIMIT)
         checked_names = [_identifier(name) for name in names]
         _require(len(set(checked_names)) == len(checked_names))
@@ -2175,7 +2175,11 @@ class DAG:
         return declaration, edges
 
     def keyed_map(self, template_call, producer_output, *, input_names: list[str]):
-        """Declare an existing call's keyed role, without executing or enumerating it."""
+        """Declare a keyed role without executing or enumerating it.
+
+        Pass an empty list when discovery supplies only stable child keys.
+        Each child then retains all of the template's existing input bindings.
+        """
         active = _active.get()
         if hasattr(active, "_blueprint_parent") and active is not self:
             owner = active._blueprint_parent

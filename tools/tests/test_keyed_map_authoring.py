@@ -202,9 +202,18 @@ class KeyedMapAuthoringTests(unittest.TestCase):
         )
         self.assertEqual(declarations[1]["input_names"], ["item", "other"])
 
+    def test_key_only_role_does_not_replace_static_bindings(self):
+        original_tasks = self.graph.definition(context())["tasks"]
+        self.graph.keyed_map(self.template, self.source, input_names=[])
+        proposal = self.graph.definition(context())
+        self.assertEqual(proposal["tasks"], original_tasks)
+        self.assertEqual(
+            proposal["keyed_expansions"]["templates"],
+            [specification("process", "write_rows", [])],
+        )
+
     def test_invalid_names_and_handle_shapes_are_transactional(self):
         for names in (
-            [],
             ["item", "missing"],
             ["item", None],
             ["item", "item"],
