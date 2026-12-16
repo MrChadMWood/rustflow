@@ -94,16 +94,28 @@ fn progress(store: &SqliteTaskStore) -> Progress {
 }
 
 fn restart_and_admit(path: &Path, key: &str) {
-    let mut store = SqliteTaskStore::open(path).unwrap();
+    let store = SqliteTaskStore::open(path).unwrap();
     let pending = store.pending_trigger_requests(3).unwrap();
     assert_eq!(pending.len(), 1);
     let request = &pending[0];
     assert_eq!(request.trigger, TRIGGER);
     assert_eq!(request.request.key, key);
     assert_eq!(store.lookup_trigger_run(TRIGGER, key).unwrap(), None);
-    let run = store
-        .create_or_get_trigger_run(TRIGGER, &request.request)
-        .unwrap();
+    drop(store);
+
+    // The replacement receives only the database path and creates the run
+    // from its durable queue. It exits at COMMIT before planning or ACK.
+    lose_restart_reply(path, "create-stock", None);
+    let mut store = SqliteTaskStore::open(path).unwrap();
+    assert_eq!(store.pending_trigger_requests(3).unwrap(), pending);
+    assert!(store.ready(None, 4).unwrap().ready.is_empty());
+    let run = store.lookup_trigger_run(TRIGGER, key).unwrap().unwrap();
+    assert_eq!(
+        store
+            .create_or_get_trigger_run(TRIGGER, &request.request)
+            .unwrap(),
+        run
+    );
     let admitted = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
     assert_eq!(admitted.id.run, run.id);
     assert_eq!(
