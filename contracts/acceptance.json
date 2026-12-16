@@ -309,7 +309,7 @@
         "R32-M3-02",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placed_json_retry.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_placed_json_retry.py \"$wheel\" --image postgres:16.4",
         "covers": "For a configured A→B→C JSON chain with independent scalar D, classified B failures retain their original eligibility across replacement. A and D stay accepted with their original receipts, and C runs only after B accepts. The fixtures verify exact original input bytes and no repeat of either accepted branch.",
@@ -332,11 +332,11 @@
         "R32-M2-02",
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4",
-        "covers": "Select successful B with --include-downstream in A → B → C plus independent D. Preview selects exactly B/C and pins A's accepted receipt. SQLite YAML JSON also exercises a failed parent B. Dedicated PostgreSQL Python and YAML JSON pin the original A artifact, codec and fence, refuse changed source or declarations and unavailable required bytes before effects, and resume C against the newly accepted B with the parent database offline. Only B/C execute. Source-free inspection preserves parent and target attribution.",
-        "limitations": "Local unconfigured SQLite or dedicated socket-only PostgreSQL with built-in JSON and a private artifact root. This binding does not exercise shared storage, dynamic mapping, code repair, or deployment restore.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4",
+        "covers": "Select successful B with --include-downstream in A → B → C plus independent D. Preview selects exactly B/C and pins A's accepted receipt. SQLite JSON and trusted pickle and dedicated PostgreSQL JSON retain the original A representation, codec and fence, refuse changed declarations and unavailable required bytes before effects, and resume C against the newly accepted B with the parent database offline. Only B/C execute. Source-free inspection preserves parent and target attribution.",
+        "limitations": "Local unconfigured SQLite or dedicated socket-only PostgreSQL with a private artifact root. This binding does not exercise shared storage, dynamic mapping, code repair, or deployment restore.",
         "inputs": "Matching Linux x86_64 CPython 3.13 or 3.14 preview wheel, fresh private local storage, and a cached disposable PostgreSQL 16.4 image for the PostgreSQL lane."
       },
       "adjustments": [
@@ -357,7 +357,7 @@
       "task_ids": [
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_named_slot_repair.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_named_fanout.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_named_json.py /absolute/path/to/preview.whl --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/manual_orders_capture_recovery.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_daily_schedule.py /absolute/path/to/preview.whl",
         "covers": "Reject missing or same-length corrupt retained JSON before creating a linked target, and reject missing or corrupt target-local inputs before continuing their consumers. Refusals preserve receipts and do not run tasks; a missing input used only by definitively blocked work does not stop an independent task. Stock SQLite and dedicated same-host PostgreSQL named fixtures reject missing selected bytes on ordinary resume, then restore only the explicitly selected slot from an exact backup and continue without repeating the producer. Configured stock named JSON slot repair works on both stores without authoring or placement files. Pending consumers can use restored bytes after separate compatible replacement; repair leaves a definitive input_read failure and original placement history unchanged. Unconfigured stock JSON fanout routes can explicitly rerun one definitive pre-body input_read failure into a fresh linked target after exact repair, preserving the original failure and sibling success. Exact linked resume works with the parent offline. Configured and concurrent PostgreSQL slot repair uses a SELECT-only role and preserves SQL history and sibling bytes. Exact SQLite manual and source-only scheduled orders landing repair works without the source export, preserves retained state and backlog, and enables verified inactive copy.",
