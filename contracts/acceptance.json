@@ -430,12 +430,12 @@
         "R32-M2-02",
         "R32-M4-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "cargo test --locked -p flow-store --lib required_checked_materializations_publish_atomically_and_replay && cargo test --locked -p flow-cli --test exact_local_text_check && bash tools/test-native-postgres.sh --with-minio",
-        "covers": "For native checked required materializations, only the exact original fenced bundle replays without object I/O or another outbox event; a changed verdict conflicts. Both backends exercise deferred acceptance rollback and retained checked evidence after inactive restore. A bounded standalone local evaluator verifies the approved artifact, derives PASS or FAIL, refuses a same-byte correction, and makes the original result readable through the native console without the CAS.",
-        "limitations": "SQLite uses Linux local CAS; PostgreSQL uses the native trusted versioned-object reader with MinIO. The bounded evaluator uses a prior accepted materialization in a standalone native store. Installed check authoring and protected operations remain outside this check.",
-        "inputs": "Linux development environment and locked Cargo dependencies; PostgreSQL driver requires Docker with cached PostgreSQL 16.4 and MinIO images."
+        "command": "cargo test --locked -p flow-store --lib required_checked_materializations_publish_atomically_and_replay && cargo test --locked -p flow-cli --test exact_local_text_check && bash tools/test-native-postgres.sh --with-minio && python3 -B tests/installed/ordinary_named_outputs.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_postgres_named_json.py /absolute/path/to/preview.whl --acceptance-ack",
+        "covers": "Only the original fenced checked bundle replays without object I/O or another outbox event; changed evidence conflicts. The original PostgreSQL versioned outcome remains inspectable after inactive restore. Installed SQLite Python and YAML named tasks accept both slots or neither and retain the exact receipt on resume. Installed PostgreSQL distinguishes prepared from accepted named output after reply loss, retaining the original authority and receipts.",
+        "limitations": "SQLite uses Linux local CAS; the native PostgreSQL fixture uses versioned loopback MinIO and the installed named route uses local CAS. General check authoring, protected effects and distributed replacement remain outside this case.",
+        "inputs": "Linux, locked Cargo dependencies, matching stock CPython wheel, and Docker with cached PostgreSQL 16.4 and MinIO images."
       },
       "adjustments": [
         "Object result replay compares canonical retained metadata, output contract and original receipt without re-encoding, loading or repeating writes. Required named outputs accept all or none."
