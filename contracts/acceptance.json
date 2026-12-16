@@ -922,7 +922,7 @@
         "R32-M5-02",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "RF_M405_INSTALLED_FLOW=\"${RF_M405_INSTALLED_FLOW:?set the matching wheel-installed flow}\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_batch_capture::wheel_installed_public_schedule_batch_then_empty",
         "inputs": "Linux, cached locked Cargo inputs, private absolute Cargo target and scratch, and the verified matching local preview wheel installed outside the checkout.",
