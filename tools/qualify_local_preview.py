@@ -1211,6 +1211,14 @@ class Gate:
                          "--published-capture-recency", recency / "catalog"),
                         log,
                     )
+                    for mode in ("checked-ordered", "checked-ordered-archive"):
+                        checked = lane / mode
+                        self.command((*ordered, f"--{mode}-static", engine, checked), log)
+                        self.command(
+                            (browser, "-B", catalog / "native_consumption_browser_test.py",
+                             f"--published-{mode}", checked / "catalog"),
+                            log,
+                        )
                     for mode in ("attested-catalog", "inactive-attested-catalog"):
                         attested = lane / mode / "catalog"
                         attested.parent.mkdir()

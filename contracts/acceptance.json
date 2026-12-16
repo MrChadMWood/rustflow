@@ -776,12 +776,12 @@
         "R32-M5-02",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --cross-run-sensor-static \"$installed_flow_local\" \"$detached\" && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-scheduled-sensor-merge \"$detached/catalog\"",
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --checked-ordered-static \"$installed_flow_local\" \"$detached\" && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-checked-ordered \"$detached/catalog\"",
         "inputs": "Linux mapped roles, locked Cargo dependencies, a matching built local_merge_binding executable and orders_merge_operator, the verified stock wheel's installed flow-local, and prepared Playwright/Chromium. See web/catalog/README.md for paths and the fresh private detached output.",
-        "covers": "The stock exporter seals one coherent generation from the scheduled workspace across distinct producer and sensor-launched consumer runs. It shows a completed-empty window at revision 4, exact cut-3 confirmation, and the original scoped hold on a distinct pending input. Crossed producer pins leave the published generation unchanged. Detached Chromium checks the exact producer and sensor-trigger-derived consumer identities over GET-only HTTP after native processes and scratch are gone.",
-        "limitations": "Linux SQLite and the bounded orders sidecar; a selected capture/confirmation/hold view. Historical archive and observation join, broader partition/check/lineage reads and independent shared-host qualification remain open."
+        "covers": "After native processes and scratch are gone, Chromium browses one sealed generation over GET-only static HTTP. Its run shows the original confirmed input, a distinct held input, an explicit completed-empty window and source-to-landing lineage. The asset index opens the exact checked partition and version; its verdict is not attributed to the confirmed input. Crossed checks and lineage refuse, and no credentials or mutation controls are needed.",
+        "limitations": "Linux SQLite and the bounded orders sidecar. The case verifies one retained static generation, not a general shared-host catalog or observation join."
       }
     },
     {
