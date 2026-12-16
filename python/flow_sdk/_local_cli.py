@@ -832,6 +832,7 @@ def main(argv=None):
         ("export-next-postgres", "resume or export one batch to the enrolled PostgreSQL archive"),
         ("read-ack-postgres", "verify one exact acknowledged PostgreSQL history batch"),
         ("inspect-retention", "verify the immediately previous and current managed roots"),
+        ("inspect-roots", "verify managed SQLite archive roots and exact retained references"),
         ("inspect-retention-postgres", "verify archive objects selected by two consecutive PostgreSQL roots"),
         ("pack", "pack 2–4 acknowledged batches in an enrolled archive"),
         ("pack-postgres", "pack 2–4 exact acknowledged batches in the enrolled PostgreSQL archive"),
@@ -855,6 +856,10 @@ def main(argv=None):
         elif verb == "inspect-retention":
             operation.add_argument(
                 "previous_root_pin", metavar="PREVIOUS_ROOT_PIN", help="absolute owner-private root pin file"
+            )
+        elif verb == "inspect-roots":
+            operation.add_argument(
+                "references", metavar="REFERENCES", help="absolute owner-private archive references file"
             )
         elif verb == "inspect-retention-postgres":
             operation.add_argument("destination", metavar="DESTINATION", help="absolute catalog destination")
@@ -1233,6 +1238,8 @@ def main(argv=None):
                     args.extend(("--run", options.run))
             elif options.operation == "inspect-retention":
                 args.append(options.previous_root_pin)
+            elif options.operation == "inspect-roots":
+                args.append(options.references)
             elif options.operation == "inspect-retention-postgres":
                 args.append(options.destination)
                 if options.include_older:

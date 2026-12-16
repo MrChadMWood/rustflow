@@ -3,8 +3,12 @@ use super::{CONFIG, Profile, read_private_config};
 use flow_model::{Error, native_history::ObjectPin};
 use flow_store::{
     native_history::BatchArchiveReferences,
-    native_task::history_scope::{PendingExport, PublishedRoot, read_retention_report},
+    native_task::history_scope::{
+        HistoryReference, HistoryRoot, PendingExport, PublishedRoot, RetainedHistoryPins,
+        read_archive_root_inventory, read_retention_report,
+    },
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -32,6 +36,98 @@ pub(super) fn inspect(profile: &Path, previous: &Path) -> Result<Value, Error> {
         "previous": published_root(report.previous),
         "head": published_root(report.head),
         "pending_export": pending,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootReferences {
+    version: u32,
+    acknowledgements: Vec<ObjectPin>,
+    retained: Vec<Holder>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Holder {
+    holder: String,
+    reference: Reference,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Reference {
+    Generation {
+        root: ObjectPin,
+    },
+    Batch {
+        acknowledgement: ObjectPin,
+    },
+    Pack {
+        acknowledgements: Vec<ObjectPin>,
+        layout: Option<ObjectPin>,
+    },
+}
+
+pub(super) fn inspect_roots(profile: &Path, references: &Path) -> Result<Value, Error> {
+    const REFERENCES: Error = Error("INVALID_HISTORY_ROOT_REFERENCES");
+    let (paths, deployment, scope) = Profile::read(profile)?.authority();
+    let scope = scope.ok_or(CONFIG)?;
+    let uid = rustix::process::geteuid().as_raw();
+    let request: RootReferences =
+        read_private_config(references, uid, 32 * 1024).map_err(|_| REFERENCES)?;
+    if request.version != 1 {
+        return Err(REFERENCES);
+    }
+    let mut retained = RetainedHistoryPins::default();
+    for holder in request.retained {
+        let reference = match holder.reference {
+            Reference::Generation { root } => HistoryReference::Generation(root),
+            Reference::Batch { acknowledgement } => HistoryReference::Batch(acknowledgement),
+            Reference::Pack {
+                acknowledgements,
+                layout,
+            } => HistoryReference::Pack {
+                acknowledgements,
+                layout,
+            },
+        };
+        retained
+            .pin(&holder.holder, reference)
+            .map_err(|_| REFERENCES)?;
+    }
+
+    let inventory = read_archive_root_inventory(
+        paths,
+        &scope,
+        &deployment,
+        &request.acknowledgements,
+        &retained,
+    )
+    .map_err(|_| Error("HISTORY_ROOT_INVENTORY_UNAVAILABLE"))?;
+    let roots: Vec<_> = inventory
+        .roots
+        .into_iter()
+        .map(|entry| {
+            let root = match entry.root {
+                HistoryRoot::CompletedHead => json!({"kind": "completed_head"}),
+                HistoryRoot::CatalogRecovery => json!({"kind": "catalog_recovery"}),
+                HistoryRoot::ExportRecovery => json!({"kind": "export_recovery"}),
+                HistoryRoot::Retained(holder) => json!({"kind": "retained", "holder": holder}),
+                HistoryRoot::Acknowledged(batch) => {
+                    json!({"kind": "acknowledged", "batch_id": batch})
+                }
+            };
+            json!({
+                "root": root, "batches": entry.batches, "archive_objects": entry.archive_objects,
+                "generation": entry.generation, "pack_output_unknown": entry.pack_output_unknown,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "format": "rustflow.history-archive-root-inventory/1",
+        "removal_authority": false,
+        "roots": roots,
     }))
 }
 

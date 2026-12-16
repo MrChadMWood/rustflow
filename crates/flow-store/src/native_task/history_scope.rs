@@ -64,7 +64,8 @@ pub use super::CatalogSuppliedInputSelection;
 pub use catalog::packed::packed_run_detail;
 pub use catalog::retention::{
     ArchiveRootInventory, CatalogArchiveRoot, HistoryReference, HistoryRoot, HistoryRootReferences,
-    PendingExport, PublishedRoot, RetainedHistoryPins, RetentionReport, read_retention_report,
+    PendingExport, PublishedRoot, RetainedHistoryPins, RetentionReport,
+    read_archive_root_inventory, read_retention_report,
 };
 pub use catalog::{
     CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogObservation,

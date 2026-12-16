@@ -1,9 +1,20 @@
 use super::*;
+use std::os::unix::fs::OpenOptionsExt;
 
 mod compaction;
 mod export_restart;
 mod root_inventory;
 mod stock_pack;
+
+fn write_private_json(path: &Path, value: serde_json::Value) {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    serde_json::to_writer(file, &value).unwrap();
+}
 
 struct Switched {
     fixture: Fixture,

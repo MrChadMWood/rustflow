@@ -1,4 +1,4 @@
-//! Read-only archive dependency evidence at the managed writer boundary.
+//! Read-only archive dependency evidence for a managed SQLite scope.
 
 use super::*;
 use crate::{
@@ -105,14 +105,60 @@ impl ScopeGuard {
                 && acknowledgements.len() <= MAX_RETAINED_ROOTS,
         )?;
         let native = self.open_active_native(true)?;
-        let sidecar = self.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        self.opened.inventory(
+            &self.binding,
+            &native,
+            &self.archive,
+            acknowledgements,
+            retained,
+            || self.verify_authority(),
+        )
+    }
+}
+
+/// Verify positive archive references for a stopped managed SQLite scope.
+/// Requires the existing destination lock and exact enrollment; both databases
+/// open read-only. Inspection never enrolls or recovers publication state.
+pub fn read_archive_root_inventory(
+    paths: Locators,
+    scope: &str,
+    deployment: &Deployment,
+    acknowledgements: &[ObjectPin],
+    retained: &RetainedHistoryPins,
+) -> Result<ArchiveRootInventory> {
+    validate_scope(scope, deployment)?;
+    require(acknowledgements.len() <= MAX_RETAINED_ROOTS)?;
+    let opened = OpenScope::open(paths, false)?;
+    let binding = opened.binding(scope, deployment)?;
+    let native = opened.native(deployment, true)?;
+    let archive = HistoryArchive::from_bound_directory(opened.archive.try_clone()?);
+    opened.inventory(
+        &binding,
+        &native,
+        &archive,
+        acknowledgements,
+        retained,
+        || require(opened.binding(scope, deployment)? == binding),
+    )
+}
+
+impl OpenScope {
+    fn inventory(
+        &self,
+        binding: &[u8],
+        native: &SqliteTaskStore,
+        archive: &HistoryArchive,
+        acknowledgements: &[ObjectPin],
+        retained: &RetainedHistoryPins,
+        verify_endpoint: impl Fn() -> Result<()>,
+    ) -> Result<ArchiveRootInventory> {
+        let sidecar = self.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let facts = sidecar.unchecked_transaction()?;
-        self.opened.verify_enrollment(&facts, &self.binding)?;
+        self.verify_enrollment(&facts, binding)?;
         let snapshot = native.conn.unchecked_transaction()?;
         require_active(&snapshot, &native.deployment)?;
-        let dst = &self.opened.guard.dir;
+        let dst = &self.guard.dir;
         let deployment = &native.deployment;
-        let archive = &self.archive;
         let verify = |intent| verify_published(dst, archive, &snapshot, deployment, intent);
         let verify_generation = |pin: &ObjectPin| {
             let intent = completed_intent(&facts, root_generation(pin)?)?;
@@ -207,7 +253,7 @@ impl ScopeGuard {
         }
         snapshot.commit()?;
         require_active(&native.conn, deployment)?;
-        self.verify_authority()?;
+        verify_endpoint()?;
         require(head_matches(dst, served.as_ref())?)?;
         Ok(ArchiveRootInventory { roots })
     }

@@ -413,6 +413,26 @@ The installed detached fixture accepts the wheel's `bin/flow`:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py "$INSTALLED_FLOW"
 ```
 
+#### Passive archive-root inventory
+
+[`flow history inspect-roots`](../runbooks/local-preview.md#inspect-managed-sqlite-archive-roots)
+uses `read_archive_root_inventory` to verify a managed SQLite cut under the
+existing destination lock. The passive entry point shares the writer's root
+verifier, opens both databases read-only, and rechecks the enrollment endpoints
+and serving head before returning. It never opens writer enrollment or recovers
+an interrupted switch or export. Named holders and exact ACKs only select
+evidence to verify against the enrolled archive and SQL state.
+
+The focused installed fixture verifies older packed roots held by independent
+holders, pack replay with and without a layout, a pending export, and both
+sides of an unfinished head replacement. It checks refusal on missing or
+damaged files and compares the head, databases and archive files across calls:
+
+```sh
+RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
+  -p flow-store --lib wheel_installed_history_inspects_archive_roots -- --ignored --test-threads=1
+```
+
 #### Offline retention evidence after a managed switch
 
 The installed [`flow history inspect-retention` command](../runbooks/local-preview.md#inspect-retained-history-after-a-catalog-switch)

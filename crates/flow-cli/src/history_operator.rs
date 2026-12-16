@@ -114,6 +114,11 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     {
         return retention::inspect(Path::new(profile), Path::new(previous));
     }
+    if let [mode, profile, references] = args
+        && mode == "inspect-roots"
+    {
+        return retention::inspect_roots(Path::new(profile), Path::new(references));
+    }
     let (profile, selection) = match args {
         [mode, profile] if mode == "enroll" => (profile, None),
         [mode, profile, flag, limit, rest @ ..] if mode == "export-next" && flag == "--limit" => {

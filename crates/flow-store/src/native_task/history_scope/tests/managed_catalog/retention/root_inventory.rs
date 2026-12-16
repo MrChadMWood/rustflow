@@ -1,4 +1,5 @@
 use super::*;
+use std::{collections::BTreeMap, os::unix::fs::MetadataExt, process::Command};
 
 fn packed_request(
     name: &str,
@@ -45,6 +46,62 @@ fn origins(inventory: &ArchiveRootInventory, pin: &ObjectPin) -> Vec<HistoryRoot
 
 #[test]
 fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
+    exercise_inventory(true, None);
+}
+
+#[test]
+fn passive_inventory_keeps_independent_roots_at_one_retained_cut() {
+    exercise_inventory(false, None);
+}
+
+#[test]
+#[ignore = "requires RF_M503_INSTALLED_FLOW with the public history commands"]
+fn wheel_installed_history_inspects_archive_roots() {
+    let flow = PathBuf::from(std::env::var_os("RF_M503_INSTALLED_FLOW").unwrap());
+    assert!(flow.is_absolute() && flow.ends_with("bin/flow") && flow.is_file());
+    exercise_inventory(false, Some(&flow));
+}
+
+#[test]
+fn passive_inventory_requires_the_existing_lock_and_exact_enrollment() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let inspect = |scope, deployment| {
+        read_archive_root_inventory(
+            f.paths.clone(),
+            scope,
+            deployment,
+            &[],
+            &RetainedHistoryPins::default(),
+        )
+    };
+    assert!(inspect(&scope, &f.deployment).unwrap().roots.is_empty());
+    let different_scope = if scope == "0".repeat(32) {
+        "1".repeat(32)
+    } else {
+        "0".repeat(32)
+    };
+    assert!(inspect(&different_scope, &f.deployment).is_err());
+    let other = Deployment {
+        incarnation: "other".into(),
+        ..f.deployment.clone()
+    };
+    assert!(inspect(&scope, &other).is_err());
+
+    let guard = f.acquire(&scope).unwrap();
+    assert!(inspect(&scope, &f.deployment).is_err());
+    drop(guard);
+
+    let lock = f.paths.destination.join(LOCK);
+    let parked = f.root.path().join("parked-lock");
+    fs::rename(&lock, &parked).unwrap();
+    assert!(inspect(&scope, &f.deployment).is_err());
+    assert!(!lock.exists(), "passive inspection must not create a lock");
+    fs::rename(&parked, &lock).unwrap();
+    assert!(inspect(&scope, &f.deployment).unwrap().roots.is_empty());
+}
+
+fn exercise_inventory(writer: bool, installed: Option<&Path>) {
     let f = Fixture::new();
     let scope = f.enroll().unwrap();
     let [a, b, c, d] =
@@ -113,10 +170,17 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
     let head = f.paths.destination.join("catalog-v1.json");
     let original_head = fs::read(&head).unwrap();
     let read = |retained: &RetainedHistoryPins| {
-        f.acquire(&scope)
-            .unwrap()
-            .archive_root_inventory(std::slice::from_ref(&ack_a), retained)
+        let acks = std::slice::from_ref(&ack_a);
+        if writer {
+            f.acquire(&scope)
+                .unwrap()
+                .archive_root_inventory(acks, retained)
+        } else {
+            read_archive_root_inventory(f.paths.clone(), &scope, &f.deployment, acks, retained)
+        }
     };
+    let inspect = installed.map(|flow| InstalledInventory::new(flow, &f, &scope));
+    let mut selection = BTreeMap::new();
     let mut pins = RetainedHistoryPins::default();
     for (id, reference) in [
         ("reader-one", HistoryReference::Generation(first.clone())),
@@ -131,12 +195,25 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
             },
         ),
     ] {
+        if installed.is_some() {
+            let input = match &reference {
+                HistoryReference::Generation(root) => json!({"kind": "generation", "root": root}),
+                HistoryReference::Batch(ack) => json!({"kind": "batch", "acknowledgement": ack}),
+                HistoryReference::Pack {
+                    acknowledgements, ..
+                } => json!({"kind": "pack", "acknowledgements": acknowledgements}),
+            };
+            selection.insert(id, json!({"holder": id, "reference": input}));
+        }
         pins.pin(id, reference).unwrap();
     }
     let named = |id: &str| HistoryRoot::Retained(id.into());
     let prior_journal = fs::read(&journal).unwrap();
     let prior_native = fs::read(&f.paths.native).unwrap();
     let inv = read(&pins).unwrap();
+    if let Some(cli) = &inspect {
+        cli.check(&ack_a, &selection, Some(&inv));
+    }
     assert_eq!(
         origins(&inv, &ab.parquet),
         [named("reader-one"), named("snapshot")]
@@ -179,7 +256,11 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
     );
     pins.unpin("reader-one").unwrap();
     assert!(pins.unpin("reader-one").is_err());
+    selection.remove("reader-one");
     let inv = read(&pins).unwrap();
+    if let Some(cli) = &inspect {
+        cli.check(&ack_a, &selection, Some(&inv));
+    }
     assert_eq!(origins(&inv, &ab.parquet), [named("snapshot")]);
     assert!(origins(&inv, &ack_a).contains(&named("reader-two")));
     assert!(!origins(&inv, &ack_a).contains(&named("reader-one")));
@@ -207,6 +288,9 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
         read(&pins).is_err(),
         "snapshot still roots the damaged pack"
     );
+    if let Some(cli) = &inspect {
+        cli.check(&ack_a, &selection, None);
+    }
     fs::write(&data, good).unwrap();
     let manifest = f.paths.archive.join(&export.manifest.path);
     let parked = f.root.path().join("parked");
@@ -215,6 +299,9 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
         read(&pins).is_err(),
         "reservation without manifest is not absent"
     );
+    if let Some(cli) = &inspect {
+        cli.check(&ack_a, &selection, None);
+    }
     fs::rename(&parked, &manifest).unwrap();
     fs::write(&head, b"unregistered serving pointer").unwrap();
     assert!(read(&pins).is_err());
@@ -229,11 +316,25 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
         },
     )
     .unwrap();
+    if let Some(cli) = &inspect {
+        selection.insert(
+            "packed-reader",
+            json!({
+                "holder": "packed-reader",
+                "reference": {
+                    "kind": "pack", "acknowledgements": [&ack_a, &replay[1]], "layout": ab.layout,
+                },
+            }),
+        );
+        cli.check(&ack_a, &selection, Some(&read(&pins).unwrap()));
+        selection.remove("packed-reader");
+    }
     assert_eq!(
         origins(&read(&pins).unwrap(), &ab.parquet),
         [named("packed-reader"), named("snapshot")]
     );
     pins.unpin("snapshot").unwrap();
+    selection.remove("snapshot");
     assert_eq!(
         origins(&read(&pins).unwrap(), &ab.parquet),
         [named("packed-reader")]
@@ -267,6 +368,9 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
         Err(CatalogPublicationError::Unknown(_))
     ));
     let inv = read(&pins).unwrap();
+    if let Some(cli) = &inspect {
+        cli.check(&ack_a, &selection, Some(&inv));
+    }
     assert_eq!(
         origins(&inv, &ac.parquet),
         [HistoryRoot::CatalogRecovery, named("reader-two")]
@@ -289,4 +393,122 @@ fn writer_inventory_keeps_independent_roots_at_one_retained_cut() {
     // pending join cannot be misclassified as no recovery root.
     fs::write(&head, original_head).unwrap();
     assert!(read(&pins).is_err());
+}
+
+struct InstalledInventory<'a> {
+    flow: &'a Path,
+    fixture: &'a Fixture,
+    profile: PathBuf,
+    references: PathBuf,
+}
+
+impl<'a> InstalledInventory<'a> {
+    fn new(flow: &'a Path, fixture: &'a Fixture, scope: &str) -> Self {
+        let profile = fixture.root.path().join("history.json");
+        let references = fixture.root.path().join("references.json");
+        write_private_json(
+            &profile,
+            json!({
+                "version": 1, "scope": scope, "namespace": fixture.deployment.namespace,
+                "incarnation": fixture.deployment.incarnation, "native_db": fixture.paths.native,
+                "archive": fixture.paths.archive, "destination": fixture.paths.destination,
+                "control": fixture.paths.control,
+            }),
+        );
+        write_private_json(&references, json!({}));
+        Self {
+            flow,
+            fixture,
+            profile,
+            references,
+        }
+    }
+
+    fn check(
+        &self,
+        ack: &ObjectPin,
+        retained: &BTreeMap<&str, serde_json::Value>,
+        expected: Option<&ArchiveRootInventory>,
+    ) {
+        let request = json!({
+            "version": 1, "acknowledgements": [ack], "retained": retained.values().collect::<Vec<_>>(),
+        });
+        fs::write(&self.references, request.to_string()).unwrap();
+        let before = self.snapshot();
+        let output = Command::new(self.flow)
+            .args(["history", "inspect-roots"])
+            .arg(&self.profile)
+            .arg(&self.references)
+            .env_remove("PYTHONPATH")
+            .output()
+            .unwrap();
+        assert_eq!(self.snapshot(), before);
+        let Some(expected) = expected else {
+            assert!(!output.status.success(), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("HISTORY_ROOT_INVENTORY_UNAVAILABLE"),
+                "{output:?}"
+            );
+            return;
+        };
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            actual["format"],
+            "rustflow.history-archive-root-inventory/1"
+        );
+        assert_eq!(actual["removal_authority"], false);
+        let roots = actual["roots"].as_array().unwrap();
+        assert_eq!(roots.len(), expected.roots.len());
+        for (root, proof) in roots.iter().zip(&expected.roots) {
+            let identity = match &proof.root {
+                HistoryRoot::CompletedHead => json!({"kind": "completed_head"}),
+                HistoryRoot::CatalogRecovery => json!({"kind": "catalog_recovery"}),
+                HistoryRoot::ExportRecovery => json!({"kind": "export_recovery"}),
+                HistoryRoot::Retained(holder) => json!({"kind": "retained", "holder": holder}),
+                HistoryRoot::Acknowledged(batch) => {
+                    json!({"kind": "acknowledged", "batch_id": batch})
+                }
+            };
+            assert_eq!(
+                root,
+                &json!({
+                    "root": identity, "batches": proof.batches, "generation": proof.generation,
+                    "archive_objects": proof.archive_objects, "pack_output_unknown": proof.pack_output_unknown,
+                }),
+            );
+        }
+    }
+
+    fn snapshot(&self) -> BTreeMap<PathBuf, (u64, String)> {
+        let paths = &self.fixture.paths;
+        let mut files = [
+            paths.control.join(SIDECAR),
+            paths.native.clone(),
+            paths.destination.join("catalog-v1.json"),
+        ]
+        .to_vec();
+        let wal = paths.native.with_file_name("native.sqlite-wal");
+        if wal.is_file() {
+            files.push(wal);
+        }
+        files.extend(
+            fs::read_dir(&paths.archive)
+                .unwrap()
+                .map(|entry| entry.unwrap().path()),
+        );
+        files
+            .into_iter()
+            .map(|path| {
+                let inode = fs::metadata(&path).unwrap().ino();
+                let digest = blob_digest(&fs::read(&path).unwrap());
+                (path, (inode, digest))
+            })
+            .collect()
+    }
 }

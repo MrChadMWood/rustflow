@@ -3492,6 +3492,55 @@ reservation could be verified.
 could not be verified. The command does not recover or acknowledge exports,
 inventory files, or grant permission to delete anything.
 
+### Inspect managed SQLite archive roots
+
+With the Linux SQLite workers, exporter and catalog publisher stopped, use
+the existing enrolled history profile and an owner-private references file:
+
+```sh
+flow history inspect-roots /srv/rustflow/history.json /srv/rustflow/references.json
+```
+
+Use absolute paths and mode `0600`. For just the roots known to the stopped
+scope, save `{"version":1,"acknowledgements":[],"retained":[]}`. To verify
+additional evidence, populate the two arrays as follows:
+
+| Field | Entries |
+| --- | --- |
+| `acknowledgements` | Up to 16 exact original export ACK `manifest` pins. |
+| `retained` | Up to 16 entries with a unique `holder` and a `reference` object. A holder is a non-secret label of 1–128 ASCII letters, digits, or `_-.:`. |
+
+Each `reference` has one of these shapes (each pin is the retained JSON
+object with `path`, `sha256`, and `size`):
+
+| `kind` | Other fields |
+| --- | --- |
+| `generation` | `root`: exact completed publication `root` pin. |
+| `batch` | `acknowledgement`: exact original export ACK `manifest` pin. |
+| `pack` | `acknowledgements`: 2–4 distinct original ACK manifest pins; `layout`: exact pack `layout` pin, or omit it if unknown. |
+
+The references file is limited to 32 KiB. Keep distinct holders as distinct
+entries even if they share a pin. For example, a snapshot and a reader may
+reference the same older generation.
+
+The JSON report `rustflow.history-archive-root-inventory/1` lists verified
+roots: the last completed head, any sealed unfinished switch, any pending
+export with verified files, the selected ACKs, and the named holders. A switch
+to a candidate head still retains the last completed head until completion
+is recorded. Each entry includes `batches`, `archive_objects` relative to
+the enrolled archive, and `generation` relative to the catalog destination
+when applicable. An exact pack without its layout reports
+`pack_output_unknown: true` and still verifies the original ACK operands.
+The report carries `removal_authority: false`.
+
+`HISTORY_ROOT_INVENTORY_UNAVAILABLE` means the scope or a required reference
+could not be verified. For example, a pending reservation with files still
+missing refuses the whole report. The command uses the existing destination
+lock without waiting or creating a lock. It opens both SQLite databases
+read-only; normal SQLite WAL coordination sidecars may still be used.
+This is positive evidence for the inspected references, with no directory
+scan, reader registration, or discovery of detached holders.
+
 ### Export outcome history from dedicated local PostgreSQL
 
 On Linux, `flow history enroll-postgres` binds one active, unlinked ordinary
@@ -3809,10 +3858,11 @@ layout or Parquet files. Unlisted outcomes are unknown.
 `flow history inspect-retention` reports the verified `packed_layout` pin
 for a packed generation. Original batch files and pack files stay retained.
 
-The managed SQLite writer also has a native `ScopeGuard::archive_root_inventory`
-API. It verifies the last completed head, any sealed unfinished publication
-(before or after head replacement), and the outstanding export reservation
-at one locked cut. A capture without a publication intent cannot replay a
+The managed SQLite writer and
+[`flow history inspect-roots`](#inspect-managed-sqlite-archive-roots) share a
+native archive root verifier. It verifies the last completed head, any sealed
+unfinished publication (before or after head replacement), and the outstanding
+export reservation at one locked cut. A capture without a publication intent cannot replay a
 head switch. A reservation with missing or damaged files is indeterminate,
 not absent. Original acknowledged batches under review are selected by exact
 ACK pins and remain obligations even when a pack overlays their rows.
@@ -3821,8 +3871,8 @@ Pass independently named obligations in `RetainedHistoryPins`: an exact
 completed generation for a surviving reader or snapshot, an exact original
 ACK for an archive-backed consumer, or the exact ACK operands of a stock
 pack replay. Include its layout pin if known; otherwise its output is
-unknown, not unreachable. Unpinning one name leaves all other names and
-native obligations intact. The writer also verifies the layout's actual
+unknown, not unreachable. Omitting one name leaves all other names and
+native obligations intact. The verifier checks the layout's actual
 packed Parquet pin and the originals needed by writer replay; the standalone
 browser still reads only the sealed catalog projection.
 
@@ -3831,7 +3881,7 @@ artifact pins; worker checkpoints use a separate artifact pin. They do not
 look up Parquet by task, commit age or an outbox delivery flag. A snapshot
 that retains archive evidence supplies its exact pin; this API does not
 discover detached snapshots, arbitrary reader processes or unrecorded pack
-requests. It is not a CLI or durable lease service. No missing reference,
+requests. It is not a durable lease service. No missing reference,
 unpin, or successful inventory authorizes eviction. There is no archive
 deletion or shared-storage guarantee.
 

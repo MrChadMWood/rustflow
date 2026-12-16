@@ -2,10 +2,7 @@ use super::*;
 use rustix::process::{Signal, getpid, kill_process};
 use std::{
     collections::BTreeMap,
-    os::unix::{
-        fs::{MetadataExt, OpenOptionsExt},
-        process::ExitStatusExt,
-    },
+    os::unix::{fs::MetadataExt, process::ExitStatusExt},
     process::Command,
 };
 
@@ -261,14 +258,4 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
             );
         }
     }
-}
-
-fn write_private_json(path: &Path, value: serde_json::Value) {
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap();
-    serde_json::to_writer(file, &value).unwrap();
 }
