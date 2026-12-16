@@ -10,7 +10,20 @@ fn atomic_sensor_stock_installed_dispatch() {
         "target.json",
         json!({
             "version": 1,
-            "source": "from flow_sdk.local import task\n\n@task\ndef load():\n    from pathlib import Path\n    with Path('loaded').open('a') as marker:\n        marker.write('one\\n')\n    return False\n",
+            "source": r#"from flow_sdk.local import task
+
+@task
+def load():
+    from pathlib import Path
+    from time import sleep
+    with Path("loaded").open("a") as marker:
+        marker.write("one\n")
+    for _ in range(500):
+        if Path("dispatch-release").exists():
+            return False
+        sleep(0.01)
+    raise RuntimeError("competing dispatcher did not complete")
+"#,
             "tasks": [{"name":"load","inputs":{}}],
         }),
     );
@@ -39,15 +52,16 @@ fn atomic_sensor_stock_installed_dispatch() {
             }),
         )
     };
-    let launch = |profile: &Path| {
-        Command::new(&f.flow)
+    let command = |profile: &Path| {
+        let mut command = Command::new(&f.flow);
+        command
             .args(["sensor", "dispatch"])
             .arg(profile)
             .arg("--python")
-            .arg(&f.python)
-            .output()
-            .unwrap()
+            .arg(&f.python);
+        command
     };
+    let launch = |profile: &Path| command(profile).output().unwrap();
     let original = profile("dispatch", "once", &target);
     let crossed = profile("crossed", "once", &other);
     let missing = profile("missing", "missing", &target);
@@ -71,7 +85,25 @@ fn atomic_sensor_stock_installed_dispatch() {
         .lookup_trigger_run(TRIGGER, "once")
         .unwrap()
         .unwrap();
-    let first = launch(&original);
+    let mut first = command(&original)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !root.join("loaded").exists() {
+        assert!(
+            Instant::now() < deadline && first.try_wait().unwrap().is_none(),
+            "original dispatcher did not claim and enter"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let competitor = launch(&original);
+    file(root, "dispatch-release", b"");
+    let first = first.wait_with_output().unwrap();
+    assert!(competitor.status.success(), "{competitor:?}");
+    let competitor: Value = serde_json::from_slice(&competitor.stdout).unwrap();
+    assert_eq!(competitor["status"], "waiting");
     assert!(first.status.success(), "{first:?}");
     let first: Value = serde_json::from_slice(&first.stdout).unwrap();
     assert_eq!(first["status"], "accepted");
