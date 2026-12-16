@@ -622,6 +622,8 @@ fn inspect_period(
         TickDecision::NotScheduled { settled_utc } => {
             json!({"kind":"not_scheduled", "settled_utc":settled_utc})
         }
+        TickDecision::SkippedLate { due_utc } => json!({"kind":"skipped_late", "due_utc":due_utc}),
+        TickDecision::Coalesced { due_utc } => json!({"kind":"coalesced", "due_utc":due_utc}),
         TickDecision::Request { due_utc } => {
             let request =
                 schedule.occurrence_request(&schedule.period_request_key(period)?, charge)?;

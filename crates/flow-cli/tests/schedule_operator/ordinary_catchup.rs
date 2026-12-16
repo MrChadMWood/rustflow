@@ -1680,6 +1680,82 @@ fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
 }
 
 #[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with the stock ordinary schedule profile"]
+fn wheel_installed_missed_tick_policy_across_fall_fold() {
+    const HAVANA: &[u8] =
+        include_bytes!("../../../../tests/fixtures/calendar/monthly/America_Havana.tzif");
+    const FOLD_DAY: i64 = 20_030;
+    const FIRST_FOLD: i64 = 1_730_608_200;
+    const NEXT_DUE: i64 = 1_730_698_200;
+    const NEXT_KEY: &str = "schedule-tick-v1:1730680200";
+
+    for (policy, disposition, observed) in [
+        ("skip", "skipped_late", NEXT_DUE),
+        ("coalesce", "coalesced", NEXT_DUE + 1),
+    ] {
+        let mut owner = Operator::new();
+        owner.base["tzif"] = json!(HAVANA);
+        owner.base["horizon_start_utc"] = json!(1_704_067_200);
+        owner.base["horizon_end_utc"] = json!(1_735_689_600);
+        owner.base["first_day"] = json!(FOLD_DAY - 1);
+        owner.base["last_day"] = json!(FOLD_DAY + 1);
+        owner.base["second_of_day"] = json!(1800);
+        owner.base["missed_tick_policy"] = json!(policy);
+        let first = owner.step("first-page", observed, Some(0));
+        owner.provision(&first);
+        let wake = owner.call("wake-once", &first, &[]);
+        assert_eq!(wake["status"], "no_candidate");
+        let evaluation = wake["evaluation"]["id"].as_str().unwrap();
+        assert_eq!(
+            owner.inspect(&first, evaluation, &(FOLD_DAY - 1).to_string())["kind"],
+            "missed_deadline"
+        );
+        assert_eq!(
+            owner.inspect(&first, evaluation, &FOLD_DAY.to_string()),
+            json!({"kind":disposition,"due_utc":FIRST_FOLD})
+        );
+        let read = owner.read();
+        let original = read.trigger_cursor(TRIGGER).unwrap();
+        assert_eq!(original.revision, 1);
+        assert!(
+            read.lookup_trigger_evaluation(TRIGGER, evaluation)
+                .unwrap()
+                .unwrap()
+                .requests
+                .is_empty()
+        );
+        drop(read);
+
+        let changed_policy = if policy == "skip" { "coalesce" } else { "skip" };
+        owner.base["missed_tick_policy"] = json!(changed_policy);
+        let crossed = owner.step("crossed-policy", observed, Some(1));
+        run(&owner.flow, "schedule", "wake-once", &crossed, &[], false);
+        assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap(), original);
+
+        owner.base["missed_tick_policy"] = json!(policy);
+        let second = owner.step("second-page", observed, Some(1));
+        owner.discard_reply("wake-once", &second, &[]);
+        let recovered = owner.call("resolve", &second, &[]);
+        let next_evaluation = recovered["acceptance"]["result"]["id"].as_str().unwrap();
+        assert_eq!(recovered["admission"]["result"]["request_key"], NEXT_KEY);
+        owner.discard_reply("launch-task", &second, &[next_evaluation, NEXT_KEY]);
+        assert_eq!(
+            owner.call("resolve-task", &second, &[next_evaluation, NEXT_KEY])["status"],
+            "accepted"
+        );
+        let exhausted = owner.step("exhausted", observed, Some(2));
+        assert_eq!(
+            owner.call("wake-once", &exhausted, &[])["status"],
+            "no_candidate"
+        );
+        assert_eq!(
+            fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+            "entry\n"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with the stock ordinary catch-up profile"]
 fn wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds() {
     let owner = Operator::new();

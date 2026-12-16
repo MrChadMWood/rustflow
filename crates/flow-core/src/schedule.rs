@@ -96,6 +96,15 @@ pub enum HourlyFold {
     First,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissedTickPolicy {
+    #[default]
+    CatchUp,
+    Skip,
+    Coalesce,
+}
+
 impl CivilCadence {
     fn schedules(self, period: i64) -> bool {
         match self {
@@ -122,6 +131,9 @@ pub struct DailyCivilSchedule<'a> {
     cadence: CivilCadence,
     calendar: &'a PinnedCalendar,
     min_offset: i64,
+    max_offset: i64,
+    missed_tick_policy: MissedTickPolicy,
+    catch_up_pin: [u8; 32],
     pin: [u8; 32],
     target: CatalogTaskCut,
     target_digest: String,
@@ -133,6 +145,8 @@ pub enum TickDecision {
     MissedDeadline { due_utc: i64 },
     CivilGap { settled_utc: i64 },
     NotScheduled { settled_utc: i64 },
+    SkippedLate { due_utc: i64 },
+    Coalesced { due_utc: i64 },
 }
 
 impl TickDecision {
@@ -142,6 +156,8 @@ impl TickDecision {
             Self::MissedDeadline { due_utc } => (1, due_utc),
             Self::Request { due_utc } => (2, due_utc),
             Self::NotScheduled { settled_utc } => (3, settled_utc),
+            Self::SkippedLate { due_utc } => (4, due_utc),
+            Self::Coalesced { due_utc } => (5, due_utc),
         }
     }
 }
@@ -459,13 +475,17 @@ impl<'a> DailyCivilSchedule<'a> {
             range.second,
             range.max_lateness_seconds,
         );
+        let catch_up_pin = sha256_bytes(descriptor.as_bytes());
         Ok(Self {
             trigger,
             range,
             cadence,
             calendar,
             min_offset: i64::from(min_offset),
-            pin: sha256_bytes(descriptor.as_bytes()),
+            max_offset: i64::from(max_offset),
+            missed_tick_policy: MissedTickPolicy::CatchUp,
+            catch_up_pin,
+            pin: catch_up_pin,
             target: target.clone(),
             target_digest,
         })
@@ -473,6 +493,25 @@ impl<'a> DailyCivilSchedule<'a> {
 
     pub fn trigger(&self) -> &str {
         self.trigger
+    }
+
+    /// Bind policy while constructing a new trusted registration, before
+    /// preparing any pages or accepting any occurrences.
+    pub fn with_missed_tick_policy(mut self, policy: MissedTickPolicy) -> Self {
+        self.missed_tick_policy = policy;
+        self.pin = if policy == MissedTickPolicy::CatchUp {
+            self.catch_up_pin
+        } else {
+            let mut descriptor = b"rustflow/schedule-missed-tick-policy/v1\0".to_vec();
+            descriptor.extend_from_slice(&self.catch_up_pin);
+            descriptor.extend_from_slice(if policy == MissedTickPolicy::Skip {
+                b"skip"
+            } else {
+                b"coalesce"
+            });
+            sha256_bytes(&descriptor)
+        };
+        self
     }
 
     pub fn cadence(&self) -> CivilCadence {
@@ -629,6 +668,8 @@ impl<'a> DailyCivilSchedule<'a> {
             1 => Ok(TickDecision::MissedDeadline { due_utc: time }),
             2 => Ok(TickDecision::Request { due_utc: time }),
             3 => Ok(TickDecision::NotScheduled { settled_utc: time }),
+            4 => Ok(TickDecision::SkippedLate { due_utc: time }),
+            5 => Ok(TickDecision::Coalesced { due_utc: time }),
             _ => Err(mismatch),
         }
     }
@@ -742,6 +783,58 @@ impl<'a> DailyCivilSchedule<'a> {
         Ok((local, decision))
     }
 
+    fn latest_coalesced_period(
+        &self,
+        first_period: i64,
+        observed_utc: i64,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Option<i64>, Error> {
+        if self.missed_tick_policy != MissedTickPolicy::Coalesce {
+            return Ok(None);
+        }
+        let latest_local = i128::from(observed_utc) + i128::from(self.max_offset);
+        let upper = (latest_local - i128::from(self.range.second))
+            .div_euclid(i128::from(self.cadence.period_width()))
+            .min(i128::from(self.range.last));
+        if upper < i128::from(first_period) {
+            return Ok(None);
+        }
+        let earliest_due = i128::from(observed_utc) - i128::from(self.range.max_lateness_seconds);
+        for period in (first_period..=upper as i64).rev() {
+            charge(1)?;
+            let (_, decision) = self.period_decision(period, observed_utc, charge)?;
+            let (_, instant) = decision.entry();
+            if i128::from(instant) < earliest_due {
+                break;
+            }
+            if matches!(decision, TickDecision::Request { due_utc } if due_utc <= observed_utc) {
+                return Ok(Some(period));
+            }
+        }
+        Ok(None)
+    }
+
+    fn apply_missed_tick_policy(
+        &self,
+        period: i64,
+        decision: TickDecision,
+        observed_utc: i64,
+        latest: Option<i64>,
+    ) -> TickDecision {
+        let TickDecision::Request { due_utc } = decision else {
+            return decision;
+        };
+        match self.missed_tick_policy {
+            MissedTickPolicy::Skip if due_utc < observed_utc => {
+                TickDecision::SkippedLate { due_utc }
+            }
+            MissedTickPolicy::Coalesce if latest.is_some_and(|latest| period < latest) => {
+                TickDecision::Coalesced { due_utc }
+            }
+            _ => decision,
+        }
+    }
+
     fn prepare_page(
         &self,
         revision: i64,
@@ -760,8 +853,11 @@ impl<'a> DailyCivilSchedule<'a> {
         next_cursor.extend_from_slice(&self.pin);
         next_cursor.extend_from_slice(&observed_utc.to_be_bytes());
         next_cursor.extend_from_slice(&first_period.to_be_bytes());
+        // Choose across the retained range at this cut, independent of page size.
+        let latest = self.latest_coalesced_period(first_period, observed_utc, charge)?;
         for period in (first_period..=self.range.last).take(page_periods) {
             let (local, decision) = self.period_decision(period, observed_utc, charge)?;
+            let decision = self.apply_missed_tick_policy(period, decision, observed_utc, latest);
             let (tag, eligible_at_utc) = decision.entry();
             if eligible_at_utc > observed_utc {
                 if decisions.is_empty() {
@@ -821,6 +917,7 @@ impl<'a> DailyCivilSchedule<'a> {
         let (accepted_cut, start, entries) = self.page_fields(&cursor.value)?;
         charge(cursor.value.len() - CURSOR.len())?;
         let civil_hourly = matches!(self.cadence, CivilCadence::HourlyCivil { .. });
+        let latest = self.latest_coalesced_period(start, accepted_cut, charge)?;
         let mut prior = None;
         for (index, entry) in entries.iter().enumerate() {
             let tag = entry[0];
@@ -828,9 +925,13 @@ impl<'a> DailyCivilSchedule<'a> {
             let late = i128::from(accepted_cut) - i128::from(instant)
                 > i128::from(self.range.max_lateness_seconds);
             let period = start + index as i64;
-            let valid_tag = if civil_hourly {
+            let valid_tag = if civil_hourly || self.missed_tick_policy != MissedTickPolicy::CatchUp
+            {
                 let (_, decision) = self.period_decision(period, accepted_cut, charge)?;
-                (tag, instant) == decision.entry()
+                (tag, instant)
+                    == self
+                        .apply_missed_tick_policy(period, decision, accepted_cut, latest)
+                        .entry()
             } else if self.cadence == CivilCadence::Hourly {
                 instant == self.local_seconds(period)?
                     && matches!((tag, late), (1, true) | (2, false))
@@ -842,7 +943,7 @@ impl<'a> DailyCivilSchedule<'a> {
             let out_of_order = prior.is_some_and(|(previous, previous_tag)| {
                 instant < previous
                     || (instant == previous
-                        && !(civil_hourly && previous_tag == 0 && matches!(tag, 1 | 2)))
+                        && !(civil_hourly && previous_tag == 0 && matches!(tag, 1 | 2 | 4 | 5)))
             });
             if !valid_tag || instant > accepted_cut || out_of_order {
                 return Err(invalid);

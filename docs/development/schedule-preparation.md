@@ -1,5 +1,21 @@
 # Bounded civil occurrence preparation
 
+Ordinary SQLite schedule profiles accept `missed_tick_policy`:
+
+- `catch_up` (default) requests every due tick within `max_lateness_seconds`.
+- `skip` requests only a tick due exactly at the observation cut. An older
+  tick within the deadline is recorded as `skipped_late`.
+- `coalesce` requests only the latest due tick within the deadline at that
+  observation cut. Earlier eligible ticks are recorded as `coalesced`, even
+  when the latest eligible tick is on a later preparation page.
+
+Expired ticks still record `missed_deadline`; gaps and off-cadence periods
+keep their own decisions. To finish preparing the same observation, wake each
+page with the same `observed_utc`. A newer cut can change the decision for
+periods not yet accepted, but neither policy revises accepted pages or discards
+pending requests. `inspect-day` and `inspect-hour` expose these decisions.
+The registration pins the policy, so changing it requires a new trigger.
+
 The installed [sparse ordinary daily backfill](../runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
 seals up to four exact request members in an owner-retained selection file.
 It uses the existing schedule registration, evaluation and intent records.

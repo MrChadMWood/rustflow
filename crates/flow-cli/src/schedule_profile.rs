@@ -1,6 +1,8 @@
 //! Shared parser for the owner-private v1 schedule profile.
 use crate::private_operator_config::{read_private_config, validate_private_database};
-use flow_core::schedule::{CivilCadence, DailyCivilSchedule, DailyCivilSpec, HourlySpec};
+use flow_core::schedule::{
+    CivilCadence, DailyCivilSchedule, DailyCivilSpec, HourlySpec, MissedTickPolicy,
+};
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
@@ -38,6 +40,8 @@ pub(crate) struct Config {
     max_lateness_seconds: u32,
     #[serde(default)]
     cadence: CivilCadence,
+    #[serde(default)]
+    missed_tick_policy: MissedTickPolicy,
     tzif: Vec<u8>,
     horizon_start_utc: i64,
     horizon_end_utc: i64,
@@ -137,6 +141,8 @@ impl Config {
             || config.tzif.len() > LIMITS.bytes
             || config.inputs.is_some() != config.output_contract.is_some()
             || (config.cadence != CivilCadence::Daily && config.ordinary_root.is_none())
+            || (config.missed_tick_policy != MissedTickPolicy::CatchUp
+                && config.ordinary_root.is_none())
             || (config.inputs.is_none()
                 && config.request_key().is_none()
                 && config.ordinary_root.is_none())
@@ -295,6 +301,7 @@ impl Config {
                 charge,
             )?
         };
+        let schedule = schedule.with_missed_tick_policy(self.missed_tick_policy);
         if let Some(key) = self.request_key() {
             schedule.occurrence_request(key, charge)?;
         }
