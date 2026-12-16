@@ -787,6 +787,42 @@ fn atomic_sensor_stock_installed_multiple_targets() {
         .map(|intent| intent.request.key.as_str())
         .collect();
     assert_eq!(keys, ["alpha", "beta"]);
+    let inspect = |name, trigger, after: Option<&str>, limit| {
+        let profile = json_file(
+            root,
+            name,
+            json!({
+                "version":1,"database":f.db,
+                "namespace":f.profile["namespace"],"incarnation":f.profile["incarnation"],
+                "trigger":trigger,"after":after,"limit":limit,
+            }),
+        );
+        let output = Command::new(&f.flow)
+            .args(["sensor", "requests"])
+            .arg(profile)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let first = inspect("first-page.json", TRIGGER, None, 1);
+    let second = inspect("second-page.json", TRIGGER, Some("alpha"), 1);
+    assert_eq!(first["next_after"], "alpha");
+    assert_eq!(second["next_after"], Value::Null);
+    for (page, intent) in [&first, &second].into_iter().zip(&pending) {
+        assert_eq!(
+            page["requests"],
+            json!([{
+                "key":intent.request.key,"catalog_cut":intent.request.catalog_cut().unwrap().unwrap(),
+                "pending":true,"run":null,
+            }])
+        );
+    }
+    assert_eq!(
+        inspect("other-sensor.json", "ordinary-sensor-v1:other", None, 1),
+        json!({"requests":[],"next_after":null})
+    );
+    assert_eq!(progress(&f.view()), after);
     assert_eq!(
         initial["requests"],
         json!(
@@ -832,6 +868,28 @@ fn atomic_sensor_stock_installed_multiple_targets() {
         );
     }
     assert!(f.view().pending_trigger_requests(3).unwrap().is_empty());
+    let delivered = inspect("delivered.json", TRIGGER, None, 2);
+    assert_eq!(delivered["next_after"], Value::Null);
+    for (entry, intent) in delivered["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&pending)
+    {
+        let run = f
+            .view()
+            .lookup_trigger_run(TRIGGER, &intent.request.key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            entry,
+            &json!({
+                "key":intent.request.key,"catalog_cut":intent.request.catalog_cut().unwrap().unwrap(),
+                "pending":false,"run":run.id,
+            })
+        );
+    }
+    assert_eq!(delivered["requests"].as_array().unwrap().len(), 2);
     assert_eq!(progress(&f.view()).counts, [1, 2, 2, 2, 1, 4, 4, 2, 0]);
     let replay = evaluate(&original);
     assert!(replay.status.success(), "{replay:?}");

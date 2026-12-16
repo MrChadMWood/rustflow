@@ -32,6 +32,48 @@ struct Config {
     target_inputs: PathBuf,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestSelection {
+    version: u8,
+    database: PathBuf,
+    namespace: String,
+    incarnation: String,
+    trigger: String,
+    after: Option<String>,
+    limit: u32,
+}
+
+pub(super) fn requests(profile: &Path) -> Result<Value, Error> {
+    let uid = rustix::process::geteuid().as_raw();
+    let selection: RequestSelection =
+        read_private_config(profile, uid, 8192).map_err(|_| CONFIG)?;
+    if selection.version != 1 || !is_event_id("workspace", &selection.namespace) {
+        return Err(CONFIG);
+    }
+    validate_private_database(&selection.database, uid).map_err(|_| CONFIG)?;
+    let reader = SqliteTaskStore::open_read_only(&selection.database).map_err(|_| NATIVE)?;
+    let deployment = reader.deployment();
+    if deployment.namespace != selection.namespace
+        || deployment.incarnation != selection.incarnation
+    {
+        return Err(BINDING);
+    }
+    let page = reader
+        .catalog_sensor_requests(
+            &selection.trigger,
+            selection.after.as_deref(),
+            selection.limit,
+        )
+        .map_err(|error| match error {
+            flow_store::native_task::CommandError::Rejected(
+                flow_model::native_task::Rejection::Invalid,
+            ) => CONFIG,
+            _ => NATIVE,
+        })?;
+    serde_json::to_value(page).map_err(|_| NATIVE)
+}
+
 pub(super) fn execute(profile: &Path, python: &Path) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     let config: Config = read_private_config(profile, uid, 8192).map_err(|_| CONFIG)?;

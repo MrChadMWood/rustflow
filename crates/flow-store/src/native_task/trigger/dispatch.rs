@@ -8,7 +8,90 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub use flow_model::native_trigger::TriggerRun;
 
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize)]
+pub struct CatalogSensorRequestStatus {
+    pub key: String,
+    pub catalog_cut: String,
+    pub pending: bool,
+    pub run: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize)]
+pub struct CatalogSensorRequestPage {
+    pub requests: Vec<CatalogSensorRequestStatus>,
+    pub next_after: Option<String>,
+}
+
 impl SqliteTaskStore {
+    /// Read accepted request identities and delivery state for one ordinary
+    /// sensor. Key order uses the existing unique index. A page token is a
+    /// browse position only; later inserts can sort before it.
+    #[cfg(target_os = "linux")]
+    pub fn catalog_sensor_requests(
+        &self,
+        trigger: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<CatalogSensorRequestPage> {
+        require(
+            super::sensor::is_catalog_sensor(trigger)
+                && after.is_none_or(valid_key)
+                && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        super::super::require_active(&tx, &self.deployment)?;
+        let mut requests = {
+            let mut query = tx.prepare(
+                "SELECT i.request_key, i.payload, i.pending, r.run_id
+                 FROM trigger_request_intent i LEFT JOIN trigger_logical_run r
+                 USING (trigger_key, request_key)
+                 WHERE i.trigger_key = ?1 AND i.request_key > ?2
+                 ORDER BY i.request_key LIMIT ?3",
+            )?;
+            let mut rows = query.query(params![trigger, after.unwrap_or(""), limit + 1])?;
+            let mut requests = Vec::new();
+            while let Some(row) = rows.next()? {
+                let request = TriggerRequest {
+                    key: row.get(0)?,
+                    payload: row.get(1)?,
+                };
+                let pending: bool = row.get(2)?;
+                let run: Option<String> = row.get(3)?;
+                let expected = trigger_run_id(&self.deployment.namespace, trigger, &request.key)
+                    .ok_or(CommandError::Format)?;
+                if !request.is_valid()
+                    || (!pending && run.is_none())
+                    || run.as_ref().is_some_and(|run| run != &expected)
+                {
+                    return Err(CommandError::Format);
+                }
+                let catalog_cut = request.catalog_cut()?.ok_or(CommandError::Format)?;
+                super::catalog::require_generic_delivery(&tx, trigger, &request)?;
+                let catalog_cut = catalog_cut.to_owned();
+                requests.push(CatalogSensorRequestStatus {
+                    key: request.key,
+                    catalog_cut,
+                    pending,
+                    run,
+                });
+            }
+            requests
+        };
+        let next_after = if requests.len() > limit as usize {
+            requests.pop();
+            requests.last().map(|request| request.key.clone())
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(CatalogSensorRequestPage {
+            requests,
+            next_after,
+        })
+    }
+
     /// Read one accepted ordinary sensor intent, including after delivery.
     /// The result is a selector for native replay, not a new request.
     #[cfg(target_os = "linux")]

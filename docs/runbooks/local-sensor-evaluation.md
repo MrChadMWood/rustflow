@@ -128,6 +128,16 @@ and `catalog_cut`. An exact evaluation replay returns the same list even
 after those requests have been delivered. Use the reported `key` to select
 one request for dispatch.
 
+If the response is unavailable, browse accepted requests with
+`flow-local sensor requests /private/sensor/requests.json`. The owner-private
+version 1 profile contains `database`, `namespace`, `incarnation`, `trigger`,
+`limit`, and optional `after`. Results are ordered by request key.
+Pass the returned `next_after` as `after` for the next page. Start again
+without `after` to discover new requests that sort before an earlier page.
+This read-only command returns each key and exact cut, whether delivery is
+pending, and the retained logical run ID when one exists. Delivery does not
+prove task execution or settlement.
+
 The owner-private version 1 dispatch profile contains `database`, `namespace`,
 `incarnation`, `trigger`, `request` (the accepted request key), `target_plan`,
 `target_task`, and `target_inputs`. The target must reproduce the exact cut

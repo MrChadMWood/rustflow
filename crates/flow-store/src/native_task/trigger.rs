@@ -28,6 +28,8 @@ pub(super) use catalog::{
 pub(super) mod dispatch;
 pub use dispatch::TriggerRun;
 #[cfg(target_os = "linux")]
+pub use dispatch::{CatalogSensorRequestPage, CatalogSensorRequestStatus};
+#[cfg(target_os = "linux")]
 mod sensor;
 #[cfg(target_os = "linux")]
 pub use sensor::{MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, sensor_output_contract};

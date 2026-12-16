@@ -12,6 +12,7 @@ pub(crate) fn sensor_command(
         [mode, profile, flag, python] if mode == "dispatch" && flag == "--python" => {
             sensor_dispatch::execute(Path::new(profile), Path::new(python))
         }
+        [mode, profile] if mode == "requests" => sensor_dispatch::requests(Path::new(profile)),
         _ => sensor::command(args),
     }
 }
