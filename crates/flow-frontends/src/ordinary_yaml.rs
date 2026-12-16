@@ -1,7 +1,7 @@
 //! Passive projection of the flat ordinary subset of AssetWorkflow.
 use crate::{
     Failure, Limits, asset_authoring,
-    document::{self, Error, Kind, Node},
+    document::{self, Entry, Error, Kind, Node},
     typed_scalar::{Budget, Scalar},
 };
 use flow_model::identity::blob_digest;
@@ -15,6 +15,7 @@ const SOURCE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_TASKS: usize = 64;
 pub(crate) const MAX_INPUTS: usize = 64;
 const DIAGNOSTIC_BYTES: usize = 16 * 1024;
+const MAX_FRAGMENTS: usize = 64;
 
 pub(crate) enum Projection<'a> {
     Ordinary(&'a str),
@@ -31,6 +32,7 @@ pub(crate) enum Projection<'a> {
 /// An explicit `output_codec` may select a managed codec for `result`.
 /// A bounded stock named pair instead uses `outputs` and a selected slot.
 /// One scalar root may declare `deferral: checkpoint_v1`.
+/// Producer fragments merge before validating the graph, with no overrides.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
     validate(source, Projection::Ordinary(source))
@@ -42,6 +44,59 @@ pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
 /// This is not the scalar installed-run report and grants no execution authority.
 pub fn validate_named_yaml(source: &str) -> Result<String, Failure> {
     validate(source, Projection::Named)
+}
+
+fn merge_fragments(root: &mut Node) -> Result<(), Error> {
+    let Kind::Map(fields) = &mut root.kind else {
+        return Ok(());
+    };
+    let Some(mut fragments) = fields.remove("fragments") else {
+        return Ok(());
+    };
+    let Kind::List(items) = &mut fragments.node.kind else {
+        return Err(asset_authoring::at_key(
+            &fragments,
+            "YAML_EXPECTED_SEQUENCE",
+        ));
+    };
+    if items.is_empty() || items.len() > MAX_FRAGMENTS {
+        return Err(asset_authoring::at_key(&fragments, "RESOURCE_LIMIT"));
+    }
+    let items = std::mem::take(items);
+    let producers = fields.entry("producers".into()).or_insert_with(|| Entry {
+        key_origin: fragments.key_origin,
+        node: Node {
+            pointer: fragments.node.pointer,
+            origin: None,
+            kind: Kind::Map(BTreeMap::new()),
+        },
+    });
+    let Kind::Map(merged) = &mut producers.node.kind else {
+        return Err(asset_authoring::at_key(producers, "YAML_EXPECTED_MAPPING"));
+    };
+    for item in items {
+        let fragment = take_fragment(item)?;
+        let Kind::Map(entries) = fragment.node.kind else {
+            return Err(asset_authoring::at_key(&fragment, "YAML_EXPECTED_MAPPING"));
+        };
+        for (name, entry) in entries {
+            if let Some(first) = merged.get(&name) {
+                let mut error = asset_authoring::at_key(&entry, "YAML_DUPLICATE_KEY");
+                error.first = Some(Box::new(first.key_origin.clone()));
+                return Err(error);
+            }
+            merged.insert(name, entry);
+        }
+    }
+    Ok(())
+}
+
+fn take_fragment(mut item: Node) -> Result<Entry, Error> {
+    asset_authoring::fields(&item, &["producers"], &["producers"])?;
+    let Kind::Map(ref mut fields) = item.kind else {
+        unreachable!("fields accepted a non-mapping")
+    };
+    Ok(fields.remove("producers").expect("checked required field"))
 }
 
 fn validate(source: &str, projection: Projection<'_>) -> Result<String, Failure> {
@@ -63,7 +118,7 @@ fn validate(source: &str, projection: Projection<'_>) -> Result<String, Failure>
         nodes: 32 * 1024,
         integer_digits: 4096,
     };
-    let (root, mut budget, _) = document::construct_admitted(
+    let (mut root, mut budget, _) = document::construct_admitted(
         source,
         parser,
         limits.integer_digits,
@@ -71,6 +126,10 @@ fn validate(source: &str, projection: Projection<'_>) -> Result<String, Failure>
         limits.nodes,
     )
     .map_err(failure)?;
+    if matches!(projection, Projection::Ordinary(_)) {
+        merge_fragments(&mut root)
+            .map_err(|error| failure(document::anchor_error(&root, error, &mut budget)))?;
+    }
     let response_bytes = budget.remaining.min(512 * 1024);
     let report =
         asset_authoring::render(&root, &mut budget, response_bytes, limits, Some(projection))

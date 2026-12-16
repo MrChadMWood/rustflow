@@ -126,6 +126,90 @@ fn assert_rejected(source: &str, code: &str, pointer: &str, token: &str) {
 }
 
 #[test]
+fn generated_fragments_use_one_graph_with_original_anchors() {
+    let flat = format!(
+        "{HEADER}{SEED}  finish: {{callable: tasks.finish, inputs: {{x: {{task: seed, output: result}}}}}}\n"
+    );
+    let fragments = concat!(
+        "schema_version: 1\ndag_id: sample\nfragments:\n",
+        "  - producers:\n",
+        "      finish: {callable: tasks.finish, inputs: {x: {task: seed, output: result}}}\n",
+        "  - producers:\n",
+        "      'seed': {callable: tasks.seed}\n",
+    );
+    let flat: Value = serde_json::from_str(&validate_ordinary_yaml(&flat).unwrap()).unwrap();
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(fragments).unwrap()).unwrap();
+    assert_eq!(report["tasks"], flat["tasks"]);
+    assert_eq!(report["source_sha256"], blob_digest(fragments.as_bytes()));
+    assert_eq!(report["task_origins"]["paths"]["seed"]["line"], "7");
+    assert_rejected(
+        &fragments.replace(
+            "callable: tasks.seed",
+            "callable: tasks.seed, after: [finish]",
+        ),
+        "YAML_CONTROL_CYCLE",
+        "/fragments/0/producers/finish",
+        "finish",
+    );
+    assert!(validate_named_yaml(fragments).is_err());
+}
+
+#[test]
+fn generated_fragment_keys_refuse_overrides_with_both_original_coordinates() {
+    let fragments = concat!(
+        "# é\r\nschema_version: 1\r\ndag_id: sample\r\n",
+        "fragments:\r\n",
+        "  - producers:\r\n      seed: {callable: tasks.seed}\r\n",
+        "  - producers:\r\n      \"seed\": {callable: tasks.seed}\r\n",
+    );
+    let root =
+        format!("{HEADER}{SEED}fragments:\n  - producers: {{'seed': {{callable: tasks.seed}}}}\n");
+    for (source, pointer, line, column, first_line, first_column) in [
+        (fragments, "/fragments/1/producers/seed", 8, 7, 6, 7),
+        (root.as_str(), "/fragments/0/producers/seed", 6, 17, 4, 3),
+    ] {
+        let failure = validate_ordinary_yaml(source).unwrap_err();
+        assert_eq!(failure.code, "YAML_DUPLICATE_KEY");
+        let report: Value = serde_json::from_str(&failure.diagnostic.unwrap()).unwrap();
+        let error = &report["error"];
+        assert_eq!(error["pointer"], pointer);
+        assert_eq!(error["source"]["line"], line);
+        assert_eq!(error["source"]["column"], column);
+        assert_eq!(error["first_source"]["line"], first_line);
+        assert_eq!(error["first_source"]["column"], first_column);
+        assert_eq!(report["execution_authorized"], false);
+        assert_eq!(report["apply_authorized"], false);
+    }
+}
+
+#[test]
+fn generated_fragments_apply_combined_limits_and_closed_shape() {
+    for body in [
+        "fragments: []\n",
+        "fragments: {}\n",
+        "fragments: [{unknown: {}, producers: {}}]\n",
+        "fragments: [{producers: []}]\n",
+    ] {
+        let source = format!("{HEADER}{SEED}{body}");
+        assert!(validate_ordinary_yaml(&source).is_err(), "{source}");
+    }
+    let mut source = format!("{HEADER}{SEED}fragments:\n");
+    source.push_str(&"  - producers: {}\n".repeat(65));
+    assert_eq!(
+        validate_ordinary_yaml(&source).unwrap_err().code,
+        "RESOURCE_LIMIT"
+    );
+    let tasks: String = (0..64)
+        .map(|i| format!("      task_{i}: {{callable: tasks.task_{i}}}\n"))
+        .collect();
+    let source = format!("{HEADER}{SEED}fragments:\n  - producers:\n{tasks}");
+    assert_eq!(
+        validate_ordinary_yaml(&source).unwrap_err().code,
+        "RESOURCE_LIMIT"
+    );
+}
+
+#[test]
 fn projects_checkpoint_only_on_an_ordinary_scalar_root() {
     let source = format!("{HEADER}  seed: {{callable: tasks.seed, deferral: checkpoint_v1}}\n");
     let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();

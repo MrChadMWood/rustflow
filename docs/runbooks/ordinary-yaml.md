@@ -63,6 +63,34 @@ The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
 
+### Combine generated producer fragments
+
+A generator can emit a `fragments` sequence in the same YAML file. Each item
+contains a `producers` map in the ordinary form. The top-level `producers` map
+is optional when fragments provide the tasks:
+
+```yaml
+schema_version: 1
+dag_id: example
+fragments:
+  - producers:
+      read_flag: {callable: tasks.read_flag}
+  - producers:
+      summarize:
+        callable: tasks.summarize
+        inputs:
+          flag: {task: read_flag, output: result}
+```
+
+Use the same `flow plan`, `flow run`, and `flow resume` commands. The merged
+DAG can reference tasks across fragments and the top-level map. A task key has
+one declaration: repeating it, even with identical settings, reports
+`YAML_DUPLICATE_KEY` with both key locations before execution. Up to 64
+fragments are allowed; all tasks together still fit the ordinary task limits.
+The exact YAML bytes, including fragment boundaries, are pinned for resume.
+RustFlow reads the emitted file; it does not invoke the generator. This form
+supports ordinary producer declarations only.
+
 ### Infer input bindings by name
 
 Ordinary YAML can add `infer_inputs: true` at the top level. Each producer can
