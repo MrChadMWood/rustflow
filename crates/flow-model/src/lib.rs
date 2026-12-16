@@ -31,6 +31,7 @@ mod frontier_observer;
 pub mod identity;
 pub mod invocation_budget;
 pub mod json;
+pub mod keyed_child_plan;
 pub mod keyed_expansions;
 pub mod native_consumption;
 pub mod native_dispatch_gate;

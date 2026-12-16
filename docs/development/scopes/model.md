@@ -12,6 +12,52 @@ unknown, failed and successful meanings. Revise old wire shapes as needed for th
 initial release; update real producers/consumers/tests together. No old-reader
 compatibility or frozen-golden requirement overrides the adopted semantics.
 
+### Bounded stock keyed child plan (R32-S18)
+
+`flow_model::keyed_child_plan::KeyedChildPlan::prepare` is the model seam
+between native producer acceptance and mapped child submission. It consumes an
+ordinary managed JSON v1 return containing an array of existing `KeyedRowContract`
+rows. For example, a template declaring input `value` can consume
+`[{"key":"east","inputs":{"value":{"tag":"int","decimal":"20"}}}]`.
+The existing row contract checks exact input names and tagged literals. It
+projects keys to NFC without rewriting literals or the original key spelling in
+the canonical row. The complete projection is sorted by canonical key bytes and
+refuses any duplicate key, including equivalent spellings.
+
+The trusted caller supplies the template declaration digest, including its
+producer and row contract, and selects the exact native invocation, original
+commit and retained `ObjectPlan`. Use the existing native `lookup` and
+`lookup_bundle` on that commit and read through the provider using the exact
+returned `ArtifactRef`. The model checks the receipt/producer
+join, outcome and output-contract digests, JSON codec, and the reference's length
+and digest against the payload before parsing rows. A failure receipt needs no
+bundle or payload and refuses. Only a validated successful `[]` makes an empty
+plan. The plan carries the full original receipt and reference, including the
+provider version where applicable. Row count, batch bytes, decoded tree and
+aggregate canonical key/row bytes are bounded by the caller's batch limits
+alongside the existing row and value limits and the retained codec byte limit.
+
+For ordinary child submission, use each `KeyedChild::task()` in the producer's
+run/revision; it is derived only from the template digest and canonical key.
+Bind the child's arguments from its validated canonical row and keep normal
+collision, dependency, and acceptance checks at the native submission boundary.
+On replay, reopen the original commit and version and compare the complete plan;
+equal child identities alone do not permit a new enumerated payload to replace the
+original. The native continuation needs to retain and atomically compare that
+binding with its child submissions. This in-memory value does not implement
+the durable seal, claim, recovery or installed authoring path.
+
+Focused invocation (from the product root, with a private Cargo target):
+
+```sh
+CARGO_TARGET_DIR="$(mktemp -d)" CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --offline --locked -j2 -p flow-model --test keyed_child_plan --test expansion
+```
+
+The model tests exercise independently accepted reordered lists, exact replay
+and crossed producer/commit/artifact bytes, NFC duplicates, wrong inputs, bounds,
+and successful empty versus failed or unavailable output.
+
 ### Write-once admission identities
 
 `once_admission` derives stable identities from the coordination namespace and

@@ -10,9 +10,20 @@ pub struct KeyedRowContract {
     value_limits: Limits,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct PreparedKeyedRow {
     key: Vec<u8>,
     row: Vec<u8>,
+}
+
+impl std::fmt::Debug for PreparedKeyedRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedKeyedRow")
+            .field("key_bytes", &self.key.len())
+            .field("row_bytes", &self.row.len())
+            .finish()
+    }
 }
 
 impl PreparedKeyedRow {
