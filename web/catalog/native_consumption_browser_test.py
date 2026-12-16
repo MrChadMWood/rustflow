@@ -153,6 +153,11 @@ def browse(browser, url, run, root, point, paths, *,
         page.add_init_script(f"Date.now = () => {int(recency['accepted_ms'])};")
     reads = []
     asset, asset_paths = (joined or {}).get("checked_asset", (None, []))
+    asset_ranges = root["indexes"]["asset"]
+    if asset_ranges:
+        [asset_index] = asset_ranges
+        # The explorer starts by browsing Assets before the explicit run lookup.
+        paths = [asset_index["ref"]["path"], *paths]
     if asset and not mixed:
         paths = [*paths, *asset_paths]
     manifests = [ref["path"] for ref in root["archives"]]
@@ -174,6 +179,8 @@ def browse(browser, url, run, root, point, paths, *,
     try:
         page.goto(url)
         expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
+        if asset_ranges:
+            expect(page.locator("#status")).to_have_text("Page 1 of 1")
         if after_open:
             after_open()
         page.get_by_label("Collection").select_option("run")
@@ -339,7 +346,8 @@ def browse(browser, url, run, root, point, paths, *,
                 f'Showing asset {asset["id"]} in generation {root["generation"]}.'
             )
             expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
-            displayed = page.get_by_role("region", name="Partitions, versions, schemas and checks")
+            heading = page.get_by_role("heading", name="Partitions, versions, schemas and checks")
+            displayed = heading.locator("xpath=following-sibling::ul[1]")
             for value in (partition["key"], partition["version"], *partition["checks"]):
                 expect(displayed).to_contain_text(value)
             expect(displayed).not_to_contain_text(point["materialization"])
