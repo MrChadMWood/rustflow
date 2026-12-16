@@ -220,9 +220,7 @@ impl ResolvedRoot<'_> {
                 )
                 .map_err(|_| Error::Native)?,
             ),
-            AttemptResult::Failed(
-                None | Some(flow_model::ordinary_object::AttemptFailure::Resource(_)),
-            ) => None,
+            AttemptResult::Failed(None) => None,
             _ => return Err(Error::Child),
         };
         let completion = Completion {

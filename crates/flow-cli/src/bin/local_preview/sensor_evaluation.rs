@@ -271,10 +271,7 @@ fn run(
             )
             .map_err(|_| NATIVE)?,
         ),
-        AttemptResult::Failed(
-            None | Some(flow_model::ordinary_object::AttemptFailure::Resource(_)),
-        )
-        | AttemptResult::Finished(_, None) => None,
+        AttemptResult::Failed(None) | AttemptResult::Finished(_, None) => None,
         _ => return Err(NATIVE),
     };
     let completion = Completion {

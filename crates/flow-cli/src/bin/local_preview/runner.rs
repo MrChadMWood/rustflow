@@ -10,11 +10,9 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_artifacts::LocalArtifacts;
-#[cfg(test)]
-use flow_store::native_task::local_preview::RUN;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
-    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError,
+    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
     TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
@@ -3574,7 +3572,11 @@ fn execute(
         StagedReply::Other(AttemptReply::ResourceFailed(stage))
             if !entry.task.resources.is_empty() =>
         {
-            Ok(AttemptResult::Failed(Some(AttemptFailure::Resource(stage))))
+            // The shared worker also serves specialized roots whose terminal
+            // contracts only carry a generic failure.
+            Ok(AttemptResult::Failed(
+                (claim.fence.invocation.run == RUN).then_some(AttemptFailure::Resource(stage)),
+            ))
         }
         StagedReply::Other(AttemptReply::Succeeded(value)) => Ok(AttemptResult::Finished(
             stage_wire_return(value, cas, deadline)?,
