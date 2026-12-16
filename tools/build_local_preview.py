@@ -37,23 +37,7 @@ SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"
 SEMANTIC_YIELD_FEATURE = "sqlite-semantic-yield-candidate"
 SEMANTIC_YIELD_MODULE = "_local_semantic_yield.py"
 SEMANTIC_YIELD_KIND = "private-semantic-yield-wheel"
-PREVIEW_INIT = b'''"""RustFlow local preview."""
-from ._protected_recovery import (
-    ExclusionReleaseUnknown,
-    NativeCommandError,
-    exclusion_release_history,
-    inspect_recovery_hold,
-    release_without_repeat,
-)
-
-__all__ = [
-    "ExclusionReleaseUnknown",
-    "NativeCommandError",
-    "exclusion_release_history",
-    "inspect_recovery_hold",
-    "release_without_repeat",
-]
-'''
+PREVIEW_INIT = "packaging/local-preview/__init__.py"
 NOTICE_NAME = re.compile(r"(?:LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)(?:[-_.].*)?", re.I)
 REPO_NOTICES = (
     "LICENSE",
@@ -222,7 +206,7 @@ def write_wheel(path: Path, files: dict[str, bytes], info: str, executables: tup
 def preview_payload(source: Path, binary: bytes) -> dict[str, bytes]:
     files = {f"flow_sdk/{name}": (source / "python/flow_sdk" / name).read_bytes()
              for name in PYTHON_MODULES}
-    files["flow_sdk/__init__.py"] = PREVIEW_INIT
+    files["flow_sdk/__init__.py"] = (source / PREVIEW_INIT).read_bytes()
     files[NATIVE] = binary
     return files
 
@@ -281,7 +265,8 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
             if any(not (entry.isfile() or entry.isdir()) for entry in tar):
                 raise ValueError("source archive must contain only regular files and directories")
             tar.extractall(source, filter="data")
-        if missing := [name for name in PYTHON_MODULES if not (source / "python/flow_sdk" / name).is_file()]:
+        package_inputs = [PREVIEW_INIT, *(f"python/flow_sdk/{name}" for name in PYTHON_MODULES)]
+        if missing := [name for name in package_inputs if not (source / name).is_file()]:
             raise ValueError(f"commit {commit} lacks preview Python modules: {', '.join(missing)}")
         env = cargo_environment(work)
         if semantic_yield:

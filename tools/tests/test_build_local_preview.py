@@ -200,6 +200,7 @@ else:
             "crates/flow-cli/Cargo.toml": '[package]\nname = "flow-cli"\nversion = "0.0.0"\nedition = "2024"\n',
             "crates/flow-cli/src/bin/flow-local.rs": 'fn main() { println!("fixture native"); }\n',
             "python/flow_sdk/__init__.py": "from .client import protected\n",
+            preview.PREVIEW_INIT: (SOURCE / preview.PREVIEW_INIT).read_text(),
             "python/flow_sdk/client.py": "protected = True\n",
             "python/flow_sdk/local.py": "fixture = 'installed'\n",
             "python/flow_sdk/local_config.py": "fixture = 'config'\n",
@@ -222,7 +223,7 @@ else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body)
         project = repo / "packaging/local-preview"
-        project.mkdir(parents=True)
+        project.mkdir(parents=True, exist_ok=True)
         for name in ("pyproject.toml", "preview_backend.py"):
             shutil.copyfile(PROJECT / name, project / name)
         builder = repo / "tools/build_local_preview.py"
@@ -341,6 +342,8 @@ else:
         lock = '[[package]]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
         for name, data in {
             **{f"python/flow_sdk/{name}": f"# fixture {name}\n" for name in (*normal, "client.py")},
+            preview.PREVIEW_INIT: (SOURCE / preview.PREVIEW_INIT).read_text(),
+            "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
             **{name: "fixture license\n" for name in preview.REPO_NOTICES},
             "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": manifest,
         }.items():
