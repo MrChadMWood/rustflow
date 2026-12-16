@@ -1917,8 +1917,13 @@
         "R32-M2-02",
         "R32-M4-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_provisional_yields.py \"$wheel\" && python3 -B tests/installed/ordinary_provisional_yields.py \"$wheel\" --postgres --image postgres:16.4",
+        "inputs": "Linux, the matching wheel, and a disposable same-host PostgreSQL 16.4 for the second selector.",
+        "covers": "An exception after two provisional yields accepts neither materialization, publishes no outbox or artifact, and leaves the dependent task blocked. Normal exhaustion accepts both and releases the dependent; incomplete and duplicate yields refuse.",
+        "limitations": "Ordinary bytes_v1 generators and local artifacts on SQLite and dedicated same-host PostgreSQL. No rollback guarantee for external writes."
+      }
     },
     {
       "acceptance_id": "R32-P08",
@@ -2184,7 +2189,7 @@
         "R32-M5-03",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "FLOW_INSTALLED_OBSERVATION=\"$INSTALLED_FLOW\" \"$INSTALLED_PYTHON\" -B -m unittest tools.tests.test_standard_observation_journey.StandardObservationJourney.test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths tools.tests.test_standard_observation_journey.StandardObservationJourney.test_ordered_replacement_is_whole_and_history_remains",
         "inputs": "Run from the repository root with matching stock wheel-installed flow and Python, the installed SDK and a private Btrfs TMPDIR. See docs/development/openlineage-observation.md.",
@@ -2292,12 +2297,12 @@
       "task_ids": [
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "( export CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE=\"${RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE:?set the exact wheel-installed flow-local}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 && env -u RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox installed_entry_uses_existing_pins_and_metadata_only_resolution -- --exact && cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox wheel_installed_ordered_capture_and_read_only_resolution -- --ignored --exact )",
-        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and private TMPDIR. Export RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE as the absolute flow_sdk/_bin/flow-local from a fresh offline install of an independently verified wheel matching the fixture source. See docs/development/scopes/runtime.md and the installed-engine setup in docs/development/schedule-preparation.md.",
-        "covers": "The bounded SQLite operator accepts exact pre-observed batches with pinned schemas and a completed-empty poll through separate processes. After reopen, a private installed read discovers the older pending inputs with the same exact pins at the retained cut and nothing new at the later explicitly named cut. Two consumers retain independent progress, and a consumed-only page still carries its continuation. Missing readers and mismatched inputs refuse; discovery does not change native or destination durable bytes or grant dispatch. Ordered delivery and read-only resolution bind the original receipt without repeating application. The fixture exercises the source-built and matching wheel-installed flow-local operators.",
-        "limitations": "The fixture supplies trusted source observations and independently pinned read configuration. Discovery verifies retained metadata, not current artifact availability or destination readiness. No installed source authoring, autonomous backlog scan, independent source/landing/target schemas, zero-change destination merge, public dispatch, PostgreSQL, arbitrary destination or power-loss claim."
+        "command": "RF_M405_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_batch_capture::wheel_installed_public_schedule_batch_then_empty",
+        "inputs": "Linux, cached locked Cargo inputs, private Cargo target and scratch, and the matching wheel-installed flow console.",
+        "covers": "After an explicit empty wake advances the checkpoint to revision 2 without adding a batch, installed capture pending at cut 2 still returns the revision 1 commit with its exact schema, reader and materialization pins. This is the same installed fixture as R32-W04.",
+        "limitations": "Local SQLite scheduled sealed orders with explicit wakes. No autonomous scan, destination delivery, shared deployment or power-loss claim."
       }
     },
     {
