@@ -311,6 +311,7 @@ pub(crate) fn named_outputs(node: &Node) -> Result<Value, Error> {
     }
     let mut slots = Map::new();
     let mut bytes = 0;
+    let mut custom = 0;
     for (name, output) in outputs {
         if !named_python(name) || name == "result" {
             return Err(asset_authoring::at_key(
@@ -321,15 +322,13 @@ pub(crate) fn named_outputs(node: &Node) -> Result<Value, Error> {
         let fields = asset_authoring::fields(&output.node, &["codec"], &["codec"])?;
         let descriptor = &fields["codec"].node;
         let codec = output_codec(descriptor)?;
-        if !matches!(codec["id"].as_str(), Some("json" | "pickle")) {
-            return Err(unsupported(descriptor));
-        }
+        custom += usize::from(codec["id"] == "custom");
         bytes += codec["max_bytes"]
             .as_u64()
             .ok_or_else(|| asset_authoring::fail(descriptor, "INVALID_FRONTEND_REPORT"))?;
         slots.insert(name.clone(), codec);
     }
-    if bytes > MAX_OBJECT_BYTES {
+    if bytes > MAX_OBJECT_BYTES || custom > 1 {
         return Err(unsupported(node));
     }
     Ok(Value::Object(slots))

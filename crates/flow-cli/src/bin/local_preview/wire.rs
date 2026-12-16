@@ -5,7 +5,7 @@ use flow_model::{
     ordinary_retry::RetryPolicy,
     partition::window::WeekStart,
     release::decode_hex,
-    result_bundle::{NamedReturnContract, ProposedOutcome, ResultBundle, ReturnValue},
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{MAX_TASKS, valid_preview_asset_key};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -679,7 +679,7 @@ impl Plan {
             if (allow_linked_named && consumers.len() != 2)
                 || (placed
                     || allow_linked_named
-                    || matches!(ordinary_execution, Some(OrdinaryExecution::Postgres)))
+                    || !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite)))
                     && producer
                         .named_outputs
                         .values()
@@ -855,8 +855,9 @@ impl Plan {
         let [producer] = producers.as_slice() else {
             return Err(Error::Contract);
         };
-        if !NamedReturnContract::is_builtin_pair(&producer.named_outputs)
-            || !producer.inputs.is_empty()
+        if !flow_store::native_task::SqliteTaskStore::supports_stock_named_slots(
+            &producer.named_outputs,
+        ) || !producer.inputs.is_empty()
             || !producer.input_slots.is_empty()
             || producer
                 .named_outputs
@@ -895,15 +896,21 @@ impl Plan {
     }
 
     fn valid_codec_origins(&self, execution: Option<OrdinaryExecution>) -> bool {
-        let modules: BTreeSet<_> =
-            if self.placement.is_some() && matches!(execution, Some(OrdinaryExecution::Sqlite)) {
-                self.tasks
-                    .iter()
-                    .filter_map(|task| task.output_codec.as_ref()?.module.as_deref())
-                    .collect()
-            } else {
-                BTreeSet::new()
-            };
+        let modules: BTreeSet<_> = if matches!(execution, Some(OrdinaryExecution::Sqlite)) {
+            self.tasks
+                .iter()
+                .flat_map(|task| {
+                    task.named_outputs.values().chain(
+                        task.output_codec
+                            .iter()
+                            .filter(|_| self.placement.is_some()),
+                    )
+                })
+                .filter_map(|codec| codec.module.as_deref())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         self.codec_origins
             .iter()
             .map(|(module, _)| module.as_str())

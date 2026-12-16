@@ -158,7 +158,7 @@ impl StockNamed {
         require(
             root.invocation.inputs == input_bindings_digest(&BTreeMap::new())?
                 && root.invocation.loss_policy == LossPolicy::Hold
-                && NamedReturnContract::is_builtin_pair(contract.slots())
+                && SqliteTaskStore::supports_stock_named_slots(contract.slots())
                 && root.placement.is_some() == placed
                 && (!placed || self.supports_placement(&contract))
                 && !executable_origin::guarded(tx, &producer)?

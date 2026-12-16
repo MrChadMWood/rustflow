@@ -208,6 +208,13 @@ trusted producers, packages, and artifact storage. Both keys must be present,
 with no extras, before either output is accepted. The selected slot is decoded
 using its retained codec, with no coercion or fallback.
 
+On unconfigured SQLite, one slot can instead use a custom codec:
+`values: {codec: {id: custom, module: project.codec, version: 1, max_bytes: 256}}`.
+Install the trusted pure-Python codec wheel in the execution environment.
+Exact resume requires the same pinned wheel-owned Python sources as well as
+the original authoring files. A decoder failure is recorded before the
+affected consumer's task body or resources run.
+
 ```sh
 flow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS"
 flow inspect --db named.sqlite
@@ -234,9 +241,10 @@ original producer receipt and accept separate results. With two consumers,
 missing or corrupt bytes fail the affected consumer before its body runs;
 the other consumer can still run with its own verified slot.
 
-Custom named codecs, placement, retries, deferral, deadlines, further tasks or
-edges, assets, linked rerun, and recovery activation are outside this route.
-Once the producer and all consumers succeed, SQLite supports
+A custom pair supports only unconfigured SQLite run, exact resume and
+metadata-only inspection. Placement, retries, deferral, deadlines, further
+tasks or edges, assets, linked rerun, and recovery activation are outside this
+route. Once the producer and all consumers succeed with a built-in pair, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 See also the equivalent
 [Python declarations](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).

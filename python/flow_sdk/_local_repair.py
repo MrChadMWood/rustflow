@@ -18,7 +18,7 @@ from .local import (
     _has_objects,
     _identifier,
     _mixed_producer,
-    _placed_codec_modules,
+    _pinned_codec_modules,
     _placed_codec_origins,
     _plan,
     _reject_all_done,
@@ -162,7 +162,7 @@ def _verify(raw):
             _reject_subsettable(tasks.values())
         _check_declarations(message["tasks"], tasks)
         if parameter == "codec_origins":
-            modules = _placed_codec_modules(_task_entries(tasks))
+            modules = _pinned_codec_modules(_task_entries(tasks))
             if not modules or _placed_codec_origins(modules) != message[parameter]:
                 raise ValueError("exact installed custom codec origins required")
         return

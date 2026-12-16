@@ -208,7 +208,7 @@ def check(root, flow, python, env, mode, *, yaml=False, mixed=False):
             ("unknown slot", manifest_text.replace("output: right", "output: unknown")),
             ("scalar result alias", manifest_text.replace("output: right", "output: result")),
             ("mixed named and managed return", manifest_text.replace("    inputs:", "    output_codec: json\n    inputs:")),
-            ("custom named codec", manifest_text.replace(
+            ("custom named codec without an installed wheel", manifest_text.replace(
                 f"id: {right_codec}, version", "id: custom, module: tasks.codec, version")),
             ("extra task", manifest_text + "  record: {callable: tasks.record}\n"),
         ):

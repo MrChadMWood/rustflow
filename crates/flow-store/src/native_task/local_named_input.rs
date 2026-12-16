@@ -131,7 +131,9 @@ impl LocalNamedInput {
         contract: &NamedReturnContract,
         name: &str,
     ) -> Result<Self> {
-        require(NamedReturnContract::is_builtin_pair(contract.slots()))?;
+        require(SqliteTaskStore::supports_stock_named_slots(
+            contract.slots(),
+        ))?;
         Self::from_slot(parameter, producer, contract, name)
     }
 
@@ -670,7 +672,7 @@ impl SqliteTaskStore {
                 .iter()
                 .all(|(consumer, _)| consumer.output_contract == local_preview::output_contract()),
         )?;
-        require(NamedReturnContract::is_builtin_pair(contract.slots()))?;
+        require(Self::supports_stock_named_slots(contract.slots()))?;
         self.submit_local_named_dependencies(producer, contract, dependencies, None, true)
     }
 

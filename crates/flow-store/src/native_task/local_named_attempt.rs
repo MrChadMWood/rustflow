@@ -472,7 +472,7 @@ impl SqliteTaskStore {
         stock: bool,
     ) -> Result<Option<LocalNamedAttempt>> {
         let supported = if stock {
-            NamedReturnContract::is_builtin_pair(contract.slots())
+            Self::supports_stock_named_slots(contract.slots())
         } else {
             super::named_returns::local_shape(contract)
         };

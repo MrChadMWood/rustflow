@@ -103,7 +103,7 @@ _PLACED_OBJECT_SCOPE_ERROR = (
     "SQLite placement with --artifact-root requires ordinary run/resume with built-in JSON v1 "
     "or a trusted pickle or packaged custom codec, without --max-attempts"
 )
-_PLACED_CODEC_ORIGIN_ERROR = "placement requires the compatible installed custom codec package"
+_PLACED_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom codec package"
 _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
@@ -373,7 +373,8 @@ def task(
     can opt into retry; codec and storage failures do not schedule retries.
 
     On unconfigured SQLite, declare two required ``outputs`` with independent
-    JSON or explicitly trusted pickle v1 codecs and byte limits. Each of up to
+    JSON or explicitly trusted pickle v1 codecs and byte limits. One slot can
+    instead use a trusted custom codec from an installed pure-Python wheel. Each of up to
     two scalar consumers binds its one keyword as
     ``inputs={"value": {"task": "producer", "output": "slot"}}``.
     """
@@ -679,13 +680,20 @@ def _named_outputs(mapping):
         if (not isinstance(key, ast.Constant) or not _identifier(key.value)
                 or key.value == "result" or key.value in outputs):
             raise _declaration_error(mapping, "outputs needs two distinct named slots")
-        codec = _task_codec(value)
-        if codec["id"] not in _BUILTIN_OBJECT_CODECS:
-            raise _declaration_error(value, "named outputs require built-in JSON or trusted pickle v1")
-        outputs[key.value] = codec
-    if len(outputs) != 2 or sum(codec["max_bytes"] for codec in outputs.values()) > _OBJECT_BYTES:
-        raise _declaration_error(mapping, "outputs needs two required slots sharing a 64 MiB budget")
+        outputs[key.value] = _task_codec(value)
+    if not _supported_named_codecs(outputs.values()):
+        raise _declaration_error(
+            mapping, "outputs needs two required slots sharing a 64 MiB budget, at most one custom"
+        )
     return outputs
+
+
+def _supported_named_codecs(codecs):
+    return (
+        len(codecs) == 2
+        and sum(codec["id"] == "custom" for codec in codecs) <= 1
+        and sum(codec["max_bytes"] for codec in codecs) <= _OBJECT_BYTES
+    )
 
 
 def _task_retry(mapping):
@@ -1247,8 +1255,7 @@ def _yaml_projection(report, raw, digest):
                 codecs = {slot: _codec_descriptor(codec, normalized=True) for slot, codec in slots.items()}
             except ValueError:
                 raise invalid from None
-            if (any(codec["id"] not in _BUILTIN_OBJECT_CODECS for codec in codecs.values())
-                    or sum(codec["max_bytes"] for codec in codecs.values()) > _OBJECT_BYTES):
+            if not _supported_named_codecs(codecs.values()):
                 raise invalid
             tasks[name]["named_outputs"] = codecs
         if after:
@@ -1833,10 +1840,12 @@ def _check_linked_object_tasks(tasks, *, json_only):
         raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
 
 
-def _placed_codec_modules(tasks):
+def _pinned_codec_modules(tasks):
     return sorted({
-        codec["module"] for task in tasks
-        if (codec := task.get("output_codec", {})).get("id") == "custom"
+        codec["module"]
+        for task in tasks
+        for codec in (task.get("output_codec", {}), *task.get("named_outputs", {}).values())
+        if codec.get("id") == "custom"
     })
 
 
@@ -2064,8 +2073,8 @@ def _execution_request(
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
-        if placed_objects and not postgres and (modules := _placed_codec_modules(plan["tasks"])):
-            plan["codec_origins"] = _probe_placed_codec_origins(modules)
+    if not postgres and (placed_objects or named) and (modules := _pinned_codec_modules(plan["tasks"])):
+        plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
     if repair_source is not None:
@@ -2868,8 +2877,7 @@ def _report(
                     _check_object_reference(obj, json_only=json_objects_only or configured_named)
                     for obj in outputs.values()
                 ]
-                if (any(codec["id"] not in _BUILTIN_OBJECT_CODECS for codec in codecs)
-                        or sum(codec["max_bytes"] for codec in codecs) > _OBJECT_BYTES):
+                if not _supported_named_codecs(codecs):
                     raise ValueError
                 if any(other.keys() & {"artifact", "object", "named_outputs"}
                        for task, other in tasks.items() if task != name and type(other) is dict):

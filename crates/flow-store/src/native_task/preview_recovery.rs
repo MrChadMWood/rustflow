@@ -428,9 +428,13 @@ fn read_stock_named_graph(
         .iter()
         .find(|row| row.predecessors.is_empty())
         .ok_or(Rejection::Conflict)?;
-    let TaskState::StockNamedSucceeded { bundle, .. } = &producer.state else {
+    let TaskState::StockNamedSucceeded {
+        bundle, contract, ..
+    } = &producer.state
+    else {
         return Err(Rejection::Conflict.into());
     };
+    require(flow_model::result_bundle::NamedReturnContract::is_builtin_pair(contract.slots()))?;
     let mut cancelled = 0;
     for consumer in tasks.iter().filter(|row| row.name != producer.name) {
         match &consumer.state {

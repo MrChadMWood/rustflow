@@ -357,7 +357,8 @@ refuses this graph.
 
 An unconfigured local SQLite Python run can have one producer with two
 required named outputs and one or two scalar consumers. Each slot independently
-selects built-in JSON v1 or explicitly opts into trusted pickle v1. Each consumer
+selects built-in JSON v1 or explicitly opts into trusted pickle v1. One slot
+can instead select a trusted custom codec. Each consumer
 selects one exact slot:
 
 ```python
@@ -397,6 +398,16 @@ tuples and bytes. Decoding can execute code: use it only with trusted producers,
 packages, and artifact storage. The selected slot uses its retained codec and
 compatible Python environment. There is no JSON coercion or codec fallback.
 
+To use a custom codec, set that slot's descriptor to
+`{"id": "custom", "module": "project.codec", "version": 1, "max_bytes": 256}`.
+The module must provide `encode(value, file, version)` and
+`decode(file, version)` from an installed pure-Python wheel. The isolated
+launcher verifies and pins its wheel-owned Python sources without importing
+them. Exact resume checks that pin before dispatch; installing a changed
+wheel under the same package name and version does not preserve the pin.
+A decoder error fails only the consumer of that slot before its task body
+or resources run.
+
 `inspect` reports both artifacts and their retained codecs under
 `tasks.producer.named_outputs` without loading source or opening the artifact
 store. `resume` requires the original source and artifact root. Each pending
@@ -415,10 +426,13 @@ Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
 explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-outputs)
 uses the same format and requires both exact original authoring files on resume.
-After the producer and all consumers succeed, SQLite supports
+For built-in pairs, after the producer and all consumers succeed, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
+A pair containing a custom codec supports unconfigured SQLite run, exact
+resume and metadata-only inspection. Configured placement, PostgreSQL, linked
+reuse, passive copy and slot restore are outside this custom route.
 On [dedicated Unix-socket PostgreSQL](postgres-preview.md), use `--postgres`
 instead of `--db` (or `postgres=True` in the SDK), with a fresh dedicated
 database for `run` and the same trusted local artifact root. Use one or two

@@ -1754,6 +1754,9 @@ fn restore_artifact(
         ) => {
             // The stock snapshot authenticates the whole local bundle and codec
             // contract (JSON-only on PostgreSQL). Repair opens only this slot.
+            if !flow_model::result_bundle::NamedReturnContract::is_builtin_pair(contract.slots()) {
+                return Err(Error::Artifact);
+            }
             let artifact = bundle.proposal().slots().get(slot).ok_or(Error::Artifact)?;
             let codec = contract.slots().get(slot).ok_or(Error::Artifact)?;
             if placement.is_some() && (view.link.is_some() || codec.id != CodecId::Json) {

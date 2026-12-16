@@ -17,6 +17,25 @@ pub(super) fn local_shape(contract: &NamedReturnContract) -> bool {
             .all(|codec| codec.id == CodecId::Json)
 }
 
+#[cfg(target_os = "linux")]
+impl SqliteTaskStore {
+    /// The bounded required-only profile for stock, unconfigured SQLite execution.
+    #[doc(hidden)]
+    pub fn supports_stock_named_slots(
+        slots: &std::collections::BTreeMap<String, flow_model::ordinary_object::ObjectCodec>,
+    ) -> bool {
+        use flow_model::ordinary_object::{CodecId, MAX_OBJECT_BYTES, ObjectCodec};
+        slots.len() == 2
+            && slots.values().all(ObjectCodec::is_valid)
+            && slots
+                .values()
+                .filter(|codec| codec.id == CodecId::Custom)
+                .count()
+                <= 1
+            && slots.values().map(|codec| codec.max_bytes).sum::<u64>() <= MAX_OBJECT_BYTES
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
 pub(super) fn reviewed_sdk_shape(contract: &NamedReturnContract) -> bool {
     use flow_model::ordinary_object::{CodecId, ObjectCodec};
@@ -81,7 +100,9 @@ pub(super) fn read_contract(
             return Ok(Some(contract));
         }
         #[cfg(target_os = "linux")]
-        if NamedReturnContract::is_builtin_pair(contract.slots())
+        if (NamedReturnContract::is_builtin_pair(contract.slots())
+            || (stored.placement.is_none()
+                && SqliteTaskStore::supports_stock_named_slots(contract.slots())))
             && !super::executable_origin::guarded(conn, id)?
             && super::ordinary_inputs::pins_named_producer(conn, id)?
         {
