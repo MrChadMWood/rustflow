@@ -46,12 +46,12 @@ pub struct CatalogCaptureWindow {
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CatalogBoundCaptureCheck {
     scope_digest: String,
-    subject_commit: String,
-    subject: flow_model::check::CheckSubject,
+    pub subject_commit: String,
+    pub subject: flow_model::check::CheckSubject,
     evaluator: InvocationId,
-    evaluation_commit: String,
-    contract: String,
-    verdict: flow_model::check::Verdict,
+    pub evaluation_commit: String,
+    pub contract: String,
+    pub verdict: flow_model::check::Verdict,
     outcome_digest: String,
     report_digest: String,
     scope_check_pin: String,

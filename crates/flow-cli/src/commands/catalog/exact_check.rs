@@ -10,6 +10,11 @@ use flow_store::native_task::{
 };
 use serde_json::{Value, json};
 use std::{ffi::OsStr, ffi::OsString, path::Path};
+#[cfg(target_os = "linux")]
+use {
+    flow_model::result_bundle::NativeMaterialization,
+    flow_store::native_task::CatalogBoundCaptureCheck,
+};
 
 const INVALID: Error = Error("INVALID_ARGUMENTS");
 const BINDING: Error = Error("CATALOG_EXACT_ASSET_BINDING");
@@ -76,6 +81,44 @@ pub(super) struct Projection {
     pub(super) evidence: Value,
 }
 
+fn verdict_label(verdict: &Verdict) -> &'static str {
+    match verdict {
+        Verdict::Pass => "PASS",
+        Verdict::Fail => "FAIL",
+        Verdict::Error => "ERROR",
+        Verdict::NotRun => "NOT_RUN",
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn project_bound_capture(
+    materialization: &NativeMaterialization,
+    check: &CatalogBoundCaptureCheck,
+) -> Result<Projection, Error> {
+    if materialization.commit != check.subject_commit
+        || materialization.check_subject() != check.subject
+    {
+        return Err(BINDING);
+    }
+    let report = format!(
+        "{}: {} (evaluation {})",
+        check.contract,
+        verdict_label(&check.verdict),
+        check.evaluation_commit,
+    );
+    let asset_detail = json!({
+        "id":materialization.binding,"label":materialization.binding,
+        "status":"Retained checked capture (metadata only)",
+        "source_url":null,"lineage":null,
+        "partitions":[{"key":materialization.coordinate,"version":materialization.id,
+            "schema":null,"checks":[report]}]
+    });
+    Ok(Projection {
+        asset_detail,
+        evidence: serde_json::to_value(check).map_err(|_| Error("INVALID_CATALOG_PAGE"))?,
+    })
+}
+
 pub(super) fn project(
     run: &str,
     read: &CatalogAcceptedRun,
@@ -115,12 +158,7 @@ pub(super) fn project(
         .flat_map(|(_, checks)| checks)
         .filter(|check| check.subject == subject)
         .map(|check| {
-            let verdict = match check.verdict {
-                Verdict::Pass => "PASS",
-                Verdict::Fail => "FAIL",
-                Verdict::Error => "ERROR",
-                Verdict::NotRun => "NOT_RUN",
-            };
+            let verdict = verdict_label(&check.verdict);
             format!(
                 "{}: {verdict} (evaluation {})",
                 check.contract, selection.evaluation_commit

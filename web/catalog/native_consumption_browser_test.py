@@ -18,6 +18,26 @@ POINT = "Exact consumption evidence"
 FRONTEND = {"index.html", "catalog.js", "source.js", "catalog.css"}
 
 
+def catalog_member(directory, root, reference, kind, page_type):
+    path = reference["path"]
+    data = (directory / path).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    assert path == f"generations/{root['generation']}/pages/{digest}.json"
+    assert len(data) == reference["size"] and digest == reference["sha256"]
+    page = json.loads(data)
+    assert page["generation"] == root["generation"] and page["format"] == root["format"]
+    assert page["kind"] == kind and page["type"] == page_type
+    return page["data"]
+
+
+def checked_asset(directory, root):
+    [shard] = root["indexes"]["asset"]
+    [row] = catalog_member(directory, root, shard["ref"], "asset", "index")
+    detail = catalog_member(directory, root, row["detail"], "asset", "detail")
+    assert row["id"] == shard["first"] == shard["last"] == detail["id"]
+    return detail, [shard["ref"]["path"], row["detail"]["path"]]
+
+
 def read_generation(directory, *, publisher_lock, archived=False, sealed=None, sibling=None):
     root_path = f"generations/{sealed}/root.json" if sealed else "catalog-v1.json"
     root_bytes = (directory / root_path).read_bytes()
@@ -26,29 +46,23 @@ def read_generation(directory, *, publisher_lock, archived=False, sealed=None, s
     assert root_bytes == (directory / "generations" / generation / "root.json").read_bytes()
     assert root["mode"] == "export"
     assert root["observation"] is None and bool(root["archives"]) == archived
-    assert root["indexes"]["asset"] == root["indexes"]["observed"] == []
+    assert root["indexes"]["observed"] == []
     assert [root["coverage"][key] for key in ("native", "archive", "observed")] == [
         "partial", "partial" if archived else "unknown", "unknown",
     ]
 
-    def member(reference, kind):
-        path = reference["path"]
-        data = (directory / path).read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        assert path == f"generations/{generation}/pages/{digest}.json"
-        assert len(data) == reference["size"] and digest == reference["sha256"]
-        page = json.loads(data)
-        assert page["generation"] == generation and page["format"] == root["format"]
-        assert page["kind"] == "run" and page["type"] == kind
-        return page["data"]
-
     [shard] = root["indexes"]["run"]
-    [run] = member(shard["ref"], "index")
-    detail = member(run["detail"], "detail")
+    [run] = catalog_member(directory, root, shard["ref"], "run", "index")
+    detail = catalog_member(directory, root, run["detail"], "run", "detail")
     assert shard["first"] == shard["last"] == run["id"] == detail["id"]
     assert detail["source_url"] is None and detail["lineage"] is None
     paths = [shard["ref"]["path"], run["detail"]["path"]]
     expected = FRONTEND | {"catalog-v1.json", f"generations/{generation}/root.json", *paths}
+    if detail.get("capture_window", {}).get("bound_check"):
+        _, asset_paths = checked_asset(directory, root)
+        expected.update(asset_paths)
+    else:
+        assert root["indexes"]["asset"] == []
     if archived:
         [reference] = root["archives"]
         path = reference["path"]
@@ -138,6 +152,9 @@ def browse(browser, url, run, root, point, paths, *,
         # that would have been fresh on the same policy.
         page.add_init_script(f"Date.now = () => {int(recency['accepted_ms'])};")
     reads = []
+    asset, asset_paths = (joined or {}).get("checked_asset", (None, []))
+    if asset and not mixed:
+        paths = [*paths, *asset_paths]
     manifests = [ref["path"] for ref in root["archives"]]
     allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths, *manifests)}
 
@@ -311,6 +328,21 @@ def browse(browser, url, run, root, point, paths, *,
                         expect(edge.locator("dd")).to_have_count(0)
                     expect(edge.get_by_role("button")).to_have_count(0)
                     expect(edge.get_by_role("link")).to_have_count(0)
+
+        if asset and not mixed:
+            [partition] = asset["partitions"]
+            page.get_by_label("Collection").select_option("asset")
+            page.get_by_label("Exact ID").fill(asset["id"])
+            page.get_by_role("button", name="Find").click()
+            page.get_by_role("button", name=f'{asset["id"]} — {asset["id"]}', exact=True).click()
+            expect(page.locator("#status")).to_have_text(
+                f'Showing asset {asset["id"]} in generation {root["generation"]}.'
+            )
+            expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
+            displayed = page.get_by_role("region", name="Partitions, versions, schemas and checks")
+            for value in (partition["key"], partition["version"], *partition["checks"]):
+                expect(displayed).to_contain_text(value)
+            expect(displayed).not_to_contain_text(point["materialization"])
 
         if manifests and not mixed:
             page.get_by_text("Accepted archive manifest references").click()
@@ -496,6 +528,14 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
         assert bound["subject"]["materialization_id"] == held_input != point["materialization"]
         assert bound["scope_digest"] == point["scope_digest"] and bound["verdict"] == "FAIL"
         joined["bound_check"] = bound
+        asset, asset_paths = checked_asset(directory, root)
+        assert asset["id"] == point["binding"]
+        [partition] = asset["partitions"]
+        assert partition == {
+            "key": point["coordinate"], "version": held_input, "schema": None,
+            "checks": [f'{bound["contract"]}: FAIL (evaluation {bound["evaluation_commit"]})'],
+        }
+        joined["checked_asset"] = asset, asset_paths
     else:
         assert "bound_check" not in window
     with sync_playwright() as pw, server(directory.parent) as url:

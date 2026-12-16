@@ -447,11 +447,30 @@ fn delivery_details(
             )
         })
         .transpose()?;
+    let exact_check = window
+        .bound_check
+        .as_ref()
+        .map(|check| {
+            let subject = window
+                .original
+                .batches()
+                .iter()
+                .chain(window.pending.selection.batches())
+                .flat_map(|selected| &selected.batch.materializations)
+                .find(|materialization| {
+                    materialization.commit == check.subject_commit
+                        && materialization.check_subject() == check.subject
+                })
+                .ok_or(UNAVAILABLE)?;
+            exact_check::project_bound_capture(subject, check)
+        })
+        .transpose()?;
     let invocation = invocation_detail::project_point(&held.invocation, Some(&held));
     let mut details = Details {
         capture_window: Some(project(&read, window, pending, expected)?),
         consumption: Some(exact_consumption::project(&confirmed)?),
         capture_lineage,
+        exact_check,
         ..Details::default()
     };
     match delivery {

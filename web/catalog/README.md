@@ -405,6 +405,10 @@ check receipt refuses publication. An unchecked generation omits this field.
 The detached fixture checks a `FAIL` on the pending version beside the separately
 confirmed original delivery; it also refuses resealed check-subject and scope
 substitutions over the same GET-only interface.
+The same generation indexes the checked asset by its native binding. Its asset
+detail exposes the exact checked coordinate, version, and verdict, while the run
+view retains the independent delivery and lineage evidence. No verdict is copied
+to the confirmed input when the check actually examined the pending version.
 
 The non-sensor cross-run control remains available with `--cross-run-static`
 and `--published-scheduled-merge`. The separate `--ordered-sensor` run
