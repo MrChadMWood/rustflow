@@ -16,7 +16,7 @@ from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
 
 
 def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_detail=None, retained=False):
-    # Select only the sealed run pages, manifest copies and matching frontend. Never copy
+    # Select only the sealed run and checked asset pages, manifests and matching frontend. Never copy
     # the publisher's tree wholesale, its lock, or any native input.
     check(__debug__, "the detached fixture requires enabled Python assertions")
     frontend = {"index.html", "catalog.js", "source.js", "catalog.css"}
@@ -44,10 +44,10 @@ def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_de
     check(read(sealed, active_links) == raw, "seal differs from active root")
     if not retained:
         check((catalog / sealed).samefile(active) == (active_links == 2), "unexpected seal link")
-    check(root["indexes"]["asset"] == root["indexes"]["observed"] == [], "unexpected indexes")
+    check(root["indexes"]["observed"] == [], "unexpected observation index")
     files = {"catalog-v1.json": raw, sealed: raw}
 
-    def page(reference, kind, root):
+    def page(reference, kind, root, collection="run"):
         gen = root["generation"]
         digest = reference["sha256"]
         check(re.fullmatch(r"[0-9a-f]{64}", digest), "invalid member digest")
@@ -61,7 +61,7 @@ def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_de
         value = json.loads(data)
         check(
             (value["generation"], value["format"], value["kind"], value["type"])
-            == (gen, root["format"], "run", kind),
+            == (gen, root["format"], collection, kind),
             "member identity differs from seal",
         )
         files[name] = data
@@ -75,6 +75,16 @@ def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_de
         return detail
 
     detail = run_detail(root)
+    if bound := detail.get("capture_window", {}).get("bound_check"):
+        [index] = root["indexes"]["asset"]
+        [row] = page(index["ref"], "index", root, "asset")
+        asset = page(row["detail"], "detail", root, "asset")
+        [partition] = asset["partitions"]
+        check(index["first"] == index["last"] == row["id"] == asset["id"], "unexpected checked asset")
+        check(partition["version"] == bound["subject"]["materialization_id"],
+              "asset page changed the checked version")
+    else:
+        check(root["indexes"]["asset"] == [], "unexpected asset index")
     if managed_generation:
         [reference] = root["archives"]
         digest = reference["sha256"]
