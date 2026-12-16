@@ -320,7 +320,7 @@ fn sunday_week_maps_sparse_daily_slices_at_a_pinned_cut() {
         Requirements::NoDependencies
     );
 
-    use condition::{Activity, Decision, SliceFacts};
+    use condition::{Activity, Decision, Quantifier, SliceFacts, Truth};
     let mut reads = 0;
     let mut facts = |cut, _, item: &AssetSlice, evidence: &Evidence<'_>| {
         reads += 1;
@@ -351,6 +351,57 @@ fn sunday_week_maps_sparse_daily_slices_at_a_pinned_cut() {
     assert_eq!(
         report.candidates()[2].decision,
         Decision::UnknownAcceptanceOrder
+    );
+    let ready = |candidate: &condition::Candidate<'_>| {
+        candidate
+            .missing()
+            .or(candidate.newly_accepted())
+            .and(!candidate.in_flight())
+    };
+    assert_eq!(
+        report.candidates().iter().map(ready).collect::<Vec<_>>(),
+        [Truth::True, Truth::Unknown, Truth::Unknown]
+    );
+    assert_eq!(
+        report.quantify_input(0, Quantifier::Any, ready),
+        Some(Truth::True)
+    );
+    assert_eq!(
+        report.quantify_input(2, Quantifier::All, ready),
+        Some(Truth::Unknown)
+    );
+    assert_eq!(
+        report.quantify_input(0, Quantifier::All, condition::Candidate::missing),
+        Some(Truth::False)
+    );
+    assert_eq!(
+        report.quantify_input(1, Quantifier::Any, ready),
+        Some(Truth::False)
+    );
+    assert_eq!(
+        report.quantify_input(1, Quantifier::All, ready),
+        Some(Truth::True)
+    );
+    assert_eq!(
+        report.quantify_input(report.inputs().len(), Quantifier::All, ready),
+        None
+    );
+    let active = condition::explain(&plan, since, |cut, _, item, evidence| {
+        Ok(SliceFacts {
+            cut,
+            absence_proven: matches!(evidence, Evidence::Missing),
+            materialized_at: (item == &expected[0]).then_some(CUT.sequence),
+            activity: Activity::InFlight {
+                reference: "reservation",
+            },
+        })
+    })
+    .unwrap();
+    assert_eq!(active.candidates()[1].missing(), Truth::True);
+    assert_eq!(active.candidates()[1].decision, Decision::FalseInFlight);
+    assert_eq!(
+        active.quantify_input(0, Quantifier::Any, ready),
+        Some(Truth::False)
     );
     assert_eq!(
         condition::explain(

@@ -68,6 +68,50 @@ pub enum Decision {
     UnknownActivity,
 }
 
+/// Three-valued predicate results: an unproven fact is not false.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Truth {
+    False,
+    Unknown,
+    True,
+}
+
+impl Truth {
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::False, _) | (_, Self::False) => Self::False,
+            (Self::True, Self::True) => Self::True,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::True, _) | (_, Self::True) => Self::True,
+            (Self::False, Self::False) => Self::False,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl std::ops::Not for Truth {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        match self {
+            Self::False => Self::True,
+            Self::Unknown => Self::Unknown,
+            Self::True => Self::False,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quantifier {
+    Any,
+    All,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Candidate<'a> {
     pub upstream: &'a TaskPort,
@@ -75,6 +119,36 @@ pub struct Candidate<'a> {
     pub coverage: Coverage<'a>,
     pub activity: Activity<'a>,
     pub decision: Decision,
+}
+
+impl Candidate<'_> {
+    pub fn missing(&self) -> Truth {
+        match self.coverage {
+            Coverage::Missing => Truth::True,
+            Coverage::Current { .. }
+            | Coverage::NewlyAccepted { .. }
+            | Coverage::AcceptanceOrderUnknown { .. } => Truth::False,
+            Coverage::CoverageUnknown | Coverage::PlannedProducer { .. } => Truth::Unknown,
+        }
+    }
+
+    pub fn newly_accepted(&self) -> Truth {
+        match self.coverage {
+            Coverage::NewlyAccepted { .. } => Truth::True,
+            Coverage::Missing | Coverage::Current { .. } => Truth::False,
+            Coverage::AcceptanceOrderUnknown { .. }
+            | Coverage::CoverageUnknown
+            | Coverage::PlannedProducer { .. } => Truth::Unknown,
+        }
+    }
+
+    pub fn in_flight(&self) -> Truth {
+        match self.activity {
+            Activity::InFlight { .. } => Truth::True,
+            Activity::Idle => Truth::False,
+            Activity::Unknown => Truth::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -117,6 +191,30 @@ impl<'a> Report<'a> {
         self.candidates
             .iter()
             .filter(|candidate| candidate.decision == Decision::Eligible)
+    }
+
+    /// Evaluate a predicate over exactly one input's pinned dependencies.
+    /// An empty mapping is false for `Any` and true for `All`. `None`
+    /// means the input index does not exist.
+    pub fn quantify_input(
+        &self,
+        input: usize,
+        quantifier: Quantifier,
+        mut predicate: impl FnMut(&Candidate<'a>) -> Truth,
+    ) -> Option<Truth> {
+        let input = self.inputs.get(input)?;
+        let (identity, decisive, combine): (_, _, fn(Truth, Truth) -> Truth) = match quantifier {
+            Quantifier::Any => (Truth::False, Truth::True, Truth::or),
+            Quantifier::All => (Truth::True, Truth::False, Truth::and),
+        };
+        let mut result = identity;
+        for &index in &input.candidates {
+            result = combine(result, predicate(&self.candidates[index]));
+            if result == decisive {
+                break;
+            }
+        }
+        Some(result)
     }
 }
 

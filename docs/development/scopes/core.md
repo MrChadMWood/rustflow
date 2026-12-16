@@ -503,6 +503,14 @@ requires completeness under the reader's explicitly bounded activity policy.
 The supplemental read must match the plan's namespace and cut, and neither
 an unavailable reader nor a partial inventory may be treated as idle.
 
+The same report exposes separate three-valued missing, newly accepted and
+in-flight predicates. These compose with `and`, `or` and negation; a decisive
+false operand determines `and`, a decisive true operand determines `or`, and
+negation preserves unknown. `Any` and `All` evaluate one input's exact mapped
+dependencies without a new read. An input with no dependencies is false for
+`Any` and true for `All`; an absent input index returns no result. These
+operations explain evidence at the report's cut and do not admit requests.
+
 The sparse workspace fixture above inspects a durable permitted producer
 at the original cut, with one other known missing slice and one required
 slice outside verified coverage. The exact completion and historical launch
