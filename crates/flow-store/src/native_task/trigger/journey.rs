@@ -441,8 +441,13 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
         return;
     };
     let path = Path::new(&path);
-    let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
     let stage = std::env::var(RESTART_STAGE).unwrap();
+    let mut store = if stage == "create-stock" {
+        SqliteTaskStore::open(path)
+    } else {
+        SqliteTaskStore::open_sensor_fixture(path, false)
+    }
+    .unwrap();
     // On this child connection only: SQLite invokes the hook after committing
     // the WAL write but before COMMIT returns to the native command. Exit
     // without closing SQLite, returning a reply, or doing another write.
@@ -475,7 +480,7 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
                 )
                 .unwrap();
         }
-        "create" => {
+        "create" | "create-stock" => {
             // This consumer is passed no request key, evaluator or scan token.
             let pending = store.pending_trigger_requests(1).unwrap();
             let [intent] = pending.as_slice() else {
@@ -516,7 +521,11 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     drop(store);
 
     let evaluator_receipt = Receipt { completion };
-    lose_restart_reply(&path, Some((&evaluator_receipt, &evaluator_bundle)));
+    lose_restart_reply(
+        &path,
+        "accept",
+        Some((&evaluator_receipt, &evaluator_bundle)),
+    );
     let reader = SqliteTaskStore::open_sensor_fixture(&path, true).unwrap();
     let accepted = expected_restart_evaluation();
     let cursor = reader.trigger_cursor(RESTART_TRIGGER).unwrap();
@@ -631,10 +640,9 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
 }
 
 #[cfg(target_os = "linux")]
-fn lose_restart_reply(path: &Path, accept: Option<(&Receipt, &ResultBundle)>) {
+fn lose_restart_reply(path: &Path, stage: &str, accept: Option<(&Receipt, &ResultBundle)>) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    let stage = if accept.is_some() { "accept" } else { "create" };
     command
         .args([
             "--exact",
@@ -750,7 +758,7 @@ fn recover_restart_journey(
     drop(store);
     // Only the database path and stage are passed. The new dispatcher has
     // neither a wake hint nor a request or run ID from the accept process.
-    lose_restart_reply(path, None);
+    lose_restart_reply(path, "create", None);
 
     let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
     assert_eq!(

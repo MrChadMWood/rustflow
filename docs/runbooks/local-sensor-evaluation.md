@@ -91,6 +91,9 @@ for the native transaction checks. With an independently verified wheel
 from the same source cut, run
 `python3.13 -B tests/installed/ordinary_sensor_atomic.py "$wheel"`.
 The installed oracle uses a deterministic barrier in two ordinary evaluator
-bodies, verifies stopped SQLite evidence, and then reopens it using the
-unchanged native dispatcher. It does not claim an external destination
-effect or a full release qualification.
+bodies and verifies the stopped SQLite evidence. A separate native dispatcher
+process exits after committing creation of the run, before planning its root
+or acknowledging the intent. On reopen the pending intent and original run
+are both visible; only exact replay admits the root and acknowledges delivery.
+This exercises the stock SQLite store and the installed evaluator. It does not
+exercise an external destination effect.
