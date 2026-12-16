@@ -545,7 +545,7 @@
       "task_ids": [
         "R32-M4-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --locked --offline -p flow-store --lib sparse_port_planner_exports_native_origin_fixture -- --ignored && \"$INSTALLED_PYTHON\" -IB tools/tests/installed_mapped_projection.py",
         "covers": "One retained sparse planner selection crosses the static rename and time-window mapping. The stock installed operator verifies the original port, binding and accepted bytes, refuses substitutions, and reads back one original scalar result after losing its response.",
