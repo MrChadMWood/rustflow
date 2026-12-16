@@ -6,8 +6,8 @@ use flow_model::preview_submission::{
 };
 use flow_store::native_task::local_preview::{
     MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState,
-    artifact_output_contract, failed_outcome, input_bindings_digest, output_contract,
-    preview_artifact,
+    artifact_output_contract, failure_state, input_bindings_digest, matches_scalar_failure,
+    output_contract, preview_artifact,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -448,7 +448,9 @@ pub(super) fn validate_scalar_cutoff_result(
     if !ordinary
         || !match completion.status {
             OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| bundle.is_inline_ordinary()),
-            OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
+            OutcomeStatus::Failed => {
+                bundle.is_none() && matches_scalar_failure(&completion.outcome)
+            }
         }
     {
         return Err(Rejection::Conflict.into());
@@ -724,7 +726,6 @@ fn read_tasks_at(
     }
     let contract = output_contract();
     let artifact_contract = artifact_output_contract();
-    let failure = failed_outcome();
     let scalar = objects.is_none() && named.is_none() && !linked;
     let control_graph = predecessors::has_controls(tx)?;
     let empty_control_inputs = if control_graph {
@@ -909,22 +910,22 @@ fn read_tasks_at(
                 }
                 match (succeeded, bytes) {
                     (false, None)
-                        if outcome == failure
+                        if matches_scalar_failure(outcome)
                             || ((objects.is_some() || named.is_some())
                                 && ordinary_object::matches_failure(outcome)) =>
                     {
                         if let Some(plan) = producer {
                             plan.check_producer_failure(tx, deployment, commit, &id)?;
                         }
-                        if let Some(stage) = (named.is_some()
-                            || objects.is_some_and(|plan| plan.local_cas()))
-                        .then(|| flow_model::ordinary_object::ObjectFailure::from_digest(outcome))
-                        .flatten()
-                        {
-                            TaskState::ObjectFailed { worker, stage }
-                        } else {
-                            TaskState::Failed { worker }
-                        }
+                        failure_state(
+                            worker.clone(),
+                            outcome,
+                            named.is_some() || objects.is_some_and(|plan| plan.local_cas()),
+                        )
+                        .unwrap_or(TaskState::Failed {
+                            worker,
+                            resource: None,
+                        })
                     }
                     (true, Some(_)) if let Some(plan) = producer => {
                         let (_, bundle) =

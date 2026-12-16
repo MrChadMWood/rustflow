@@ -379,7 +379,7 @@ pub(super) fn validate_preview_inline(
     completion: &Completion,
     bundle: Option<&ResultBundle>,
 ) -> Result<(), Error> {
-    use flow_store::native_task::local_preview::{NAMESPACE, RUN, failed_outcome};
+    use flow_store::native_task::local_preview::{NAMESPACE, RUN, matches_scalar_failure};
     validate(
         deployment.namespace == NAMESPACE
             && completion.fence.deployment.namespace == NAMESPACE
@@ -395,7 +395,7 @@ pub(super) fn validate_preview_inline(
                 }
                 None => {
                     completion.status == OutcomeStatus::Failed
-                        && completion.outcome == failed_outcome()
+                        && matches_scalar_failure(&completion.outcome)
                 }
             },
     )
@@ -962,7 +962,10 @@ impl<'a> PreparedAcceptance<'a> {
                         bundle.is_some_and(ResultBundle::is_inline_ordinary)
                     }
                     OutcomeStatus::Failed => {
-                        bundle.is_none() && completion.outcome == failed_outcome()
+                        bundle.is_none()
+                            && flow_store::native_task::local_preview::matches_scalar_failure(
+                                &completion.outcome,
+                            )
                     }
                 })
         {

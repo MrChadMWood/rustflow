@@ -458,7 +458,7 @@ where
             StagedReply::Other(AttemptReply::CompletedEmpty) => {
                 Some(publication.completed_empty_bundle()?)
             }
-            StagedReply::Other(AttemptReply::Failed) => None,
+            StagedReply::Other(AttemptReply::Failed | AttemptReply::ResourceFailed(_)) => None,
             _ => return Err(Error::Child),
         };
         Ok((bundle, false))
@@ -1043,7 +1043,9 @@ where
                 Some(BTreeMap::from([(asset, bytes.into_bytes())]))
             }
             StagedReply::Other(
-                AttemptReply::Succeeded(WireValue::Scalar(_)) | AttemptReply::Failed,
+                AttemptReply::Succeeded(WireValue::Scalar(_))
+                | AttemptReply::Failed
+                | AttemptReply::ResourceFailed(_),
             ) => None,
             _ => return Err(Error::Child),
         };

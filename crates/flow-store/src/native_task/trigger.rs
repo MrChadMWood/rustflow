@@ -139,6 +139,8 @@ enum EvaluationKind<'a> {
     ),
     #[cfg(target_os = "linux")]
     FreshSensor(&'a TriggerCursor),
+    #[cfg(target_os = "linux")]
+    SensorReset(&'a TriggerCursor),
 }
 
 #[cfg(target_os = "linux")]
@@ -221,7 +223,13 @@ fn accept_in_transaction(
             || matches!(kind, EvaluationKind::Schedule(_)),
     )?;
     #[cfg(target_os = "linux")]
-    require(!sensor::is_catalog_sensor(trigger) || matches!(kind, EvaluationKind::FreshSensor(_)))?;
+    if sensor::is_catalog_sensor(trigger) {
+        require(matches!(
+            kind,
+            EvaluationKind::FreshSensor(_) | EvaluationKind::SensorReset(_)
+        ))?;
+        require(sensor::is_reset_id(id) == matches!(kind, EvaluationKind::SensorReset(_)))?;
+    }
     require(campaign || !evaluation.requests.iter().any(reserves_stage_request))?;
     let (original, allow_replay) = match kind {
         EvaluationKind::Detached | EvaluationKind::OrderedCapture => (None, true),
@@ -235,6 +243,8 @@ fn accept_in_transaction(
         }
         #[cfg(target_os = "linux")]
         EvaluationKind::FreshSensor(original) => (Some(original), false),
+        #[cfg(target_os = "linux")]
+        EvaluationKind::SensorReset(original) => (Some(original), true),
     };
     // BEGIN IMMEDIATE serializes the read/compare/write across connections.
     let fresh = if let Some(accepted) = read_evaluation(tx, trigger, id)? {

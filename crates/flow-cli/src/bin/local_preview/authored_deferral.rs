@@ -248,7 +248,7 @@ pub(in super::super) fn execute(
         AttemptReply::Succeeded(WireValue::Scalar(scalar)) => {
             AttemptResult::Finished(scalar.into_return(), None)
         }
-        AttemptReply::Failed => AttemptResult::Failed(None),
+        AttemptReply::Failed | AttemptReply::ResourceFailed(_) => AttemptResult::Failed(None),
         AttemptReply::Retryable if entry.task.retry.is_some() => AttemptResult::Retryable,
         _ => return Err(Error::Child),
     })

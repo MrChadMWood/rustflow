@@ -5,16 +5,14 @@ use flow_model::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
         OutcomeStatus, PredecessorEvidence, TaskCommands, valid_key,
     },
-    ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
+    ordinary_object::{AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_artifacts::LocalArtifacts;
-#[cfg(test)]
-use flow_store::native_task::local_preview::RUN;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
-    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError,
+    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
     TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
@@ -3495,7 +3493,7 @@ fn object_reference(bundle: &ResultBundle) -> Result<&flow_model::artifact_ref::
 
 enum AttemptResult {
     Finished(ReturnValue, Option<u64>),
-    Failed(Option<ObjectFailure>),
+    Failed(Option<AttemptFailure>),
     Retryable,
     Deferred { delay_ms: u32, bytes: Vec<u8> },
 }
@@ -3564,12 +3562,21 @@ fn execute(
                     Ok(reference) => {
                         AttemptResult::Finished(ReturnValue::Artifact(reference), Some(limit))
                     }
-                    Err(stage) => AttemptResult::Failed(Some(stage)),
+                    Err(stage) => AttemptResult::Failed(Some(AttemptFailure::Object(stage))),
                 },
             )
         }
         StagedReply::Other(AttemptReply::ObjectFailed(stage)) => {
-            Ok(AttemptResult::Failed(Some(stage)))
+            Ok(AttemptResult::Failed(Some(AttemptFailure::Object(stage))))
+        }
+        StagedReply::Other(AttemptReply::ResourceFailed(stage))
+            if !entry.task.resources.is_empty() =>
+        {
+            // The shared worker also serves specialized roots whose terminal
+            // contracts only carry a generic failure.
+            Ok(AttemptResult::Failed(
+                (claim.fence.invocation.run == RUN).then_some(AttemptFailure::Resource(stage)),
+            ))
         }
         StagedReply::Other(AttemptReply::Succeeded(value)) => Ok(AttemptResult::Finished(
             stage_wire_return(value, cas, deadline)?,
@@ -4032,7 +4039,7 @@ fn finish(
     store: &mut impl OutcomeWriter,
     claim: &Admission,
     value: Option<ReturnValue>,
-    stage: Option<ObjectFailure>,
+    stage: Option<AttemptFailure>,
     cas: Option<&LocalArtifacts>,
     object_limit: Option<u64>,
     timing: Publication,
@@ -4063,7 +4070,7 @@ fn finish(
             OutcomeStatus::Failed
         },
         outcome: bundle.as_ref().map_or_else(
-            || stage.map_or_else(failed_outcome, ObjectFailure::digest),
+            || stage.map_or_else(failed_outcome, AttemptFailure::digest),
             ResultBundle::outcome_digest,
         ),
     };
@@ -4083,7 +4090,7 @@ fn finish(
             store,
             claim,
             None,
-            Some(ObjectFailure::OutputWrite),
+            Some(AttemptFailure::Object(ObjectFailure::OutputWrite)),
             cas,
             None,
             timing,
@@ -4248,7 +4255,7 @@ enum Outcome {
     Failed {
         worker: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        stage: Option<ObjectFailure>,
+        stage: Option<AttemptFailure>,
     },
     Blocked,
     NotApplicable,
@@ -4319,13 +4326,13 @@ fn report(
             }
             TaskState::Cancelled => Outcome::Cancelled,
             TaskState::Held => Outcome::Held,
-            TaskState::Failed { worker } => Outcome::Failed {
+            TaskState::Failed { worker, resource } => Outcome::Failed {
                 worker,
-                stage: None,
+                stage: resource.map(AttemptFailure::Resource),
             },
             TaskState::ObjectFailed { worker, stage } => Outcome::Failed {
                 worker,
-                stage: Some(stage),
+                stage: Some(AttemptFailure::Object(stage)),
             },
             // The ordinary report has no representation for a private named return.
             TaskState::NamedSucceeded { .. } => return Err(Error::Contract),

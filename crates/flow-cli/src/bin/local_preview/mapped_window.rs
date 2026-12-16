@@ -208,7 +208,9 @@ pub(super) fn publish<S: PreviewStore + Send>(
                 }
                 (
                     StagedReply::Other(
-                        AttemptReply::Succeeded(WireValue::Scalar(_)) | AttemptReply::Failed,
+                        AttemptReply::Succeeded(WireValue::Scalar(_))
+                        | AttemptReply::Failed
+                        | AttemptReply::ResourceFailed(_),
                     ),
                     None,
                 ) => return Ok((None, false)),

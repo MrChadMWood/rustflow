@@ -159,7 +159,7 @@ impl PostgresTasks {
     pub fn fail_local_named_attempt(
         &mut self,
         attempt: &flow_store::native_task::LocalNamedAttempt,
-        failure: Option<flow_model::ordinary_object::ObjectFailure>,
+        failure: Option<flow_model::ordinary_object::AttemptFailure>,
     ) -> Result<Receipt, Error> {
         let completion = attempt
             .expected_completion(false, failure)
@@ -199,7 +199,7 @@ impl PostgresTasks {
         &mut self,
         attempt: &flow_store::native_task::LocalNamedConsumer,
         bundle: Option<&flow_model::result_bundle::ResultBundle>,
-        failure: Option<flow_model::ordinary_object::ObjectFailure>,
+        failure: Option<flow_model::ordinary_object::AttemptFailure>,
     ) -> Result<Receipt, Error> {
         self.accept_stock_named(&attempt.expected_completion(bundle, failure), bundle, None)
     }
@@ -210,7 +210,7 @@ impl PostgresTasks {
         &self,
         attempt: &flow_store::native_task::LocalNamedConsumer,
         bundle: Option<&flow_model::result_bundle::ResultBundle>,
-        failure: Option<flow_model::ordinary_object::ObjectFailure>,
+        failure: Option<flow_model::ordinary_object::AttemptFailure>,
     ) -> Result<bool, Error> {
         let expected = attempt.expected_completion(bundle, failure);
         self.inspect(|tx| {

@@ -611,7 +611,7 @@ impl SqliteTaskStore {
             if super::predecessors::control_graph(tx)? || super::predecessors::deadline_graph(tx)? {
                 require(capture.is_none() && confirmation.is_none() && match completion.status {
                     OutcomeStatus::Failed => bundle.is_none()
-                        && completion.outcome == super::local_preview::failed_outcome(),
+                        && super::local_preview::matches_scalar_failure(&completion.outcome),
                     OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| {
                         bundle.is_inline_ordinary() && bundle.canonical_bytes().len() <= 512
                     }),

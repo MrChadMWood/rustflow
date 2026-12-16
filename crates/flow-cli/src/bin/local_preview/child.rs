@@ -435,11 +435,15 @@ fn run_with(
             })
         }
         AttemptReply::Mixed { .. } => Err(Error::Child),
-        AttemptReply::Failed if request.empty_asset.is_some() => Ok(AttemptReply::Failed),
+        AttemptReply::Failed | AttemptReply::ResourceFailed(_) if request.empty_asset.is_some() => {
+            Ok(AttemptReply::Failed)
+        }
         _ if request.empty_asset.is_some() => Err(Error::Child),
         AttemptReply::CompletedEmpty if request.completed_empty => Ok(AttemptReply::CompletedEmpty),
         AttemptReply::CompletedEmpty => Err(Error::Child),
-        AttemptReply::Failed if request.completed_empty => Ok(AttemptReply::Failed),
+        AttemptReply::Failed | AttemptReply::ResourceFailed(_) if request.completed_empty => {
+            Ok(AttemptReply::Failed)
+        }
         _ if request.completed_empty => Err(Error::Child),
         AttemptReply::Materialized(outputs) if request.artifacts && outputs.keys().eq(batch) => {
             Ok(AttemptReply::Materialized(outputs))

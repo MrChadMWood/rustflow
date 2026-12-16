@@ -3,7 +3,7 @@ use super::{Entry, Error, Mode, Plan, Preparation, PreviewStore, Result, child, 
 use flow_model::{
     Limits,
     native_task::Admission,
-    ordinary_object::ObjectFailure,
+    ordinary_object::{AttemptFailure, ObjectFailure},
     result_bundle::{NamedReturnContract, ProposedOutcome, ResultBundle},
     workflow::partitions::ports::TaskOwner,
 };
@@ -231,7 +231,10 @@ impl Graph {
             let outcome = match &mut attempt {
                 Attempt::Producer(attempt) => {
                     let Ok(stages) = attempt.writers() else {
-                        return Ok((Outcome::Failed(Some(ObjectFailure::OutputWrite)), false));
+                        return Ok((
+                            Outcome::Failed(Some(ObjectFailure::OutputWrite.into())),
+                            false,
+                        ));
                     };
                     let outputs = self
                         .contract
@@ -258,10 +261,10 @@ impl Graph {
                         AttemptReply::NamedObjects(sizes) => {
                             match attempt.install(&sizes, cas, timing.staging_deadline()) {
                                 Ok(()) => Outcome::Named,
-                                Err(stage) => Outcome::Failed(Some(stage)),
+                                Err(stage) => Outcome::Failed(Some(stage.into())),
                             }
                         }
-                        reply => failure(reply)?,
+                        reply => failure(reply, entry)?,
                     }
                 }
                 Attempt::Consumer(attempt) => {
@@ -273,7 +276,10 @@ impl Graph {
                         timing.staging_deadline(),
                     )
                     .and_then(|stage| stage.reader().map_err(|_| flow_model::Error("ARTIFACT_IO"))) else {
-                        return Ok((Outcome::Failed(Some(ObjectFailure::InputRead)), false));
+                        return Ok((
+                            Outcome::Failed(Some(ObjectFailure::InputRead.into())),
+                            false,
+                        ));
                     };
                     let inputs = BTreeMap::from([(
                         attempt.parameter(),
@@ -290,7 +296,7 @@ impl Graph {
                     };
                     match exchange(&claim, entry, python, started, timing, io, vec![fd])? {
                         AttemptReply::Succeeded(WireValue::Scalar(value)) => Outcome::Scalar(value),
-                        reply => failure(reply)?,
+                        reply => failure(reply, entry)?,
                     }
                 }
             };
@@ -326,7 +332,7 @@ impl Graph {
                         Err(Error::Artifact) => {
                             timing.check()?;
                             success = false;
-                            stage = Some(ObjectFailure::OutputWrite);
+                            stage = Some(ObjectFailure::OutputWrite.into());
                             match owned.as_deref_mut() {
                                 Some(owned) => owned.complete(
                                     &attempt.expected_completion(false, stage)?,
@@ -410,13 +416,16 @@ impl Attempt {
 enum Outcome {
     Named,
     Scalar(wire::Scalar),
-    Failed(Option<ObjectFailure>),
+    Failed(Option<AttemptFailure>),
 }
 
-fn failure(reply: AttemptReply) -> Result<Outcome> {
+fn failure(reply: AttemptReply, entry: &Entry<'_>) -> Result<Outcome> {
     match reply {
         AttemptReply::Failed => Ok(Outcome::Failed(None)),
-        AttemptReply::ObjectFailed(stage) => Ok(Outcome::Failed(Some(stage))),
+        AttemptReply::ObjectFailed(stage) => Ok(Outcome::Failed(Some(stage.into()))),
+        AttemptReply::ResourceFailed(stage) if !entry.task.resources.is_empty() => {
+            Ok(Outcome::Failed(Some(AttemptFailure::Resource(stage))))
+        }
         _ => Err(Error::Child),
     }
 }

@@ -11,6 +11,7 @@ use flow_model::{
     Error,
     identity::{blob_digest, is_event_id},
     native_task::{Completion, Invocation, OutcomeStatus, Rejection, TaskCommands},
+    native_trigger::TriggerCursor,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::{
@@ -52,6 +53,19 @@ struct Config {
     target_inputs: PathBuf,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetConfig {
+    version: u8,
+    database: PathBuf,
+    namespace: String,
+    incarnation: String,
+    trigger: String,
+    reset_id: String,
+    expected_revision: i64,
+    expected_cursor: Vec<u8>,
+}
+
 pub(crate) fn command(args: &[OsString]) -> Result<Value, Error> {
     match args {
         [mode, db, namespace] if mode == "initialize" => {
@@ -60,8 +74,34 @@ pub(crate) fn command(args: &[OsString]) -> Result<Value, Error> {
         [mode, config, flag, python] if mode == "evaluate" && flag == "--python" => {
             evaluate(Path::new(config), Path::new(python))
         }
+        [mode, config] if mode == "reset-cursor" => reset_cursor(Path::new(config)),
         _ => Err(CONFIG),
     }
+}
+
+fn reset_cursor(profile: &Path) -> Result<Value, Error> {
+    let uid = rustix::process::geteuid().as_raw();
+    let config: ResetConfig = read_private_config(profile, uid, 32 * 1024).map_err(|_| CONFIG)?;
+    if config.version != 1 || !is_event_id("workspace", &config.namespace) {
+        return Err(CONFIG);
+    }
+    validate_private_database(&config.database, uid).map_err(|_| CONFIG)?;
+    let mut store = SqliteTaskStore::open(&config.database).map_err(|_| NATIVE)?;
+    let deployment = store.deployment();
+    if deployment.namespace != config.namespace || deployment.incarnation != config.incarnation {
+        return Err(BINDING);
+    }
+    let cursor = store
+        .reset_catalog_sensor_cursor(
+            &config.trigger,
+            &config.reset_id,
+            &TriggerCursor {
+                revision: config.expected_revision,
+                value: config.expected_cursor,
+            },
+        )
+        .map_err(native_error)?;
+    Ok(json!({"revision":cursor.revision,"cursor":cursor.value}))
 }
 
 fn initialize(db: &Path, namespace: &str) -> Result<Value, Error> {

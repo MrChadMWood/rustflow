@@ -9,7 +9,7 @@ use crate::{
     ordinary_output_stage,
 };
 use flow_model::{
-    ordinary_object::{MAX_OBJECT_BYTES, ObjectFailure},
+    ordinary_object::{AttemptFailure, MAX_OBJECT_BYTES, ObjectFailure},
     result_bundle::{NamedReturnBundle, NamedReturnContract},
 };
 use std::{collections::BTreeMap, fs::File, io::Seek, os::fd::OwnedFd, time::Instant};
@@ -126,7 +126,7 @@ impl LocalNamedAttempt {
     pub fn expected_completion(
         &self,
         succeeded: bool,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> Result<Completion> {
         let (status, outcome) = if succeeded {
             let bundle = self.installed.as_ref().ok_or(Rejection::Conflict)?;
@@ -134,7 +134,7 @@ impl LocalNamedAttempt {
         } else {
             (
                 OutcomeStatus::Failed,
-                failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
+                failure.map_or_else(local_preview::failed_outcome, AttemptFailure::digest),
             )
         };
         Ok(completion(&self.admission, status, outcome))
@@ -555,7 +555,7 @@ impl SqliteTaskStore {
     pub fn fail_local_named_attempt(
         &mut self,
         attempt: &LocalNamedAttempt,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> Result<Receipt> {
         let completion = attempt.expected_completion(false, failure)?;
         self.complete_with(

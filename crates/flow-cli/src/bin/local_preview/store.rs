@@ -4,7 +4,7 @@ use flow_model::{
     native_task::{
         Cancellation, Completion, Deployment, Fence, InvocationId, Receipt, Rejection, TaskCommands,
     },
-    ordinary_object::{ObjectFailure, ObjectPlan},
+    ordinary_object::{AttemptFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, TerminalRules},
     result_bundle::{NamedReturnContract, ResultBundle},
 };
@@ -99,7 +99,7 @@ pub(super) trait PreviewStore: TaskCommands {
     fn fail_local_named_attempt(
         &mut self,
         attempt: &LocalNamedAttempt,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> Result<Receipt>;
     fn retains_local_named_attempt(
         &self,
@@ -110,13 +110,13 @@ pub(super) trait PreviewStore: TaskCommands {
         &mut self,
         attempt: &LocalNamedConsumer,
         bundle: Option<&ResultBundle>,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> Result<Receipt>;
     fn retains_local_named_consumer(
         &self,
         attempt: &LocalNamedConsumer,
         bundle: Option<&ResultBundle>,
-        failure: Option<ObjectFailure>,
+        failure: Option<AttemptFailure>,
     ) -> bool;
     fn configure_local_preview(
         &mut self,
@@ -225,16 +225,16 @@ macro_rules! impl_preview_store {
             fn complete_local_named_staged(&mut self, attempt: &LocalNamedAttempt, cas: &LocalArtifacts, deadline: Instant) -> Result<Receipt> {
                 <$store>::complete_local_named_staged(self, attempt, cas, deadline).map_err($object_error)
             }
-            fn fail_local_named_attempt(&mut self, attempt: &LocalNamedAttempt, failure: Option<ObjectFailure>) -> Result<Receipt> {
+            fn fail_local_named_attempt(&mut self, attempt: &LocalNamedAttempt, failure: Option<AttemptFailure>) -> Result<Receipt> {
                 <$store>::fail_local_named_attempt(self, attempt, failure).map_err($object_error)
             }
             fn retains_local_named_attempt(&self, attempt: &LocalNamedAttempt, expected: &Completion) -> bool {
                 <$store>::retains_local_named_attempt(self, attempt, expected).unwrap_or(false)
             }
-            fn complete_local_named_consumer(&mut self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<ObjectFailure>) -> Result<Receipt> {
+            fn complete_local_named_consumer(&mut self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<AttemptFailure>) -> Result<Receipt> {
                 <$store>::complete_local_named_consumer(self, attempt, bundle, failure).map_err($object_error)
             }
-            fn retains_local_named_consumer(&self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<ObjectFailure>) -> bool {
+            fn retains_local_named_consumer(&self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<AttemptFailure>) -> bool {
                 <$store>::retains_local_named_consumer(self, attempt, bundle, failure).unwrap_or(false)
             }
 
