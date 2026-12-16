@@ -505,8 +505,13 @@
       "task_ids": [
         "R32-M4-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-model --test monthly_window && cargo test --offline --locked -p flow-core --test partition_window --test partition_ports --test hourly_civil_schedule && for cadence in hourly weekly monthly; do RF_M405_INSTALLED_FLOW=\"$FLOW\" cargo test --offline --locked -p flow-cli --test schedule_operator \"wheel_installed_ordinary_$cadence\" -- --ignored || exit; done",
+        "inputs": "Linux, locked Cargo dependencies, repository-pinned calendar fixtures, and FLOW set to the absolute bin/flow path from a fresh venv installed from the exact stock wheel.",
+        "covers": "Native pinned mappings retain the exact UTC members of 23- and 25-hour days, both members of a repeated civil hour, no members for a missing hour, and sparse membership across an explicit week boundary. Gregorian vectors verify leap February, short months, and exact anchor bounds. The installed SQLite cadence tests retain original hourly, weekly and monthly occurrence identities across gaps, folds, deadlines and restart.",
+        "limitations": "Native calendar and mapping semantics plus local installed SQLite cadence. Does not qualify shared mapping execution or resolve the original monthly port-mapping hold."
+      }
     },
     {
       "acceptance_id": "R32-S10",
