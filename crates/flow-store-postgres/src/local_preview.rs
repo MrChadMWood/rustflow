@@ -369,11 +369,11 @@ pub(super) fn validate_control_plan(
             && !tasks
                 .iter()
                 .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
-            && rules.iter().all(|(join, rule)| {
+            && rules.keys().all(|join| {
                 tasks.iter().any(|task| {
                     task.invocation.id.task == *join
                         && task.invocation.inputs == empty
-                        && rule.valid_parent_count(task.predecessors.len())
+                        && !task.predecessors.is_empty()
                         && task.retry.is_none()
                 })
             }),
@@ -811,9 +811,9 @@ fn read_tasks_at(
         {
             return Err(Error::Invariant);
         }
-        if let Some(rule) = terminal_rule
+        if terminal_rule.is_some()
             && (empty_control_inputs.as_deref() != Some(inputs)
-                || !rule.valid_parent_count(predecessors.len())
+                || predecessors.is_empty()
                 || policy.is_some()
                 || epoch > 1
                 || (epoch > 0 && predecessors::terminal(tx, &id, &predecessors)?.is_none()))
@@ -1019,24 +1019,27 @@ fn valid_binding(
 fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
     let states: BTreeMap<_, _> = tasks.iter().map(|task| (&task.name, &task.state)).collect();
     for task in tasks {
+        let (mut successes, mut failures) = (0, 0);
         for predecessor in &task.predecessors {
             let state = states.get(predecessor).ok_or(Error::Invariant)?;
-            if !matches!(
-                task.state,
-                TaskState::Queued | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
-            ) && !match state {
+            match state {
                 TaskState::Succeeded { .. }
                 | TaskState::ObjectSucceeded { .. }
-                | TaskState::StockNamedSucceeded { .. } => {
-                    task.terminal_rule.is_none_or(|rule| rule.accepts(true))
-                }
-                TaskState::Failed { .. } => {
-                    task.terminal_rule.is_some_and(|rule| rule.accepts(false))
-                }
-                _ => false,
-            } {
-                return Err(Error::Invariant);
+                | TaskState::StockNamedSucceeded { .. } => successes += 1,
+                TaskState::Failed { .. } => failures += 1,
+                _ => (),
             }
+        }
+        let parents = task.predecessors.len();
+        if !matches!(
+            task.state,
+            TaskState::Queued | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
+        ) && (successes + failures != parents
+            || !task.terminal_rule.map_or(successes == parents, |rule| {
+                rule.applies(successes, parents)
+            }))
+        {
+            return Err(Error::Invariant);
         }
     }
     let mut visited = BTreeSet::new();

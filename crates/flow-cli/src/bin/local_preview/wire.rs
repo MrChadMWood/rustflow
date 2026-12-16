@@ -755,8 +755,7 @@ impl Plan {
                             || task.inputs.contains_key(parameter)
                     })
                     || (task.trigger_rule.is_some_and(|rule| {
-                        !rule.valid_parent_count(task.after.len())
-                            || (rule.is_hook() && plan.tasks.iter().any(|t| !t.assets.is_empty()))
+                        rule.is_hook() && plan.tasks.iter().any(|t| !t.assets.is_empty())
                     }))
                     || (task.trigger_rule.is_some()
                         && (materialization

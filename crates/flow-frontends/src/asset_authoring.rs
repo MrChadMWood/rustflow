@@ -521,7 +521,6 @@ pub(crate) fn render(
             .unwrap_or_default();
         if ordinary && let Some(rule @ ("all_done" | "on_success" | "on_failure")) = trigger_rule {
             if after.is_empty()
-                || (rule != "all_done" && after.len() != 1)
                 || properties.contains_key("inputs")
                 || properties.contains_key("retry")
             {

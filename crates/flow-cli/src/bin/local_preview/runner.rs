@@ -3843,9 +3843,10 @@ fn verify_predecessor_receipt(
     let id = &receipt.fence.invocation;
     // Accepted history retains its original fence, even after restore.
     let accepted = match receipt.status {
-        OutcomeStatus::Succeeded => rule.is_none_or(|rule| rule.accepts(true)),
+        OutcomeStatus::Succeeded => true,
         OutcomeStatus::Failed => {
-            rule.is_some_and(|rule| rule.accepts(false)) && receipt.outcome == failed_outcome()
+            rule.is_some_and(TerminalRule::accepts_failed_parent)
+                && receipt.outcome == failed_outcome()
         }
     };
     if receipt.commit != evidence.commit
@@ -4384,19 +4385,13 @@ fn report(
         for (name, (predecessors, rule)) in &dependencies {
             if matches!(tasks[name], Outcome::Pending) {
                 let mut blocked = false;
+                let (mut successes, mut failures) = (0, 0);
                 for upstream in predecessors {
                     let state = tasks.get(upstream).ok_or(Error::Native)?;
-                    if let Some(rule) = rule.filter(|rule| rule.is_hook()) {
-                        let opposite = match state {
-                            Outcome::Succeeded { .. } => !rule.accepts(true),
-                            Outcome::Failed { .. } => !rule.accepts(false),
-                            _ => false,
-                        };
-                        if opposite {
-                            tasks.insert(name.clone(), Outcome::NotApplicable);
-                            changed = true;
-                            break;
-                        }
+                    match state {
+                        Outcome::Succeeded { .. } => successes += 1,
+                        Outcome::Failed { .. } => failures += 1,
+                        _ => (),
                     }
                     blocked |= matches!(
                         state,
@@ -4409,6 +4404,12 @@ fn report(
                 }
                 if blocked {
                     tasks.insert(name.clone(), Outcome::Blocked);
+                    changed = true;
+                } else if let Some(rule) = rule.filter(|rule| rule.is_hook())
+                    && successes + failures == predecessors.len()
+                    && !rule.applies(successes, predecessors.len())
+                {
+                    tasks.insert(name.clone(), Outcome::NotApplicable);
                     changed = true;
                 }
             }

@@ -487,7 +487,7 @@ fn all_done_does_not_admit_from_retry_wait_hold_cancel_or_blocked_work() {
 }
 
 #[test]
-fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
+fn ordinary_hooks_wait_for_all_parents_and_pin_each_accepted_receipt() {
     let scratch = Scratch::new("preview-hooks");
     for succeeds in [false, true] {
         let path = scratch
@@ -495,11 +495,12 @@ fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
             .join(if succeeds { "success" } else { "failure" });
         let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
         let parent = invocation("parent");
+        let sibling = invocation("sibling");
         let mut success = invocation("success");
         let mut failure = invocation("failure");
         success.inputs = input_bindings_digest(&BTreeMap::new()).unwrap();
         failure.inputs = success.inputs.clone();
-        let parents = std::slice::from_ref(&parent.id.task);
+        let parents = [parent.id.task.clone(), sibling.id.task.clone()];
         let plan = [
             PreviewSubmission {
                 invocation: &parent,
@@ -507,13 +508,18 @@ fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
                 retry: None,
             },
             PreviewSubmission {
+                invocation: &sibling,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
                 invocation: &success,
-                predecessors: parents,
+                predecessors: &parents,
                 retry: None,
             },
             PreviewSubmission {
                 invocation: &failure,
-                predecessors: parents,
+                predecessors: &parents,
                 retry: None,
             },
         ];
@@ -527,6 +533,24 @@ fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
             .unwrap();
         let worker = store.register_worker("worker").unwrap();
         let fence = claim(&mut store, &parent, &worker).fence;
+        let sibling_fence = claim(&mut store, &sibling, &worker).fence;
+        let value = flow_model::result_bundle::ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Null),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        let mut parent_result = failed(&fence);
+        if succeeds {
+            parent_result.status = OutcomeStatus::Succeeded;
+            parent_result.outcome = value.outcome_digest();
+            store.complete_bundle(&parent_result, &value).unwrap();
+        } else {
+            store.complete(&parent_result).unwrap();
+        }
         assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
         for hook in [&success, &failure] {
             assert!(
@@ -536,23 +560,12 @@ fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
                     .is_none()
             );
         }
-        let mut parent_result = failed(&fence);
-        if succeeds {
-            let value = flow_model::result_bundle::ResultBundle::new(
-                NAMESPACE,
-                ProposedOutcome::Succeeded {
-                    returned: Some(ReturnValue::Null),
-                    outputs: vec![],
-                    checks: vec![],
-                },
-            )
-            .unwrap();
-            parent_result.status = OutcomeStatus::Succeeded;
-            parent_result.outcome = value.outcome_digest();
-            store.complete_bundle(&parent_result, &value).unwrap();
-        } else {
-            store.complete(&parent_result).unwrap();
-        }
+        let sibling_result = Completion {
+            status: OutcomeStatus::Succeeded,
+            outcome: value.outcome_digest(),
+            ..failed(&sibling_fence)
+        };
+        store.complete_bundle(&sibling_result, &value).unwrap();
         let (chosen, opposite) = if succeeds {
             (&success, &failure)
         } else {
@@ -571,11 +584,11 @@ fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
         let admission = claim(&mut store, chosen, &worker);
         assert_eq!(
             admission.predecessors,
-            [PredecessorEvidence {
-                task: parent.id.task.clone(),
-                commit: parent_result.commit.clone(),
-                outcome: parent_result.outcome.clone(),
-            }]
+            [&parent_result, &sibling_result].map(|result| PredecessorEvidence {
+                task: result.fence.invocation.task.clone(),
+                commit: result.commit.clone(),
+                outcome: result.outcome.clone(),
+            })
         );
         let hook_result = failed(&admission.fence);
         store.complete(&hook_result).unwrap();
@@ -593,7 +606,7 @@ fn ordinary_hooks_claim_only_matching_accepted_parent_and_keep_both_receipts() {
             .verify_local_preview_rules(&plan, &rules, &deadlines, None)
             .unwrap();
         assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
-        for result in [parent_result, hook_result] {
+        for result in [parent_result, sibling_result, hook_result] {
             assert_eq!(
                 store.lookup(&result.commit).unwrap().unwrap().completion,
                 result

@@ -387,25 +387,23 @@ fn projects_control_only_all_done_on_the_scalar_profile() {
 }
 
 #[test]
-fn projects_ordinary_hook_conditions_and_rejects_more_than_one_parent() {
+fn projects_grouped_ordinary_hooks_and_requires_a_parent() {
     for rule in ["on_success", "on_failure"] {
         let source = format!(
-            "{HEADER}{SEED}  notify: {{callable: tasks.notify, after: [seed], trigger_rule: {rule}}}\n"
+            "{HEADER}{SEED}  verify: {{callable: tasks.verify}}\n  notify: {{callable: tasks.notify, after: [seed, verify], trigger_rule: {rule}}}\n"
         );
         let report: Value =
             serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
         assert_eq!(
             report["tasks"][0],
-            json!({"name": "notify", "inputs": {}, "after": ["seed"], "trigger_rule": rule})
+            json!({"name": "notify", "inputs": {}, "after": ["seed", "verify"], "trigger_rule": rule})
         );
-        for parents in ["[]", "[seed, other]"] {
-            assert_rejected(
-                &source.replace("[seed]", parents),
-                "YAML_INVALID_HOOK",
-                "/producers/notify/trigger_rule",
-                rule,
-            );
-        }
+        assert_rejected(
+            &source.replace("[seed, verify]", "[]"),
+            "YAML_INVALID_HOOK",
+            "/producers/notify/trigger_rule",
+            rule,
+        );
     }
 }
 

@@ -348,10 +348,11 @@ def task(
     subsettable. A parent that is waiting to retry, held, cancelled, or has
     never run does not satisfy the rule.
 
-    Use ``trigger_rule="on_success"`` or ``"on_failure"`` and exactly one
-    ``after`` parent for an independent follow-up task on that same route.
-    Only the matching accepted outcome releases the hook; the other outcome
-    reports ``not_applicable``. A failed hook does not change its parent's receipt.
+    Use ``trigger_rule="on_success"`` or ``"on_failure"`` with a nonempty
+    ``after`` list for an independent follow-up task on that same route.
+    After every parent has accepted a definitive outcome, a success hook runs
+    if all succeeded and a failure hook runs if any failed. The other hook
+    reports ``not_applicable``. A failed hook does not change any parent receipt.
 
     For assets, use a literal list of keys of the form namespace:path[/part...]. Each
     segment is an ASCII identifier of at most 64 characters and a key is at
@@ -547,13 +548,11 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
         )
     if "trigger_rule" in options and (
         not options.get("after")
-        or (options["trigger_rule"] in _HOOK_RULES and len(options["after"]) != 1)
         or not seen.isdisjoint(("inputs", "retry", "assets", "subsettable"))
     ):
         rule = options["trigger_rule"]
-        parents = "nonempty after" if rule == "all_done" else "exactly one after parent"
         raise _declaration_error(
-            node, f"{rule} requires {parents} and no inputs, retry, assets, or subsettable"
+            node, f"{rule} requires nonempty after and no inputs, retry, assets, or subsettable"
         )
     if "subsettable" in options and (
         not 2 <= len(options.get("assets", ())) <= _MATERIALIZATION_ASSET_LIMIT
@@ -1257,7 +1256,6 @@ def _yaml_projection(report, raw, digest):
             rule = entry["trigger_rule"]
             if (
                 rule not in _TERMINAL_RULES or inputs or not after or "retry" in entry
-                or (rule in _HOOK_RULES and len(after) != 1)
             ):
                 raise invalid
             tasks[name]["trigger_rule"] = rule
