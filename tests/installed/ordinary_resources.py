@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import tempfile
 
 from control_all_done import check_receipts, postgres_receipts, receipts
@@ -117,6 +118,48 @@ def consumer(value, connection):
     assert not connection
     record("consumed")
     return sum(value["numbers"])
+"""
+
+MAINTENANCE_AND_INGESTION = """\
+from contextlib import nullcontext
+import json
+from pathlib import Path
+from time import monotonic, sleep
+from flow_sdk.local import resource, task
+
+
+@resource
+def journal():
+    return nullcontext(Path.cwd())
+
+
+def rendezvous(root, name, peer):
+    (root / (name + ".entered")).touch()
+    deadline = monotonic() + 10
+    while not (root / (peer + ".entered")).is_file():
+        if monotonic() >= deadline:
+            raise RuntimeError("shared resource key serialized two ordinary tasks")
+        sleep(0.01)
+
+
+@task(resources={"root": "journal"})
+def compact(root):
+    rendezvous(root, "compact", "ingest")
+    rows = [json.loads(line) for line in (root / "retained.jsonl").read_text().splitlines()]
+    records = {row["key"]: row["value"] for row in rows}
+    staged = root / "compact.tmp"
+    staged.write_text(json.dumps(records, sort_keys=True))
+    staged.replace(root / "compacted.json")
+    return len(records)
+
+
+@task(resources={"root": "journal"})
+def ingest(root):
+    rendezvous(root, "ingest", "compact")
+    records = (root / "incoming.jsonl").read_bytes()
+    with (root / "new-segment.jsonl").open("ab") as segment:
+        segment.write(records)
+    return len(records.splitlines())
 """
 
 EXPECTED = {
@@ -275,6 +318,58 @@ def exercise_named(journey, postgres, *, failure=None, original_paths=None):
         return paths
 
 
+def exercise_ordinary_compaction_and_ingestion(journey, postgres):
+    cwd, source = case(journey, "compaction_and_ingestion")
+    storage, env, snapshot = storage_for(journey, cwd, postgres)
+    retained = b'{"key":"a","value":1}\n{"key":"b","value":2}\n{"key":"a","value":3}\n'
+    incoming = b'{"key":"c","value":4}\n'
+    (cwd / "retained.jsonl").write_bytes(retained)
+    (cwd / "incoming.jsonl").write_bytes(incoming)
+    source.write_text(MAINTENANCE_AND_INGESTION, encoding="utf-8")
+
+    def flow(verb, *args):
+        return journey.command(
+            f"ordinary compaction and ingestion: {verb}",
+            [journey.flow, verb, *args, *storage, "--workers", "2"],
+            cwd=cwd, env=env,
+        )
+
+    expected = {"compact": ("succeeded", 2), "ingest": ("succeeded", 1)}
+    first = flow("run", source)
+    check_report(first, expected)
+    tasks = json.loads(first)["tasks"]
+    require(tasks["compact"]["worker"] != tasks["ingest"]["worker"],
+            "compaction and ingestion did not get independent claims")
+    accepted = check_receipts(
+        lambda: postgres_receipts(journey, "control_dag_compaction_and_ingestion")
+        if postgres else receipts(storage[1]),
+        dict.fromkeys(expected, True),
+    )
+    for accepted_task in accepted.values():
+        bundle = json.loads(bytes.fromhex(accepted_task[3]) if postgres else accepted_task[3])
+        require(bundle.get("outputs") == [] and bundle.get("checks") == [],
+                "ordinary side effects fabricated asset or check evidence")
+        if postgres:
+            require(accepted_task[4] == "local-preview-v1" and accepted_task[7] == 1,
+                    "compaction or ingestion used a special run or repeated an attempt")
+    if not postgres:
+        db = sqlite3.connect(storage[1].as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT run, task, epoch FROM invocation ORDER BY task").fetchall()
+        finally:
+            db.close()
+        require(rows == [("local-preview-v1", name, 1) for name in sorted(expected)],
+                "compaction or ingestion used a special run or repeated an attempt")
+
+    original = snapshot()
+    require(json.loads(flow("resume", source)) == json.loads(first) and snapshot() == original,
+            "resume modified the settled ordinary receipts")
+    require(json.loads((cwd / "compacted.json").read_bytes()) == {"a": 3, "b": 2}
+            and (cwd / "retained.jsonl").read_bytes() == retained
+            and (cwd / "new-segment.jsonl").read_bytes() == incoming,
+            "compaction or ingestion lost or repeated the original effects")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -296,6 +391,7 @@ def main():
             original_paths = exercise_named(journey, args.postgres)
             exercise_named(journey, args.postgres, failure="resource_cleanup")
             exercise_named(journey, args.postgres, failure="output_write", original_paths=original_paths)
+            exercise_ordinary_compaction_and_ingestion(journey, args.postgres)
     print(f"PASS installed attempt-local resources ({'PostgreSQL' if args.postgres else 'SQLite'} Python): {wheel}")
 
 
