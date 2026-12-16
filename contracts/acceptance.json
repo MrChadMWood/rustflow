@@ -700,8 +700,13 @@
         "R32-M2-02",
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_resources.py \"$wheel\" && python3 -B tests/installed/ordinary_resources.py \"$wheel\" --postgres",
+        "inputs": "Linux, a matching stock CPython wheel, private artifact roots, and a cached disposable PostgreSQL 16.4 image for the dedicated PostgreSQL lane.",
+        "covers": "Attempt-local initialization, cleanup, combined lifecycle, and body failures retain distinct redacted native outcomes. An external write remains visible exactly once after failed cleanup. A conflicting second named output leaves the first immutable blob present but accepts neither output and blocks the consumer. Resume and source-free inspection preserve the original failures and do not reopen resources or repeat writes.",
+        "limitations": "Installed ordinary local SQLite and dedicated PostgreSQL with a local artifact store. This uses stock named output persistence and does not qualify general external adapters, process-scoped resources, or distributed recovery."
+      }
     },
     {
       "acceptance_id": "R32-S19",
