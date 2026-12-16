@@ -748,8 +748,13 @@
         "R32-M5-01",
         "R32-M5-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "FLOW_INSTALLED_OBSERVATION=\"$installed_flow\" \"$installed_python\" -IB -c 'import sys, unittest; sys.path.insert(0, \".\"); unittest.main(module=None)' -v tools.tests.test_standard_observation_journey.StandardObservationJourney.test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths",
+        "inputs": "Run from the exact source checkout with a fresh offline venv installed from the matching stock Linux wheel. Set installed_python and installed_flow to the absolute Python and flow paths in that venv.",
+        "covers": "An official explicit Lineage Job Facet declares two independent input/output edges. The installed passive snapshot returns exactly those two edges and suppresses an overlapping legacy column-lineage claim. Exact edge claims and their evidence remain stable after the source goes offline and the original ingestion is replayed.",
+        "limitations": "Local registered JSONL observation workspace and passive snapshot. This case does not qualify the complete facet inventory, remote transport, or native readiness authority."
+      }
     },
     {
       "acceptance_id": "R32-S22",
