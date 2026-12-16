@@ -57,6 +57,22 @@ occurrence replay recovers its receipt without re-executing the task or
 opening CAS, even if the cursor advanced. It still requires the original
 profile inputs. Keep source, cursor, and key values free of credentials.
 
+To restart discovery from an empty evaluator cursor without repeating earlier
+requests, use `flow-local sensor reset-cursor /private/sensor/reset.json`.
+The owner-private version 1 reset profile uses `database`, `namespace`,
+`incarnation`, and `trigger` from the evaluation profile, plus a unique
+`reset_id`, the exact `expected_revision`, and the `expected_cursor` byte
+array. Supply the retained head before the reset. A mismatch refuses the
+whole reset. Keep the same profile if the reply is lost: exact replay
+returns the original reset revision even after another poll advances it.
+Evaluator `occurrence` IDs may not start with `sensor-reset-v1:`.
+
+Reset appends an empty cursor at the next revision. It retains all request
+keys, delivery acknowledgments, logical runs, and original evaluator
+receipts. A new evaluation with an acknowledged key and identical payload
+does not enqueue it again; a changed payload still conflicts. Source capture
+checkpoints and destination progress are unaffected.
+
 Acceptance is not delivery or task execution. After evaluator exit or restart,
 the existing native dispatcher scans pending intents, creates or finds the
 original logical run, plans its exact catalog root, and acknowledges it.

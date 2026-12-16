@@ -400,9 +400,115 @@ def evaluate(poll):
             .unwrap()
     }
 
+    fn reset(&self, filename: &str, id: &str, revision: i64, cursor: &[u8]) -> Output {
+        let profile = json_file(
+            self.scratch.path(),
+            filename,
+            json!({
+                "version":1, "database":self.db, "namespace":self.profile["namespace"],
+                "incarnation":self.profile["incarnation"], "trigger":TRIGGER,
+                "reset_id":id, "expected_revision":revision, "expected_cursor":cursor,
+            }),
+        );
+        Command::new(&self.flow)
+            .args(["sensor", "reset-cursor"])
+            .arg(profile)
+            .output()
+            .unwrap()
+    }
+
     fn view(&self) -> SqliteTaskStore {
         SqliteTaskStore::open_read_only(&self.db).unwrap()
     }
+}
+
+#[test]
+#[ignore = "requires one exact wheel-installed flow-local and its Python"]
+fn atomic_sensor_stock_installed_cursor_reset_retains_request_identity() {
+    let fixture = Installed::new();
+    let root = fixture.scratch.path();
+    let target = fixture.target("target", 11);
+    let input = json_file(
+        root,
+        "first.input",
+        json!({"prior":[], "next":[7], "keys":["load-once"]}),
+    );
+    let original_profile = fixture.profile("first", &target, &input);
+    let original_receipt = accepted(&fixture.start(&original_profile).wait_with_output().unwrap());
+    restart_and_admit(&fixture.db, "load-once");
+    let original = progress(&fixture.view());
+    let run = fixture
+        .view()
+        .lookup_trigger_run(TRIGGER, "load-once")
+        .unwrap()
+        .unwrap();
+    let ready = fixture.view().ready(None, 4).unwrap().ready;
+
+    let wrong = fixture.reset("wrong.profile", "reset", 1, &[8]);
+    assert!(!wrong.status.success());
+    assert_eq!(progress(&fixture.view()), original);
+    let reset = fixture.reset("correct.profile", "reset", 1, &[7]);
+    assert!(reset.status.success(), "{reset:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reset.stdout).unwrap(),
+        json!({"revision":2,"cursor":[]})
+    );
+    let after_reset = progress(&fixture.view());
+    let mut expected_counts = original.counts;
+    expected_counts[0] += 1;
+    assert_eq!(after_reset.counts, expected_counts);
+    assert_eq!(after_reset.checkpoint, original.checkpoint);
+    assert!(
+        !fixture
+            .reset("stale.profile", "different-reset", 1, &[7])
+            .status
+            .success()
+    );
+    assert_eq!(
+        accepted(&fixture.start(&original_profile).wait_with_output().unwrap()),
+        original_receipt
+    );
+    assert_eq!(progress(&fixture.view()), after_reset);
+
+    let wrong_target = fixture.target("other-target", 22);
+    let conflict_input = json_file(
+        root,
+        "conflict.input",
+        json!({"prior":[], "next":[8], "keys":["would-leak","load-once"]}),
+    );
+    let conflict = fixture.profile("conflict", &wrong_target, &conflict_input);
+    let rejected = fixture.start(&conflict).wait_with_output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("SENSOR_CONFLICT"));
+    assert_eq!(progress(&fixture.view()), after_reset);
+
+    let same = fixture.profile("new-poll", &target, &input);
+    accepted(&fixture.start(&same).wait_with_output().unwrap());
+    let view = fixture.view();
+    assert_eq!(
+        view.trigger_cursor(TRIGGER).unwrap(),
+        TriggerCursor {
+            revision: 3,
+            value: vec![7]
+        }
+    );
+    assert!(view.pending_trigger_requests(3).unwrap().is_empty());
+    assert_eq!(
+        view.lookup_trigger_run(TRIGGER, "load-once").unwrap(),
+        Some(run)
+    );
+    assert_eq!(view.ready(None, 4).unwrap().ready, ready);
+    let current = progress(&view);
+    let replay = fixture.reset("retry.profile", "reset", 1, &[7]);
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(replay.stdout, reset.stdout);
+    assert!(
+        !fixture
+            .reset("crossed.profile", "reset", 3, &[7])
+            .status
+            .success()
+    );
+    assert_eq!(progress(&fixture.view()), current);
 }
 
 fn accepted(output: &Output) -> Receipt {
