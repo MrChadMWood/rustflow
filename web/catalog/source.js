@@ -990,8 +990,15 @@ function catalogAt(root, base) {
         && ["declared", "supplied", "execution", "observed", "attested"].includes(v.kind) && text(v.source)
         && nullable(text, v.evidence_id) && nullable(text, v.at) && ["reported", "verified", "unknown", "conflicting"].includes(v.confidence)
         && nullable(text, v.mapping) && nullable(entityId, v.target);
-    const partition = v => shape(v, "key", "version", "schema", "checks") && text(v.key)
-        && nullable(text, v.version) && nullable(text, v.schema) && nullable(a => list(a, 32, text), v.checks);
+    const partition = v => {
+        const hasSourceSchema = v !== null && typeof v === "object" && Object.hasOwn(v, "source_schema");
+        return shape(v, "key", "version", "schema", "checks", ...(hasSourceSchema ? ["source_schema"] : []))
+            && text(v.key) && nullable(text, v.version) && nullable(text, v.schema)
+            && nullable(a => list(a, 32, text), v.checks)
+            && (!hasSourceSchema || root.native?.cut_kind === "selected-native-sha256"
+                && contentRef(v.key, "asset_coordinate") && contentRef(v.version, "materialization")
+                && digest(v.source_schema) && v.schema === null);
+    };
     const attempt = v => shape(v, "id", "status") && entityId(v.id) && text(v.status);
     const directories = new WeakMap();
     return Object.freeze({

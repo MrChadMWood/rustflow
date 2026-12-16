@@ -532,6 +532,19 @@ fn seed_stopped_capture_check() {
         assert_eq!(point.capture, capture);
         assert_eq!(point.evaluation_commit, eval);
         assert_eq!(point.check, (original.clone(), expected_eval));
+        let [checked_batch] = point.capture.original.batches() else {
+            panic!("expected one exact capture batch");
+        };
+        assert_eq!(
+            checked_batch.batch.materializations.as_slice(),
+            std::slice::from_ref(&point.check.0)
+        );
+        assert_eq!(checked_batch.batch.capture.schema, original_schema);
+        assert_ne!(checked_batch.batch.capture.schema, newer_schema);
+        assert_ne!(
+            checked_batch.batch.capture.schema,
+            point.capture.completed_empty.schema
+        );
         // Feed the existing passive projector only the joined native operands.
         // Check its exact Unknown distinction without sealing or publishing.
         let (subject, accepted) = &point.check;

@@ -74,6 +74,11 @@ fn export(
             )
             .map_err(|_| UNAVAILABLE)?;
         drop(store);
+        // The native join verified that this original batch owns the exact
+        // checked materialization, even when the evaluation is absent.
+        let [original] = point.capture.original.batches() else {
+            return Err(UNAVAILABLE);
+        };
         let (subject, _) = &point.check;
         let check = exact_check::project(
             run,
@@ -85,6 +90,7 @@ fn export(
             &subject.binding,
             &subject.coordinate,
             &point.check,
+            Some(&original.batch.capture.schema),
         )?;
         (read, point.capture, Some(check))
     } else {
@@ -451,18 +457,24 @@ fn delivery_details(
         .bound_check
         .as_ref()
         .map(|check| {
-            let subject = window
+            let (subject, source_schema) = window
                 .original
                 .batches()
                 .iter()
                 .chain(window.pending.selection.batches())
-                .flat_map(|selected| &selected.batch.materializations)
-                .find(|materialization| {
-                    materialization.commit == check.subject_commit
-                        && materialization.check_subject() == check.subject
+                .find_map(|selected| {
+                    selected
+                        .batch
+                        .materializations
+                        .iter()
+                        .find(|materialization| {
+                            materialization.commit == check.subject_commit
+                                && materialization.check_subject() == check.subject
+                        })
+                        .map(|subject| (subject, selected.batch.capture.schema.as_str()))
                 })
                 .ok_or(UNAVAILABLE)?;
-            exact_check::project_bound_capture(subject, check)
+            exact_check::project_bound_capture(subject, check, source_schema)
         })
         .transpose()?;
     let invocation = invocation_detail::project_point(&held.invocation, Some(&held));

@@ -350,6 +350,10 @@ def browse(browser, url, run, root, point, paths, *,
             displayed = heading.locator("xpath=following-sibling::ul[1]")
             for value in (partition["key"], partition["version"], *partition["checks"]):
                 expect(displayed).to_contain_text(value)
+            expect(displayed.locator("dt:text-is('Source schema digest') + dd")).to_have_text(
+                partition["source_schema"],
+            )
+            expect(displayed.locator("dt:text-is('Schema') + dd")).to_have_text("Unknown")
             expect(displayed).not_to_contain_text(point["materialization"])
 
         if manifests and not mixed:
@@ -541,8 +545,10 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
         [partition] = asset["partitions"]
         assert partition == {
             "key": point["coordinate"], "version": held_input, "schema": None,
+            "source_schema": pending["source_schema"],
             "checks": [f'{bound["contract"]}: FAIL (evaluation {bound["evaluation_commit"]})'],
         }
+        assert partition["source_schema"] != window["original"]["batch"]["source_schema"]
         joined["checked_asset"] = asset, asset_paths
     else:
         assert "bound_check" not in window

@@ -70,10 +70,13 @@ def verify_check(directory, pins, subject, commit, evaluation, verdict, *, captu
         }
     assert asset["lineage"] is None
     report = f'{pins["contract"]}: {verdict} (evaluation {evaluation})' if verdict else None
-    assert asset["partitions"] == [
-        dict(key=pins["coordinate"], version=subject["materialization_id"], schema=None,
-             checks=[report] if report else None),
-    ]
+    partition = dict(key=pins["coordinate"], version=subject["materialization_id"], schema=None,
+                     checks=[report] if report else None)
+    if capture is not None:
+        batch = capture["original"]["batch"]
+        assert batch["commit"] == commit and batch["materializations"] == [partition["version"]]
+        partition["source_schema"] = batch["source_schema"]
+    assert asset["partitions"] == [partition]
     if evaluation == pins["missing"]:
         attempt, checks = None, None
     else:
@@ -123,7 +126,11 @@ def browse_check(browser, url, root, pins, version, report, asset_paths, *, capt
         expect(detail.locator("dt:text-is('Version') + dd")).to_have_text(version)
         expect(detail.locator("dt:text-is('Checks') + dd")).to_have_text(report or "Unknown")
         expect(detail.locator("dt:text-is('Schema') + dd")).to_have_text("Unknown")
+        source_schema = detail.locator("dt:text-is('Source schema digest') + dd")
+        if capture is None:
+            expect(source_schema).to_have_count(0)
         if capture is not None:
+            expect(source_schema).to_have_text(capture["original"]["batch"]["source_schema"])
             run = pins["run"]
             page.get_by_label("Collection").select_option("run")
             page.get_by_label("Exact ID").fill(run)
@@ -365,8 +372,9 @@ def main():
                                  capture=captured, run_paths=run_paths)
             finally:
                 browser.close()
-    print("Stopped GET-only: joined generations show the exact original capture, completed-empty, scoped backlog,"
-          " and original PASS or exact Unknown; separate capture/check/ordinary exports also verified.")
+    print("Stopped GET-only: joined generations show the exact original version, source schema digest,"
+          " and original PASS or exact Unknown, beside completed-empty and scoped backlog;"
+          " separate capture/check/ordinary exports also verified.")
 
 
 if __name__ == "__main__":

@@ -38,7 +38,10 @@ one active-deployment-checked read-only SQLite transaction. It closes the
 store before applying the existing capture and exact-check projectors and
 calling the staged publisher once. The run detail contains the original
 capture, completed-empty receipt, and scoped pending page; the asset detail
-contains the check for that materialization at its native binding/coordinate.
+contains the check for that materialization at its native binding/coordinate
+and labels its batch's retained **Source schema digest** separately from
+**Schema**, which remains **Unknown**. Neither the completed-empty poll nor
+the same-byte correction supplies the original materialization's schema.
 They share one root, generation and `native.read_cut`. The digest covers
 both details and the exact-check evidence (including the evaluator receipt
 or its absence); that evidence is not a separate browser page or member kind.
@@ -49,7 +52,8 @@ real PASS on the same subject at an earlier capture cut cannot stand in for
 this one. If the exact subject is proved but the requested evaluator receipt
 is absent, the joined view shows **Unknown** and binds the absence to its
 cut digest. An accepted evaluator without an applicable verdict also shows
-**Unknown**, with a different digest that binds the retained attempt.
+**Unknown**, with a different digest that binds the retained attempt. In both
+cases the proved source schema digest is still shown for the original version.
 A missing or contradictory original subject is a refusal, not Unknown.
 
 The fixture compares the entire prior published tree on unsafe or mixed
@@ -59,7 +63,8 @@ detail bound. It compares durable SQLite DB/WAL bytes before and after
 exports (the shared-memory WAL index is transient). It checks root and
 member hashes and recomputes the joined digest using independently obtained
 native acceptance metadata. With the native processes stopped and the
-database and pins removed, Chromium navigates from the asset check to the
+database and pins removed, Chromium verifies the exact version, source schema
+digest, and check before navigating from the asset to the
 run's capture, completed-empty and pending backlog under one pinned root
 with an exact GET allowlist and no credentials or live backend.
 
@@ -68,7 +73,8 @@ with an exact GET allowlist and no credentials or live backend.
 `--exact-capture-window` and `--exact-check` still read and publish
 independently. The capture-only export has no check evidence or asset page.
 The check-only export shows original PASS, and the correction with the
-original evaluator shows **Unknown**; its run view and the plain export
+original evaluator shows **Unknown**. Neither check-only view attaches source
+schema evidence; its run view and the plain export
 show capture **Unknown**, not completed-empty. Mixing either selector is
 refused. Equal run/deployment/receipt identities in this frozen fixture
 do not join separate transactions. Source revision cut 2 is neither a SQL

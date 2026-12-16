@@ -762,6 +762,7 @@ async function start() {
             const info = add(li, "dl", "");
             field(info, "Version", p.version);
             field(info, "Schema", p.schema);
+            if (p.source_schema !== undefined) field(info, "Source schema digest", p.source_schema);
             field(info, "Checks", p.checks === null ? null : p.checks.join("; ") || "None reported");
         });
         else if (kind === "run") {

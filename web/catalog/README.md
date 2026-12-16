@@ -406,9 +406,11 @@ The detached fixture checks a `FAIL` on the pending version beside the separatel
 confirmed original delivery; it also refuses resealed check-subject and scope
 substitutions over the same GET-only interface.
 The same generation indexes the checked asset by its native binding. Its asset
-detail exposes the exact checked coordinate, version, and verdict, while the run
-view retains the independent delivery and lineage evidence. No verdict is copied
-to the confirmed input when the check actually examined the pending version.
+detail exposes the exact checked coordinate, version, verdict, and **Source
+schema digest** from the batch that owns that version. **Schema** remains
+**Unknown** on this asset page. The run view retains independent delivery and
+lineage evidence. When the check examined the pending version, the asset page
+uses its batch, even if a sibling delivery is already confirmed.
 
 The non-sensor cross-run control remains available with `--cross-run-static`
 and `--published-scheduled-merge`. The separate `--ordered-sensor` run
@@ -629,7 +631,8 @@ to the same run. An incoherent selection refuses before writing any export
 files. The view reports verdicts only for that materialization ID **and**
 exact native result ID. An absent evaluation or an accepted evaluation
 without a matching verdict shows **Unknown**, rather than borrowing
-another version's verdict. The native cut digest binds the selected check
+another version's verdict. This standalone selector carries no source-schema
+attribution. The native cut digest binds the selected check
 point (including an exact miss) and rendered asset detail; it is not a
 global or historical as-of token.
 
@@ -1600,7 +1603,10 @@ and identity-bearing (including its namespace); not a display label or URL.
     use the asset shape with null partitions and source URL. `status` and
     `source_url` are text or `null`. Assets list up to 64 `{key, version,
     schema, checks}` objects, or `null`; `version`/`schema` are nullable
-    text, `checks` is up to 32 text results or `null`. Runs list up to 64
+    text, `checks` is up to 32 text results or `null`. An exact checked
+    capture row can also carry `source_schema`, a retained SHA-256 digest for
+    the source batch owning that materialization. It uses native coordinate
+    and materialization IDs and leaves `schema` null. Runs list up to 64
     `{id, status}` attempts (ID and text) or `null`. Empty lists mean no
     entries *in the declared scope*. This fixture has no deep detail paging.
     A run detail may also contain the versioned `invocation_evidence`

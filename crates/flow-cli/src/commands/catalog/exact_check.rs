@@ -4,17 +4,15 @@ use flow_model::{
     asset::content_ref,
     check::Verdict,
     native_task::{OutcomeStatus, valid_key},
+    result_bundle::NativeMaterialization,
 };
+#[cfg(target_os = "linux")]
+use flow_store::native_task::CatalogBoundCaptureCheck;
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogExactCheckSelection, CatalogVersionCheckEvidence, SqliteTaskStore,
 };
 use serde_json::{Value, json};
 use std::{ffi::OsStr, ffi::OsString, path::Path};
-#[cfg(target_os = "linux")]
-use {
-    flow_model::result_bundle::NativeMaterialization,
-    flow_store::native_task::CatalogBoundCaptureCheck,
-};
 
 const INVALID: Error = Error("INVALID_ARGUMENTS");
 const BINDING: Error = Error("CATALOG_EXACT_ASSET_BINDING");
@@ -61,7 +59,7 @@ pub(super) fn execute(
         .read_catalog_export_with_exact_check(run, &[], &[], &[], &selection)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
     let evidence = evidence.ok_or(Error("CATALOG_VERSION_UNAVAILABLE"))?;
-    let projected = project(run, &read, &selection, binding, coordinate, &evidence)?;
+    let projected = project(run, &read, &selection, binding, coordinate, &evidence, None)?;
     export_selected_with_invocations(
         NativeBackend::Sqlite,
         destination,
@@ -90,10 +88,28 @@ fn verdict_label(verdict: &Verdict) -> &'static str {
     }
 }
 
+fn partition(
+    materialization: &NativeMaterialization,
+    checks: Option<Vec<String>>,
+    source_schema: Option<&str>,
+) -> Value {
+    let mut partition = json!({
+        "key": materialization.coordinate,
+        "version": materialization.id,
+        "schema": null,
+        "checks": checks,
+    });
+    if let Some(digest) = source_schema {
+        partition["source_schema"] = json!(digest);
+    }
+    partition
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn project_bound_capture(
     materialization: &NativeMaterialization,
     check: &CatalogBoundCaptureCheck,
+    source_schema: &str,
 ) -> Result<Projection, Error> {
     if materialization.commit != check.subject_commit
         || materialization.check_subject() != check.subject
@@ -110,8 +126,7 @@ pub(super) fn project_bound_capture(
         "id":materialization.binding,"label":materialization.binding,
         "status":"Retained checked capture (metadata only)",
         "source_url":null,"lineage":null,
-        "partitions":[{"key":materialization.coordinate,"version":materialization.id,
-            "schema":null,"checks":[report]}]
+        "partitions":[partition(materialization, Some(vec![report]), Some(source_schema))]
     });
     Ok(Projection {
         asset_detail,
@@ -126,6 +141,7 @@ pub(super) fn project(
     binding: &str,
     coordinate: &str,
     (m, evaluation): &CatalogVersionCheckEvidence,
+    source_schema: Option<&str>,
 ) -> Result<Projection, Error> {
     let receipt = |commit: &str| {
         read.tasks
@@ -172,8 +188,8 @@ pub(super) fn project(
     // or an unpartitioned scope. Neither is inferred from an opaque ID.
     let asset_detail = json!({
         "id":binding,"label":binding,"status":"Accepted native materialization (metadata only)",
-        "source_url":null,"partitions":[{"key":coordinate,"version":m.id,"schema":null,
-            "checks":(!reports.is_empty()).then_some(reports)}],"lineage":null
+        "source_url":null,"lineage":null,
+        "partitions":[partition(m, (!reports.is_empty()).then_some(reports), source_schema)]
     });
     Ok(Projection {
         asset_detail,
