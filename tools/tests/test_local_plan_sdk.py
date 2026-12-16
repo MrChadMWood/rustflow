@@ -445,7 +445,7 @@ class LocalPlanSDK(unittest.TestCase):
             "self": ('after=["a"]', "contains a cycle"),
             "trigger": (
                 'after=["root"], trigger="all_done"',
-                "only inputs, retry, loss_policy, deadline_at_ms, after, trigger_rule, assets, "
+                "only inputs, resources, retry, loss_policy, deadline_at_ms, after, trigger_rule, assets, "
                 "subsettable, output_codec, outputs and infer_inputs",
             ),
         }

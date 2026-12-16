@@ -8,6 +8,8 @@ import os
 import socket
 import sys
 import types
+from contextlib import ExitStack, contextmanager
+from inspect import signature
 
 from . import _local_object
 from .local import (
@@ -656,6 +658,50 @@ def cooperative_reply(value, *, first):
     }
 
 
+class _ResourceError(Exception):
+    """Setup or cleanup failed; keep the provider exception out of reports."""
+
+
+def _enter_resource(stack, factory, dependencies):
+    try:
+        manager = factory(**dependencies)
+        exit_manager = type(manager).__exit__
+        value = type(manager).__enter__(manager)
+    except Exception:
+        raise _ResourceError from None
+
+    def close(*exception):
+        try:
+            # A provider may observe a task failure, but cannot suppress it.
+            exit_manager(manager, *exception)
+        except Exception:
+            if exception[1] is not None and not isinstance(exception[1], Exception):
+                return  # Preserve interruption as an ambiguous attempt.
+            raise _ResourceError from None
+
+    stack.push(close)
+    return value
+
+
+@contextmanager
+def _bind_resources(function, inputs):
+    bindings = getattr(function, "__rustflow_resources__", {})
+    if not bindings:
+        yield inputs
+        return
+
+    values = {}
+    with ExitStack() as stack:
+        def load(name):
+            if name not in values:
+                factory = function.__globals__[name]
+                dependencies = {key: load(key) for key in sorted(signature(factory).parameters)}
+                values[name] = _enter_resource(stack, factory, dependencies)
+            return values[name]
+
+        yield inputs | {parameter: load(factory) for parameter, factory in sorted(bindings.items())}
+
+
 def _execute(
     code,
     name,
@@ -720,11 +766,14 @@ def _execute(
             }
         return {"version": 1, "status": "failed"}
     try:
-        value = function(**inputs)
-        if type(materialization_assets) is _YieldSlots:
-            # Nothing leaves the worker until normal exhaustion. Exact slot
-            # membership and uniqueness bound the record count as we iterate.
-            value = _collect_yields(value, materialization_assets)
+        with _bind_resources(function, inputs) as arguments:
+            value = function(**arguments)
+            if type(materialization_assets) is _YieldSlots:
+                # Nothing leaves the worker until normal exhaustion. Exact slot
+                # membership and uniqueness bound the record count as we iterate.
+                value = _collect_yields(value, materialization_assets)
+    except _ResourceError:
+        return {"version": 1, "status": "failed"}
     except RetryTask as exc:
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}

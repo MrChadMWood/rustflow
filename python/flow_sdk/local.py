@@ -65,6 +65,7 @@ _TASK_LIMIT = 64
 _ASSETS_PER_TASK_LIMIT = 16
 _ASSET_LIMIT = 64
 _INPUT_LIMIT = 64
+_RESOURCE_LIMIT = 16
 _WIRE_LIMIT = 512 * 1024
 _ARTIFACT_LIMIT = 2 * 1024
 _MATERIALIZATION_ASSET_LIMIT = 4
@@ -274,10 +275,16 @@ def defer(*, delay_ms, checkpoint):
     return _Defer(delay_ms, checkpoint)
 
 
+def resource(factory):
+    """Declare a worker-local factory that returns a synchronous context manager."""
+    return factory
+
+
 def task(
     function=None,
     *,
     inputs=None,
+    resources=None,
     infer_inputs=None,
     retry=None,
     loss_policy=None,
@@ -297,6 +304,11 @@ def task(
     ``after``. ``infer_inputs`` overrides the module's literal
     ``infer_inputs = True`` setting (default off). Only unbound required
     keyword parameters can infer a producer with exactly the same name.
+
+    Pass ``resources={"parameter": "factory"}`` to open resources for each
+    attempt. Names refer to top-level ``@resource`` functions in the same
+    source. Factory parameters name other resources. Resources close in
+    reverse order before the attempt publishes an outcome.
 
     To opt in to retrying an exact ``RetryTask`` failure, use a literal ``retry``
     dict with integer ``delay_ms`` (1–60000). Optional integer ``max_retries``
@@ -384,6 +396,18 @@ def task(
         raise ValueError("invalid private semantic yield contract")
     if output_codec is not _OBJECT_OMITTED:
         _codec_descriptor(output_codec)
+    if resources is not None:
+        if (
+            type(resources) is not dict or not 1 <= len(resources) <= _RESOURCE_LIMIT
+            or not all(_identifier(name) and _identifier(factory) for name, factory in resources.items())
+        ):
+            raise ValueError("resources require a nonempty mapping of parameter names to factory names")
+
+        def declare(function):
+            function.__rustflow_resources__ = dict(resources)
+            return function
+
+        return declare if function is None else declare(function)
     if function is None:
         return lambda function: function
     return function
@@ -445,14 +469,14 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             continue
         if (
             option not in (
-                "inputs", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
+                "inputs", "resources", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
                 "assets", "subsettable", "output_codec", "outputs", "infer_inputs",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
-                "@task accepts only inputs, retry, loss_policy, deadline_at_ms, after, "
+                "@task accepts only inputs, resources, retry, loss_policy, deadline_at_ms, after, "
                 "trigger_rule, assets, subsettable, output_codec, outputs and infer_inputs, each at most once",
             )
         seen.add(option)
@@ -498,6 +522,19 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             options["inputs"], slots = _task_inputs(value, direct_references)
             if slots:
                 options["input_slots"] = slots
+        elif option == "resources":
+            bindings = {}
+            for parameter, factory in zip(value.keys, value.values):
+                if (
+                    not isinstance(parameter, ast.Constant) or not _identifier(parameter.value)
+                    or parameter.value in bindings
+                    or not isinstance(factory, ast.Constant) or not _identifier(factory.value)
+                ):
+                    raise _declaration_error(value, "resources require distinct literal parameter and factory names")
+                bindings[parameter.value] = factory.value
+            if not 1 <= len(bindings) <= _RESOURCE_LIMIT:
+                raise _declaration_error(value, "resources require one to sixteen bindings")
+            options["resources"] = bindings
         elif option == "outputs":
             options["named_outputs"] = _named_outputs(value)
         else:
@@ -742,7 +779,7 @@ def _imports(node):
                 node, "relative and wildcard imports are unsupported"
             )
         if node.module == "flow_sdk.local" and all(
-            alias.name in ("task", "RetryTask", "COMPLETED_EMPTY", "defer")
+            alias.name in ("task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer")
             and alias.asname is None
             for alias in node.names
         ):
@@ -756,7 +793,7 @@ def _imports(node):
     ):
         raise _declaration_error(
             node,
-            "only standard library imports and local task, RetryTask, COMPLETED_EMPTY and defer imports are supported",
+            "only standard library imports and local task, resource, RetryTask, COMPLETED_EMPTY and defer imports are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -797,6 +834,8 @@ def _plan(
     bindings = {"__builtins__", "__name__", "__doc__"}
     functions = []
     tasks = {}
+    factories = {}
+    resource_imported = False
     direct_references = []
     infer_inputs = False
     declared_assets = set()
@@ -811,12 +850,12 @@ def _plan(
                 continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names = _imports(node)
-            if "task" in names and not (
-                isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
-            ):
+            sdk_import = isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
+            if "task" in names and not sdk_import:
                 raise _declaration_error(
                     node, "task is reserved for the local decorator"
                 )
+            resource_imported |= sdk_import and "resource" in names
         elif (
             declared_tasks is None and isinstance(node, ast.Assign) and len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "infer_inputs"
@@ -831,7 +870,21 @@ def _plan(
                 )
             names = [node.name]
             parameters = _parameters(node)
-            if node.decorator_list:
+            if (
+                len(node.decorator_list) == 1
+                and isinstance(node.decorator_list[0], ast.Name)
+                and node.decorator_list[0].id == "resource"
+            ):
+                if (
+                    not resource_imported or node.args.posonlyargs or node.args.vararg
+                    or node.args.kwarg or _required_parameters(node) != parameters
+                    or node.name in generators
+                ):
+                    raise _declaration_error(node, "resource factories need required keyword bindings and a context manager return")
+                factories[node.name] = (node, parameters)
+                if len(factories) > _RESOURCE_LIMIT:
+                    raise _declaration_error(node, "at most sixteen resource factories are supported")
+            elif node.decorator_list:
                 if len(node.decorator_list) != 1:
                     raise _declaration_error(node, "only one decorator is supported")
                 options = _task_options(
@@ -846,6 +899,9 @@ def _plan(
                     raise _declaration_error(
                         node, "task parameters must accept explicit keyword bindings"
                     )
+                resources = options.get("resources", {})
+                if not resources.keys() <= parameters or resources.keys() & options["inputs"].keys():
+                    raise _declaration_error(node, "resource bindings must name task parameters without data bindings")
                 if "deferral" in options:
                     if (
                         "checkpoint" in options["inputs"] or options.get("after")
@@ -913,6 +969,14 @@ def _plan(
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
+    _validate_resources(factories)
+    if any(options.get("resources") for options in tasks.values()) and (
+        has_asset_declaration or any(
+            not options.keys().isdisjoint(("deferral", "semantic_yield"))
+            for options in tasks.values()
+        )
+    ):
+        raise ValueError("resource bindings require an ordinary task plan without asset outputs or checkpoints")
     if declared_tasks is not None and tasks != declared_tasks:
         raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
     if any("loss_policy" in options for options in tasks.values()) and (
@@ -982,9 +1046,12 @@ def _plan(
             raise _declaration_error(
                 function, "after refers to an unknown upstream task"
             )
+        resources = options.get("resources", {})
+        if not set(resources.values()) <= factories.keys():
+            raise _declaration_error(function, "resource binding refers to an unknown factory")
         infer = options.pop("infer_inputs", infer_inputs)
         if options.keys().isdisjoint(("deferral", "subsettable")):
-            required = _required_parameters(function)
+            required = _required_parameters(function) - resources.keys()
             missing = required - options["inputs"].keys()
             if infer and "trigger_rule" not in options:
                 for name in sorted(missing & tasks.keys()):
@@ -1017,6 +1084,20 @@ def _plan(
             warnings.simplefilter("ignore")
             code = compile(tree, "<local source>", "exec", dont_inherit=True)
     return code, tasks
+
+
+def _validate_resources(factories):
+    pending = {}
+    for name, (node, dependencies) in factories.items():
+        if not dependencies <= factories.keys():
+            raise _declaration_error(node, "resource dependency refers to an unknown factory")
+        pending[name] = set(dependencies)
+    while pending:
+        ready = {name for name, needs in pending.items() if not needs}
+        if not ready:
+            node, _ = factories[min(pending)]
+            raise _declaration_error(node, "resource dependency graph contains a cycle")
+        pending = {name: needs - ready for name, needs in pending.items() if name not in ready}
 
 
 def _scalar(value):
@@ -1652,6 +1733,7 @@ def list_tasks(source, *, yaml=None):
                 "inputs": dict(sorted(entry["inputs"].items())),
                 "after": entry.get("after", []),
                 "trigger_rule": entry.get("trigger_rule", "all_success"),
+                **({"resources": entry["resources"]} if "resources" in entry else {}),
             }
             for entry in report["tasks"]
         ],

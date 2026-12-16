@@ -64,6 +64,12 @@ pub struct Task {
         deserialize_with = "unique_inputs",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
+    pub resources: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "unique_inputs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub input_slots: BTreeMap<String, String>,
     #[serde(
         default,
@@ -742,6 +748,12 @@ impl Plan {
                     || plan.tasks.iter().any(|task| task.subsettable)))
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
+                    || task.resources.len() > 16
+                    || task.resources.iter().any(|(parameter, factory)| {
+                        !identifier(parameter)
+                            || !identifier(factory)
+                            || task.inputs.contains_key(parameter)
+                    })
                     || (task.trigger_rule.is_some_and(|rule| {
                         !rule.valid_parent_count(task.after.len())
                             || (rule.is_hook() && plan.tasks.iter().any(|t| !t.assets.is_empty()))

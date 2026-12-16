@@ -107,6 +107,10 @@ def _print_task_summary(report, heading):
         ]
         if task.get("after"):
             notes.append("after " + ", ".join(task["after"]))
+        notes.extend(
+            f"{parameter} <- resource {factory}"
+            for parameter, factory in sorted(task.get("resources", {}).items())
+        )
         if task.get("trigger_rule", "all_success") != "all_success":
             notes.append(f"trigger {task['trigger_rule']}")
         print(f"  {task['name']}" + (f": {'; '.join(notes)}" if notes else ""))

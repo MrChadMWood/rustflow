@@ -64,7 +64,8 @@ summary shows input bindings as `parameter <- task.result`, ordering edges as
 `flow_sdk.local.list_tasks("dag.py")` return the same version-1 structure:
 `{"version": 1, "tasks": [...]}`. Each row contains `name`, `inputs` (a mapping
 from parameter to upstream task), `after` (a list), and `trigger_rule`
-(`all_success` by default). Empty inputs and `after` are explicit. Tasks,
+(`all_success` by default). Tasks with resource bindings also list `resources`.
+Empty inputs and `after` are explicit. Tasks,
 input parameters, and `after` predecessors are sorted lexically, not by run
 order. These names can be used with `rerun --task` where that route supports
 the original run and plan.
@@ -199,3 +200,44 @@ parity with import and native-execution probes, effect-free preflight refusal,
 mixed and overlapping edges, and unchanged retained state after changed-source
 refusal. It tests both outcomes of the original resume and verifies that a
 failed control branch blocks the join and its downstream task after reopen.
+
+## Bind a resource to an ordinary Python task
+
+Use `@resource` on a top-level factory that returns a synchronous context
+manager. A factory's required parameters refer to other factories by name.
+Use `resources` on `@task` to bind the resulting handles; DATA inputs still
+come from accepted upstream results in `inputs`.
+
+```python
+from contextlib import closing
+from io import StringIO
+
+from flow_sdk.local import resource, task
+
+
+@resource
+def buffer():
+    return closing(StringIO("one\ntwo\n"))
+
+
+@task(resources={"stream": "buffer"})
+def count_rows(stream):
+    return len(stream.readlines())
+```
+
+Planning and listing validate the resource graph without opening anything.
+The worker opens dependencies before dependents, opens a shared factory only
+once per attempt, and closes opened handles in reverse order. Setup failure
+skips the task body. Cleanup runs even after an exception and must succeed
+before a return can be accepted. Setup and cleanup failures do not request a
+retry, even if a provider raises `RetryTask`. An interrupted worker can lose
+cleanup; native recovery still classifies its attempt under the task's
+existing loss policy.
+
+Resource handles are local to the attempt. Return ordinary values that remain
+valid after cleanup. The graph records the factory names and source, not live
+handles; read credentials in the factory and keep them out of source and
+returned values. Exact resume of an accepted task does not reopen its
+resources. This route covers ordinary Python DAGs; YAML resource declarations,
+process-scoped resources, named output graphs, and checkpoint or asset plans
+with resources are not supported.
