@@ -795,8 +795,13 @@
         "R32-M5-01",
         "R32-M5-03"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "OBSERVATION_STORE_TEST=\"${observation_fixture:?set the exact-cut native crash fixture}\" FLOW_INSTALLED_OBSERVATION=\"$installed_flow\" \"$installed_python\" -IB -c 'import sys, unittest; sys.path.insert(0, \".\"); unittest.main(module=None)' -v tools.tests.test_standard_observation_journey.StandardObservationJourney.test_raw_ack_restart_with_producer_offline",
+        "inputs": "Run from the exact source checkout with a fresh offline venv installed from the matching stock Linux wheel. Set installed_python and installed_flow to its absolute executables, and observation_fixture to the flow-store library test executable selected by tools/qualify_local_preview.py --installed-supplements.",
+        "covers": "SIGKILL the exact native ingestion fixture after its durable raw acknowledgement and before projection. With the producer offline, the installed reader sees the original raw receipt and unchanged projection, rejects out-of-order and crossed replay, then applies every acknowledged occurrence from durable raw storage without reading the producer or granting task authority.",
+        "limitations": "Local registered JSONL observation workspace; injected crash is in the same-cut native test fixture and recovery uses the stock installed CLI. No distributed service failover or remote transport qualification."
+      }
     },
     {
       "acceptance_id": "R32-S24",
