@@ -860,7 +860,7 @@
         "R32-M5-02",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
         "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
@@ -970,7 +970,7 @@
         "R32-M5-02",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
         "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
@@ -996,7 +996,7 @@
         "R32-M5-01",
         "R32-M5-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -B tests/installed/ordinary_postgres_ordered_inbox.py \"$wheel\" --mixed-schemas --image postgres:16.4",
         "inputs": "Linux, the matching stock CPython 3.14 release wheel, and cached disposable PostgreSQL 16.4.",
