@@ -405,7 +405,7 @@
         "R32-M3-02",
         "R32-M4-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl --postgres && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl --postgres && python3 -B tests/installed/ordinary_materialization_artifact_restore.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_materialization_artifact_restore.py /absolute/path/to/preview.whl --postgres",
         "covers": "An explicitly subsettable producer publishes one selected asset or an atomic selected pair on SQLite and local PostgreSQL, leaving unrequested siblings unfilled. Passive inspection distinguishes the request from accepted evidence. Selecting one key of an indivisible producer previews impact on every sibling without executing the producer. Exact backup repair verifies the retained selection and complete accepted selected bundle, restores only the requested accepted artifact, and refuses unrequested keys or missing or crossed sibling evidence.",
