@@ -369,7 +369,7 @@ pub(super) fn validate_control_plan(
             && !tasks
                 .iter()
                 .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
-            && rules.iter().all(|(join, rule)| {
+            && rules.keys().all(|join| {
                 tasks.iter().any(|task| {
                     task.invocation.id.task == *join
                         && task.invocation.inputs == empty
@@ -811,7 +811,7 @@ fn read_tasks_at(
         {
             return Err(Error::Invariant);
         }
-        if let Some(rule) = terminal_rule
+        if terminal_rule.is_some()
             && (empty_control_inputs.as_deref() != Some(inputs)
                 || predecessors.is_empty()
                 || policy.is_some()
