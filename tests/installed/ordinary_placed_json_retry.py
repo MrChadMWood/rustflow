@@ -101,8 +101,8 @@ class Authoring:
         self.retry, self.body, self.independent = retry, body, independent
         self.write(retry)
 
-    def write(self, retry, *, producer_limit=None):
-        codec = {"id": "json", "max_bytes": producer_limit} if producer_limit else "json"
+    def write(self, retry, *, producer_codec="json", producer_limit=None):
+        codec = {"id": producer_codec, "max_bytes": producer_limit} if producer_limit else producer_codec
         text = DAG.replace("RECOVERY_BODY", self.body)
         if self.independent:
             text += INDEPENDENT
@@ -122,7 +122,7 @@ class Authoring:
     def args(self):
         return ["--yaml", self.manifest] if self.manifest else []
 
-    def refuse_drift(self, case, error):
+    def refuse_drift(self, case, error, *, changed_codec=None):
         for path in (self.source, self.manifest):
             if path is None:
                 continue
@@ -134,6 +134,9 @@ class Authoring:
         case.refuse("resume", error)
         self.write(self.retry, producer_limit=2097152)
         case.refuse("resume", error)
+        if changed_codec is not None:
+            self.write(self.retry, producer_codec=changed_codec)
+            case.refuse("resume", error)
         self.write(self.retry)
 
     def remove(self):
@@ -265,14 +268,19 @@ def check_replacement(case):
             "known failure stranded the independent branch or accepted a result")
     require(next(row for row in original["pins"] if row[0] == "recover")[-3:] == (DELAY, 2, exponential),
             "native retry policy changed")
-    (case.cwd / "seed").write_text("wrong if recomputed", encoding="utf-8")
+    replacement_seed = case.cwd / "next-seed"
+    replacement_seed.write_text("wrong if recomputed", encoding="utf-8")
+    replacement_seed.replace(case.cwd / "seed")
 
     case.place(1, qualified=False)
     case.refuse("resume", b"impossible configuration")
     case.place(9)
     case.refuse("resume", b"could not confirm placement activation")
     case.place(1)
-    case.authoring.refuse_drift(case, b"could not confirm placement activation")
+    case.authoring.refuse_drift(
+        case, b"could not confirm placement activation",
+        changed_codec="pickle" if case.authoring.manifest is None else None,
+    )
     saved = case.cwd / "original-object"
     blob.rename(saved)
     try:

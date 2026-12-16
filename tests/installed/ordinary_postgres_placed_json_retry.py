@@ -183,7 +183,9 @@ def check_replacement(case):
         backup.replace(blob)
     require(case.native() == pending, "refused changes replaced policy or retry history")
     check_effects(case.cwd, {"producer": 1, "recover": 1, "independent": 1})
-    (case.cwd / "seed").write_text("wrong if recomputed", encoding="utf-8")
+    replacement_seed = case.cwd / "next-seed"
+    replacement_seed.write_text("wrong if recomputed", encoding="utf-8")
+    replacement_seed.replace(case.cwd / "seed")
     require(now_ms() < due, "early replacement missed the delay")
     early = case.report("resume", code=1)
     require(early == {**current, "placement_revision": 3}
