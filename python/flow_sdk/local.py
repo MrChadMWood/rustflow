@@ -1794,7 +1794,8 @@ def _backend_args(db, postgres):
 
 
 def _execution_plan(
-    source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False, config=None,
+    source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False,
+    allow_semantic_yield=False, config=None,
 ):
     if yaml is not None:
         return _yaml_execution_plan(source, yaml, allow_deferral=allow_deferral)
@@ -1806,7 +1807,7 @@ def _execution_plan(
         source = _lower(config, source)
     _, tasks = _plan(
         source, subset_parameter=subset_parameter, allow_assets=allow_assets,
-        allow_deferral=allow_deferral,
+        allow_deferral=allow_deferral, allow_semantic_yield=allow_semantic_yield,
     )
     return {"version": 1, "source": source, "tasks": _task_entries(tasks)}
 
@@ -3569,7 +3570,7 @@ def _materialization_graph(tasks):
 
 
 def _semantic_yield_producer(tasks):
-    """Restrict the private contract to an all-required byte batch with scalar followers."""
+    """Require an all-required byte batch with scalar followers."""
     producer, _, predecessors = _materialization_graph(tasks)
     if (
         producer.keys() != {"name", "inputs", "assets", "semantic_yield"}
@@ -3585,7 +3586,7 @@ def _semantic_yield_producer(tasks):
 
 
 def _semantic_yield_plan(source):
-    """Build a private plan from source text; no public planner dispatches this contract."""
+    """Build the exact materialization frame from source text for native verification."""
     _, tasks = _plan(source, allow_semantic_yield=True)
     entries = _task_entries(tasks)
     _semantic_yield_producer(entries)
@@ -3597,8 +3598,10 @@ def preview_materialization(source, *, asset=None, assets=None):
     parameter, selected = _materialization_selection(asset, assets)
     if selected is None or (parameter == "requested_asset" and not _asset_key(asset)):
         raise ValueError("asset must be a valid declared asset key")
-    _, tasks = _plan(_read_source(source), subset_parameter=parameter)
+    _, tasks = _plan(_read_source(source), subset_parameter=parameter, allow_semantic_yield=True)
     entries = _task_entries(tasks)
+    if any("semantic_yield" in entry for entry in entries):
+        _semantic_yield_producer(entries)
     _reject_loss_policy(entries)
     _reject_objects(entries)
     _reject_deadlines(entries)
@@ -3656,6 +3659,10 @@ def materialize(
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
+    On SQLite, a no-input producer can instead declare
+    ``semantic_yield="bytes_v1"`` and yield each required ``(asset, bytes)``
+    pair. The complete batch is published only after the generator exhausts
+    normally. Effects performed by the user function are not rolled back.
 
     With ``completed_empty=True``, use a fresh SQLite path or a precreated empty
     PostgreSQL database on the trusted local Unix socket. Omit the artifact root
@@ -3727,7 +3734,13 @@ def materialize(
             artifact_root, "--artifact-root requires an absolute path", require_absolute=True
         )
         backend.extend(["--artifact-root", root])
-    plan = _execution_plan(source, subset_parameter=parameter)
+    plan = _execution_plan(
+        source, subset_parameter=parameter, allow_semantic_yield=True,
+    )
+    if any("semantic_yield" in entry for entry in plan["tasks"]):
+        if postgres or selected is not None or completed_empty or empty_asset is not None:
+            raise ValueError("semantic_yield requires all-required SQLite materialization")
+        _semantic_yield_producer(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
     _reject_objects(plan["tasks"])
     _reject_deadlines(plan["tasks"])

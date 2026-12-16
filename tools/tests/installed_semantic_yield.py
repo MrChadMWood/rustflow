@@ -175,22 +175,21 @@ def main():
                 site / SIDECAR, "materialize", CANDIDATE, "--postgres", "--artifact-root",
                 directory / "cas", "--python", python, "--workers", "1",
             ], code=2, frame=plan))
-            refused(directory, call([
-                site / SIDECAR, "materialize", *args(directory), "--python", python, "--workers", "1",
-            ], code=2, frame=plan))
         else:
             directory, source = source_case(root, "no-private-launcher")
             refused(directory, call([*launcher, source, *args(directory)], code=1))
-        for ordinary in (False, True):
-            directory, source = source_case(root, f"public-{ordinary}", ordinary=ordinary)
-            refused(directory, call([flow, "materialize", source, *args(directory)], code=2))
+        public = root / "public"
+        public.mkdir(mode=0o700)
+        for success in (True, False):
+            accepted(flow, [flow, "materialize"], public, success)
+        directory, source = source_case(root, "unmarked-generator", ordinary=True)
+        refused(directory, call([flow, "materialize", source, *args(directory)], code=2))
         directory, source = source_case(root, "stock-engine")
         plan = local._encode(local._semantic_yield_plan(source.read_text()))
-        for flags in ([], [CANDIDATE]):
-            refused(directory, call([
-                site / STOCK, "materialize", *flags, *args(directory), "--python", python, "--workers", "1",
-            ], code=2, frame=plan))
-    print(f"PASS: {options.selection} wheel refusal controls, native sha256 {provenance['native_sha256']}")
+        refused(directory, call([
+            site / STOCK, "materialize", CANDIDATE, *args(directory), "--python", python, "--workers", "1",
+        ], code=2, frame=plan))
+    print(f"PASS: {options.selection} wheel provisional outputs, native sha256 {provenance['native_sha256']}")
 
 
 if __name__ == "__main__":

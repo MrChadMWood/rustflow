@@ -640,7 +640,6 @@ impl Profile {
         {
             return Err(BINDING);
         }
-        #[cfg(feature = "sqlite-semantic-yield-candidate")]
         if plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
             return Err(BINDING);
         }

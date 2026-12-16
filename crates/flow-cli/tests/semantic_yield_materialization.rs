@@ -101,32 +101,29 @@ fn refused(dir: &Path, output: Output) {
 #[cfg(not(feature = "sqlite-semantic-yield-candidate"))]
 #[test]
 #[ignore = "requires P07_PYTHON (isolated source SDK) and P07_ROOT (fresh private disk directory)"]
-fn default_engine_refuses_semantic_yield() {
+fn stock_engine_refuses_the_legacy_private_flag() {
     let (python, root) = fixture();
     let dir = directory(&root, "default");
     let plan = authored(&python, &dir);
-    refused(&dir, engine(&python, &dir, &plan, false, false));
     refused(&dir, engine(&python, &dir, &plan, true, false));
 }
 
-#[cfg(feature = "sqlite-semantic-yield-candidate")]
 #[test]
 #[ignore = "requires P07_PYTHON (isolated source SDK) and P07_ROOT (fresh private disk directory)"]
-fn candidate_refuses_unbound_or_default_execution() {
+fn ordinary_materialization_refuses_unbound_yields_and_postgres() {
     let (python, root) = fixture();
     let dir = directory(&root, "refusals");
     let mut plan = authored(&python, &dir);
-    refused(&dir, engine(&python, &dir, &plan, false, false));
-    refused(&dir, engine(&python, &dir, &plan, true, true));
+    refused(&dir, engine(&python, &dir, &plan, false, true));
 
     let source = plan["source"].as_str().unwrap().to_owned();
     let ordinary_generator = source.replace(", semantic_yield=\"bytes_v1\"", "");
     // Attempt to misrepresent source declarations or admitted slots.
     plan["source"] = json!(ordinary_generator);
-    refused(&dir, engine(&python, &dir, &plan, true, false));
+    refused(&dir, engine(&python, &dir, &plan, false, false));
     plan["source"] = json!(source);
     plan["tasks"][0]["assets"] = json!(["ns:a", "ns:c"]);
-    refused(&dir, engine(&python, &dir, &plan, true, false));
+    refused(&dir, engine(&python, &dir, &plan, false, false));
     plan["tasks"][0]["assets"] = json!(["ns:a", "ns:b"]);
     plan["tasks"][0]
         .as_object_mut()
@@ -149,7 +146,6 @@ fn candidate_refuses_unbound_or_default_execution() {
     refused(&dir, output);
 }
 
-#[cfg(feature = "sqlite-semantic-yield-candidate")]
 #[test]
 #[ignore = "requires P07_PYTHON (isolated source SDK) and P07_ROOT (fresh private disk directory)"]
 fn only_complete_normal_exhaustion_publishes_the_batch() {
@@ -191,7 +187,7 @@ fn only_complete_normal_exhaustion_publishes_the_batch() {
     ] {
         let dir = directory(&root, mode);
         let plan = authored(&python, &dir);
-        let output = engine(&python, &dir, &plan, true, false);
+        let output = engine(&python, &dir, &plan, false, false);
         let success = mode == "success";
         assert_eq!(
             output.status.code(),

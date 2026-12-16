@@ -1,4 +1,4 @@
-"""Trusted authored source for the private semantic yield process test."""
+"""Trusted authored source for ordinary provisional-yield tests."""
 
 import sqlite3
 from contextlib import closing

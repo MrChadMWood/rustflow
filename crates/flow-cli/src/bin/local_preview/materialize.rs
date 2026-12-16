@@ -37,7 +37,7 @@ use std::{
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
-    let (args, semantic_yield) = {
+    let (args, private_opt_in) = {
         let mut args = args.peekable();
         let opted_in = args
             .next_if(|arg| arg == "--semantic-yield-candidate")
@@ -60,7 +60,10 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
-    validate_semantic_yield(&backend, &plan, task, &prerequisites, semantic_yield)?;
+    if private_opt_in && task.semantic_yield.is_none() {
+        return Err(Error::Contract);
+    }
+    validate_semantic_yield(&backend, &plan, task, &prerequisites)?;
     if plan.completed_empty {
         if artifact_root.is_some() {
             return Err(Error::Contract);
@@ -332,31 +335,27 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     Ok(u8::from(!complete))
 }
 
-#[cfg(feature = "sqlite-semantic-yield-candidate")]
 fn validate_semantic_yield(
     backend: &Backend,
     plan: &Plan,
     producer: &Task,
     prerequisites: &[&Task],
-    opted_in: bool,
 ) -> Result<()> {
-    let declared = plan
+    let mut declared = plan
         .tasks
         .iter()
         .filter(|task| task.semantic_yield.is_some());
-    if opted_in {
-        if !matches!(backend, Backend::Sqlite(_))
+    if let Some(first) = declared.next()
+        && (!matches!(backend, Backend::Sqlite(_))
             || !plan.artifacts
             || plan.completed_empty
             || plan.empty_asset.is_some()
             || selected_assets(plan).is_some()
             || !prerequisites.is_empty()
             || !(2..=4).contains(&producer.assets.len())
-            || !declared.map(|task| &task.name).eq([&producer.name])
-        {
-            return Err(Error::Contract);
-        }
-    } else if declared.count() != 0 {
+            || first.name != producer.name
+            || declared.next().is_some())
+    {
         return Err(Error::Contract);
     }
     Ok(())
@@ -1088,10 +1087,9 @@ where
         // Staging may have installed blobs, and the producer already ran.
         // Leave the original reservation untouched without accepting an outcome.
         Err(Error::MaterializationStaging) => {
-            let ordinary_batch =
-                publication.assets().len() > 1 && publication.mixed_empty_asset().is_none();
-            #[cfg(feature = "sqlite-semantic-yield-candidate")]
-            let ordinary_batch = ordinary_batch && task.semantic_yield.is_none();
+            let ordinary_batch = publication.assets().len() > 1
+                && publication.mixed_empty_asset().is_none()
+                && task.semantic_yield.is_none();
             if ordinary_batch {
                 store.observe_cas_staging_error(&claim.fence);
             }
@@ -1188,7 +1186,6 @@ fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializat
 mod tests {
     use super::*;
 
-    #[cfg(feature = "sqlite-semantic-yield-candidate")]
     #[test]
     fn semantic_yield_opt_in_pins_plan_and_output_bindings() {
         let parse =

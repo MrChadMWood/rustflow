@@ -261,18 +261,15 @@ change. Restore validates metadata without copying or verifying object bytes.
 This check-free contract has no cross-commit catalog index, optional coverage, or
 destination consumption. Ordinary materialization does not advance a checkpoint.
 
-### Private provisional-yield handoff (R32-P07)
+### Provisional-yield materialization (R32-S04/P07)
 
-The private Linux/SQLite candidate replaces the wrapper used in `cbcbde51`
-with a synchronous generator task authored as
-`@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")`. The flow-cli
-`sqlite-semantic-yield-candidate` build feature and the private first argument
-`flow-local materialize --semantic-yield-candidate` are both required. The
-private SDK `_semantic_yield_plan(source_text)` builds an ordinary version-1
-materialization plan with the literal mode on the producer task. It permits
-one no-input root with two to four required byte slots, standalone or with
-ordinary `after` followers in the existing bounded materialization DAG. The
-general SDK and default local planning/dispatch still refuse generator tasks.
+On Linux/SQLite, `flow materialize` and `flow_sdk.local.materialize` accept a
+synchronous generator task authored as
+`@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")`. It permits one
+no-input root with two to four required byte slots, standalone or with
+ordinary `after` followers in the existing bounded materialization DAG. An
+unmarked generator and a generator submitted through ordinary `flow run`
+are refused.
 
 The native caller checks SQLite and the ordinary all-required batch shape
 before touching the database or CAS. The existing static source verifier
@@ -303,12 +300,12 @@ leaves one failed receipt and event, no bundle, materializations, checks or CAS
 objects, and native claim still refuses the follower. Normal exhaustion at the
 limit publishes both exact CAS payloads in one accepted batch; an ordinary
 follower then starts with producer acceptance already visible. Additional
-controls exercise malformed records, declaration/slot substitution, default and
+controls exercise malformed records, declaration/slot substitution,
 PostgreSQL refusal, and generators without the decorator opt-in.
 
-The local wheel builder explicitly selects the private companion with
-`--semantic-yield --offline --jobs 1`. The `.semantic.yield` wheel keeps the
-stock `flow-local` and public `flow` command unchanged, and adds a separate
+The local wheel builder can still select the historical private companion
+with `--semantic-yield --offline --jobs 1`. The `.semantic.yield` wheel also
+includes the public command and adds a separate
 candidate engine and `python -IB -m flow_sdk._local_semantic_yield SOURCE
 --db FRESH_DB --artifact-root ABSOLUTE_CAS`. Use a trusted, clean venv and a
 private existing CAS directory on a supported local filesystem. The private
@@ -319,17 +316,13 @@ The installation, interpreter, site packages and task source must be trusted;
 this is not a sandbox, independent interpreter pin or substitution-resistant
 launcher. The wheel provenance identifies the feature and payload digests.
 
-Stock builds (including the unchanged PEP 517 selector) lack the private
-launcher and sidecar. The public planner still refuses generators even with
-the private wheel installed. No public activation,
-yielded checks, PostgreSQL, selected outputs, checkpoints or new recovery
-routes are claimed. Yields are not checkpoint commits, and a failed batch is
-not rollback of user effects.
+Stock builds need no private launcher or sidecar. The contract does not
+cover yielded checks, PostgreSQL, selected outputs, or checkpoints.
+A failed batch leaves external effects visible.
 
-For exact installed evidence, build both selections from the same clean
-commit, offline with the reviewed CPython and the locked Cargo cache. Use
-a separate private output directory and venv per wheel; do not use an
-editable install or a checkout `.pth`:
+The maintained stock selector is
+`python3 -B tests/installed/ordinary_provisional_yields.py /path/to/preview.whl`.
+The following additionally verifies the historical companion if needed:
 
 ```sh
 repo="$(pwd -P)"
@@ -366,12 +359,9 @@ python3 -m venv --without-pip "$scratch/python"
 CARGO_TARGET_DIR="$scratch/target" CARGO_INCREMENTAL=0 \
   CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
   P07_PYTHON="$scratch/python/bin/python" P07_ROOT="$scratch" \
-  cargo test --offline --locked -j1 -p flow-cli --features sqlite-semantic-yield-candidate \
+  cargo test --offline --locked -j1 -p flow-cli \
     --test semantic_yield_materialization -- --ignored --test-threads=1
 ```
-
-Repeat without `--features sqlite-semantic-yield-candidate` for the stock
-engine refusal control.
 
 ### Required materializations with native checks
 
