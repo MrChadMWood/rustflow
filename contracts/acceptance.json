@@ -1019,7 +1019,7 @@
         "R32-M1-02",
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact",
         "inputs": "Linux, cached locked Cargo inputs, a private build target and scratch directory, and RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE pointing to the independently verified flow-local from a matching wheel installed outside the checkout. See docs/development/scopes/runtime.md#private-capture-checkpoint-race-r32-j--w08--p24.",
@@ -2270,7 +2270,7 @@
         "R32-M1-02",
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact",
         "inputs": "Linux, cached locked Cargo inputs, a private build target and scratch directory, and RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE pointing to the independently verified flow-local from a matching wheel installed outside the checkout. See docs/development/scopes/runtime.md#private-capture-checkpoint-race-r32-j--w08--p24.",
