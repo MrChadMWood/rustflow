@@ -383,9 +383,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl --postgres",
-        "covers": "An indivisible local two-asset producer leaves a visible external write for A and raises; neither sibling is published on SQLite or local PostgreSQL.",
-        "limitations": "Ordinary local preview only. No protected finality, external rollback, partitions, distributed storage, or arbitrary mixed workflows.",
+        "command": "python3 -B tests/installed/ordinary_provisional_yields.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl --postgres",
+        "covers": "After yielding both required byte outputs, an ordinary installed SQLite producer still has no accepted coverage. If it raises, external effects remain visible, neither sibling is published or staged in the artifact store, and the follower stays blocked. Normal exhaustion publishes both outputs together. The existing return-based required output route retains the same all-or-none acceptance on SQLite and local PostgreSQL.",
+        "limitations": "Provisional yields are supported for all-required unpartitioned SQLite byte batches within the local materialization budget. PostgreSQL exercises terminal returns. The fixtures do not qualify protected effects, cross-destination atomicity or distributed storage.",
         "inputs": "Matching Linux x86_64 CPython preview wheel and fresh private local storage. PostgreSQL journey uses a disposable PostgreSQL 16 Unix-socket fixture."
       }
     },
