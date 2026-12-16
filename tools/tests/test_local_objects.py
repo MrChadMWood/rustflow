@@ -633,8 +633,10 @@ def echo(obj):
         self.assertEqual(report(row, placement_revision=1)["tasks"]["root"], row)
         pickle_row = {**row, "object": {**obj, "codec": {**_JSON, "id": "pickle"}}}
         self.assertEqual(report(pickle_row, placement_revision=1)["tasks"]["root"], pickle_row)
+        custom_row = {**row, "object": {**obj, "codec": {**_JSON, "id": "custom", "module": "example.codec"}}}
+        self.assertEqual(report(custom_row, placement_revision=1)["tasks"]["root"], custom_row)
         for unsupported in (
-            {**row, "object": {**obj, "codec": {**_JSON, "id": "custom", "module": "example.codec"}}},
+            {**row, "object": {**obj, "codec": {**_JSON, "id": "custom"}}},
             {"status": "succeeded", "worker": "local:1", "artifact": {**artifact, "byte_count": "8"}},
         ):
             with self.assertRaises(local.LocalCommandError):
