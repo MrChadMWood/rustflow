@@ -568,8 +568,13 @@
         "R32-M4-01",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_all_mapping.py \"$wheel\"",
+        "covers": "Commit discovery and retirement while an ordinary attempt is dispatched. The original run resumes with its exact All-upstream requirements; a fresh run sees the new membership. Crossed cuts and substituted bindings refuse; empty membership produces no dependencies.",
+        "limitations": "Installed SQLite with a private registered partition workspace. Shared registry execution and distributed recovery are outside this case binding.",
+        "inputs": "Linux, a matching stock CPython wheel, and fresh private local SQLite and artifact roots."
+      }
     },
     {
       "acceptance_id": "R32-S13",
