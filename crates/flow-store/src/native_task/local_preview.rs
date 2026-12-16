@@ -571,13 +571,17 @@ impl SqliteTaskStore {
                 if canonical_predecessors(&id, &predecessors).as_deref() != Some(&predecessors) {
                     return Err(CommandError::Format);
                 }
+                let terminal_rule = row
+                    .get::<_, Option<i32>>(19)?
+                    .map(|code| TerminalRule::from_code(code).ok_or(CommandError::Format))
+                    .transpose()?;
                 if named_graph
                     && ((if named {
                         !predecessors.is_empty()
                     } else {
                         predecessors.len() != 1 || artifacts
                     }) || retry.is_some()
-                        || row.get::<_, bool>(19)?
+                        || terminal_rule.is_some()
                         || !row.get::<_, bool>(20)?)
                 {
                     return Err(CommandError::Format);
@@ -612,10 +616,6 @@ impl SqliteTaskStore {
                 let codec = objects
                     .as_ref()
                     .and_then(|plan| plan.objects.outputs.get(&id.task));
-                let terminal_rule = row
-                    .get::<_, Option<i32>>(19)?
-                    .map(|code| TerminalRule::from_code(code).ok_or(CommandError::Format))
-                    .transpose()?;
                 if let Some(rule) = terminal_rule
                     && (!rule.valid_parent_count(predecessors.len())
                         || retry.is_some()
