@@ -518,10 +518,10 @@
         "R32-M4-01",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "python3.13 -B tests/installed/daily_backfill_registered_membership.py \"$wheel\"",
-        "inputs": "Linux and a matching CPython 3.13 stock preview wheel; private SQLite partition registry, campaign databases and fixed local destination.",
+        "command": "python3 -B tests/installed/daily_backfill_registered_membership.py \"$wheel\" && python3 -B tests/installed/ordinary_dynamic_membership.py \"$wheel\"",
+        "inputs": "Linux and a matching stock CPython wheel; private SQLite partition registry, campaign databases and fixed local destination.",
         "covers": "An admitted sparse campaign resumes against its original recorded days after a coordinate is retired and reintroduced, preserving original receipts through inactive readback. A fresh campaign omits the retired coordinate, and another sees reintroduction under a new revision. Gaps create no requests or destination progress and apply waits for the earlier selected day. The ordinary monthly companion fixture verifies the same revision distinctions with exact original producer receipts.",
         "limitations": "Owner-approved registered fixed UTC SQLite campaign and local destination only. No automatic discovery, shared deployment or activation."
       }
