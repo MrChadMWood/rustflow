@@ -30,7 +30,7 @@ pub use dispatch::TriggerRun;
 #[cfg(target_os = "linux")]
 mod sensor;
 #[cfg(target_os = "linux")]
-pub use sensor::{SensorEvaluationOrigin, sensor_output_contract};
+pub use sensor::{MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, sensor_output_contract};
 #[cfg(target_os = "linux")]
 pub(super) mod sensor_acceptance;
 #[cfg(all(test, target_os = "linux"))]

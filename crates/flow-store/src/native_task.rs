@@ -180,7 +180,7 @@ pub use trigger::{
 };
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use trigger::{SensorEvaluationOrigin, sensor_output_contract};
+pub use trigger::{MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, sensor_output_contract};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]

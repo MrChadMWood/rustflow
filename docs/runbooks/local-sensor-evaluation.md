@@ -73,13 +73,29 @@ receipts. A new evaluation with an acknowledged key and identical payload
 does not enqueue it again; a changed payload still conflicts. Source capture
 checkpoints and destination progress are unaffected.
 
+## Evaluate across several prepared targets
+
+Use profile `version: 2` and replace `target_plan`, `target_task`, and
+`target_inputs` with `targets`, an ordered array of two to eight entries.
+Each entry has `plan`, `task`, and `inputs` with the same meaning as the
+version 1 fields. Cuts must be distinct. The evaluator receives
+`catalog_cuts`, an ordered list of digests, instead of `catalog_cut`. It
+may select any of those digests for each request; the output format is
+unchanged.
+
+The original evaluator receipt binds the entire ordered target list, so a
+different list or order cannot replay that occurrence. Only requested
+targets are published. An unapproved cut or a conflicting request key
+rejects the whole evaluation, including any other requests and the cursor
+update.
+
 Acceptance is not delivery or task execution. After evaluator exit or restart,
 the existing native dispatcher scans pending intents, creates or finds the
 original logical run, plans its exact catalog root, and acknowledges it.
 Source capture checkpoints and destination-confirmed consumer progress have
 their own commands and are not advanced by evaluation or delivery.
 
-This is an explicit one-target, owner-prepared local route. General triggers,
+This is an explicit owner-prepared local route. General triggers,
 automatic polling, protected targets, PostgreSQL evaluator acceptance, and
 activation/replay across a changed deployment incarnation are outside this
 slice.
@@ -89,7 +105,9 @@ slice.
 Run `cargo test --locked --offline -j 1 -p flow-store --lib atomic_sensor`
 for the native transaction checks. With an independently verified wheel
 from the same source cut, run
-`python3.13 -B tests/installed/ordinary_sensor_atomic.py "$wheel"`.
+`python3.13 -B tests/installed/ordinary_sensor_atomic.py "$wheel"` and
+with `--multiple-targets` for atomic publication, replay and refusal across
+several target cuts.
 The installed oracle uses a deterministic barrier in two ordinary evaluator
 bodies and verifies the stopped SQLite evidence. A separate native dispatcher
 process exits after committing creation of the run, before planning its root

@@ -367,6 +367,7 @@ JOURNEYS = (
             journey("ordinary_capture_link"),
             journey("ordinary_sensor_atomic"),
             journey("ordinary_sensor_atomic", "--cursor-reset", name="ordinary-sensor-cursor-reset"),
+            journey("ordinary_sensor_atomic", "--multiple-targets", name="ordinary-sensor-multiple-targets"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             postgres("control_all_done"),
             journey("ordinary_hooks"),

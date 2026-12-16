@@ -166,7 +166,7 @@ fn atomic_sensor_stock_stages_catalog_and_acceptance_together() {
         source_input: &blob_digest(b"source-input"),
     };
     let invocation = origin
-        .catalog_invocation("poll", &blob_digest(b"poll"), &cut)
+        .catalog_invocation("poll", &blob_digest(b"poll"), &[&cut])
         .unwrap();
     store.submit(&invocation).unwrap();
     let worker = store.register_worker("sensor-worker").unwrap();
@@ -201,7 +201,7 @@ fn atomic_sensor_stock_stages_catalog_and_acceptance_together() {
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
-        store.complete_catalog_sensor(&origin, &cut, &invocation, &completion, &bundle, None),
+        store.complete_catalog_sensor(&origin, &[&cut], &invocation, &completion, &bundle, None),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
@@ -233,7 +233,7 @@ fn atomic_sensor_stock_stages_catalog_and_acceptance_together() {
         )
         .unwrap();
     assert!(matches!(
-        store.complete_catalog_sensor(&origin, &cut, &invocation, &completion, &bundle, Some((&cas, deadline()))),
+        store.complete_catalog_sensor(&origin, &[&cut], &invocation, &completion, &bundle, Some((&cas, deadline()))),
         Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "sensor transaction fully staged"
     ));
@@ -248,7 +248,7 @@ fn atomic_sensor_stock_stages_catalog_and_acceptance_together() {
     let receipt = store
         .complete_catalog_sensor(
             &origin,
-            &cut,
+            &[&cut],
             &invocation,
             &completion,
             &bundle,
@@ -261,7 +261,7 @@ fn atomic_sensor_stock_stages_catalog_and_acceptance_together() {
     );
     assert_eq!(
         store
-            .complete_catalog_sensor(&origin, &cut, &invocation, &completion, &bundle, None)
+            .complete_catalog_sensor(&origin, &[&cut], &invocation, &completion, &bundle, None)
             .unwrap(),
         receipt
     );
@@ -346,10 +346,18 @@ def evaluate(poll):
             raise RuntimeError("barrier not released")
     elif data["cursor"] != choice["prior"]:
         raise RuntimeError("wrong original cursor bytes")
+    if "catalog_cuts" in data:
+        cuts = data["catalog_cuts"]
+        requests = [
+            {"key": key, "catalog_cut": cuts[index] if index is not None else "sha256:" + "0" * 64}
+            for key, index in choice["requests"]
+        ]
+    else:
+        requests = [{"key": key, "catalog_cut": data["catalog_cut"]} for key in choice["keys"]]
     return json.dumps({
         "format": "sensor-evaluation-v1",
         "next_cursor": choice["next"],
-        "requests": [{"key": key, "catalog_cut": data["catalog_cut"]} for key in choice["keys"]],
+        "requests": requests,
     }).encode()
 "#;
         let evaluator = json_file(
@@ -700,4 +708,94 @@ fn atomic_sensor_stock_installed_race_restart() {
     assert_eq!(after.cursor, before_conflict.cursor);
     assert_eq!(after.checkpoint, before.checkpoint);
     assert_eq!(after.counts, [2, 2, 1, 1, 2, 3, 3, 1, 0]);
+}
+
+#[test]
+#[ignore = "requires one exact wheel-installed flow-local and its Python"]
+fn atomic_sensor_stock_installed_multiple_targets() {
+    let f = Installed::new();
+    let root = f.scratch.path();
+    let targets = ["first", "second", "unused"].map(|name| f.target(name, name.len() as i64));
+    let target = |index: usize| {
+        json!({
+            "plan": targets[index],
+            "task": f.profile["target_task"],
+            "inputs": f.profile["target_inputs"],
+        })
+    };
+    let profile = |name, occurrence, prior: &[u8], requests, targets: &[usize]| {
+        let source = json_file(
+            root,
+            &format!("{name}.input"),
+            json!({"prior":prior, "next":[7], "requests":requests}),
+        );
+        let mut config = f.profile.clone();
+        let fields = config.as_object_mut().unwrap();
+        fields.remove("target_task");
+        fields.remove("target_inputs");
+        config["version"] = json!(2);
+        config["occurrence"] = json!(occurrence);
+        config["source"] = json!(source);
+        config["targets"] = json!(targets.iter().copied().map(target).collect::<Vec<_>>());
+        json_file(root, &format!("{name}.profile"), config)
+    };
+    let evaluate = |profile: &Path| f.start(profile).wait_with_output().unwrap();
+    let before = progress(&f.view());
+    let duplicate = profile("duplicate", "duplicate", &[], json!([]), &[0, 0]);
+    let refused = evaluate(&duplicate);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("SENSOR_BINDING_MISMATCH"));
+    assert_eq!(progress(&f.view()), before);
+
+    let requests = json!([["alpha", 0], ["beta", 1]]);
+    let original = profile("original", "multi", &[], requests.clone(), &[0, 1, 2]);
+    let receipt = accepted(&evaluate(&original));
+    let after = progress(&f.view());
+    assert_eq!(after.cursor.revision, 1);
+    assert_eq!(after.cursor.value, [7]);
+    assert_eq!(after.counts, [1, 2, 2, 2, 1, 2, 2, 0, 0]);
+    assert_eq!(accepted(&evaluate(&original)), receipt);
+
+    let crossed = profile("crossed", "multi", &[], requests, &[1, 0, 2]);
+    let refused = evaluate(&crossed);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("SENSOR_CONFLICT"));
+    let foreign = profile(
+        "foreign",
+        "foreign",
+        &[7],
+        json!([["would-leak", 2], ["foreign", null]]),
+        &[0, 1, 2],
+    );
+    let refused = evaluate(&foreign);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("SENSOR_CONFLICT"));
+    assert_eq!(progress(&f.view()), after);
+    assert_eq!(
+        f.view()
+            .lookup_trigger_evaluation(TRIGGER, "foreign")
+            .unwrap(),
+        None
+    );
+
+    let mut store = SqliteTaskStore::open(&f.db).unwrap();
+    let pending = store.pending_trigger_requests(3).unwrap();
+    let keys: Vec<_> = pending
+        .iter()
+        .map(|intent| intent.request.key.as_str())
+        .collect();
+    assert_eq!(keys, ["alpha", "beta"]);
+    let mut definitions = std::collections::BTreeSet::new();
+    for intent in pending {
+        let run = store
+            .create_or_get_trigger_run(TRIGGER, &intent.request)
+            .unwrap();
+        let task = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
+        assert_eq!(task.id.run, run.id);
+        assert_eq!(
+            Some(task.id.revision.as_str()),
+            intent.request.catalog_cut().unwrap()
+        );
+        assert!(definitions.insert(task.definition));
+        store.acknowledge_trigger_request(&run).unwrap();
+    }
+    assert!(store.pending_trigger_requests(3).unwrap().is_empty());
+    assert_eq!(store.ready(None, 4).unwrap().ready.len(), 2);
 }

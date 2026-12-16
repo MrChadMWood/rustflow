@@ -16,7 +16,9 @@ use flow_model::{
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
-    native_task::{CommandError, SensorEvaluationOrigin, SqliteTaskStore},
+    native_task::{
+        CommandError, MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, SqliteTaskStore,
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,9 +50,18 @@ struct Config {
     evaluator_plan: PathBuf,
     evaluator_task: String,
     source: PathBuf,
-    target_plan: PathBuf,
-    target_task: String,
-    target_inputs: PathBuf,
+    target_plan: Option<PathBuf>,
+    target_task: Option<String>,
+    target_inputs: Option<PathBuf>,
+    targets: Option<Vec<TargetConfig>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetConfig {
+    plan: PathBuf,
+    task: String,
+    inputs: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -123,10 +134,26 @@ fn initialize(db: &Path, namespace: &str) -> Result<Value, Error> {
 fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     let config: Config = read_private_config(profile, uid, 8192).map_err(|_| CONFIG)?;
-    if config.version != 1 || !python.is_absolute() || !is_event_id("workspace", &config.namespace)
-    {
+    if !python.is_absolute() || !is_event_id("workspace", &config.namespace) {
         return Err(CONFIG);
     }
+    let target_configs = match (
+        config.version,
+        config.target_plan,
+        config.target_task,
+        config.target_inputs,
+        config.targets,
+    ) {
+        (1, Some(plan), Some(task), Some(inputs), None) => {
+            vec![TargetConfig { plan, task, inputs }]
+        }
+        (2, None, None, None, Some(targets))
+            if (2..=MAX_CATALOG_SENSOR_TARGETS).contains(&targets.len()) =>
+        {
+            targets
+        }
+        _ => return Err(CONFIG),
+    };
     validate_private_database(&config.database, uid).map_err(|_| CONFIG)?;
     let read = |path: &Path, cap| read_private_file(path, uid, cap).map_err(|_| CONFIG);
     let evaluator =
@@ -165,27 +192,29 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
     {
         return Err(BINDING);
     }
-    let target = PreparedRoot::parse(
-        &read(&config.target_plan, PLAN_BYTES)?,
-        &config.target_task,
-        &read(&config.target_inputs, super::MAX_RETAINED_BYTES as u64)?,
-    )
-    .map_err(|_| BINDING)?;
-    if target.plan.monthly_window.is_some()
-        || target.plan.requested_asset.is_some()
-        || target.plan.requested_assets.is_some()
-        || target.plan.completed_empty
-        || target.plan.empty_asset.is_some()
-        || !target.plan.codec_origins.is_empty()
-        || target
-            .plan
-            .tasks
-            .iter()
-            .any(|task| task.loss_policy.is_some() || task.deferral.is_some() || task.subsettable)
-    {
-        return Err(BINDING);
+    let mut targets = Vec::with_capacity(target_configs.len());
+    for target in target_configs {
+        let target = PreparedRoot::parse(
+            &read(&target.plan, PLAN_BYTES)?,
+            &target.task,
+            &read(&target.inputs, super::MAX_RETAINED_BYTES as u64)?,
+        )
+        .map_err(|_| BINDING)?;
+        if target.plan.monthly_window.is_some()
+            || target.plan.requested_asset.is_some()
+            || target.plan.requested_assets.is_some()
+            || target.plan.completed_empty
+            || target.plan.empty_asset.is_some()
+            || !target.plan.codec_origins.is_empty()
+            || target.plan.tasks.iter().any(|task| {
+                task.loss_policy.is_some() || task.deferral.is_some() || task.subsettable
+            })
+        {
+            return Err(BINDING);
+        }
+        targets.push(target);
     }
-    let target_cut = target.catalog_cut();
+    let cuts: Vec<_> = targets.iter().map(PreparedRoot::catalog_cut).collect();
     let source = read(&config.source, 2048)?;
     let source = std::str::from_utf8(&source).map_err(|_| CONFIG)?;
     let source_pin = blob_digest(source.as_bytes());
@@ -206,11 +235,7 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
         source_input: &source_pin,
     };
     let invocation = origin
-        .catalog_invocation(
-            &config.evaluator_task,
-            &entry.invocation.definition,
-            target_cut,
-        )
+        .catalog_invocation(&config.evaluator_task, &entry.invocation.definition, &cuts)
         .map_err(native_error)?;
     if let Some(receipt) = retained {
         let bundle = store
@@ -220,7 +245,7 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
         let receipt = store
             .complete_catalog_sensor(
                 &origin,
-                target_cut,
+                &cuts,
                 &invocation,
                 &receipt.completion,
                 &bundle,
@@ -230,16 +255,26 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
         return Ok(json!({"status":"accepted","receipt":receipt}));
     }
 
-    let packet = serde_json::to_vec(&json!({
+    let mut packet = json!({
         "revision":cursor.revision,
         "cursor":cursor.value,
         "source":source,
-        "catalog_cut":target_cut.digest().ok_or(BINDING)?,
-    }))
-    .map_err(|_| CONFIG)?;
+    });
+    let pins = cuts
+        .iter()
+        .map(|cut| cut.digest().ok_or(BINDING))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let [pin] = pins.as_slice() {
+        packet["catalog_cut"] = json!(pin);
+    } else {
+        packet["catalog_cuts"] = json!(pins);
+    }
+    let packet = serde_json::to_vec(&packet).map_err(|_| CONFIG)?;
     let poll = WireValue::bytes(&packet).map_err(|_| CONFIG)?;
     child::verify_declarations(python, &evaluator).map_err(|_| BINDING)?;
-    target.verify_declarations(python).map_err(|_| BINDING)?;
+    for target in &targets {
+        target.verify_declarations(python).map_err(|_| BINDING)?;
+    }
     let cas = LocalArtifacts::initialize(&config.artifact_root, &deployment.namespace)
         .map_err(|_| NATIVE)?;
     std::env::set_current_dir(config.database.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
@@ -247,7 +282,7 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
     let receipt = match bundle {
         Some(bundle) => store.complete_catalog_sensor(
             &origin,
-            target_cut,
+            &cuts,
             &invocation,
             &completion,
             &bundle,

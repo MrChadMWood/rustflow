@@ -18,11 +18,22 @@ use flow_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 
 const FORMAT: &str = "sensor-evaluation-v1";
 const CATALOG_PREFIX: &str = "ordinary-sensor-v1:";
 const RESET_PREFIX: &str = "sensor-reset-v1:";
+pub const MAX_CATALOG_SENSOR_TARGETS: usize = 8;
+
+pub(super) fn catalog_target_pins(targets: &[&CatalogTaskCut]) -> Result<Vec<String>> {
+    require((1..=MAX_CATALOG_SENSOR_TARGETS).contains(&targets.len()))?;
+    let pins = targets
+        .iter()
+        .map(|target| super::catalog::sensor_target_digest(target))
+        .collect::<Result<Vec<_>>>()?;
+    require(pins.iter().collect::<BTreeSet<_>>().len() == pins.len())?;
+    Ok(pins)
+}
 
 pub(super) fn is_catalog_sensor(trigger: &str) -> bool {
     trigger.strip_prefix(CATALOG_PREFIX).is_some_and(valid_key)
@@ -61,7 +72,7 @@ impl SensorEvaluationOrigin<'_> {
         &self,
         task: &str,
         definition: &str,
-        target: &CatalogTaskCut,
+        targets: &[&CatalogTaskCut],
     ) -> Result<Invocation> {
         require(is_catalog_sensor(self.trigger) && !is_reset_id(self.occurrence))?;
         let occurrence = flow_model::native_task::trigger_run_id(
@@ -76,7 +87,7 @@ impl SensorEvaluationOrigin<'_> {
             task: task.into(),
         };
         let invocation = Invocation {
-            inputs: self.catalog_inputs(&id, target)?,
+            inputs: self.catalog_inputs(&id, targets)?,
             id,
             definition: definition.into(),
             output_contract: sensor_output_contract(),
@@ -86,11 +97,22 @@ impl SensorEvaluationOrigin<'_> {
         Ok(invocation)
     }
 
-    fn catalog_inputs(&self, id: &InvocationId, target: &CatalogTaskCut) -> Result<String> {
+    fn catalog_inputs(&self, id: &InvocationId, targets: &[&CatalogTaskCut]) -> Result<String> {
         let source = self.input_digest(id)?;
-        let target = super::catalog::sensor_target_digest(target)?;
+        let pins = catalog_target_pins(targets)?;
+        // Keep the existing exact single-target identity. A larger list is
+        // ordered because the evaluator can choose targets by position.
+        if let [target] = pins.as_slice() {
+            return Ok(blob_digest(
+                format!("rustflow/sensor-catalog-input/v1\0{source}\0{target}").as_bytes(),
+            ));
+        }
         Ok(blob_digest(
-            format!("rustflow/sensor-catalog-input/v1\0{source}\0{target}").as_bytes(),
+            format!(
+                "rustflow/sensor-catalog-inputs/v1\0{source}\0{}",
+                pins.join("\0")
+            )
+            .as_bytes(),
         ))
     }
 
@@ -186,11 +208,11 @@ pub(super) fn check_identity(
     origin: &SensorEvaluationOrigin<'_>,
     invocation: &Invocation,
     completion: &Completion,
-    target: Option<&CatalogTaskCut>,
+    targets: Option<&[&CatalogTaskCut]>,
 ) -> Result<()> {
-    let selected = if let Some(target) = target {
+    let selected = if let Some(targets) = targets {
         invocation
-            == &origin.catalog_invocation(&invocation.id.task, &invocation.definition, target)?
+            == &origin.catalog_invocation(&invocation.id.task, &invocation.definition, targets)?
     } else {
         invocation.inputs == origin.input_digest(&invocation.id)?
     };

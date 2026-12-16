@@ -17,7 +17,7 @@ use rusqlite::OpenFlags;
 use rusqlite::{Connection, OptionalExtension, params};
 #[cfg(test)]
 use std::path::Path;
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 
 #[cfg(test)]
 #[path = "sensor_fixture/gated_root.rs"]
@@ -36,9 +36,9 @@ pub(in crate::native_task) struct Evidence<'a> {
     bundle: &'a ResultBundle,
     /// Only the verified CAS path can supply a fresh proposal.
     prepared: Option<TriggerEvaluation>,
-    /// Stock accepts only the owner-prepared exact target; fixture rows
+    /// Stock accepts only owner-prepared exact targets; fixture rows
     /// instead refer to previously published cuts.
-    target: Option<&'a CatalogTaskCut>,
+    targets: Option<&'a [&'a CatalogTaskCut]>,
     #[cfg(test)]
     issued_selection: bool,
 }
@@ -109,21 +109,21 @@ impl SqliteTaskStore {
         invocation: &'a Invocation,
         completion: &'a Completion,
         bundle: &'a ResultBundle,
-        target: Option<&'a CatalogTaskCut>,
+        targets: Option<&'a [&'a CatalogTaskCut]>,
     ) -> Result<Evidence<'a>> {
         let configured = matches!(self.schema, NativeSchema::Configured);
         #[cfg(test)]
         let fixture = matches!(self.schema, NativeSchema::SensorFixture);
         #[cfg(not(test))]
         let fixture = false;
-        require((configured && target.is_some()) || (fixture && target.is_none()))?;
+        require((configured && targets.is_some()) || (fixture && targets.is_none()))?;
         let evidence = Evidence {
             origin,
             invocation,
             completion,
             bundle,
             prepared: None,
-            target,
+            targets,
             #[cfg(test)]
             issued_selection: false,
         };
@@ -131,20 +131,20 @@ impl SqliteTaskStore {
         Ok(evidence)
     }
 
-    /// Complete one stock catalog evaluator using an owner-selected target.
+    /// Complete one stock catalog evaluator using owner-selected targets.
     /// The worker can emit request keys, but cannot supply the catalog cut's
     /// executable definition, inputs, or output contract.
     pub fn complete_catalog_sensor(
         &mut self,
         origin: &SensorEvaluationOrigin<'_>,
-        target: &CatalogTaskCut,
+        targets: &[&CatalogTaskCut],
         invocation: &Invocation,
         completion: &Completion,
         bundle: &ResultBundle,
         verified: Option<(&LocalArtifacts, Instant)>,
     ) -> Result<Receipt> {
         let mut evidence =
-            self.sensor_evidence(origin, invocation, completion, bundle, Some(target))?;
+            self.sensor_evidence(origin, invocation, completion, bundle, Some(targets))?;
         if let Some((cas, deadline)) = verified {
             evidence.verify_result(cas, deadline)?;
         }
@@ -175,7 +175,7 @@ impl Evidence<'_> {
             self.origin,
             self.invocation,
             completion,
-            self.target,
+            self.targets,
         )?;
         require(
             self.completion == completion
@@ -196,7 +196,7 @@ impl Evidence<'_> {
     ) -> Result<()> {
         let evaluation = self.prepared.as_ref().ok_or(Rejection::Conflict)?;
         #[cfg(test)]
-        if self.target.is_none()
+        if self.targets.is_none()
             && !self.issued_selection
             && evaluation.requests.iter().any(gated_root::reserves)
         {
@@ -209,11 +209,17 @@ impl Evidence<'_> {
                 && evaluation.id == self.origin.occurrence
                 && evaluation.expected_revision == self.origin.cursor.revision,
         )?;
-        let target_pin = self.target.map(catalog::sensor_target_digest).transpose()?;
+        let pins = self.targets.map(sensor::catalog_target_pins).transpose()?;
+        let mut requested = BTreeSet::new();
         for request in &evaluation.requests {
             let cut = request.catalog_cut()?.ok_or(Rejection::Invalid)?;
-            let permitted = if let Some(pin) = &target_pin {
-                pin == cut
+            let permitted = if let Some(pins) = &pins {
+                let index = pins
+                    .iter()
+                    .position(|pin| pin == cut)
+                    .ok_or(Rejection::Conflict)?;
+                requested.insert(index);
+                true
             } else {
                 catalog::read_cut(tx, cut)?.is_some()
             };
@@ -231,10 +237,10 @@ impl Evidence<'_> {
             revision,
             EvaluationKind::FreshSensor(self.origin.cursor),
         )?;
-        if let (Some(target), Some(pin)) = (self.target, target_pin)
-            && !evaluation.requests.is_empty()
-        {
-            catalog::publish_cut(tx, target, pin)?;
+        if let (Some(targets), Some(pins)) = (self.targets, pins) {
+            for index in requested {
+                catalog::publish_cut(tx, targets[index], pins[index].clone())?;
+            }
         }
         Ok(())
     }
