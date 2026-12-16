@@ -161,8 +161,10 @@ Add `--installed-supplements` to that same exact-cut command to run the followin
 checks after the maintained matrix and after local H/I/J if that is enabled:
 
 - On both Python lanes, run the installed OpenLineage observation and indexed
-  producer modules (only the staged-native snapshot test is skipped), plus the
-  full ordinary deferral lifecycle. Each lane uses a fresh offline venv.
+  producer modules with the source-matched native test executable for the
+  producer-offline recovery check. Only the staged-native snapshot test is
+  skipped. Each lane also runs the full ordinary deferral lifecycle in a
+  fresh offline venv.
 - On CPython 3.14, run the paired `--json-objects --json-width 4 --smoke
   --exact-resume` check on SQLite (expected native format 94) and dedicated
   PostgreSQL. This fixture requires the pinned cached `postgres:16.4` image

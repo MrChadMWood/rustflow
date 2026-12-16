@@ -533,6 +533,10 @@ class QualificationTests(unittest.TestCase):
                 self.gate.wheel_lane("3.13", "/mock/cpython")
 
     def test_supplements_keep_child_and_evidence_failures_distinct_and_recheck_hashes(self):
+        observation_fixture = self.root / "flow_store-test"
+        self.enterContext(patch.object(
+            self.gate, "observation_store_test", return_value=observation_fixture,
+        ))
         lane = self.root / "python3.14"
         lane.mkdir()
         wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-linux_x86_64.whl"
@@ -554,6 +558,8 @@ class QualificationTests(unittest.TestCase):
                         self.assertEqual(argv[-2:], qualify.OBSERVATION_MODULES)
                         self.assertEqual(kwargs["extra"]["FLOW_INSTALLED_OBSERVATION"],
                                          str(argv[0].with_name("flow")))
+                        self.assertEqual(kwargs["extra"]["OBSERVATION_STORE_TEST"],
+                                         str(observation_fixture))
                         log.write_text(
                             "test_pinned_snapshot_excludes_late_ingestion_and_poison "
                             "(fixture) ... skipped 'requires the staged native snapshot fixture'\n"

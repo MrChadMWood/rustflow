@@ -1272,7 +1272,34 @@ class Gate:
             finally:
                 verify_lane_hashes(wheel, archive, hashes)
 
+    def observation_store_test(self):
+        log = self.out / "observation-store-test-build.log"
+        messages = self.command(
+            ("cargo", "test", "--offline", "--locked", "-p", "flow-store",
+             "--lib", "--no-run", "--message-format=json"),
+            log, capture=True,
+        ).stdout
+        executables = [
+            Path(event["executable"]).resolve(strict=True)
+            for event in map(json.loads, messages.splitlines())
+            if event["reason"] == "compiler-artifact"
+            and event["target"]["name"] == "flow_store"
+            and event["profile"]["test"]
+            and event.get("executable")
+        ]
+        require(len(executables) == 1, "expected one flow-store library test binary")
+        (fixture,) = executables
+        require(
+            fixture.is_relative_to(Path(self.env["CARGO_BUILD_BUILD_DIR"]))
+            and fixture.is_file() and os.access(fixture, os.X_OK),
+            "observation recovery requires the cut-specific flow-store test binary",
+        )
+        with log.open("a") as output:
+            print(f"{sha256(fixture)}  {fixture}", file=output)
+        return fixture
+
     def installed_supplements(self, interpreters):
+        observation_fixture = self.observation_store_test()
         release = (
             build_local_preview.release_versions(ROOT, self.args.commit)
             if self.args.release else None
@@ -1286,7 +1313,8 @@ class Gate:
             try:
                 with tempfile.TemporaryDirectory(prefix="rf-sup-", dir=self.args.tmp_dir) as scratch:
                     self.supplement_checks(
-                        minor, interpreter, lane, wheel, hashes.split()[0], Path(scratch)
+                        minor, interpreter, lane, wheel, hashes.split()[0], Path(scratch),
+                        observation_fixture,
                     )
             except subprocess.CalledProcessError as error:
                 # Keep the child status visible even if the final hash check fails too.
@@ -1297,7 +1325,9 @@ class Gate:
                 with timed(f"{lane.name}/supplements/hash-after"):
                     verify_lane_hashes(wheel, archive, hashes)
 
-    def supplement_checks(self, minor, interpreter, lane, wheel, wheel_digest, scratch):
+    def supplement_checks(
+        self, minor, interpreter, lane, wheel, wheel_digest, scratch, observation_fixture,
+    ):
         log = lane / "supplements-install.log"
         with timed(f"{lane.name}/supplements/install ({log})"):
             python = self.install_wheel(interpreter, scratch / "venv", wheel, log)
@@ -1309,7 +1339,10 @@ class Gate:
                 (python, "-IB", "-c",
                  'import sys, unittest; sys.path.insert(0, "."); unittest.main(module=None)',
                  "-v", *OBSERVATION_MODULES),
-                log, extra=env | {"FLOW_INSTALLED_OBSERVATION": str(python.with_name("flow"))},
+                log, extra=env | {
+                    "FLOW_INSTALLED_OBSERVATION": str(python.with_name("flow")),
+                    "OBSERVATION_STORE_TEST": str(observation_fixture),
+                },
                 cwd=ROOT,
             )
         with timed(f"{lane.name}/supplements/observation-skips ({log})"):
