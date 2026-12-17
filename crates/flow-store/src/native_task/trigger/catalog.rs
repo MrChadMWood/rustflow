@@ -1531,4 +1531,113 @@ mod tests {
             "plan replay cannot requeue a claim"
         );
     }
+
+    /// R32-P12 under concurrency: dispatchers on separate connections plan
+    /// the original run while a trusted catalog writer catches the lagging
+    /// projection up from the accepted evaluation. A newer same-task fact is
+    /// already published. Each planner observes only a wait or the exact
+    /// accepted cut, and the run has one root.
+    #[test]
+    fn lagging_projection_catch_up_races_planners_of_the_original_run() {
+        use std::sync::Barrier;
+        let scratch = Scratch::new("trigger-cut-race");
+        let path = scratch.path().join("tasks.db");
+        let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+        let cut = CatalogTaskCut {
+            task: "orders".into(),
+            definition: blob_digest(b"definition-v1"),
+            inputs: blob_digest(b"inputs"),
+            output_contract: blob_digest(b"output"),
+        };
+        let newer = CatalogTaskCut {
+            definition: blob_digest(b"definition-v2"),
+            ..cut.clone()
+        };
+        let request = TriggerRequest::for_catalog_task("orders-request", &cut).unwrap();
+        writer
+            .accept_trigger_evaluation(&TriggerEvaluation {
+                trigger: "sensor".into(),
+                id: "e1".into(),
+                expected_revision: 0,
+                next_cursor: b"cursor".to_vec(),
+                requests: vec![request.clone()],
+            })
+            .unwrap();
+        writer.publish_catalog_task_cut(&newer).unwrap();
+        let run = writer
+            .create_or_get_trigger_run("sensor", &request)
+            .unwrap();
+        assert_eq!(writer.plan_catalog_trigger_task(&run).unwrap(), None);
+        let exact = cut.invocation(&run.id).unwrap();
+
+        const PLANNERS: usize = 2;
+        let barrier = Barrier::new(PLANNERS + 1);
+        let observed = std::thread::scope(|scope| {
+            let planners: Vec<_> = (0..PLANNERS)
+                .map(|_| {
+                    let (path, barrier, run) = (&path, &barrier, &run);
+                    scope.spawn(move || {
+                        let mut dispatcher = SqliteTaskStore::open(path).unwrap();
+                        barrier.wait();
+                        // Poll as a dispatcher would; pause between write
+                        // transactions so SQLite's busy handler admits the writer.
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        let mut seen = Vec::new();
+                        while std::time::Instant::now() < until {
+                            let planned = dispatcher.plan_catalog_trigger_task(run).unwrap();
+                            let done = planned.is_some();
+                            seen.push(planned);
+                            if done {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                        seen
+                    })
+                })
+                .collect();
+            let mut projector = SqliteTaskStore::open(&path).unwrap();
+            barrier.wait();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(
+                projector
+                    .project_accepted_trigger_catalog_cut("sensor", "e1", &request.key, &cut)
+                    .unwrap(),
+                exact.id.revision
+            );
+            planners
+                .into_iter()
+                .map(|planner| planner.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let mut observed_waits = 0;
+        for seen in &observed {
+            let (last, waits) = seen.split_last().unwrap();
+            assert_eq!(
+                last.as_ref(),
+                Some(&exact),
+                "planner never saw the catch-up"
+            );
+            assert!(waits.iter().all(Option::is_none), "{waits:?}");
+            observed_waits += waits.len();
+        }
+        // The planners started before the 20 ms projection delay.
+        assert!(observed_waits > 0);
+        let roots: i64 = writer
+            .conn
+            .query_row(
+                "SELECT count(*) FROM invocation WHERE run = ?1",
+                [&run.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(roots, 1);
+        assert_eq!(
+            writer.ready(None, 4).unwrap().ready,
+            std::slice::from_ref(&exact.id)
+        );
+        writer.acknowledge_trigger_request(&run).unwrap();
+        assert!(writer.pending_trigger_requests(4).unwrap().is_empty());
+        assert_eq!(writer.plan_catalog_trigger_task(&run).unwrap(), Some(exact));
+    }
 }
