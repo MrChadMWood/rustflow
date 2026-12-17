@@ -1430,7 +1430,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-regroup-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "Same checks as R32-P33. A fresh run, group or operation ID cannot repeat protected B1. That holds for B1 regrouped with B2 on the same target or on a nonoverlapping resource, and for B1 alone under a new operation. The candidates are refused while B1 is held, after SQLite reopen or from a PostgreSQL peer connection, after a SIGKILL PostgreSQL restart, after exclusion-only release, and after a successful or empty B1 outcome. No trusted body runs. Distinct applications proceed: B2 alone, a corrected B1 version, and an explicitly authorized processing generation 2 for B1.",
+        "limitations": "Native store and runtime worker seams with fixture bodies on the ungated protected operation-binding route, not an installed Python journey, gated consumption intent, destination receipt or real external effect. Reconciliation or non-start resolution of the held original is not exercised here. A new processing generation is accepted as an already authorized reprocessing choice; the store does not check who authorized it. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped."
+      }
     },
     {
       "acceptance_id": "R32-W26",
@@ -2565,7 +2570,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-regroup-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "On SQLite and PostgreSQL 16.4, protected load {B1} is admitted on the production target. Then four candidates are submitted, each a fresh run with a new definition, revision, task, group and operation: B1 regrouped with B2 on the same target, B2 and B1 on a nonoverlapping resource, B1 alone under a new operation, and the original operation over B2 alone. In both cases below, claim_protected, ordinary claim, and the trusted run_ordinary seam refuse every candidate, and no body runs. Ordinary discovery does not offer them, and repeat_conflict names B1's retained application key or the original operation key. Case 1: B1's lease lapses into a PriorDispatchUnresolved hold. Refusal persists after SQLite reopen, from a PostgreSQL peer connection, after a SIGKILL PostgreSQL restart, after cancellation, and after an exclusion-only release that records no repeat decision (release_without_repeat on SQLite, release_stopped_and_assessed on PostgreSQL). Case 2: B1 completes with a non-empty or an empty outcome. The original receipt is unchanged. Independent B3 completes on another target while B1 is held. After release or success, B2 alone, a corrected B1 version and B1 under processing generation 2 are admitted on the same target.",
+        "limitations": "Native store and runtime worker seams with fixture bodies on the ungated protected operation-binding route, not an installed Python journey, gated consumption intent, destination receipt or real external effect. Reconciliation or non-start resolution of the held original is not exercised here. A new processing generation is accepted as an already authorized reprocessing choice; the store does not check who authorized it. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped."
+      }
     },
     {
       "acceptance_id": "R32-P34",
