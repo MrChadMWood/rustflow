@@ -180,14 +180,7 @@ fn empty_predicate_journey(engine: &Path) {
         &tue_ids,
         after_empty("materialization", "mon", &monday),
     );
-    let data_wed = descriptor(
-        "data",
-        &data_policy,
-        "data-wed",
-        3,
-        &wed_ids,
-        after_tuesday,
-    );
+    let data_wed = descriptor("data", &data_policy, "data-wed", 3, &wed_ids, after_tuesday);
 
     // The scope policy must be the order itself; a swapped predicate, a
     // wrong prior window or a nonempty batch as the empty origin cannot bind.

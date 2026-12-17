@@ -107,7 +107,12 @@ fn load(path: &Path, uid: u32) -> Result<Issued> {
 /// Read-only source progress and identity-based pending selection through
 /// the dedicated socket. Any issued plan of the workspace names the
 /// deployment; nothing is submitted, claimed, dispatched or verified.
-fn read_source(operation: &str, args: &[String], endpoint: &SocketEndpoint, uid: u32) -> Result<u8> {
+fn read_source(
+    operation: &str,
+    args: &[String],
+    endpoint: &SocketEndpoint,
+    uid: u32,
+) -> Result<u8> {
     let (plan, source, rest) = match args {
         [plan, source, rest @ ..] => (plan, source, rest),
         _ => return Err(Error::Usage),

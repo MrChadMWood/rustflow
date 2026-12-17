@@ -152,7 +152,10 @@ impl Order {
         })
     }
 
-    fn boundary<'a>(&'a self, empty: Option<&'a CompletedEmptyOrder>) -> OrderedCaptureBoundary<'a> {
+    fn boundary<'a>(
+        &'a self,
+        empty: Option<&'a CompletedEmptyOrder>,
+    ) -> OrderedCaptureBoundary<'a> {
         let edge = match self {
             Self::Initial { .. } => None,
             Self::After { prior, first, .. } => Some(CaptureOrderSuffix {

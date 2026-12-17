@@ -161,6 +161,7 @@ pub(crate) enum Error {
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
+    OrderedDeclarationRefused,
     CaptureConfig,
     CaptureSnapshot,
     NotApproved,
@@ -230,6 +231,7 @@ impl Error {
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: the delivery does not follow the target's bound order (its previous accepted nonempty batch, empty origin and predicate); nothing was dispatched",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()

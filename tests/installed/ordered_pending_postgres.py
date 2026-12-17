@@ -29,6 +29,7 @@ from ordinary_capture_declaration import COLUMNS, ROW, STREAM, private_file
 from postgres_preview import Journey
 
 CASES = ("empty-predicate", "load-failure", "correction")
+REFUSED = "ORDERED_DECLARATION_REFUSED"
 LEASE_SECONDS = 10
 
 
@@ -166,7 +167,7 @@ def empty_predicate(root, pg):
     require(ws.run("ordered-status", *data.pins(tuesday, 3))["status"] == "unconfirmed",
             "a waiting successor reported a settled delivery")
     # A declaration cannot swap its scope's predicate.
-    data.deliver(*data.pins(tuesday, 3, extra=origin("task-success")), code=2)
+    data.deliver(*data.pins(tuesday, 3, extra=origin("task-success")), code=2, error=REFUSED)
     require(data.epoch_zero("orders-2") and not data.rows(), "a swapped predicate changed the data target")
 
     later = task.deliver(*task.pins(wednesday, 3, prior=tuesday))
@@ -253,8 +254,8 @@ def correction(root, pg):
             "a later batch passed the unapplied correction")
     # The correction cannot be placed before or beside the applied batch,
     # and the later batch cannot skip it.
-    inbox.deliver(*inbox.pins(corrected, 4), code=2)
-    inbox.deliver(*inbox.pins(fourth, 4, prior=first), code=2)
+    inbox.deliver(*inbox.pins(corrected, 4), code=2, error=REFUSED)
+    inbox.deliver(*inbox.pins(fourth, 4, prior=first), code=2, error=REFUSED)
     require(len(inbox.rows()) == 1, "a refused declaration changed the destination")
     applied = inbox.deliver(*inbox.pins(corrected, 4, prior=first))
     require(applied["status"] == "accepted", "the correction was not applied after its predecessor")

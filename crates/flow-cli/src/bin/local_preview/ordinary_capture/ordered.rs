@@ -9,7 +9,7 @@ use flow_model::{
 };
 use flow_runtime::{
     capture_inbox::{InboxBinding, dispatch_ordered_local_inbox, orders_inbox_reader},
-    protected_consumption::{Dispatch, DispatchResult},
+    protected_consumption::{Dispatch, DispatchError, DispatchResult},
 };
 use flow_store::{
     destination_inbox::{Inbox, orders},
@@ -390,7 +390,9 @@ pub(super) fn execute(
             prior: prior.boundary(),
             first,
         }),
-        (None, Some((_, order))) => OrderedCaptureBoundary::AfterCompletedEmpty { order, next: first },
+        (None, Some((_, order))) => {
+            OrderedCaptureBoundary::AfterCompletedEmpty { order, next: first }
+        }
         (None, None) => OrderedCaptureBoundary::Initial,
     };
     let scope = scope(incarnation)?;
@@ -470,16 +472,20 @@ pub(super) fn execute(
         reader.require_local_merge_sensor(&pins(), evaluation)?;
         true
     } else {
-        reader.matches_ordered_gated_consumption(
-            deployment,
-            &id,
-            &definition,
-            &scope,
-            &exact,
-            boundary(),
-            first,
-            &writes,
-        )?
+        // A retained declaration with another edge, origin or predicate is a
+        // definite refusal of this one, not an uncertain store failure.
+        reader
+            .matches_ordered_gated_consumption(
+                deployment,
+                &id,
+                &definition,
+                &scope,
+                &exact,
+                boundary(),
+                first,
+                &writes,
+            )
+            .map_err(refused)?
     };
     if let ("ordered-reconcile", [path, attempt, generation]) = (operation, operands) {
         if !submitted {
@@ -587,7 +593,15 @@ pub(super) fn execute(
             }
         },
     )
-    .map_err(|_| Error::InboxUnconfirmed)?;
+    .map_err(|error| match error {
+        // The native declaration or reservation refused before any dispatch
+        // grant: its transaction rolled back and the destination is untouched.
+        DispatchError::Preflight(flow_store_postgres::Error::Rejected(_))
+        | DispatchError::Claim(flow_store_postgres::Error::Rejected(_)) => {
+            Error::OrderedDeclarationRefused
+        }
+        _ => Error::InboxUnconfirmed,
+    })?;
     if let Some(reason) = denial {
         write_response(&json!({
             "version": 1, "status": "not_admitted", "capture_receipt": landing.receipt,
@@ -603,6 +617,13 @@ pub(super) fn execute(
         ),
         DispatchResult::NotAdmitted => report(&landing.receipt, status()?, "not_admitted"),
         DispatchResult::Uncertain => report(&landing.receipt, status()?, "unconfirmed"),
+    }
+}
+
+fn refused(error: flow_store_postgres::Error) -> Error {
+    match error {
+        flow_store_postgres::Error::Rejected(_) => Error::OrderedDeclarationRefused,
+        other => other.into(),
     }
 }
 
