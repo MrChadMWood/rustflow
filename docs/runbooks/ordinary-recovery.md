@@ -113,8 +113,9 @@ local-preview-v1 "$REVISION" "$TASK"`, and `release-without-repeat` to
 release exclusion while keeping the once admission. The revision is the
 `parent_revision` reported by `flow rerun ... --dry-run` for an unaffected task.
 No command in this release authorizes another attempt of a once scope on
-this route; reconcile the external effect yourself and keep or release the
-hold.
+this route: the route submits no replacement invocation, so
+`flow recovery repeat-once` refuses it with `DELIBERATE_REPEAT_DENIED`.
+Reconcile the external effect yourself and keep or release the hold.
 
 The admission belongs to the database. A new `flow run` against the same
 database is refused, but a different database is a separate deployment and
@@ -189,8 +190,53 @@ bar repeats. A fresh operation can use released scopes when its own admission
 allows it. This route supports original operation-keyed ungated and write-once
 holds with durable guards for possible dispatch. It refuses mere reservations,
 sealed non-start, and holds without independent admission guards. Dedicated
-destination-reconciliation recipes, assessed inbox stop, deliberate repeat
-authorization and shared operation are separate.
+destination-reconciliation recipes, assessed inbox stop and shared operation
+are separate. A release is never permission to repeat; use the next section
+for a deliberate repeat.
+
+## Record a deliberate repeat of a held once-only scope
+
+On Linux with the same owner-private SQLite path or PostgreSQL socket, the
+deployment owner can record one deliberate exception for a held write-once
+original: permission for one named replacement to act on the same scope even
+though the original may have acted. Use it only if possible overlap and
+duplicate effects are acceptable; nothing here stops the old process or
+assesses its effects. The replacement must already be submitted as a gated
+write-once invocation with the original's definition, inputs, output contract
+and exact write scopes in the same deployment. The original must be held after
+an authorized or ungated dispatch, not sealed as non-start or abandoned.
+
+```sh
+flow recovery hold "$DB" "$RUN" "$REVISION" "$TASK" --json
+flow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" \
+  "$RUN" "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" \
+  "$REPLACEMENT_RUN" "$REPLACEMENT_REVISION" "$REPLACEMENT_TASK" \
+  "$ACTOR" "$REASON" possible_overlap_and_duplicate_effects --json
+flow recovery once-recovery "$DB" "$RUN" "$REVISION" "$TASK" --json
+```
+
+For PostgreSQL replace `"$DB"` with `--postgres-socket "$SOCKET_DIR" 5432
+"$DATABASE" "$ROLE"`; the `once-recovery` read then also takes `"$NAMESPACE"
+"$INCARNATION"` before the invocation. The last operand is the explicit risk
+acceptance and has no default. The SDK equivalents are `repeat_once` (keyword
+arguments, `risk="possible_overlap_and_duplicate_effects"`) and
+`repeat_once_history`.
+
+The record is stored separately from any release: the full original hold and
+scopes, deployment, named replacement, actor, reason and the risk label.
+Recording does not release exclusion, reserve the replacement or start
+anything, and a queued repeat stays blocked. The decision is spent by one
+explicit replacement run through the trusted native replacement worker; this
+release has no public command that runs the replacement body. After that run,
+or after a different decision, further repeat decisions on the hold are
+denied, and the original and other queued repeats stay refused.
+
+A changed attempt, generation, deployment, replacement, actor or reason is
+`DELIBERATE_REPEAT_DENIED` without a record; an exact replay returns the
+original record, also after the replacement ran. After
+`DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY` (SDK `RepeatOnceUnknown`), read
+`once-recovery` before acting. Releasing exclusion without repeat records no
+such decision, and a released hold can no longer receive one.
 
 A held stock append-inbox delivery uses its own installed resolution:
 reconcile an original that the inbox applied, or seal a reservation that was

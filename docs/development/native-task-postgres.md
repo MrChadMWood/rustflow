@@ -1088,3 +1088,13 @@ effective UID); otherwise it answers `EXCLUSION_RELEASE_DENIED` before
 connecting. An unknown or inactive deployment identity is also denied. The role's server-side privileges remain the access boundary.
 `flow recovery authority` stays SQLite-only; read the PostgreSQL identity with
 `flow recovery-status --postgres`.
+
+The public `flow recovery repeat-once --postgres-socket DIR PORT DB ROLE ...`
+command and SDK `repeat_once(PostgresRecoverySocket(...), ...)` record a
+deliberate once-recovery repeat through `record_once_recovery` with the same
+owner-session checks; a socket directory that is not owner-private answers
+`DELIBERATE_REPEAT_DENIED` before connecting. The command reads the live hold
+in that session, requires the selected attempt and hold generation, and
+returns the retained record on exact replay. `once-recovery` and SDK
+`repeat_once_history` read it through the read-only session. Recording does
+not release, reserve or dispatch; `run_once_replacement` remains the only use.

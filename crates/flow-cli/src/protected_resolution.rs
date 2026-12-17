@@ -102,13 +102,14 @@ impl<'a> PostgresSocket<'a> {
     fn owner(
         &self,
         deployment: flow_model::native_task::Deployment,
+        denied: Error,
+        application: &str,
     ) -> Result<flow_store_postgres::PostgresTasks, Error> {
         use std::os::unix::fs::MetadataExt;
-        const DENIED: Error = Error("EXCLUSION_RELEASE_DENIED");
         let uid = rustix::process::geteuid().as_raw();
-        let dir = std::fs::symlink_metadata(self.dir).map_err(|_| DENIED)?;
+        let dir = std::fs::symlink_metadata(self.dir).map_err(|_| denied)?;
         if !dir.is_dir() || dir.uid() != uid || dir.mode() & 0o7777 != 0o700 {
-            return Err(DENIED);
+            return Err(denied);
         }
         let reader = crate::private_postgres_reader::SocketReader {
             socket_dir: self.dir.to_path_buf(),
@@ -118,13 +119,13 @@ impl<'a> PostgresSocket<'a> {
             reader_role: self.role.into(),
         };
         if !reader.is_valid() {
-            return Err(DENIED);
+            return Err(denied);
         }
-        let client = reader.connect_owner("rustflow_exclusion_release", Error("READ_FAILED"))?;
+        let client = reader.connect_owner(application, Error("READ_FAILED"))?;
         // An unknown or inactive deployment identity is a definitive refusal.
         flow_store_postgres::PostgresTasks::attach(client, deployment).map_err(
             |error| match error {
-                flow_store_postgres::Error::Rejected(_) => DENIED,
+                flow_store_postgres::Error::Rejected(_) => denied,
                 other => pg_error(other),
             },
         )
@@ -186,7 +187,11 @@ pub(crate) fn release_without_repeat(args: &[OsString]) -> Result<Value, Error> 
         return Err(INVALID);
     }
     if let Some(postgres) = postgres {
-        let mut store = postgres.owner(request.authority.clone())?;
+        let mut store = postgres.owner(
+            request.authority.clone(),
+            Error("EXCLUSION_RELEASE_DENIED"),
+            "rustflow_exclusion_release",
+        )?;
         let record = store
             .release_without_repeat(&request)
             .map_err(|err| match err {
@@ -209,6 +214,172 @@ pub(crate) fn release_without_repeat(args: &[OsString]) -> Result<Value, Error> 
             _ => Error("EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY"),
         })?;
     Ok(exclusion_record(&record))
+}
+
+/// Record one deliberate repeat for an exact held once-only original, naming
+/// one already submitted replacement. Same operator boundary as the
+/// exclusion-only release. Recording neither releases exclusion nor
+/// dispatches: only an explicit replacement run may spend the decision once.
+#[cfg(target_os = "linux")]
+pub(crate) fn repeat_once(args: &[OsString]) -> Result<Value, Error> {
+    use flow_model::{
+        native_repeat::RepeatRisk,
+        native_task::{Deployment, TRIGGER_RUN_PREFIX},
+        once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
+        protected_admission::StableKey,
+    };
+    const DENIED: Error = Error("DELIBERATE_REPEAT_DENIED");
+    const UNKNOWN: Error = Error("DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY");
+    let (postgres, db, args) = match args {
+        [flag, dir, port, database, role, rest @ ..] if flag == "--postgres-socket" => (
+            Some(PostgresSocket::parse(dir, port, database, role)?),
+            None,
+            rest,
+        ),
+        [db, rest @ ..] => (None, Some(db), rest),
+        [] => return Err(INVALID),
+    };
+    let [
+        namespace,
+        incarnation,
+        run,
+        revision,
+        task,
+        attempt,
+        generation,
+        replacement_run,
+        replacement_revision,
+        replacement_task,
+        actor,
+        reason,
+        risk,
+    ] = args
+    else {
+        return Err(INVALID);
+    };
+    // Explicit risk acceptance is a required literal, never a default.
+    if risk != "possible_overlap_and_duplicate_effects" {
+        return Err(INVALID);
+    }
+    let key = |value| StableKey::new(stable(value)?).map_err(|_| INVALID);
+    let authority = Deployment {
+        namespace: stable(namespace)?.into(),
+        incarnation: stable(incarnation)?.into(),
+    };
+    let original = invocation(run, revision, task)?;
+    let replacement = invocation(replacement_run, replacement_revision, replacement_task)?;
+    let attempt = key(attempt)?;
+    let generation: i64 = number(generation)?;
+    let (actor, reason) = (key(actor)?, key(reason)?);
+    if generation <= 0 || replacement == original || replacement.run.starts_with(TRIGGER_RUN_PREFIX)
+    {
+        return Err(INVALID);
+    }
+    let selected = |record: &OnceRecoveryRequest| {
+        record.authority == authority
+            && record.original.summary.invocation == original
+            && record.original.summary.attempt == attempt.as_str()
+            && record.original.summary.generation == generation
+            && record.replacement == replacement
+            && record.actor == actor
+            && record.reason == reason
+            && matches!(record.action, OnceRecoveryAction::DeliberateRepeat { .. })
+    };
+    let request = |hold| OnceRecoveryRequest {
+        authority: authority.clone(),
+        original: hold,
+        replacement: replacement.clone(),
+        actor: actor.clone(),
+        reason: reason.clone(),
+        action: OnceRecoveryAction::DeliberateRepeat {
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        },
+    };
+    if let Some(postgres) = postgres {
+        use flow_store_postgres::Error as PgError;
+        let mut store = postgres.owner(authority.clone(), DENIED, "rustflow_deliberate_repeat")?;
+        let deny = |error| match error {
+            PgError::Rejected(_) => DENIED,
+            other => pg_error(other),
+        };
+        // An exact replay returns the retained decision; any other prior
+        // decision on this original is never replaced.
+        if let Some(prior) = store.lookup_once_recovery(&original).map_err(deny)? {
+            return selected(&prior)
+                .then(|| once_recovery_record(&prior))
+                .ok_or(DENIED);
+        }
+        let hold = store.inspect_hold(&original).map_err(deny)?.ok_or(DENIED)?;
+        if hold.summary.attempt != attempt.as_str() || hold.summary.generation != generation {
+            return Err(DENIED);
+        }
+        let request = request(hold);
+        store
+            .record_once_recovery(&request)
+            .map_err(|error| match error {
+                PgError::Rejected(_) => DENIED,
+                _ => UNKNOWN,
+            })?;
+        return Ok(once_recovery_record(&request));
+    }
+    let path = Path::new(db.ok_or(INVALID)?);
+    crate::private_operator_config::validate_private_database(
+        path,
+        rustix::process::geteuid().as_raw(),
+    )
+    .map_err(|_| DENIED)?;
+    let mut store = SqliteTaskStore::open(path).map_err(read_error)?;
+    if TaskCommands::deployment(&store) != &authority {
+        return Err(DENIED);
+    }
+    let deny = |error| match error {
+        CommandError::Rejected(_) => DENIED,
+        other => read_error(other),
+    };
+    if let Some(prior) = store.lookup_once_recovery(&original).map_err(deny)? {
+        return selected(&prior)
+            .then(|| once_recovery_record(&prior))
+            .ok_or(DENIED);
+    }
+    let hold = store.inspect_hold(&original).map_err(deny)?.ok_or(DENIED)?;
+    if hold.summary.attempt != attempt.as_str() || hold.summary.generation != generation {
+        return Err(DENIED);
+    }
+    let request = request(hold);
+    store
+        .record_once_recovery(&request)
+        .map_err(|error| match error {
+            CommandError::Rejected(_) => DENIED,
+            _ => UNKNOWN,
+        })?;
+    Ok(once_recovery_record(&request))
+}
+
+/// One retained once-recovery audit: a deliberate repeat or a non-start.
+pub(crate) fn once_recovery_record(
+    record: &flow_model::once_recovery::OnceRecoveryRequest,
+) -> Value {
+    use flow_model::{native_repeat::RepeatRisk, once_recovery::OnceRecoveryAction};
+    let (action, evidence) = match &record.action {
+        OnceRecoveryAction::NonStart { seal } => (
+            "non_start",
+            json!({
+                "authority":seal.authority,"original":details(&seal.original),
+                "actor":seal.actor.as_str(),"reason":seal.reason.as_str(),
+            }),
+        ),
+        OnceRecoveryAction::DeliberateRepeat { risk } => {
+            let risk = match risk {
+                RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects => {
+                    "possible_overlap_and_duplicate_effects"
+                }
+            };
+            ("deliberate_repeat", json!({"risk":risk}))
+        }
+    };
+    json!({"authority":record.authority,"original":details(&record.original),
+        "replacement":record.replacement,"actor":record.actor.as_str(),"reason":record.reason.as_str(),
+        "action":action,"evidence":evidence})
 }
 
 #[allow(
@@ -305,9 +476,9 @@ pub(crate) fn installed(
     use flow_model::native_consumption::ConsumptionReconciliationHistory;
     use std::{io::Write, process::ExitCode};
 
-    // At most verb + fourteen operands (PostgreSQL release) + --json, and one
-    // extra to detect overflow.
-    let mut args: Vec<_> = args.by_ref().take(17).collect();
+    // At most verb + eighteen operands (PostgreSQL deliberate repeat) +
+    // --json, and one extra to detect overflow.
+    let mut args: Vec<_> = args.by_ref().take(21).collect();
     let json_mode = args.last().is_some_and(|arg| arg == "--json");
     if json_mode {
         args.pop();
@@ -320,6 +491,10 @@ pub(crate) fn installed(
             "flow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
             "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
             "flow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
+            "flow recovery repeat-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
+            "flow recovery repeat-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
+            "flow recovery once-recovery NATIVE_DB RUN REVISION TASK [--json]\n",
+            "flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
             "flow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
             "flow recovery reconcile-inbox|seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION [--json]"
@@ -358,11 +533,19 @@ pub(crate) fn installed(
                 &store.list_holds(after, limit).map_err(read_error)?,
             ))
         }),
-        [verb, db, run, revision, task] if verb == "hold" || verb == "exclusion-release" => {
+        [verb, db, run, revision, task]
+            if verb == "hold" || verb == "exclusion-release" || verb == "once-recovery" =>
+        {
             invocation(run, revision, task).and_then(|id| {
                 let path = Path::new(db);
                 if verb == "exclusion-release" {
                     return exclusion_history(path, &id);
+                }
+                if verb == "once-recovery" {
+                    let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
+                    let record = store.lookup_once_recovery(&id).map_err(read_error)?;
+                    return Ok(json!({"invocation":id,"found":record.is_some(),
+                        "record":record.as_ref().map(once_recovery_record)}));
                 }
                 let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
                 let record = store.inspect_hold(&id).map_err(read_error)?;
@@ -382,7 +565,9 @@ pub(crate) fn installed(
             run,
             revision,
             task,
-        ] if flag == "--postgres-socket" && (verb == "hold" || verb == "exclusion-release") => {
+        ] if flag == "--postgres-socket"
+            && (verb == "hold" || verb == "exclusion-release" || verb == "once-recovery") =>
+        {
             invocation(run, revision, task).and_then(|id| {
                 let deployment = flow_model::native_task::Deployment {
                     namespace: stable(namespace)?.into(),
@@ -395,6 +580,12 @@ pub(crate) fn installed(
                         .map_err(pg_error)?
                         .as_ref()
                         .map(details)
+                } else if verb == "once-recovery" {
+                    store
+                        .lookup_once_recovery(&id)
+                        .map_err(pg_error)?
+                        .as_ref()
+                        .map(once_recovery_record)
                 } else {
                     store
                         .lookup_exclusion_release(&id)
@@ -406,6 +597,7 @@ pub(crate) fn installed(
             })
         }
         [verb, rest @ ..] if verb == "release-without-repeat" => release_without_repeat(rest),
+        [verb, rest @ ..] if verb == "repeat-once" => repeat_once(rest),
         _ => Err(INVALID),
     };
     let error = result.as_ref().err().copied();

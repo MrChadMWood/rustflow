@@ -1619,6 +1619,26 @@ the explicit repeat-risk acknowledgment. A successful `found: false` with
 survives use and is not a claimability check, permission to retry, or evidence
 that an external effect has stopped.
 
+The deployment owner records a deliberate repeat (never a non-start) through
+the public `flow recovery repeat-once` command or SDK `repeat_once`, with the
+same operator boundary as `release-without-repeat`: an owner-private SQLite
+path, or `--postgres-socket DIR PORT DB ROLE` with an owner-private (0700)
+socket directory owned by the caller's effective UID. The operands name the
+deployment, the original invocation, its held attempt and hold generation, the
+already submitted replacement, actor, reason and the required literal
+`possible_overlap_and_duplicate_effects`. The command reads the live hold in
+the writable session, refuses a changed attempt or generation, and passes the
+full hold to `record_once_recovery`; it adds no authority model or record. An
+exact replay returns the retained record, also after use; any other prior
+decision on the original, a missing or non-gated-once replacement, an inactive
+or different deployment and a native refusal are `DELIBERATE_REPEAT_DENIED`
+with no record. A failure after the store accepted the request is
+`DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY`; read `once-recovery` before acting.
+Recording neither releases exclusion nor reserves or dispatches the
+replacement; only one explicit `run_once_replacement` spends it. The ordinary
+declared once route (`@task(once=...)`) submits no replacement invocation, so
+the command refuses there.
+
 In both stores, the separate trusted `reserve_once_recovery` spends an exact audit at
 most once. In one transaction it checks live authority and hold, abandonment,
 worker readiness, full original guard ownership and other exclusions. It
@@ -1684,7 +1704,23 @@ release survives as separate history, cannot be reserved, and the release
 does not dispatch it. Stale selectors, an unauthorized reservation, a sealed
 non-start, a changed actor or reason and, on PostgreSQL, a socket directory
 that is not owner-private are denied without a record; exact replay and two
-concurrent CLI calls return one record.
+concurrent CLI calls return one record. On the gated route that earlier
+decision is recorded through the public `repeat-once` route.
+
+The same test file's `deliberate_repeat_runs_one_explicit_replacement`
+journey (W20; native CLI on SQLite, PostgreSQL with `RECOVERY_PG_SOCKET`, and
+the installed console script and SDK through the same script) records a
+deliberate repeat for a held, authorized gated once original through the
+public route. A stale attempt, generation or incarnation, an unsubmitted
+replacement, an unheld original, a missing risk literal and a non-private
+PostgreSQL socket directory are refused without changing the hold or history.
+Two concurrent console calls and an exact replay return one record; a changed
+actor, reason or replacement is denied. Recording leaves the hold, offers
+nothing and reserves neither the named replacement nor a queued repeat. One
+explicit `run_once_replacement` then runs the replacement body once; a second
+call, the queued repeat and the original stay refused, a later decision is
+denied, exact replay still returns the record, and exclusion-only release of
+the spent hold is denied.
 
 #### Regrouping checks (R32-P33/W25)
 
