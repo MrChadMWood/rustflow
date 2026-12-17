@@ -1626,7 +1626,7 @@ backfill plan reads refuse `once` declarations.
 
 ##### Manual resolution of a held ordinary once task
 
-Format 98 adds `once_reconciliation` (`preview_once.sql`,
+Format 99 adds `once_reconciliation` (`preview_once.sql`,
 `preview_once/resolution.rs`). `reconcile_preview_once` records an
 operator-confirmed scalar result (`null`, boolean or integer) for the exact
 held attempt and hold generation of an unresolved or cancelled ordinary once

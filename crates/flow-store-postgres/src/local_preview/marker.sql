@@ -4,6 +4,10 @@ CREATE TABLE flow_native_v1.local_preview_v1 (
     linked boolean NOT NULL,
     ordinary_input_bindings bytea,
     ordinary_inputs_sealed boolean NOT NULL DEFAULT false,
+    -- Durable run-wide cancellation intent, recorded once with every
+    -- per-task native decision in the same transaction.
+    run_cancel_requested_ms bigint CONSTRAINT run_cancellation_intent
+        CHECK (run_cancel_requested_ms IS NULL OR run_cancel_requested_ms > 0),
     CONSTRAINT ordinary_inputs_pin CHECK (
         ordinary_inputs_sealed = (ordinary_input_bindings IS NOT NULL)
         AND (NOT ordinary_inputs_sealed OR
@@ -25,3 +29,18 @@ CREATE TRIGGER ordinary_inputs_immutable
 BEFORE UPDATE OF linked, ordinary_input_bindings, ordinary_inputs_sealed
 ON flow_native_v1.local_preview_v1 FOR EACH ROW
 EXECUTE FUNCTION flow_native_v1.keep_ordinary_inputs();
+
+CREATE FUNCTION flow_native_v1.keep_run_cancellation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF OLD.run_cancel_requested_ms IS NOT NULL THEN
+        RAISE EXCEPTION 'run cancellation intent is immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER run_cancellation_immutable
+BEFORE UPDATE OF run_cancel_requested_ms
+ON flow_native_v1.local_preview_v1 FOR EACH ROW
+EXECUTE FUNCTION flow_native_v1.keep_run_cancellation();

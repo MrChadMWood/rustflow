@@ -356,6 +356,38 @@ mod resolution {
         }
     }
 
+    /// The retained plan still matches its source, as `flow resume` checks.
+    fn verify(graph: &Graph) {
+        let seed_key = [graph.seed.id.task.clone()];
+        let held_key = [graph.held.id.task.clone()];
+        let plan = [
+            PreviewSubmission {
+                invocation: &graph.seed,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &graph.held,
+                predecessors: &seed_key,
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &graph.child,
+                predecessors: &held_key,
+                retry: None,
+            },
+        ];
+        let once: PreviewOnceScopes = [(
+            "protected".to_owned(),
+            scope("warehouse:orders", Some("day-1")),
+        )]
+        .into();
+        graph
+            .store
+            .verify_local_preview_once_plan(&plan, None, &once)
+            .unwrap();
+    }
+
     fn reconcile(graph: &Graph, id: &InvocationId, value: ReturnValue) -> OnceReconcileRequest {
         let hold = graph.store.inspect_hold(id).unwrap().unwrap();
         OnceReconcileRequest {
@@ -474,6 +506,7 @@ mod resolution {
                 .unwrap()
                 .is_none()
         );
+        verify(&graph);
         // Downstream reads the reconciled result through ordinary readiness.
         let ready = graph.store.ready(None, MAX_TASKS).unwrap().ready;
         assert_eq!(ready, vec![graph.child.id.clone()]);
@@ -540,6 +573,7 @@ mod resolution {
         request.replacement = replacement_id(&held);
         assert!(graph.store.record_once_recovery(&request).unwrap());
         assert!(!graph.store.record_once_recovery(&request).unwrap());
+        verify(&graph);
         // Recording grants nothing: the hold stays, nothing is ready, and a
         // reconciliation cannot race the recorded decision.
         assert!(graph.store.inspect_hold(&held).unwrap().is_some());
@@ -763,5 +797,53 @@ mod resolution {
         assert!(store.record_once_recovery(&repeat).is_err());
         assert_eq!(store.inspect_hold(&task.id).unwrap(), Some(hold));
         assert_eq!(state(&store, "flaky"), "failed");
+    }
+
+    #[test]
+    fn run_wide_cancellation_and_a_deliberate_repeat_exclude_each_other() {
+        // Cancelled first: no repeat can be recorded or submitted.
+        let mut graph = held_graph("once-repeat-cancelled");
+        graph.store.cancel_local_preview_run().unwrap();
+        let request = repeat(&graph);
+        assert!(matches!(
+            graph.store.record_once_recovery(&request),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            graph
+                .store
+                .pending_preview_once_repeats()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            graph
+                .store
+                .preview_once_replacement_inputs(&graph.held.id)
+                .ok()
+                .map(|inputs| inputs.len()),
+            Some(1),
+        );
+        let repeats: i64 = graph
+            .store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM invocation WHERE run = ?1",
+                [REPEAT_RUN],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(repeats, 0);
+        // Recorded first: run-wide cancellation is refused rather than
+        // leave the submitted replacement runnable outside the intent.
+        let mut graph = held_graph("once-repeat-then-cancel");
+        let request = repeat(&graph);
+        assert!(graph.store.record_once_recovery(&request).unwrap());
+        assert!(graph.store.cancel_local_preview_run().is_err());
+        assert_eq!(graph.store.local_preview_run_cancellation().unwrap(), None);
+        assert_eq!(
+            graph.store.pending_preview_once_repeats().unwrap(),
+            vec![request]
+        );
     }
 }

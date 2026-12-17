@@ -3,7 +3,8 @@
 use flow_model::native_task::{
     Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
-    Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
+    Recovery, Rejection, RunCancellation, TaskCommands, canonical_predecessors, valid_digest,
+    valid_key,
 };
 use flow_model::ordinary_retry::{RetryBackoff, RetryPolicy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
@@ -200,7 +201,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 71;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 98;
+const ORDINARY_FORMAT_VERSION: i32 = 99;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -302,6 +303,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(include_str!(
             "native_task/preview_materialization/staging.sql"
         ))?;
+        conn.execute_batch(include_str!("native_task/preview_run_cancellation.sql"))?;
         conn.execute_batch(include_str!("native_task/preview_once.sql"))?;
     }
     #[cfg(not(target_os = "linux"))]

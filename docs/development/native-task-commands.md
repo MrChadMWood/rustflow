@@ -115,7 +115,10 @@ and renewal, but it does not stop the body or prove anything about its external
 effects. Even explicitly retry-safe work with a prior dispatch is held rather
 than labelled never started. Cancellation replay returns the retained disposition;
 unknown tasks do not create tombstones. Dependency success still requires an
-accepted successful outcome. Run-wide intent and physical cancellation are separate.
+accepted successful outcome. Run-wide intent and physical cancellation are separate:
+the ordinary preview's run-wide intent (`cancel_local_preview_run` on both
+backends) is a durable record committed with every task's per-task decision in
+one transaction; it never relabels an accepted or dispatched task.
 
 ### Private SQLite outcome hook
 

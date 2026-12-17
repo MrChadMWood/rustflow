@@ -15,3 +15,14 @@ CREATE TABLE once_reconciliation (
         CHECK (replacement_commit IS NULL OR replacement_commit <> commit_id),
     audit_digest TEXT NOT NULL CHECK (length(audit_digest) = 71)
 ) STRICT;
+
+-- The derived deliberate replacement of a cancelled run's once task is
+-- fenced like the run's own tasks.
+CREATE TRIGGER once_replacement_run_cancellation_fence BEFORE UPDATE OF state ON invocation
+WHEN NEW.run = 'local-preview-repeat-v1' AND NEW.state IN ('ready', 'claimed')
+    AND NEW.state IS NOT OLD.state
+    AND EXISTS (SELECT 1 FROM preview_run_cancellation c
+                WHERE (c.run, c.revision) = ('local-preview-v1', NEW.revision))
+BEGIN
+    SELECT RAISE(ABORT, 'run cancellation requested');
+END;

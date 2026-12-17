@@ -733,3 +733,278 @@ fn named_cancel_refuses_multiple_revisions_and_requires_active_authority() {
         Err(CommandError::Rejected(Rejection::Inactive))
     ));
 }
+
+/// One fresh store with an accepted root, a dispatched `target`, a
+/// never-started dependent `child` and an independent never-started `other`.
+fn run_cancel_fixture(
+    scratch: &Scratch,
+    name: &str,
+) -> (
+    std::path::PathBuf,
+    SqliteTaskStore,
+    SqliteTaskStore,
+    String,
+    Completion,
+    ResultBundle,
+) {
+    let path = scratch.path().join(name);
+    let mut worker_store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let control = SqliteTaskStore::open(&path).unwrap();
+    let worker = worker_store.register_worker("worker").unwrap();
+    let done = task("done");
+    let target = task("target");
+    let child = task("child");
+    let other = task("other");
+    worker_store.submit_preview_retry(&done, &[], None).unwrap();
+    worker_store
+        .submit_preview_retry(&target, std::slice::from_ref(&done.id.task), None)
+        .unwrap();
+    worker_store
+        .submit_preview_retry(&child, std::slice::from_ref(&target.id.task), None)
+        .unwrap();
+    worker_store
+        .submit_preview_retry(&other, std::slice::from_ref(&done.id.task), None)
+        .unwrap();
+    let (request, bundle) = success(
+        worker_store
+            .claim(&done.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .unwrap()
+            .fence,
+    );
+    worker_store.complete_bundle(&request, &bundle).unwrap();
+    let (request, bundle) = success(
+        worker_store
+            .claim(&target.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .unwrap()
+            .fence,
+    );
+    (path, worker_store, control, worker, request, bundle)
+}
+
+fn resolutions(cancellation: &RunCancellation) -> Vec<(&str, Cancellation)> {
+    cancellation
+        .tasks
+        .iter()
+        .map(|(task, outcome)| (task.as_str(), *outcome))
+        .collect()
+}
+
+/// The run-wide intent prevents every never-started task, keeps the per-task
+/// winner for the dispatched one, and is never a completed cancellation
+/// once any completion won or a dispatched result is unresolved.
+#[allow(clippy::too_many_arguments)]
+fn check_run_cancellation(
+    path: &std::path::Path,
+    worker_store: &mut SqliteTaskStore,
+    control: &mut SqliteTaskStore,
+    worker: &str,
+    cancellation: &RunCancellation,
+    completed: &Result<Receipt>,
+    request: &Completion,
+    bundle: &ResultBundle,
+) -> Cancellation {
+    use flow_model::native_task::RunCancellationOutcome;
+    let target = cancellation.tasks["target"];
+    assert_eq!(
+        resolutions(cancellation),
+        [
+            ("child", Cancellation::CancelledBeforeDispatch),
+            ("done", Cancellation::AlreadyAccepted),
+            ("other", Cancellation::CancelledBeforeDispatch),
+            ("target", target),
+        ]
+    );
+    match (target, completed) {
+        (Cancellation::AlreadyAccepted, Ok(receipt)) => {
+            assert_eq!(
+                cancellation.outcome(),
+                RunCancellationOutcome::PartiallyCompleted
+            );
+            assert_eq!(
+                control.lookup(&request.commit).unwrap(),
+                Some(receipt.clone())
+            );
+            assert_eq!(
+                worker_store.complete_bundle(request, bundle).unwrap(),
+                *receipt
+            );
+            assert!(matches!(
+                state(control, "target"),
+                TaskState::Succeeded { .. }
+            ));
+        }
+        (Cancellation::HeldForRecovery, Err(CommandError::Rejected(Rejection::Stale))) => {
+            assert_eq!(cancellation.outcome(), RunCancellationOutcome::Unresolved);
+            assert!(control.lookup(&request.commit).unwrap().is_none());
+            assert!(matches!(
+                worker_store.complete_bundle(request, bundle),
+                Err(CommandError::Rejected(Rejection::Stale))
+            ));
+            assert!(matches!(state(control, "target"), TaskState::Held));
+        }
+        actual => panic!("invalid run cancellation arbitration: {actual:?}"),
+    }
+    assert_ne!(cancellation.outcome(), RunCancellationOutcome::Cancelled);
+    assert!(matches!(state(control, "child"), TaskState::Cancelled));
+    assert!(matches!(state(control, "other"), TaskState::Cancelled));
+    // Nothing of the cancelled run can start or be re-armed afterwards.
+    assert!(
+        worker_store
+            .ready(None, MAX_TASKS)
+            .unwrap()
+            .ready
+            .is_empty()
+    );
+    for name in ["child", "other", "target", "done"] {
+        assert!(
+            worker_store
+                .claim(&task(name).id, worker, MAX_LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let raw = Connection::open(path).unwrap();
+    for (name, next) in [
+        ("child", "ready"),
+        ("target", "ready"),
+        ("other", "claimed"),
+    ] {
+        assert!(
+            raw.execute(
+                "UPDATE invocation SET state = ?2 WHERE task = ?1",
+                params![name, next],
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        raw.execute("DELETE FROM preview_run_cancellation", [])
+            .is_err()
+    );
+    // Idempotent: the same intent, the same per-task winners, no change.
+    let snapshot = control.local_preview_snapshot().unwrap();
+    assert_eq!(control.cancel_local_preview_run().unwrap(), *cancellation);
+    assert_eq!(control.cancel_local_preview_task("target").unwrap(), target);
+    assert!(control.local_preview_snapshot().unwrap() == snapshot);
+    let inspect = SqliteTaskStore::open_read_only(path).unwrap();
+    assert_eq!(
+        inspect.local_preview_run_cancellation().unwrap().as_ref(),
+        Some(cancellation)
+    );
+    target
+}
+
+#[test]
+fn run_cancellation_records_intent_and_keeps_each_task_winner() {
+    let scratch = Scratch::new("preview-run-cancel");
+    // Deterministic: cancellation first, then the late completion.
+    let (path, mut worker_store, mut control, worker, request, bundle) =
+        run_cancel_fixture(&scratch, "cancel-first.db");
+    assert_eq!(control.local_preview_run_cancellation().unwrap(), None);
+    let cancellation = control.cancel_local_preview_run().unwrap();
+    let completed = worker_store.complete_bundle(&request, &bundle);
+    assert_eq!(
+        check_run_cancellation(
+            &path,
+            &mut worker_store,
+            &mut control,
+            &worker,
+            &cancellation,
+            &completed,
+            &request,
+            &bundle,
+        ),
+        Cancellation::HeldForRecovery
+    );
+    // Deterministic: completion first, then the intent.
+    let (path, mut worker_store, mut control, worker, request, bundle) =
+        run_cancel_fixture(&scratch, "complete-first.db");
+    let completed = worker_store.complete_bundle(&request, &bundle);
+    let cancellation = control.cancel_local_preview_run().unwrap();
+    assert_eq!(
+        check_run_cancellation(
+            &path,
+            &mut worker_store,
+            &mut control,
+            &worker,
+            &cancellation,
+            &completed,
+            &request,
+            &bundle,
+        ),
+        Cancellation::AlreadyAccepted
+    );
+    // Concurrent connections: each iteration has exactly one defined winner.
+    for index in 0..12 {
+        let (path, mut worker_store, mut control, worker, request, bundle) =
+            run_cancel_fixture(&scratch, &format!("race-{index}.db"));
+        let gate = Barrier::new(2);
+        let (cancellation, completed) = thread::scope(|scope| {
+            let cancel = scope.spawn(|| {
+                gate.wait();
+                control.cancel_local_preview_run().unwrap()
+            });
+            gate.wait();
+            let completed = worker_store.complete_bundle(&request, &bundle);
+            (cancel.join().unwrap(), completed)
+        });
+        check_run_cancellation(
+            &path,
+            &mut worker_store,
+            &mut control,
+            &worker,
+            &cancellation,
+            &completed,
+            &request,
+            &bundle,
+        );
+    }
+}
+
+#[test]
+fn run_cancellation_before_any_dispatch_is_a_completed_cancellation() {
+    use flow_model::native_task::RunCancellationOutcome;
+    let scratch = Scratch::new("preview-run-cancel-unstarted");
+    let path = scratch.path().join("tasks.db");
+    let mut worker_store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut control = SqliteTaskStore::open(&path).unwrap();
+    let root = task("root");
+    let child = task("child");
+    worker_store.submit_preview_retry(&root, &[], None).unwrap();
+    worker_store
+        .submit_preview_retry(&child, std::slice::from_ref(&root.id.task), None)
+        .unwrap();
+    let cancellation = control.cancel_local_preview_run().unwrap();
+    assert_eq!(cancellation.outcome(), RunCancellationOutcome::Cancelled);
+    assert_eq!(
+        resolutions(&cancellation),
+        [
+            ("child", Cancellation::CancelledBeforeDispatch),
+            ("root", Cancellation::CancelledBeforeDispatch),
+        ]
+    );
+    let worker = worker_store.register_worker("worker").unwrap();
+    assert!(
+        worker_store
+            .ready(None, MAX_TASKS)
+            .unwrap()
+            .ready
+            .is_empty()
+    );
+    assert!(
+        worker_store
+            .claim(&root.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(control.cancel_local_preview_run().unwrap(), cancellation);
+    assert_eq!(
+        SqliteTaskStore::open_read_only(&path)
+            .unwrap()
+            .local_preview_run_cancellation()
+            .unwrap(),
+        Some(cancellation)
+    );
+}

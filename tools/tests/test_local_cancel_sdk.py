@@ -151,3 +151,68 @@ class LocalCancelSDK(unittest.TestCase):
                 report["tasks"][_TASK] = {"status": "cancelled", field: value}
                 with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
                     local._report(_result(report), running=False)
+
+
+_RUN_TASKS = {"done": "already_accepted", "target": "held", "child": "cancelled_before_dispatch"}
+_RUN_ACK = {"version": 1, "scope": "run", "outcome": "unresolved", "tasks": _RUN_TASKS}
+
+
+class LocalRunCancelSDK(unittest.TestCase):
+    def test_run_cancel_request_and_truthful_outcomes(self):
+        with patch.object(local.subprocess, "run") as run:
+            for tasks, outcome, kwargs, args in (
+                (_RUN_TASKS, "unresolved", {"postgres": True}, ["--postgres"]),
+                ({"a": "cancelled_before_dispatch"}, "cancelled", {"db": "x.sqlite"},
+                 ["--db", os.path.abspath("x.sqlite")]),
+                ({"a": "already_accepted", "b": "cancelled_before_dispatch"},
+                 "partially_completed", {"postgres": True}, ["--postgres"]),
+                ({"a": "already_accepted"}, "already_completed", {"postgres": True}, ["--postgres"]),
+                ({"a": "exclusion_released"}, "unresolved", {"postgres": True}, ["--postgres"]),
+            ):
+                with self.subTest(outcome=outcome, tasks=tasks):
+                    ack = {**_RUN_ACK, "outcome": outcome, "tasks": tasks}
+                    run.reset_mock()
+                    run.return_value = _result(ack)
+                    self.assertEqual(local.cancel_run(**kwargs), ack)
+                    self.assertEqual(run.call_args.args[0][1:], ["cancel-run", *args])
+
+    def test_untruthful_or_malformed_run_acknowledgements_raise(self):
+        with patch.object(local.subprocess, "run") as run:
+            for label, ack in {
+                # A winning completion or held dispatch is never "cancelled".
+                "held reported cancelled": {**_RUN_ACK, "outcome": "cancelled"},
+                "accepted reported cancelled": {
+                    **_RUN_ACK, "outcome": "cancelled",
+                    "tasks": {"a": "already_accepted", "b": "cancelled_before_dispatch"},
+                },
+                "held reported partial": {**_RUN_ACK, "outcome": "partially_completed"},
+                "unknown outcome": {**_RUN_ACK, "outcome": "done"},
+                "unknown disposition": {**_RUN_ACK, "tasks": {"a": "stopped"}},
+                "no tasks": {**_RUN_ACK, "tasks": {}},
+                "wrong scope": {**_RUN_ACK, "scope": "task"},
+                "extra field": {**_RUN_ACK, "detail": 1},
+                "wrong version": {**_RUN_ACK, "version": 2},
+            }.items():
+                with self.subTest(label=label):
+                    run.return_value = _result(ack)
+                    with self.assertRaisesRegex(local.LocalCommandError, "acknowledgement"):
+                        local.cancel_run(postgres=True)
+
+    def test_inspected_run_intent_must_match_tasks(self):
+        tasks = {"a": {"status": "succeeded", "value": 1}, "b": {"status": "cancelled"}}
+        section = {"scope": "run", "outcome": "partially_completed",
+                   "tasks": {"a": "already_accepted", "b": "cancelled_before_dispatch"}}
+        report = {"version": 1, "tasks": tasks, "cancellation": section}
+        with patch.object(local.subprocess, "run", return_value=_result(report)):
+            self.assertEqual(local.inspect(postgres=True), report)
+        for bad in (
+            {**section, "outcome": "cancelled"},
+            {**section, "tasks": {"a": "already_accepted"}},
+        ):
+            with (
+                self.subTest(bad=bad),
+                patch.object(local.subprocess, "run",
+                             return_value=_result({**report, "cancellation": bad})),
+                self.assertRaisesRegex(local.LocalCommandError, "invalid report"),
+            ):
+                local.inspect(postgres=True)

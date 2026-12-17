@@ -267,6 +267,11 @@ pub(in crate::native_task) fn prepare_replacement(
     {
         return Err(Rejection::Conflict.into());
     }
+    // A run-wide cancellation fences the cancelled run against restarting
+    // work; its replacement is the same work.
+    if run_cancelled(tx, original)? {
+        return Err(Rejection::Conflict.into());
+    }
     let replacement = &request.replacement;
     if read_invocation(tx, replacement)?.is_some() {
         return Ok(());
@@ -291,6 +296,14 @@ pub(in crate::native_task) fn prepare_replacement(
         return Err(CommandError::Format);
     }
     write_scope::declare(tx, replacement, &request.original.writes)
+}
+
+fn run_cancelled(tx: &Connection, original: &InvocationId) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM preview_run_cancellation WHERE (run, revision) = (?1, ?2))",
+        params![original.run, original.revision],
+        |row| row.get(0),
+    )?)
 }
 
 /// Accepting a deliberate replacement's success also accepts its ordinary

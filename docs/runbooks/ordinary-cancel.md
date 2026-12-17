@@ -85,8 +85,53 @@ If the CLI exits with an error, its acknowledgement is lost, or the SDK
 raises `LocalCommandError`, **inspect the same store**. Not receiving an
 acknowledgement does not establish that cancellation failed to commit. Neither
 a hold nor a read failure is permission to rerun. This preview does not expose
-physical stop, hold release, deliberate repeat, protected or run-wide
-cancellation, restore, or cross-host cancellation workflows.
+physical stop, hold release, deliberate repeat, protected cancellation,
+restore, or cross-host cancellation workflows.
+
+## Cancel the whole run
+
+To stop the rest of an ordinary scalar preview run, record a run-wide intent
+on the same store:
+
+```sh
+flow cancel --run --db /path/to/run.sqlite
+flow cancel --run --postgres
+```
+
+The SDK equivalent is `flow_sdk.local.cancel_run(db=...)` or
+`cancel_run(postgres=True)`. One native transaction records the intent and
+applies the per-task decision above to every task. A task that never
+started will not start. A completion that was already accepted is kept. A
+dispatched task is held. After the intent, no task in the run can be
+claimed or become ready again. The acknowledgement lists each task's winner:
+
+```json
+{"version":1,"scope":"run","outcome":"partially_completed","tasks":{"extract":"already_accepted","load":"cancelled_before_dispatch","transform":"cancelled_before_dispatch"}}
+```
+
+| Outcome | Meaning |
+| --- | --- |
+| `cancelled` | No task had been dispatched. This is the only completed cancellation. |
+| `partially_completed` | Some completions won before the intent. Every other task never started. |
+| `already_completed` | Every task had already been accepted. |
+| `unresolved` | At least one dispatched task is held. Its body might still be running or might have had effects. |
+
+`flow inspect` adds the same `cancellation` object, with `scope`, `outcome`
+and `tasks`, beside the per-task report. The original `flow run` reports
+only per-task outcomes and exits nonzero unless every task had been accepted.
+A run that has a winning completion or a held dispatch is never reported as
+`cancelled`.
+Repeating `cancel --run`, or cancelling a single task afterwards, returns the
+same winners and changes nothing. A task-level `exclusion_released`
+disposition appears only in run reports. As with single-task cancellation,
+an error or a lost acknowledgement does not prove the intent failed to
+commit: inspect the store.
+
+Run-wide cancellation covers the unconfigured scalar preview graph on SQLite
+(stock format 99) and dedicated PostgreSQL. It refuses a store holding invocations
+outside the listed preview tasks, such as private named-return tasks, rather
+than leave any of them runnable. It neither stops bodies nor releases holds.
+
 
 ## Verify the exact wheel
 
@@ -137,6 +182,21 @@ succeed. With `held`, the result has no receipt and the dependent is blocked.
 The original run exits nonzero, and any report it prints shows the hold. A dispatched task is never
 acknowledged or reported as `cancelled`. A repeated `cancel` returns the same
 disposition and changes nothing.
+
+To race a run-wide intent against a running body's acceptance, while an
+accepted root, a never-started dependent and a queued independent task exist,
+run:
+
+```sh
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --run-cancel-race
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --run-cancel-race --postgres
+```
+
+Both winners for the dispatched task occur. Every task's disposition agrees
+with the retained receipts, attempts and body effects, and the acknowledged
+and inspected run outcome is the only truthful one for those winners. It is
+never `cancelled` because a completion already won. Repeat CLI, SDK and
+per-task cancellation return the same winners without changing the store.
 
 The named cancellation cases use both Python and YAML:
 
