@@ -805,6 +805,87 @@ cannot be named as the empty origin. Empty-origin targets are strict plain
 inbox targets only. They cannot be grouped, normalized, merged or used with
 the sensor handoff.
 
+#### Deliver to a stock PostgreSQL destination
+
+Instead of the local inbox file, a strict plain delivery can target a
+PostgreSQL 16 destination database, usually on another host. The destination
+administrator provisions three things before `ordered-init`:
+
+- a **writer** login with `CREATE` on the destination database. On first use
+  `ordered-init` creates and owns the `rustflow_destination_v1` schema
+  and binds the new target incarnation there. Use one writer role per destination database;
+  a schema owned by another role is refused;
+- a separate **lookup** login, granted only
+  `USAGE ON SCHEMA rustflow_destination_v1` and `SELECT` on its tables, after
+  the schema exists;
+- network reachability from the delivering host to the destination.
+
+Configure both roles as keyword DSNs in the environment, never on the command
+line. Each names exactly one host (an absolute Unix socket directory or a TCP
+host name or address), `dbname`, `user` and optionally `port` and `password`:
+
+```sh
+export RUSTFLOW_DESTINATION_POSTGRES_DSN='host=warehouse.internal dbname=warehouse user=rf_writer password=...'
+export RUSTFLOW_DESTINATION_LOOKUP_DSN='host=warehouse.internal dbname=warehouse user=rf_lookup password=...'
+flow capture ordered-init ./orders-capture --plan first.json --destination-postgres
+flow capture ordered-deliver ./orders-capture --plan first.json --cut 1 \
+  --target-incarnation "$target_incarnation" --destination-postgres
+```
+
+URIs, host lists, `hostaddr`, server `options` and `sslmode=require` are
+refused. The connector does not negotiate TLS: run it over a private network,
+a Unix socket or an operator-managed encrypted tunnel, and use SCRAM
+authentication. Diagnostics never echo the DSN. `--destination-postgres`
+cannot be combined with `--normalize-orders`, `--merge-orders`, `--grouped`,
+`--sensor-evaluation` or `--worker-incarnation`.
+
+A delivery verifies the exact local landing bytes, then the native ordered
+gate admits and authorizes one attempt as for the local inbox. Under that
+grant the writer makes one destination transaction: it inserts the landing
+bytes and a receipt keyed by the stable native operation token, which is
+derived from the target scope and the exact input. A second insert of the
+same operation fails on that key, so it cannot add an effect. The same delivery
+then reads the receipt back through the lookup role before PostgreSQL accepts
+consumption. The lookup session must be read-only, must not be a superuser or
+a member of the schema owner, and must have no write privilege on any
+destination table; otherwise lookup is treated as unavailable. Every
+destination call has a hard time limit and is never retried.
+
+If the destination's reply is lost after its commit, the same delivery looks
+up the original operation through the lookup role and, on a verified
+receipt, accepts it once. If lookup is impossible (unreachable, denied or not
+configured), the command reports `unconfirmed` and makes no other destination
+call. After the lease expires, `ordered-recover` reports `held` with the
+original fence; a repeated or new `ordered-deliver` for the same pins returns
+that hold without contacting the destination, and the ordered successor
+reports `not_admitted`. Reattach by the stable token with the held attempt:
+
+```sh
+flow capture ordered-reconcile ./orders-capture --plan next.json --cut 2 \
+  --prior-plan first.json --target-incarnation "$target_incarnation" \
+  --attempt "$attempt" --hold-generation "$hold_generation" --destination-postgres
+```
+
+Reconciliation needs only the lookup DSN. It reads the receipt and effect
+rows read-only, recomputes the receipt from the stored bytes, and settles the
+same attempt with an audited reconciliation; nothing is submitted again. If
+lookup is still impossible, or the receipt is absent or does not verify, it
+exits `2` and the outcome stays held (UNKNOWN). Absence is never treated as a
+rollback. A held report means only that native write exclusion is
+unresolved: it does not claim that the original destination session stopped.
+A session whose lease expired can still commit afterwards; its effect does
+not count until `ordered-reconcile` verifies that original receipt.
+
+The destination plain inbox kind shares the fixed native `orders-inbox`
+write resource with local inboxes in the same deployment, so a held
+destination delivery also excludes other plain inbox deliveries there. Work
+on independent resources, such as the merge target, continues. The installed
+regression is `tests/installed/ordinary_postgres_remote_destination.py WHEEL`.
+It runs the destination as a second disposable cluster behind a test-owned
+TCP proxy that drops the destination's COMMIT reply, refuses the lookup
+role, or holds a COMMIT until after native recovery. One host runs both
+servers; this is not an independent-host or network-partition qualification.
+
 #### Deliver an explicitly declared ordered group
 
 Strict per-landing delivery is the default. To apply adjacent nonempty
@@ -924,7 +1005,8 @@ and back at the exact same path. Its wheel source is
 SHA-256 `2e58de284c30e591a7cdab6b31b53c393b751ca5bdbc3997a65691067950d92e`);
 the distinct fixture file is pinned by Git blob
 `360e91270c38d91309de8ee6482686412bee9b39`. This is a local R32-F subset,
-not remote submission, reattachment, or independent-host qualification.
+not independent-host qualification. For remote submission and reattachment
+see *Deliver to a stock PostgreSQL destination*.
 `--once-cases` runs the same journey with additional checks. Completed,
 held and reconciled deliveries that are requested again return their
 original receipt or hold without a new attempt, including after the restart.
