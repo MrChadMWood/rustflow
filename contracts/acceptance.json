@@ -271,8 +271,8 @@
         "tests/installed/ordinary_postgres_capture.py verifies the owner-issued stock reader's nonempty local CAS landing, explicit empty poll, exact predecessor and original source-free receipts on dedicated socket-only PostgreSQL. Changed evidence cannot replace a held attempt. This is a focused producer check; it does not qualify PostgreSQL capture-to-DAG or shared versioned storage.",
         "tests/installed/ordinary_postgres_ordered_inbox.py joins original stock capture to a separately provisioned fixed local inbox: explicit empty preserves backlog, a required predecessor gates protected admission, durable destination confirmation advances the exact input, and interruption retains the original receipt or hold.",
         "The same fixture with --reconcile uses the fixed inbox's original durable delivery to settle that authorized hold without reapplying it, enabling the exact successor. Absent, crossed, wrong-version and damaged results, stale owners and passive copies refuse. This does not qualify other destination types, physical stop or independent hosts.",
-         "The --mixed-schemas variant exercises the local W07 slice: historical v1 and v2 nonempty captures around an explicit empty, exact per-batch readers, declared nullable-currency normalization, and an independently observed fixed SQLite target schema. The original target effect survives interruption and reconciliation; crossed pins and damaged results refuse. No catalog, general schema migration, or shared-storage claim.",
-         "The maintained web/catalog/postgres_ordered_browser_test.py selector also exports the historical SQLite target schema digest and row version from the original accepted native merge receipt. The stopped browser reads distinct original no-op and changed successor versions using only static GETs. Held, missing, damaged or crossed destination evidence cannot advance the serving snapshot. This is exact local destination evidence; it does not connect reported SQL or transformation lineage to the native execution.",
+        "The --mixed-schemas variant exercises the local W07 slice: historical v1 and v2 nonempty captures around an explicit empty, exact per-batch readers, declared nullable-currency normalization, and an independently observed fixed SQLite target schema. The original target effect survives interruption and reconciliation; crossed pins and damaged results refuse. No catalog, general schema migration, or shared-storage claim.",
+        "The maintained web/catalog/postgres_ordered_browser_test.py selector also exports the historical SQLite target schema digest and row version from the original accepted native merge receipt. The stopped browser reads distinct original no-op and changed successor versions using only static GETs. Held, missing, damaged or crossed destination evidence cannot advance the serving snapshot. This is exact local destination evidence; it does not connect reported SQL or transformation lineage to the native execution.",
         "tests/installed/ordinary_postgres_orders_merge.py --scheduled joins a bounded owner-issued PostgreSQL schedule occurrence to exact stock capture and the fixed local SQLite merge. Replayed wake/poll retains the original capture, explicit empty advances source but not the merge, and a held merge delays the successor until original reconciliation.",
         "The --sensor-paged variant binds one durable sensor request at an exact accepted cut to the existing protected merge invocation. The 39-revision journey confirms older backlog first, resumes the original exact continuation, and refuses crossed pins. Empty coverage creates no request and a held predecessor blocks its successor. Both routes use explicit owner wakes on a dedicated local deployment, with the existing 4,096-revision per-merge predecessor proof limit; autonomous services, shared artifacts and independent workers are not covered."
       ]
@@ -2595,7 +2595,12 @@
         "R32-M6-01"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::tests::placement::route_claim -- --test-threads=1 && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a fresh disposable PostgreSQL 16 connection config}\" CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test placement_postgres route_claim::route_change_and_capability_exclusion_at_claim -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR, a private TMPDIR for SQLite scratch files and a fresh database on a disposable PostgreSQL 16.4 server. See docs/development/worker-policy.md.",
+        "covers": "On SQLite and PostgreSQL a prebound claim of an unsupported definition revision, or of a task requiring absent object decoder, project and artifact-access capability labels, returns every hard reason and matches source-free explanation. Repeated denials leave the invocation ready at epoch zero with no attempt. The same worker then claims compatible work, and a compatible peer takes both denied invocations at epoch 1 under the same revision.",
+        "limitations": "Native prebound placement with planner-declared capability labels. The installed object runner does not yet derive decoder, project or artifact-access requirements, so the adjustment is covered only as declared facts. No protected admission, independent-host or task-domain ownership coverage."
+      },
       "adjustments": [
         "Include known object decoder/project/artifact-access incompatibility and verify that other compatible work remains eligible."
       ]
@@ -2616,8 +2621,13 @@
         "R32-M1-04",
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::tests::placement::route_claim -- --test-threads=1 && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a fresh disposable PostgreSQL 16 connection config}\" CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test placement_postgres route_claim::route_change_and_capability_exclusion_at_claim -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR, a private TMPDIR for SQLite scratch files and a fresh database on a disposable PostgreSQL 16.4 server. See docs/development/worker-policy.md.",
+        "covers": "Real route edits race real claims in both orders. A claim holding the SQLite writer lock or the shared PostgreSQL placement head is admitted under the revision it validated while the edit waits. An edit holding the authority first makes the waiting claim validate the new revision: a widened route admits it and a narrowed route denies it without dispatch, even after inspection had reported it compatible. Admitted attempts complete on their own fences after the edits. Mutations that read a stale policy revision on SQLite or drop the PostgreSQL shared head lock fail the fixtures.",
+        "limitations": "Native prebound placement on one SQLite database and one same-host PostgreSQL 16.4 database. Installed same-slot replacement races are covered separately by R32-WP14. No independent-host, failover or task-domain ownership coverage."
+      }
     },
     {
       "acceptance_id": "R32-P37",

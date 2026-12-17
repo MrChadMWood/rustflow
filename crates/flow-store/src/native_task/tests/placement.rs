@@ -857,3 +857,5 @@ fn regrouping_held_write_preserves_exact_once_recovery_authority() {
     );
     assert_not_dispatched(&worker, &unselected.id);
 }
+
+mod route_claim;
