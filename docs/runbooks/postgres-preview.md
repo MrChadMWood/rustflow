@@ -987,6 +987,23 @@ not placed and are refused under an active revision. The installed regression
 is `tests/installed/ordinary_postgres_placed_orders_merge.py WHEEL`
 (`postgres-ordered-placed-hold`).
 
+Moving the merge group to another pool or worker set is an ordinary complete
+revision (regroup the task, change its route, replace the roster). It keeps
+the ordered scope. `ordered-init` bound the scope's initial boundary to the
+first accepted landing, and no revision changes it. A delivery admitted
+before the move completes on its original fence and revision. Requests for an
+accepted delivery return its original receipt to any worker, without another
+attempt or destination write. On the new pool the next delivery is admitted
+once, and its retained recipe pins its exact accepted predecessor. A request
+that restarts the scope as initial, skips the accepted predecessor or
+redeclares an accepted delivery after a later batch is refused with exit `2`
+and no attempt. The diagnostic is generic (`inbox delivery not confirmed` or
+`native store failed`); inspect with `ordered-status` rather than retrying a
+different predecessor. A worker missing from the current revision gets
+`worker_not_accepted`. The installed regression is
+`tests/installed/ordinary_postgres_ordered_reassignment.py WHEEL`
+(`postgres-ordered-reassignment`).
+
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)
