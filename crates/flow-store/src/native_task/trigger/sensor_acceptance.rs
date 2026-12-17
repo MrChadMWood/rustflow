@@ -1,5 +1,6 @@
 //! Fenced evaluator completion and trigger acceptance use one native writer.
 
+use super::mapped_sensor::MappedPolicy;
 use super::{EvaluationKind, SensorEvaluationOrigin, accept_in_transaction, catalog, sensor};
 use super::{TriggerEvaluation, read_evaluation, sensor_output_contract};
 use crate::native_artifacts::LocalArtifacts;
@@ -9,6 +10,7 @@ use crate::native_task::{
 };
 #[cfg(test)]
 use crate::native_task::{connect, connect_with_access};
+use crate::{MappedConditionQuery, Snapshot};
 use flow_model::{
     identity::blob_digest, native_trigger::CatalogTaskCut, result_bundle::ResultBundle,
 };
@@ -36,6 +38,7 @@ pub(in crate::native_task) struct Evidence<'a> {
     bundle: &'a ResultBundle,
     /// Only the verified CAS path can supply a fresh proposal.
     prepared: Option<TriggerEvaluation>,
+    mapped: Option<&'a MappedPolicy>,
     /// Stock accepts only owner-prepared exact targets; fixture rows
     /// instead refer to previously published cuts.
     targets: Option<&'a [&'a CatalogTaskCut]>,
@@ -85,7 +88,8 @@ impl SqliteTaskStore {
         cas: &LocalArtifacts,
         deadline: Instant,
     ) -> Result<Evidence<'a>> {
-        let mut evidence = self.sensor_evidence(origin, invocation, completion, bundle, None)?;
+        let mut evidence =
+            self.sensor_evidence(origin, invocation, completion, bundle, None, None)?;
         evidence.verify_result(cas, deadline)?;
         Ok(evidence)
     }
@@ -99,7 +103,7 @@ impl SqliteTaskStore {
         completion: &Completion,
         bundle: &ResultBundle,
     ) -> Result<Receipt> {
-        let evidence = self.sensor_evidence(origin, invocation, completion, bundle, None)?;
+        let evidence = self.sensor_evidence(origin, invocation, completion, bundle, None, None)?;
         self.complete_with(completion, Some(bundle), None, None, evidence, None, None)
     }
 
@@ -110,6 +114,7 @@ impl SqliteTaskStore {
         completion: &'a Completion,
         bundle: &'a ResultBundle,
         targets: Option<&'a [&'a CatalogTaskCut]>,
+        mapped: Option<&'a MappedPolicy>,
     ) -> Result<Evidence<'a>> {
         let configured = matches!(self.schema, NativeSchema::Configured);
         #[cfg(test)]
@@ -123,6 +128,7 @@ impl SqliteTaskStore {
             completion,
             bundle,
             prepared: None,
+            mapped,
             targets,
             #[cfg(test)]
             issued_selection: false,
@@ -143,13 +149,57 @@ impl SqliteTaskStore {
         bundle: &ResultBundle,
         verified: Option<(&LocalArtifacts, Instant)>,
     ) -> Result<Receipt> {
-        let mut evidence =
-            self.sensor_evidence(origin, invocation, completion, bundle, Some(targets))?;
+        let evidence =
+            self.sensor_evidence(origin, invocation, completion, bundle, Some(targets), None)?;
+        self.complete_catalog_sensor_evidence(evidence, verified)
+    }
+
+    /// Complete or replay a mapped catalog evaluator through the same fenced
+    /// acceptance as an ordinary catalog sensor. The returned report is
+    /// authenticated at the original workspace cut and baseline, including
+    /// on a metadata-only replay. A newer Snapshot may reopen those cuts.
+    pub fn complete_mapped_catalog_sensor(
+        &mut self,
+        origin: &SensorEvaluationOrigin<'_>,
+        source: (&Snapshot<'_>, MappedConditionQuery<'_>, &CatalogTaskCut),
+        invocation: &Invocation,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        verified: Option<(&LocalArtifacts, Instant)>,
+    ) -> Result<(Receipt, serde_json::Value)> {
+        let (snapshot, query, target) = source;
+        let mapped = MappedPolicy::read(origin, snapshot, query, target)?;
+        let targets = [target];
+        let evidence = self.sensor_evidence(
+            origin,
+            invocation,
+            completion,
+            bundle,
+            Some(&targets),
+            Some(&mapped),
+        )?;
+        let receipt = self.complete_catalog_sensor_evidence(evidence, verified)?;
+        Ok((receipt, mapped.report))
+    }
+
+    fn complete_catalog_sensor_evidence(
+        &mut self,
+        mut evidence: Evidence<'_>,
+        verified: Option<(&LocalArtifacts, Instant)>,
+    ) -> Result<Receipt> {
         if let Some((cas, deadline)) = verified {
             evidence.verify_result(cas, deadline)?;
         }
         // With no CAS, the writer can only compare an already accepted result.
-        self.complete_with(completion, Some(bundle), None, None, evidence, None, None)
+        self.complete_with(
+            evidence.completion,
+            Some(evidence.bundle),
+            None,
+            None,
+            evidence,
+            None,
+            None,
+        )
     }
 }
 
@@ -160,7 +210,10 @@ impl Evidence<'_> {
         let reference = bundle::artifact_return(self.bundle).ok_or(Rejection::Invalid)?;
         cas.verify_durable(reference, sensor::WIRE.bytes as u64, deadline)
             .map_err(CommandError::Artifact)?;
-        self.prepared = Some(self.origin.read_result(reference, cas, deadline)?);
+        self.prepared = Some(
+            self.origin
+                .read_result(reference, cas, deadline, self.mapped)?,
+        );
         Ok(())
     }
 
@@ -176,6 +229,7 @@ impl Evidence<'_> {
             self.invocation,
             completion,
             self.targets,
+            self.mapped,
         )?;
         require(
             self.completion == completion
@@ -361,6 +415,9 @@ pub(in crate::native_task) fn compare_replay(
         || evaluation_digest(&accepted)? != digest
     {
         return Err(CommandError::Format);
+    }
+    if let Some(mapped) = evidence.mapped {
+        mapped.check_requests(&accepted.requests)?;
     }
     if evidence
         .prepared

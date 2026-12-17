@@ -1,6 +1,7 @@
 //! Read-only binding for one local ordinary evaluator result. The checked
 //! proposal is not an acceptance receipt and this module cannot enqueue it.
 
+use super::mapped_sensor::{self, MappedPolicy};
 use super::{
     EvaluationKind, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUESTS, Rejection, Result,
     SqliteTaskStore, TriggerCursor, TriggerEvaluation, TriggerRequest, accept_in_transaction,
@@ -74,7 +75,18 @@ impl SensorEvaluationOrigin<'_> {
         definition: &str,
         targets: &[&CatalogTaskCut],
     ) -> Result<Invocation> {
+        self.catalog_invocation_with_policy(task, definition, targets, None)
+    }
+
+    pub(super) fn catalog_invocation_with_policy(
+        &self,
+        task: &str,
+        definition: &str,
+        targets: &[&CatalogTaskCut],
+        mapped: Option<&MappedPolicy>,
+    ) -> Result<Invocation> {
         require(is_catalog_sensor(self.trigger) && !is_reset_id(self.occurrence))?;
+        require(mapped_sensor::reserves_trigger(self.trigger) == mapped.is_some())?;
         let occurrence = flow_model::native_task::trigger_run_id(
             &self.deployment.namespace,
             self.trigger,
@@ -87,7 +99,7 @@ impl SensorEvaluationOrigin<'_> {
             task: task.into(),
         };
         let invocation = Invocation {
-            inputs: self.catalog_inputs(&id, targets)?,
+            inputs: self.catalog_inputs(&id, targets, mapped)?,
             id,
             definition: definition.into(),
             output_contract: sensor_output_contract(),
@@ -97,9 +109,20 @@ impl SensorEvaluationOrigin<'_> {
         Ok(invocation)
     }
 
-    fn catalog_inputs(&self, id: &InvocationId, targets: &[&CatalogTaskCut]) -> Result<String> {
+    fn catalog_inputs(
+        &self,
+        id: &InvocationId,
+        targets: &[&CatalogTaskCut],
+        mapped: Option<&MappedPolicy>,
+    ) -> Result<String> {
         let source = self.input_digest(id)?;
         let pins = catalog_target_pins(targets)?;
+        if let Some(mapped) = mapped {
+            let [target] = pins.as_slice() else {
+                return Err(Rejection::Invalid.into());
+            };
+            return Ok(mapped.invocation_inputs(&source, target));
+        }
         // Keep the existing exact single-target identity. A larger list is
         // ordered because the evaluator can choose targets by position.
         if let [target] = pins.as_slice() {
@@ -157,18 +180,19 @@ impl SensorEvaluationOrigin<'_> {
         reference: &ArtifactRef,
         artifacts: &LocalArtifacts,
         deadline: Instant,
+        mapped: Option<&MappedPolicy>,
     ) -> Result<TriggerEvaluation> {
         let bytes = artifacts
             .read_verified(reference, WIRE.bytes as u64, deadline)
             .map_err(CommandError::Artifact)?;
-        self.decode(&bytes)
+        self.decode(&bytes, mapped)
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<TriggerEvaluation> {
+    fn decode(&self, bytes: &[u8], mapped: Option<&MappedPolicy>) -> Result<TriggerEvaluation> {
         let wire = json::parse(bytes, WIRE).map_err(|_| Rejection::Invalid)?;
         let result: SensorResult = serde_json::from_value(wire).map_err(|_| Rejection::Invalid)?;
-        require(result.format == FORMAT)?;
-        let evaluation = TriggerEvaluation {
+        require(result.format == FORMAT && result.requests.len() <= MAX_TRIGGER_REQUESTS)?;
+        let mut evaluation = TriggerEvaluation {
             trigger: self.trigger.into(),
             id: self.occurrence.into(),
             expected_revision: self.cursor.revision,
@@ -183,6 +207,10 @@ impl SensorEvaluationOrigin<'_> {
                 })
                 .collect::<std::result::Result<_, _>>()?,
         };
+        if let Some(mapped) = mapped {
+            mapped.check_requests(&evaluation.requests)?;
+            evaluation.requests.truncate(1);
+        }
         require(evaluation.validated_next_revision().is_some())?;
         Ok(evaluation)
     }
@@ -209,12 +237,19 @@ pub(super) fn check_identity(
     invocation: &Invocation,
     completion: &Completion,
     targets: Option<&[&CatalogTaskCut]>,
+    mapped: Option<&MappedPolicy>,
 ) -> Result<()> {
     let selected = if let Some(targets) = targets {
         invocation
-            == &origin.catalog_invocation(&invocation.id.task, &invocation.definition, targets)?
+            == &origin.catalog_invocation_with_policy(
+                &invocation.id.task,
+                &invocation.definition,
+                targets,
+                mapped,
+            )?
     } else {
-        invocation.inputs == origin.input_digest(&invocation.id)?
+        !mapped_sensor::reserves_trigger(origin.trigger)
+            && invocation.inputs == origin.input_digest(&invocation.id)?
     };
     require(
         invocation.is_valid()
@@ -373,7 +408,7 @@ impl SqliteTaskStore {
         deadline: Instant,
     ) -> Result<TriggerEvaluation> {
         let completion = &receipt.completion;
-        check_identity(&self.deployment, origin, invocation, completion, None)?;
+        check_identity(&self.deployment, origin, invocation, completion, None, None)?;
         let reference = {
             let tx = self.conn.unchecked_transaction()?;
             require_active(&tx, origin.deployment)?;
@@ -394,7 +429,7 @@ impl SqliteTaskStore {
             tx.commit()?;
             reference
         };
-        origin.read_result(&reference, artifacts, deadline)
+        origin.read_result(&reference, artifacts, deadline, None)
     }
 }
 
@@ -427,10 +462,13 @@ mod tests {
             .map(|index| request(&format!("{}-{index:02}", "x".repeat(125))))
             .collect();
         let full = origin
-            .decode(&wire(
-                json!(vec![255u8; MAX_TRIGGER_CURSOR_BYTES]),
-                full_page.clone(),
-            ))
+            .decode(
+                &wire(
+                    json!(vec![255u8; MAX_TRIGGER_CURSOR_BYTES]),
+                    full_page.clone(),
+                ),
+                None,
+            )
             .unwrap();
         assert_eq!(full.next_cursor, vec![255; MAX_TRIGGER_CURSOR_BYTES]);
         assert_eq!(full.requests.len(), MAX_TRIGGER_REQUESTS);
@@ -455,13 +493,13 @@ mod tests {
             vec![b' '; WIRE.bytes + 1],
         ] {
             assert!(matches!(
-                origin.decode(&invalid),
+                origin.decode(&invalid, None),
                 Err(CommandError::Rejected(Rejection::Invalid))
             ));
         }
         assert!(
             origin
-                .decode(&wire(json!([]), vec![]))
+                .decode(&wire(json!([]), vec![]), None)
                 .unwrap()
                 .requests
                 .is_empty()
