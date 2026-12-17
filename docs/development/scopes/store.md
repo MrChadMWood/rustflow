@@ -763,6 +763,42 @@ or installed caller is enabled. The builder must provision
 the existing inbox from the same deployment-owned scope and writes; the
 native store does not choose or write a destination.
 
+#### Sparse versus dense order over one history (R32-W23, W02)
+
+`sparse_order_omits_empty_day_while_dense_day_needs_explicit_coverage` accepts
+a nonempty Monday capture, a completed-empty Tuesday poll at source revision 2
+and a nonempty Wednesday capture, then reads them back natively. Under strict
+sparse order, Wednesday's unit names Monday's batch as its predecessor, waits
+until Monday's exact no-op confirmation in the same scope, and then reports
+`PredecessorSatisfied`. Tuesday has no materialization and cannot be named as
+a suffix predecessor; no placeholder file is required.
+
+Over the same history, a dense civil-day order uses the
+read-only daily predicate ([core](core.md), "Read-only daily predecessor policy").
+Registered membership with a Tuesday gap refuses derivation. With Tuesday
+registered, Wednesday requires Tuesday. Explicit coverage is only the exact
+empty receipt returned by `read_completed_empty_capture` for Tuesday's
+pinned window. Another window, Monday's nonempty commit, or an unaccepted
+revision returns none. Monday's receipt cannot substitute for Tuesday. That
+one Tuesday poll satisfies `TaskSuccess`, both as the current poll and as
+Wednesday's predecessor, but not a required materialization of its slot.
+With each configured wait-for-repair, skip or fail-before-execution policy,
+the result is a definitive unsatisfied decision. If the dense view lacks
+Tuesday evidence, it waits, even though the sparse edge is satisfied. A
+closed missing point follows the configured policy. The answers repeat
+after reopen.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::capture_order::tests::sparse_order_omits_empty_day_while_dense_day_needs_explicit_coverage -- --exact
+```
+
+The dense half is a read-side decision: the trusted caller supplies the cut
+and attests membership and closed absence, as for the daily predicate.
+Native admission checks completed-empty evidence only at the explicit
+source-origin boundary above. There is no native dense-calendar gate, and a
+dense edge after a nonempty batch is not enforced at reservation.
+
 #### PostgreSQL ordered capture native reservation
 
 PostgreSQL provides the same three trusted library commands, complete origin

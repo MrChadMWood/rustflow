@@ -2164,3 +2164,474 @@ fn origin_read_joins_verified_positive_progress_at_fixed_cut() {
     // No proof about revisions before the pinned anchor is needed or implied.
     assert!(reader.read_capture_order_suffix(&tail_order, tail).is_ok());
 }
+
+/// R32-W23 / W02: one native history, two deliberately different orders.
+/// Sparse order follows the previous nonempty acceptance, so a proven empty
+/// day needs no placeholder batch. A dense civil-day order instead needs
+/// explicit evidence for the empty day, and that same empty poll satisfies a
+/// task-success predicate but not a required materialization.
+#[test]
+fn sparse_order_omits_empty_day_while_dense_day_needs_explicit_coverage() {
+    use UnsatisfiedAction::{FailBeforeExecution, Skip, WaitForRepair};
+    use flow_core::partition::predecessor::condition::{
+        self as daily, Cut, Daily, Day, Facts, Observation, Output, Point, Query, Slot,
+    };
+    use flow_model::{
+        Limits,
+        asset::{AssetPayload, PartitionSpace},
+        calendar::PinnedCalendar,
+        partition::{PartitionSelection, PinnedSpace, time::InvocationTimePin},
+    };
+
+    const DAY: i64 = 86_400;
+    let scratch = Scratch::new("sparse-dense-order");
+    let path = scratch.path().join("coord");
+    let mut writer = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let deployment = writer.deployment().clone();
+    let worker = writer.register_worker("worker").unwrap();
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    // Trusted schedule preparation pins each civil day's source window.
+    let window = |day: i64| blob_digest(format!("orders-utc-v1:day-{day}").as_bytes());
+    let schema = blob_digest(b"orders-schema");
+    let slot_for = |day: i64| EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:{}", window(day)),
+        binding: format!("asset_binding:{}", blob_digest(b"landing-orders-v1")),
+        asset: "orders".into(),
+    };
+    let poll = |day: i64, expected_revision| EmptyCapture {
+        source: "orders".into(),
+        expected_revision,
+        next_cursor: blob_digest(format!("offset-{expected_revision}").as_bytes()),
+        schema: schema.clone(),
+        window: window(day),
+    };
+    // Monday (day 10) and Wednesday (day 12) land batches; Tuesday's poll
+    // completes empty at revision 2 and writes no landing file.
+    for (day, run) in [
+        (10, "monday-poll"),
+        (11, "tuesday-poll"),
+        (12, "wednesday-poll"),
+    ] {
+        let capture = poll(day, day - 10);
+        if day == 11 {
+            let inv = invocation(run, capture.contract_digest().unwrap());
+            writer.submit(&inv).unwrap();
+            let completion = claim(
+                &mut writer,
+                &inv,
+                &worker,
+                capture.outcome_digest().unwrap(),
+            );
+            writer
+                .complete_empty_capture(&completion, &capture)
+                .unwrap();
+            continue;
+        }
+        let slot = slot_for(day);
+        let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+        let bundle = ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                checks: vec![],
+                outputs: vec![OutputEvidence {
+                    coordinate: slot.coordinate,
+                    binding: slot.binding,
+                    coverage: Coverage::Materialized(
+                        artifacts.install(&b"x"[..], 1, deadline()).unwrap(),
+                    ),
+                }],
+            },
+        )
+        .unwrap();
+        let inv = invocation(run, contract.digest());
+        writer
+            .submit_capture_batch(&inv, &contract, "orders", capture.expected_revision)
+            .unwrap();
+        let outcome = capture
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .unwrap();
+        let completion = claim(&mut writer, &inv, &worker, outcome);
+        writer
+            .complete_local_capture_batch(&completion, &bundle, &capture, &artifacts, 1, deadline())
+            .unwrap();
+    }
+    drop(writer);
+    let mut writer = SqliteTaskStore::open(&path).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let ids = |commit| {
+        reader
+            .materializations(commit)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>()
+    };
+    let [monday, tuesday, wednesday] = [
+        ids("monday-poll"),
+        ids("tuesday-poll"),
+        ids("wednesday-poll"),
+    ];
+    assert!(tuesday.is_empty());
+
+    // Sparse order at cut 3: Wednesday's unit names Monday, not a Tuesday file.
+    let policy = blob_digest(b"sparse-policy");
+    let readers = BTreeMap::from([(schema.clone(), blob_digest(b"reader"))]);
+    let request = |ids, after| CaptureSelectionRequest {
+        consumer: "loader",
+        target: "warehouse",
+        target_incarnation: "v1",
+        generation: NonZeroU64::MIN,
+        policy: &policy,
+        source: "orders",
+        cut: 3,
+        after,
+        limit: 2,
+        readers: &readers,
+        exact_inputs: Some(ids),
+    };
+    let first = request(&monday, 0);
+    let proposal = ExactCaptureRequest::from_request(&request(&wednesday, 2)).unwrap();
+    let scope = ConsumptionScope::new(WS, "loader", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let order = AuthorizedOrder {
+        namespace: WS,
+        scope: &scope,
+        source: "orders",
+        cut: 3,
+        policy: &policy,
+        initial: Some(InitialBoundary {
+            revision: 1,
+            commit: "monday-poll",
+        }),
+        acceptance: AcceptancePolicy::StrictPerBatch,
+        on_unsatisfied: WaitForRepair,
+    };
+    let before = reader.read_capture_order(&order).unwrap();
+    let plan = before.plan(&order, &proposal).unwrap();
+    assert_eq!(plan.units.len(), 1);
+    assert_eq!(plan.units[0].decision, Decision::Wait);
+    assert!(matches!(&plan.units[0].requirement,
+        Requirement::PriorBatch { batch, evidence }
+        if batch.commit == "monday-poll" && evidence == &[None]));
+    // The empty acceptance is never an ordering predecessor batch.
+    assert!(matches!(
+        reader.read_capture_order_suffix(
+            &order,
+            CaptureOrderSuffix {
+                prior: InitialBoundary {
+                    revision: 2,
+                    commit: "tuesday-poll",
+                },
+                first: InitialBoundary {
+                    revision: 3,
+                    commit: "wednesday-poll",
+                },
+            },
+        ),
+        Err(CommandError::Selection(flow_model::Error(
+            "CAPTURE_ORDER_SUFFIX_BOUNDARY_MISMATCH"
+        )))
+    ));
+
+    // Monday's exact confirmed application (a no-op) satisfies the sparse edge.
+    let selection = reader.plan_capture_inputs(&first).unwrap();
+    let digest = blob_digest(b"monday-confirmed-no-change");
+    let evidence = DestinationEvidence {
+        scope: selection.scope(),
+        operation: "load",
+        selection_digest: selection.digest(),
+        receipt_digest: &digest,
+        applied: &monday,
+        changed_rows: 0,
+    };
+    let confirmation = ConsumptionConfirmation::for_selection(&selection, &evidence).unwrap();
+    let mut load = invocation("monday-load", contract_digest(&selection, "load").unwrap());
+    load.inputs = selection.digest().into();
+    let writes = WriteSet::new(
+        StableKey::new(WS).unwrap(),
+        &[WriteScope::Resource(StableKey::new("warehouse").unwrap())],
+    )
+    .unwrap();
+    writer
+        .submit_consumption(&load, &first, "load", &writes)
+        .unwrap();
+    let completion = Completion {
+        fence: writer
+            .claim(&load.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "monday-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: confirmation.outcome_digest(),
+    };
+    writer
+        .complete_consumption(&completion, &first, &evidence, |_| Ok(()))
+        .unwrap();
+    let after = reader.read_capture_order(&order).unwrap();
+    let sparse = after.plan(&order, &proposal).unwrap();
+    assert_eq!(sparse.units[0].decision, Decision::PredecessorSatisfied);
+    assert!(matches!(&sparse.units[0].requirement,
+        Requirement::PriorBatch { batch, evidence }
+        if batch.commit == "monday-poll"
+            && evidence == &[Some(ApplicationEvidence::Confirmed { receipt: &digest })]));
+
+    // Dense civil-day order over the same history: Wednesday requires Tuesday.
+    let limits = Limits {
+        bytes: 65536,
+        nodes: 4096,
+        depth: 32,
+        integer_digits: 64,
+    };
+    let space_of = |days: &[i64]| {
+        let record = AssetPayload::Partitions(PartitionSpace {
+            axis_definitions: Default::default(),
+            axes: vec!["day".into()],
+            members: {
+                let mut members: Vec<_> = days
+                    .iter()
+                    .map(|day| {
+                        BTreeMap::from([(
+                            "day".into(),
+                            serde_json::json!({"tag":"int","decimal":(day * DAY).to_string()}),
+                        )])
+                    })
+                    .collect();
+                members.sort_by_key(|member| serde_json::to_vec(member).unwrap());
+                members
+            },
+        })
+        .record(limits)
+        .unwrap();
+        PinnedSpace::from_record(&record, limits).unwrap()
+    };
+    let mut tzif = b"TZif\0".to_vec();
+    tzif.extend_from_slice(&[0; 15]);
+    for count in [0u32, 0, 0, 0, 1, 2] {
+        tzif.extend_from_slice(&count.to_be_bytes());
+    }
+    tzif.extend_from_slice(&[0; 6]);
+    tzif.extend_from_slice(b"X\0");
+    let calendar =
+        PinnedCalendar::from_tzif(&tzif, 9 * DAY, 14 * DAY, limits, &mut |_| Ok(())).unwrap();
+    let mut meter = |_| Ok(());
+    let binding = format!("partition_time_axis:{}", blob_digest(b"orders-day"));
+    // Registered membership with a Tuesday gap is not dense coverage.
+    let gap = space_of(&[10, 12]);
+    let gap_time =
+        InvocationTimePin::from_calendar(&binding, &gap, "day", &calendar, limits, &mut meter)
+            .unwrap();
+    assert!(matches!(
+        Daily::new(
+            &gap,
+            &gap_time,
+            &calendar,
+            11 * DAY..13 * DAY,
+            limits,
+            &mut meter
+        ),
+        Err(flow_model::Error("MISSING_PREDECESSOR_STATE"))
+    ));
+    let space = space_of(&[10, 11, 12]);
+    let time =
+        InvocationTimePin::from_calendar(&binding, &space, "day", &calendar, limits, &mut meter)
+            .unwrap();
+    let dense = Daily::new(
+        &space,
+        &time,
+        &calendar,
+        11 * DAY..13 * DAY,
+        limits,
+        &mut meter,
+    )
+    .unwrap();
+    let day = |d: i64| {
+        let utc = (d * DAY).to_string();
+        let index = space
+            .space()
+            .members
+            .iter()
+            .position(|m| m["day"]["decimal"].as_str() == Some(utc.as_str()))
+            .unwrap();
+        PartitionSelection::for_member(&space, index, Some(&time)).unwrap()
+    };
+    let (tue, wed) = (day(11), day(12));
+    assert_eq!(
+        dense.required(&wed, Day::Prior, &mut meter),
+        Ok(tue.clone())
+    );
+
+    // Explicit coverage: only the exact accepted empty poll for Tuesday's window.
+    let empty_pin = InitialBoundary {
+        revision: 2,
+        commit: "tuesday-poll",
+    };
+    for (pin, window) in [
+        (empty_pin, window(12)),
+        (
+            InitialBoundary {
+                revision: 1,
+                commit: "monday-poll",
+            },
+            window(10),
+        ),
+        (
+            InitialBoundary {
+                revision: 4,
+                commit: "thursday-poll",
+            },
+            window(13),
+        ),
+    ] {
+        assert_eq!(
+            reader
+                .read_completed_empty_capture("orders", pin, &window)
+                .unwrap(),
+            None
+        );
+    }
+    let tuesday_receipt = reader
+        .read_completed_empty_capture("orders", empty_pin, &window(11))
+        .unwrap()
+        .unwrap();
+    let tuesday_id = invocation("tuesday-poll", String::new()).id;
+    assert_eq!(tuesday_receipt.completion.fence.invocation, tuesday_id);
+    let slot = slot_for(11);
+    let required = Slot {
+        binding: &slot.binding,
+        coordinate: &slot.coordinate,
+    };
+    let cut = Cut {
+        deployment: &deployment,
+        revision: "source-cut-3",
+    };
+    let point = Point {
+        cut,
+        partition: &tue,
+        invocation: &tuesday_id,
+    };
+    let explicit = Facts {
+        point,
+        observation: Observation::Accepted {
+            receipt: &tuesday_receipt,
+            // A completed-empty acceptance has complete output evidence: no slot.
+            output: Output::Absent(required),
+        },
+    };
+    let decide = |anchor, day_rel, requirement, on_unsatisfied, facts| {
+        let query = Query {
+            anchor,
+            day: day_rel,
+            cut,
+            invocation: &tuesday_id,
+            requirement,
+            on_unsatisfied,
+        };
+        dense
+            .explain(query, facts, &mut |_| Ok(()))
+            .map(|report| (report.decision, report.reason))
+    };
+    for policy in [WaitForRepair, Skip, FailBeforeExecution] {
+        // W02: the same Tuesday poll as this poll and as Wednesday's predecessor.
+        for (anchor, relation) in [(&tue, Day::Current), (&wed, Day::Prior)] {
+            assert_eq!(
+                decide(
+                    anchor,
+                    relation,
+                    daily::Requirement::TaskSuccess,
+                    policy,
+                    explicit
+                ),
+                Ok((
+                    daily::Decision::Satisfied,
+                    daily::Reason::TaskSucceeded(&tuesday_receipt)
+                ))
+            );
+            assert_eq!(
+                decide(
+                    anchor,
+                    relation,
+                    daily::Requirement::Materialization(required),
+                    policy,
+                    explicit
+                ),
+                Ok((
+                    daily::Decision::Unsatisfied(policy),
+                    daily::Reason::NoMaterialization(&tuesday_receipt)
+                ))
+            );
+        }
+        // W23: the sparse edge is satisfied, yet the dense day still needs
+        // explicit Tuesday evidence: absence of a file proves nothing.
+        let unresolved = Facts {
+            point,
+            observation: Observation::Unresolved,
+        };
+        assert_eq!(
+            decide(
+                &wed,
+                Day::Prior,
+                daily::Requirement::TaskSuccess,
+                policy,
+                unresolved
+            ),
+            Ok((daily::Decision::Wait, daily::Reason::Unresolved))
+        );
+        let closed = Facts {
+            point,
+            observation: Observation::Missing,
+        };
+        assert_eq!(
+            decide(
+                &wed,
+                Day::Prior,
+                daily::Requirement::TaskSuccess,
+                policy,
+                closed
+            ),
+            Ok((daily::Decision::Unsatisfied(policy), daily::Reason::Missing))
+        );
+    }
+    // Monday's nonempty receipt cannot stand in for Tuesday's coverage.
+    let monday_receipt = reader.lookup("monday-poll").unwrap().unwrap();
+    let substituted = Facts {
+        observation: Observation::Accepted {
+            receipt: &monday_receipt,
+            output: Output::Absent(required),
+        },
+        ..explicit
+    };
+    assert_eq!(
+        decide(
+            &wed,
+            Day::Prior,
+            daily::Requirement::TaskSuccess,
+            WaitForRepair,
+            substituted
+        ),
+        Err(flow_model::Error("DAILY_CONDITION_RECEIPT_MISMATCH"))
+    );
+
+    // Reopen: the same retained evidence gives the same distinct answers.
+    drop(reader);
+    drop(writer);
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert_eq!(
+        reader
+            .read_completed_empty_capture("orders", empty_pin, &window(11))
+            .unwrap(),
+        Some(tuesday_receipt.clone())
+    );
+    assert_eq!(
+        reader
+            .read_capture_order(&order)
+            .unwrap()
+            .plan(&order, &proposal)
+            .unwrap()
+            .units[0]
+            .decision,
+        Decision::PredecessorSatisfied
+    );
+    assert!(reader.materializations("tuesday-poll").unwrap().is_empty());
+}
