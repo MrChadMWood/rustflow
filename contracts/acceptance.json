@@ -1240,7 +1240,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "\"$CATALOG_BROWSER_PYTHON\" -B web/catalog/installed_observed_transform_browser_test.py \"$INSTALLED_FLOW\"",
+        "inputs": "Linux, the console script from an exact offline-installed preview wheel, and a Python with Playwright and Chromium installed.",
+        "covers": "An owner-selected stopped SQLite catalog distinguishes reported DIRECT value derivation from INDIRECT match and filter influence, exact SQL and dialect, before/after target versions and optional ordered MERGE branches. The browser uses GET only with both stores removed. Default export withholds the metadata, and export and browser controls refuse crossed occurrence evidence.",
+        "limitations": "Producer-reported OpenLineage claims on a bounded local route. This does not bind those claims to an actual native ordered destination execution or establish row effects or shared-host qualification."
+      }
     },
     {
       "acceptance_id": "R32-W18",
