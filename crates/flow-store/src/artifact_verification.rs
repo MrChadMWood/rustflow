@@ -22,7 +22,7 @@ pub fn verify_content(
     verify_stream(reference, body, byte_limit, deadline, |_| Ok(()))
 }
 
-fn verify_stream(
+pub(crate) fn verify_stream(
     reference: &ArtifactRef,
     mut body: impl Read,
     byte_limit: u64,

@@ -911,6 +911,34 @@ impl Snapshot<'_> {
     /// Observe exact bytes now, not a grant or proof of a committed reference.
     /// Resolves only within this snapshot's managed workspace root.
     pub fn verify_local_artifact(&self, reference: &ArtifactRef) -> Result<(), Error> {
+        self.check_local_artifact(reference, |_| Ok(()))
+    }
+
+    pub(super) fn stage_local_artifact(
+        &self,
+        reference: &ArtifactRef,
+        limit: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let size = usize::try_from(reference.byte_count()).map_err(|_| Error("RESOURCE_LIMIT"))?;
+        if reference.byte_count() > limit {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| Error("RESOURCE_LIMIT"))?;
+        self.check_local_artifact(reference, |chunk| {
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(bytes)
+    }
+
+    fn check_local_artifact(
+        &self,
+        reference: &ArtifactRef,
+        capture: impl FnMut(&[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let name = reference
             .local_blob_name()
             .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
@@ -940,7 +968,7 @@ impl Snapshot<'_> {
         if before.len() != reference.byte_count() {
             return Err(Error("ARTIFACT_LENGTH_MISMATCH"));
         }
-        crate::artifact_verification::verify_content(reference, &mut file, cap, deadline)?;
+        crate::artifact_verification::verify_stream(reference, &mut file, cap, deadline, capture)?;
         let current = self
             ._root
             .open_file(&name, false, false)?

@@ -366,16 +366,40 @@ profile's named scalar roots and optional publication, rather than a prepared
 Definition with independently registered inputs. `flow mapped project`
 consumes one owner-approved origin with a fixed scalar projection.
 
-The next seam is between the [stock YAML runner](../../crates/flow-cli/src/bin/local_preview/materialize.rs)
-and `SqliteTaskStore::submit_materialization_graph` in
-[`preview_materialization.rs`](../../crates/flow-store/src/native_task/preview_materialization.rs).
-The existing submission reconstructs an unpartitioned preview asset and a
-stock `bytes` output contract; it cannot retain the prepared callable's
-Definition, declared codec, original partitioned asset coordinate, and
-predecessor receipts as one native invocation. The worker also starts from a
-stock plan rather than the verified prepared callable, and `publish` claims
-before its normal input exchange. A mapped submission must persist the
-verified executable, binding pin, exact input/receipt map, and output contract
-as one claim prerequisite. Its runner must stage verified bytes and hand off
-those sealed descriptors to the matching callable. Re-entry must look up that
-original submission and outcome instead of creating a fresh deployment.
+#### Native monthly submission and claim
+
+`Snapshot::stage_monthly_materialization` authenticates the captured YAML
+construction with the expected binding pin. This stock SQLite slice stages one
+inline JSON v1 predecessor and one local file v1 predecessor (up to 1 MiB), and
+requires a single declared, partitioned, managed JSON v1 asset output. File
+bytes are copied and verified in the same read, so the stage owns the verified
+bytes independently of the original path. The binder JSON does not construct
+the stage.
+
+The trusted local runner can submit the stage with
+`SqliteTaskStore::submit_monthly_materialization` in a dedicated native
+deployment. The existing scoped-output submission transaction stores one
+versioned plan containing the retained callable and source identities,
+partition key and asset coordinate, declared codec, and original receipt map.
+Exact submission replay retains the original invocation. At the normal native
+attempt-insert boundary, `claim_monthly_materialization` compares this complete
+plan before inserting the first attempt and slice reservation. It returns the
+matched executable and staged inputs to the runner. Ordinary discovery,
+claim, and completion refuse that reserved route.
+
+To exercise this boundary, set `RF_MONTHLY_NATIVE_FIXTURE` to the fresh
+`monthly-*` directory from `test_stock_binds_original_yaml_month_receipts_and_artifact`
+above, and run:
+
+```sh
+cargo test --offline --locked -p flow-store --lib \
+  authored_month_plan_is_consumed_by_one_native_claim -- --ignored
+```
+
+This verifies submission and a native claim only. The remaining
+[stock YAML runner](../../crates/flow-cli/src/bin/local_preview/materialize.rs)
+work is dispatching the prepared callable with those staged inputs, publishing
+under the declared codec, and returning the original settled receipt on
+re-entry. Activation also needs to identify a consumer awaiting execution in
+its original workspace; the retained verification fixture has already executed
+its consumer through the development driver.

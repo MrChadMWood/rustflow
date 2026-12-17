@@ -60,6 +60,10 @@ pub(super) enum ClaimRoute<'a> {
     #[cfg(target_os = "linux")]
     LocalExecutable(&'a ExecutableOriginPin),
     #[cfg(target_os = "linux")]
+    MonthlyMaterialization(
+        &'a super::preview_materialization::monthly::StagedMonthlyMaterialization,
+    ),
+    #[cfg(target_os = "linux")]
     LocalNamedOrigin(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
     NamedOriginConsumer {
@@ -92,6 +96,10 @@ pub(super) enum ClaimRoute<'a> {
 
 enum AttemptOrigin<'a> {
     Scalar(&'a ExecutableOriginPin),
+    #[cfg(target_os = "linux")]
+    MonthlyMaterialization(
+        &'a super::preview_materialization::monthly::StagedMonthlyMaterialization,
+    ),
     #[cfg(target_os = "linux")]
     Mapped(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(target_os = "linux")]
@@ -302,6 +310,8 @@ impl SqliteTaskStore {
                 ClaimRoute::Mapped(binding) => Some(AttemptOrigin::Mapped(binding)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
+                #[cfg(target_os = "linux")]
+                ClaimRoute::MonthlyMaterialization(plan) => Some(AttemptOrigin::MonthlyMaterialization(plan)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(*pin)),
                 #[cfg(target_os = "linux")]
@@ -713,6 +723,13 @@ fn begin_attempt_until(
                 return Err(Rejection::Conflict.into());
             }
             super::executable_origin::check_first_claim(conn, pin)?;
+        }
+        #[cfg(target_os = "linux")]
+        Some(AttemptOrigin::MonthlyMaterialization(plan)) => {
+            if epoch != 1 || private_admitted || gate.is_some() || placement_revision.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            plan.check_first_claim(conn, id)?;
         }
         #[cfg(target_os = "linux")]
         Some(AttemptOrigin::Named(pin)) => {

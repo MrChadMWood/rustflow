@@ -717,6 +717,10 @@ fn matches_named_in_state(
 }
 
 pub(super) fn guarded(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    if id.run == super::preview_materialization::monthly::RUN {
+        return Ok(true);
+    }
     Ok(conn
         .query_row(
             "SELECT i.origin_required OR i.executable_origin IS NOT NULL
@@ -736,6 +740,10 @@ pub(super) fn guarded(conn: &Connection, id: &InvocationId) -> Result<bool> {
 }
 
 pub(super) fn present(conn: &Connection) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    if super::preview_materialization::monthly::exists(conn)? {
+        return Ok(true);
+    }
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM invocation WHERE origin_required OR executable_origin IS NOT NULL)", [], |r| r.get(0))?)
 }
 

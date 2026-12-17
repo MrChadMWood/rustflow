@@ -20,6 +20,8 @@ pub(super) enum CompletionPin<'a> {
     #[cfg(target_os = "linux")]
     PreviewMaterialization,
     #[cfg(target_os = "linux")]
+    MonthlyMaterialization,
+    #[cfg(target_os = "linux")]
     PreviewMaterializationFollower,
     #[cfg(target_os = "linux")]
     PreviewLocalTextCheck,
@@ -575,6 +577,11 @@ impl SqliteTaskStore {
         )?;
         #[cfg(target_os = "linux")]
         require(
+            (invocation.id.run == super::preview_materialization::monthly::RUN)
+                == matches!(pin, Some(CompletionPin::MonthlyMaterialization)),
+        )?;
+        #[cfg(target_os = "linux")]
+        require(
             (invocation.id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN)
                 == matches!(pin, Some(CompletionPin::PreviewLocalTextCheck)),
         )?;
@@ -661,6 +668,7 @@ impl SqliteTaskStore {
                 | CompletionPin::FreshPreview(_)
                 | CompletionPin::KeyedChild
                 | CompletionPin::PreviewMaterialization
+                | CompletionPin::MonthlyMaterialization
                 | CompletionPin::PreviewMaterializationFollower
                 | CompletionPin::PreviewLocalTextCheck
                 | CompletionPin::PlacedNamedPreview(_),
@@ -688,6 +696,10 @@ impl SqliteTaskStore {
             if deployment.namespace == super::local_preview::NAMESPACE
                 && super::preview_materialization::closed(tx)?
             {
+                return Err(Rejection::Conflict.into());
+            }
+            #[cfg(target_os = "linux")]
+            if super::preview_materialization::monthly::exists(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             if !named_consumer && !keyed_child && predecessors::closed_preview_graph(tx)? {

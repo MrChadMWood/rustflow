@@ -1,21 +1,37 @@
 //! Read-only local-civil windows over exact registered sparse TIME bindings.
 use super::*;
+use crate::native_task::preview_materialization::monthly::{
+    MAX_STAGED_INPUT_BYTES, MonthlyInput, StagedMonthlyMaterialization,
+};
 use flow_model::{
     artifact_ref::ArtifactRef,
     partition::window::{LocalGrain, TimeWindowQuery},
+    source::CapturedSource,
 };
+use std::collections::BTreeMap;
 
+#[derive(Clone, Copy)]
 struct MonthlyBinding<'a> {
     definition: &'a str,
     expected_pin: Option<&'a str>,
+}
+
+enum MonthlyRead<'a> {
+    Explain,
+    Bind(MonthlyBinding<'a>),
+    Stage(MonthlyBinding<'a>),
+}
+
+struct VerifiedMonthlySource {
+    root: CapturedSource,
+    yaml_id: Option<String>,
 }
 
 fn accepted_input(
     workspace: &str,
     receipt: &Value,
     output: &str,
-    artifacts: &mut Vec<ArtifactRef>,
-) -> Result<Value, Error> {
+) -> Result<(Value, Option<ArtifactRef>), Error> {
     let selected = &receipt["outputs"][output];
     let payload = &selected["result"]["payload"];
     if payload["codec_version"] != "1" || !payload["schema_id"].is_null() {
@@ -30,20 +46,21 @@ fn accepted_input(
                 field("blob_digest")?,
                 flow_model::worker::unsigned(field("byte_count")?)?,
             )?;
-            let wire = reference.to_value();
-            artifacts.push(reference);
-            Some(wire)
+            Some(reference)
         }
         _ => return Err(Error("UNSUPPORTED_DATA_RESULT")),
     };
-    Ok(object!({
-        "run_id": receipt["run_id"],
-        "attempt_id": receipt["attempt_id"],
-        "completion_sequence": receipt["committed_sequence"],
-        "output_sequence": selected["committed_sequence"],
-        "result_codec": payload["codec"],
-        "artifact": artifact,
-    }))
+    Ok((
+        object!({
+            "run_id": receipt["run_id"],
+            "attempt_id": receipt["attempt_id"],
+            "completion_sequence": receipt["committed_sequence"],
+            "output_sequence": selected["committed_sequence"],
+            "result_codec": payload["codec"],
+            "artifact": artifact.as_ref().map(ArtifactRef::to_value),
+        }),
+        artifact,
+    ))
 }
 
 pub(in crate::workspace) fn require_months(
@@ -316,7 +333,14 @@ impl Snapshot<'_> {
         task_path: &str,
         window: &str,
     ) -> Result<Value, Error> {
-        self.monthly_input_window(workspace, workflow_id, task_path, window, None)
+        self.monthly_input_window(
+            workspace,
+            workflow_id,
+            task_path,
+            window,
+            MonthlyRead::Explain,
+        )
+        .map(|(report, _)| report)
     }
 
     /// Resolve all mandatory inputs against their original native registry
@@ -337,11 +361,37 @@ impl Snapshot<'_> {
             workflow_id,
             task_path,
             window,
-            Some(MonthlyBinding {
+            MonthlyRead::Bind(MonthlyBinding {
                 definition,
                 expected_pin,
             }),
         )
+        .map(|(report, _)| report)
+    }
+
+    /// Prepare the exact predecessor values and captured callable for a native
+    /// monthly submission. Only authenticated workspace reads can construct
+    /// this owned staging object. A binder report is never accepted as input.
+    pub fn stage_monthly_materialization(
+        &self,
+        workspace: &str,
+        workflow_id: &str,
+        task_path: &str,
+        window: &str,
+        definition: &str,
+        expected_pin: &str,
+    ) -> Result<StagedMonthlyMaterialization, Error> {
+        let (_, staged) = self.monthly_input_window(
+            workspace,
+            workflow_id,
+            task_path,
+            window,
+            MonthlyRead::Stage(MonthlyBinding {
+                definition,
+                expected_pin: Some(expected_pin),
+            }),
+        )?;
+        staged.ok_or(Error("CORRUPT_STORE"))
     }
 
     fn monthly_input_window(
@@ -350,12 +400,17 @@ impl Snapshot<'_> {
         workflow_id: &str,
         task_path: &str,
         window: &str,
-        binding: Option<MonthlyBinding<'_>>,
-    ) -> Result<Value, Error> {
+        read: MonthlyRead<'_>,
+    ) -> Result<(Value, Option<StagedMonthlyMaterialization>), Error> {
         use flow_model::workflow::partitions::{
             MappedDataInput, effective_partition_from_validated,
         };
 
+        let binding = match &read {
+            MonthlyRead::Explain => None,
+            MonthlyRead::Bind(binding) | MonthlyRead::Stage(binding) => Some(*binding),
+        };
+        let staging = matches!(&read, MonthlyRead::Stage(..));
         let operation = self.read_operation()?;
         let result = (|| {
             self.asset_reader_live()?;
@@ -365,14 +420,15 @@ impl Snapshot<'_> {
             let c = &self.connection;
             let limits = self.profile.limits;
             let mut charge = |n| read_operation::step(c, n);
-            let initial = self.monthly_workflow(workflow_id, binding.is_some())?;
+            let (initial, captured_source) =
+                self.monthly_workflow(workflow_id, binding.is_some())?;
             let command = &initial["command"];
             if command["workspace"] != workspace {
                 return Err(Error("MONTHLY_MAPPING_WORKSPACE_MISMATCH"));
             }
             let definition = &initial["construction"]["definition"];
             let definition_id = &definition["record_id"];
-            if let Some(binding) = &binding
+            if let Some(binding) = binding
                 && definition_id != binding.definition
             {
                 return Err(Error("MONTHLY_MAPPING_DEFINITION_MISMATCH"));
@@ -400,10 +456,13 @@ impl Snapshot<'_> {
             let names = consumer["input_windows"][window]["input_names"]
                 .as_array()
                 .ok_or(Error("CORRUPT_STORE"))?;
+            if staging && names.len() != 2 {
+                return Err(Error("MONTHLY_MATERIALIZATION_UNSUPPORTED"));
+            }
             let arguments = &command["arguments"];
             let target = effective_partition_from_validated(arguments, task_path, &mut charge)?
                 .ok_or(Error("CORRUPT_STORE"))?;
-            let admit_copy = |value| {
+            let admit_copy = |value: &Value| {
                 let (bytes, shape) = read_operation::admit_logical_bounds(c, value)?;
                 read_operation::step(c, bytes)?;
                 // Bound the cloned Value nodes and owned text, without
@@ -420,6 +479,8 @@ impl Snapshot<'_> {
             }
             let mut inputs = Vec::new();
             let mut artifacts = Vec::new();
+            let mut staged_inputs = BTreeMap::new();
+            let mut staged = None;
             for name in names {
                 let name = name.as_str().ok_or(Error("CORRUPT_STORE"))?;
                 let mapping = MappedDataInput::parse_admitted(
@@ -477,7 +538,15 @@ impl Snapshot<'_> {
                     {
                         return Err(Error("INPUT_RESULT_SCOPE_MISMATCH"));
                     }
-                    row["receipt"] = accepted_input(workspace, receipt, output, &mut artifacts)?;
+                    let (proof, artifact) = accepted_input(workspace, receipt, output)?;
+                    row["receipt"] = proof;
+                    if let Some(artifact) = artifact {
+                        artifacts.push((name, artifact));
+                    } else if staging {
+                        let value = &receipt["outputs"][output]["result"]["payload"]["value"];
+                        admit_copy(value)?;
+                        staged_inputs.insert(name.to_owned(), MonthlyInput::Inline(value.clone()));
+                    }
                 }
                 inputs.push(row);
             }
@@ -518,19 +587,139 @@ impl Snapshot<'_> {
                     return Err(Error("MONTHLY_MAPPING_INPUT_PIN_MISMATCH"));
                 }
                 reply["binding_pin"] = pin.into();
-                let mut remaining = self.profile.limit("staging_bytes")? as u64;
-                for artifact in &artifacts {
+                let budget = self.profile.limit("staging_bytes")? as u64;
+                let mut remaining = if staging {
+                    budget.min(MAX_STAGED_INPUT_BYTES)
+                } else {
+                    budget
+                };
+                for (name, artifact) in &artifacts {
                     remaining = remaining
                         .checked_sub(artifact.byte_count())
                         .ok_or(Error("RESOURCE_LIMIT"))?;
-                    self.verify_local_artifact(artifact)?;
+                    if staging {
+                        read_operation::native_owned_memory(c, artifact.byte_count() as usize)?;
+                        let bytes = self.stage_local_artifact(artifact, MAX_STAGED_INPUT_BYTES)?;
+                        staged_inputs.insert((*name).to_owned(), MonthlyInput::File(bytes));
+                    } else {
+                        self.verify_local_artifact(artifact)?;
+                    }
+                }
+                if staging {
+                    let source = captured_source.ok_or(Error("CORRUPT_STORE"))?;
+                    let owner = OwnerStamp {
+                        incarnation: registry_owner["incarnation"]
+                            .as_str()
+                            .ok_or(Error("CORRUPT_STORE"))?
+                            .into(),
+                        generation: registry_owner["generation"]
+                            .as_str()
+                            .and_then(|value| value.parse().ok())
+                            .ok_or(Error("CORRUPT_STORE"))?,
+                    };
+                    admit_copy(&reply)?;
+                    staged = Some(self.monthly_materialization(
+                        &reply,
+                        &initial,
+                        consumer,
+                        source,
+                        &owner,
+                        registry_cut,
+                        staged_inputs,
+                    )?);
                 }
             }
             self.asset_reader_live()?;
             read_operation::response(self.profile, &reply)?;
-            Ok(reply)
+            Ok((reply, staged))
         })();
         operation.finish(&self.connection, result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn monthly_materialization(
+        &self,
+        report: &Value,
+        initial: &workflows::WorkflowInitialView,
+        task: &Value,
+        source: VerifiedMonthlySource,
+        owner: &OwnerStamp,
+        cut: i64,
+        inputs: BTreeMap<String, MonthlyInput>,
+    ) -> Result<StagedMonthlyMaterialization, Error> {
+        use flow_model::{asset, release::AssetCoordinate};
+        let unsupported = Error("MONTHLY_MATERIALIZATION_UNSUPPORTED");
+        let yaml_id = source.yaml_id.ok_or(unsupported)?;
+        let [output] = task["outputs"].as_array().ok_or(unsupported)?.as_slice() else {
+            return Err(unsupported);
+        };
+        let construction = &initial["construction"];
+        if inputs.len() != 2
+            || inputs
+                .values()
+                .filter(|value| matches!(value, MonthlyInput::File(_)))
+                .count()
+                != 1
+            || task["bindings"]
+                .as_object()
+                .map_or(0, |bindings| bindings.len())
+                != inputs.len()
+            || task["input_windows"]
+                .as_object()
+                .map_or(0, |windows| windows.len())
+                != 1
+            || *output
+                != object!({
+                    "name": "result", "codec": "json", "codec_version": "1",
+                    "managed": true, "optional": false, "schema_id": null,
+                })
+            || construction["command"]["arguments"]["prepared_project"] != true
+            || !source
+                .root
+                .bytes()
+                .starts_with(flow_model::prepared_project::PREFIX.as_bytes())
+            || task["implementation"]["kind"] != "python"
+            || task["implementation"]["environment_id"]
+                != construction["bindings"]["environment_id"]
+        {
+            return Err(unsupported);
+        }
+        let implementation = &task["implementation"];
+        let descriptor = &construction["implementation_descriptor"];
+        let callable =
+            object!({"module": implementation["module"], "qualname": implementation["qualname"]});
+        flow_model::prepared_identity::verify_callable(descriptor, &callable)?;
+        let limits = self.profile.limits;
+        let declarations = asset::declarations(&construction["definition"]["payload"], limits)?;
+        let mut declarations = declarations
+            .into_iter()
+            .filter(|asset| report["task"] == asset.task_path);
+        let declaration = declarations.next().ok_or(unsupported)?;
+        if declaration.output_name != "result" || declarations.next().is_some() {
+            return Err(unsupported);
+        }
+        let selection = PartitionSelection::parse(&report["target_partition"], limits)?;
+        if selection.time_axis_binding_id().is_none() {
+            return Err(unsupported);
+        }
+        let partition = resolve_selection(&self.connection, self.profile, owner, cut, &selection)?;
+        let partition_key = partition.runtime_key(limits)?;
+        let coordinate = AssetCoordinate {
+            asset_key_id: identity::content_id("asset_key", &object!(declaration.key), limits)?,
+            scope: declaration.scope.clone(),
+            partition: Some(partition.into_coordinate()),
+        };
+        StagedMonthlyMaterialization::from_verified(
+            report,
+            source.root,
+            object!({"definition": implementation, "prepared": descriptor, "yaml_source": yaml_id}),
+            declaration,
+            coordinate,
+            partition_key,
+            output.clone(),
+            inputs,
+            limits,
+        )
     }
 
     /// Passive authenticated monthly boundary facts, without task/validator code.
@@ -547,7 +736,7 @@ impl Snapshot<'_> {
             let id = input["workflow_id"]
                 .as_str()
                 .ok_or(Error("INVALID_TIME_WINDOW_QUERY"))?;
-            let initial = self.monthly_workflow(id, false)?;
+            let (initial, _) = self.monthly_workflow(id, false)?;
             let pins = initial
                 .get("monthly_windows")
                 .expect("validated monthly workflow");
@@ -564,7 +753,13 @@ impl Snapshot<'_> {
         &self,
         id: &str,
         verify_construction_sources: bool,
-    ) -> Result<workflows::WorkflowInitialView, Error> {
+    ) -> Result<
+        (
+            workflows::WorkflowInitialView,
+            Option<VerifiedMonthlySource>,
+        ),
+        Error,
+    > {
         valid_intent(id)?;
         read_operation::bind_root(&self.connection, self.profile, &self._root)?;
         let initial = workflows::initial(&self.connection, self.profile, id)?
@@ -601,14 +796,18 @@ impl Snapshot<'_> {
                 &owner,
                 &construction,
             )?;
-            let root = captures.first().ok_or(Error("SOURCE_BINDING_MISMATCH"))?;
+            let mut captures = captures.into_iter();
+            let root = captures.next().ok_or(Error("SOURCE_BINDING_MISMATCH"))?;
+            let yaml_id = captures
+                .find(|capture| capture.record()["payload"]["language"] == "yaml")
+                .and_then(|capture| capture.record()["record_id"].as_str().map(str::to_owned));
             constructions::verify_prepared_capture(
                 &self.connection,
                 self.profile,
-                root,
+                &root,
                 &construction["implementation_descriptor"],
             )?;
-            return Ok(initial);
+            return Ok((initial, Some(VerifiedMonthlySource { root, yaml_id })));
         }
         let source = context_records::read(
             &self.connection,
@@ -637,7 +836,7 @@ impl Snapshot<'_> {
             self.profile,
             source_capture_budget(self.profile)?,
         )?;
-        Ok(initial)
+        Ok((initial, None))
     }
 
     pub fn partition_time_window(&self, input: &Value) -> Result<Value, Error> {

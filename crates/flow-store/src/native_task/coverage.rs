@@ -134,6 +134,20 @@ fn check_pin(
     namespace: &str,
     raw: &str,
 ) -> Result<RequiredOutputs> {
+    #[cfg(target_os = "linux")]
+    if id.run == super::preview_materialization::monthly::RUN {
+        let contract = super::preview_materialization::monthly::output_contract(conn, id, raw)?;
+        let writes = contract
+            .writes(namespace)
+            .map_err(|_| CommandError::Format)?;
+        if contract.digest() != digest
+            || !standalone_output_route(conn, id)?
+            || !write_scope::matches_declaration(conn, id, Some(&writes))?
+        {
+            return Err(CommandError::Format);
+        }
+        return Ok(RequiredOutputs::Materialized(contract));
+    }
     if raw.starts_with('{')
         && let Ok(contract) = CheckedOutputContract::parse(raw)
     {
