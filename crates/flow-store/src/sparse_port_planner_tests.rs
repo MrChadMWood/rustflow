@@ -1,4 +1,4 @@
-//! Bounded S11 planner and S15 readback; no dispatch or schema change.
+//! Bounded S11 planner and S15 readback.
 use super::{
     weekly_planner_tests::{fixture_tzif, read_asset_key, read_workflow, register_producer},
     *,
@@ -23,10 +23,15 @@ use flow_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(target_os = "linux")]
+#[path = "mapped_condition_sensor_installed.rs"]
+mod installed_sensor;
 #[path = "sparse_mapped_execution.rs"]
 mod mapped_execution;
 #[path = "sparse_mapped_plan_record.rs"]
 pub(super) mod mapped_plan_record;
+#[path = "mapped_condition_sensor_tests.rs"]
+mod mapped_sensor;
 
 const SOURCE: [(i64, &str); 5] = [
     (259200, "a-east"),
@@ -244,7 +249,374 @@ fn exercise_sparse(executable: bool) {
     exercise(PartitionPlannerFixture::SparseRegions { executable });
 }
 
+fn check_stock_condition(
+    path: &std::path::Path,
+    store: &mut Store<'_>,
+    [active, completed, accepted, fresh]: [i64; 4],
+    workflow: &str,
+    asset_binding: &str,
+    materialization: &str,
+) {
+    let profile = store.profile;
+    let reader = Snapshot::open(path, profile).unwrap();
+    let incarnation = reader.header["incarnation"].as_str().unwrap().to_owned();
+    let workspace = reader.header["workspace_id"].as_str().unwrap().to_owned();
+    let sibling_binding: String = reader
+        .connection
+        .query_row(
+            "SELECT record_id FROM records WHERE domain='asset_binding' AND record_id<>?1",
+            [asset_binding],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(reader);
+    let query = MappedConditionQuery {
+        at: MappedHistoryCut {
+            incarnation: &incarnation,
+            cut: PortCut {
+                namespace: &workspace,
+                sequence: fresh.try_into().unwrap(),
+            },
+        },
+        since: accepted.try_into().unwrap(),
+        workflow,
+        task: "down",
+        input: "x",
+        asset_binding,
+        materialization: None,
+    };
+    let read = |query| {
+        let reader = Snapshot::open(path, profile).unwrap();
+        let result = reader.explain_mapped_condition(query);
+        assert_eq!(reader.connection.total_changes(), 0);
+        result
+    };
+    let at = |sequence: i64| MappedHistoryCut {
+        cut: PortCut {
+            sequence: sequence.try_into().unwrap(),
+            ..query.at.cut
+        },
+        ..query.at
+    };
+    let active_report = read(MappedConditionQuery {
+        at: at(active),
+        since: active.try_into().unwrap(),
+        ..query
+    })
+    .unwrap();
+    assert_eq!(active_report["candidates"][0]["coverage"], "unknown");
+    assert_eq!(
+        active_report["candidates"][0]["decision"],
+        "false_in_flight"
+    );
+    assert_eq!(active_report["any_in_flight"], true);
+    let completed_report = read(MappedConditionQuery {
+        at: at(completed),
+        since: active.try_into().unwrap(),
+        ..query
+    })
+    .unwrap();
+    assert_eq!(completed_report["candidates"][0]["coverage"], "unknown");
+    assert_eq!(completed_report["candidates"][0]["activity"], "idle");
+    assert_eq!(
+        completed_report["candidates"][0]["decision"],
+        "unknown_coverage"
+    );
+    let accepted_query = MappedConditionQuery {
+        at: at(accepted),
+        since: completed.try_into().unwrap(),
+        ..query
+    };
+    let accepted_report = read(accepted_query).unwrap();
+    assert_eq!(
+        accepted_report["candidates"][0]["coverage"],
+        "newly_accepted"
+    );
+    assert_eq!(
+        accepted_report["candidates"][0]["materialized_at"],
+        accepted.to_string()
+    );
+    assert_eq!(accepted_report["candidates"][0]["decision"], "eligible");
+    assert_eq!(accepted_report["any_updated"], true);
+    // The unassigned east hour is in the registered relation; its binding
+    // and any other child evidence do not cover this selected child.
+    assert_eq!(accepted_report["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(accepted_report["candidates"][1]["coverage"], "unknown");
+    assert_eq!(accepted_report["candidates"][1]["activity"], "unknown");
+    assert_eq!(accepted_report["execution_authorized"], false);
+    let current_report = read(query).unwrap();
+    assert_eq!(current_report["candidates"][0]["decision"], "false_current");
+    assert_eq!(
+        current_report["candidates"][0]["accepted"]["materialization_id"],
+        materialization,
+    );
+    assert_eq!(
+        read(MappedConditionQuery {
+            materialization: Some(materialization),
+            ..query
+        })
+        .unwrap(),
+        current_report
+    );
+    assert!(current_report["any_updated"].is_null());
+    assert_eq!(
+        read(MappedConditionQuery {
+            input: "y",
+            ..query
+        })
+        .unwrap()["candidates"],
+        current_report["candidates"]
+    );
+    assert!(
+        read(MappedConditionQuery {
+            task: "up",
+            ..query
+        })
+        .is_err()
+    );
+    assert_eq!(
+        read(MappedConditionQuery {
+            asset_binding: &sibling_binding,
+            ..query
+        }),
+        Err(Error("MAPPED_CONDITION_EVIDENCE_MISMATCH")),
+    );
+    for invalid in [
+        MappedConditionQuery {
+            at: at(completed),
+            since: completed.try_into().unwrap(),
+            materialization: Some(materialization),
+            ..query
+        },
+        MappedConditionQuery {
+            at: at(fresh + 1),
+            ..query
+        },
+        MappedConditionQuery {
+            at: MappedHistoryCut {
+                incarnation: "other",
+                ..query.at
+            },
+            ..query
+        },
+        MappedConditionQuery { since: 1, ..query },
+        MappedConditionQuery {
+            // The output-slot fact is inside the completion commit.
+            since: (completed - 1).try_into().unwrap(),
+            ..query
+        },
+        MappedConditionQuery {
+            since: fresh as u64 + 1,
+            ..query
+        },
+    ] {
+        assert_eq!(
+            read(invalid),
+            Err(Error("MAPPED_CONDITION_CUT_UNAVAILABLE"))
+        );
+    }
+    assert_eq!(read(accepted_query).unwrap(), accepted_report);
+    let mut sensor = mapped_sensor::Journey::new(&workspace);
+    let original_sensor = sensor.accept_update(
+        || Snapshot::open(path, profile).unwrap(),
+        accepted_query,
+        [
+            MappedConditionQuery {
+                at: at(active),
+                since: active as u64,
+                ..query
+            },
+            MappedConditionQuery {
+                at: at(completed),
+                since: active as u64,
+                ..query
+            },
+            query,
+        ],
+        &accepted_report,
+    );
+    #[cfg(target_os = "linux")]
+    let installed = std::env::var_os("RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL").map(|flow| {
+        installed_sensor::Journey::run(
+            flow,
+            path,
+            accepted_query,
+            [
+                (
+                    MappedConditionQuery {
+                        at: at(active),
+                        since: active as u64,
+                        ..query
+                    },
+                    "false_in_flight",
+                ),
+                (
+                    MappedConditionQuery {
+                        at: at(completed),
+                        since: active as u64,
+                        ..query
+                    },
+                    "unknown_coverage",
+                ),
+                (query, "false_current"),
+            ],
+            &accepted_report,
+        )
+    });
+    if let Some(flow) = std::env::var_os("RF_MAPPED_CONDITION_FLOW") {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+        let profile = path.parent().unwrap().join("condition.json");
+        let mut request = object!({
+            "version":2, "workspace":path, "workspace_id":workspace, "incarnation":incarnation,
+            "workflow_id":workflow, "task":"down", "input":"x", "asset_binding":asset_binding,
+            "at":accepted.to_string(), "since":completed.to_string()
+        });
+        let invoke = |request: &Value| {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&profile)
+                .unwrap();
+            write!(file, "{request}").unwrap();
+            drop(file);
+            std::process::Command::new(&flow)
+                .args(["mapped", "explain"])
+                .arg(&profile)
+                .output()
+                .unwrap()
+        };
+        let output = invoke(&request);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            accepted_report
+        );
+        request["activity"] = "idle".into();
+        assert!(!invoke(&request).status.success());
+    }
+
+    // Register a second original for the same child, plus a later valid
+    // materialization of the same output and coordinate under another binding.
+    let owner = store.stamp();
+    let producer = current_report["producer_command_id"].as_str().unwrap();
+    let second = store
+        .record_asset_materialization(
+            &owner,
+            &event("command", 340),
+            asset_binding,
+            producer,
+            &object!({"tag":"map","entries":{"revision":{"tag":"text","value":"second"}}}),
+        )
+        .unwrap();
+    let second_id = second["record"]["record_id"].as_str().unwrap();
+    let second_cut = Snapshot::open(path, profile).unwrap().cut;
+    let reader = Snapshot::open(path, profile).unwrap();
+    let mut crossed = reader.asset_record(asset_binding).unwrap()["record"]["payload"].clone();
+    let mut crossed_producer = reader
+        .asset_record(crossed["target"]["producer_binding_id"].as_str().unwrap())
+        .unwrap()["record"]["payload"]
+        .clone();
+    drop(reader);
+    crossed["scope"]["resource_scope"] = "crossed".into();
+    crossed_producer["scope"] = crossed["scope"].clone();
+    crossed["target"]["producer_binding_id"] =
+        asset_record(store, &owner, 341, "producer_binding", crossed_producer).into();
+    let crossed_binding = asset_record(store, &owner, 342, "asset_binding", crossed);
+    let before_crossed = Snapshot::open(path, profile).unwrap().cut;
+    let report = read(MappedConditionQuery {
+        at: at(before_crossed),
+        asset_binding: &crossed_binding,
+        ..query
+    })
+    .unwrap();
+    assert_eq!(report["candidates"][0]["decision"], "unknown_coverage");
+    let crossed = store
+        .record_asset_materialization(
+            &owner,
+            &event("command", 343),
+            &crossed_binding,
+            producer,
+            &object!({"tag":"map","entries":{}}),
+        )
+        .unwrap();
+    let crossed_id = crossed["record"]["record_id"].as_str().unwrap();
+    // A fresh intent for the first record does not change its original birth.
+    let replay = store
+        .record_asset_materialization(
+            &owner,
+            &event("command", 344),
+            asset_binding,
+            producer,
+            &object!({"tag":"map","entries":{}}),
+        )
+        .unwrap();
+    assert_eq!(replay["record"]["record_id"], materialization);
+    let latest_cut = Snapshot::open(path, profile).unwrap().cut;
+    let latest_query = MappedConditionQuery {
+        at: at(latest_cut),
+        ..query
+    };
+    let latest_report = read(latest_query).unwrap();
+    assert_eq!(latest_report["candidates"][0]["decision"], "eligible");
+    assert_eq!(
+        latest_report["candidates"][0]["accepted"]["materialization_id"],
+        second_id
+    );
+    assert_eq!(
+        latest_report["candidates"][0]["materialized_at"],
+        second_cut.to_string()
+    );
+    for selector in [materialization, crossed_id] {
+        assert_eq!(
+            read(MappedConditionQuery {
+                materialization: Some(selector),
+                ..latest_query
+            }),
+            Err(Error("MAPPED_CONDITION_EVIDENCE_MISMATCH"))
+        );
+    }
+    assert_eq!(read(query).unwrap(), current_report);
+    assert_eq!(read(accepted_query).unwrap(), accepted_report);
+    sensor.replay_after_advance(
+        || Snapshot::open(path, profile).unwrap(),
+        original_sensor,
+        accepted_query,
+        MappedConditionQuery {
+            at: query.at,
+            since: active as u64,
+            ..accepted_query
+        },
+        MappedConditionQuery {
+            at: latest_query.at,
+            ..accepted_query
+        },
+    );
+    #[cfg(target_os = "linux")]
+    if let Some(installed) = installed {
+        installed.replay(latest_query);
+    }
+    assert_eq!(
+        read(MappedConditionQuery {
+            since: second_cut as u64,
+            ..latest_query
+        })
+        .unwrap()["candidates"][0]["decision"],
+        "false_current"
+    );
+}
+
 fn exercise(fixture: PartitionPlannerFixture) {
+    let profile = if matches!(
+        fixture,
+        PartitionPlannerFixture::SparseRegions { executable: false }
+    ) {
+        include_bytes!("../../../profiles/candidates/prepared-python-linux-dx008.json").as_slice()
+    } else {
+        TASK_CANDIDATE_PROFILE
+    };
     genuine_fixture_mode(
         FixtureSettings {
             pure: false,
@@ -260,7 +632,7 @@ fn exercise(fixture: PartitionPlannerFixture) {
             discovery: None,
             discovery_inputs: &[],
         },
-        TASK_CANDIDATE_PROFILE,
+        profile,
         None,
         Some(fixture),
     );
@@ -799,6 +1171,14 @@ impl Sparse {
             .unwrap();
             assert_eq!(alternate.connection.total_changes(), 0);
         }
+        check_stock_condition(
+            path,
+            store,
+            [active_cut, before_cut, original_cut, fresh_cut],
+            workflow,
+            binding,
+            id,
+        );
     }
 
     fn check_replayed_inputs(

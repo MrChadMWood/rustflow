@@ -7,6 +7,16 @@ deployment-owned directory, the stock wheel's `flow-local`, and the same
 installation's Python. Initialize a fresh native store; stock SQLite format 94
 adds the immutable evaluator acceptance binding.
 
+The wheel registers `flow` on `PATH`. Sensor commands use the separate bundled
+native executable. To run the examples below, put its directory on `PATH` for
+this shell using the Python from the wheel's environment:
+
+```sh
+flow_local=$(/private/venv/bin/python -I -B -c \
+  'from importlib.metadata import distribution; print(distribution("rustflow-local-preview").locate_file("flow_sdk/_bin/flow-local"))')
+export PATH="$(dirname "$flow_local"):$PATH"
+```
+
 ```sh
 flow-local sensor initialize /private/sensor/tasks.db \
   workspace:r128:f408e4db11eeed42cbbef7db64882fba
@@ -89,6 +99,51 @@ targets are published. An unapproved cut or a conflicting request key
 rejects the whole evaluation, including any other requests and the cursor
 update.
 
+## Evaluate one mapped update
+
+Use `sensor evaluate` with a version 3 profile, the single-target fields
+from version 1, and `mapped_condition`: the absolute path of an owner-private
+version 2 profile also accepted by `flow mapped explain`. It contains
+`workspace` (absolute path), `workspace_id`, the workspace `incarnation`,
+`workflow_id` (the original workflow command ID), consumer `task` and `input`,
+the registered `asset_binding` for the assigned producer slice, and optional
+`materialization` to require an exact materialization ID.
+
+Use `ordinary-sensor-v1:mapped-condition-v1:<name>` for `trigger`. The native
+store's namespace must match the selected workspace ID; each store has its own
+incarnation. Set the required decimal strings `at` and `since` to exact
+committed workspace cuts for the original workflow and binding. The workspace
+reader authenticates both cuts, including the baseline; a missing cut or a
+sequence inside a commit is refused. The evaluator's cursor does not set the
+baseline, and the profile accepts neither a report nor a proposed catalog cut.
+
+The evaluator receives `mapped_request`: either `null` or the one allowed
+`{"key": ..., "catalog_cut": ...}` object for a newly accepted, idle update
+on that input. To accept it when offered, use the ordinary evaluator response
+format with:
+
+```python
+request = poll_data["mapped_request"]
+requests = [] if request is None else [request]
+```
+
+The evaluator can omit the request. Native acceptance collapses identical
+copies of the permitted proposal and rejects any other key or cut. False or
+unknown conditions permit no request. A successful response adds `condition`,
+the exact report also available through `mapped explain`. Separate occurrences
+can rediscover the same update for that trigger; the same key and cut link the
+original intent, and a changed cut conflicts. Browse and dispatch through the
+same `sensor requests` and `sensor dispatch` commands, with the original
+ordinary scalar target.
+
+Keep the original profile selectors, plan files, source input and target inputs
+to replay an accepted occurrence. Exact replay returns the original condition,
+requests and receipt after both heads advance without executing Python or
+opening evaluator CAS. Replay requires the original authenticated workspace
+evidence to remain readable. This route covers one authored mapped input and
+its exact original producer child in local SQLite. It does not cover
+cross-input or cross-trigger suppression.
+
 Acceptance is not delivery or task execution. After evaluator exit or restart,
 the existing native dispatcher scans pending intents, creates or finds the
 original logical run, plans its exact catalog root, and acknowledges it.
@@ -115,6 +170,19 @@ or acknowledging the intent. On reopen the pending intent and original run
 are both visible; only exact replay admits the root and acknowledges delivery.
 This exercises the stock SQLite store and the installed evaluator. It does not
 exercise an external destination effect.
+
+For the mapped sensor journey, use a fresh virtual environment with the exact
+wheel installed. Set `RF_MAPPED_SENSOR_INSTALLED_PYTHON` to its absolute Python
+path and `RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL` to the installed
+`flow_sdk/_bin/flow-local`. Run:
+
+```sh
+cargo test --locked --offline -j 2 -p flow-store --lib \
+  sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut
+```
+
+The Rust fixture provisions genuine workspace evidence and invokes the
+installed sensor, request inspection and dispatch commands.
 
 ## Dispatch one accepted request
 

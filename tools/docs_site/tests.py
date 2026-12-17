@@ -302,9 +302,12 @@ class Boundaries(Fixture):
 
     def test_outer_path_and_symlink_escape_refused(self):
         self.assertEqual(public_docs.output_path(self.tmp), self.tmp)
-        with self.assertRaisesRegex(ValueError, "paths must be under"):
+        with self.assertRaisesRegex(ValueError, "paths must be outside the product checkout"):
             public_docs.output_path(public_docs.ROOT / "docs")
+        outside = public_docs.OUTPUT_ROOT.parent
+        with self.assertRaisesRegex(ValueError, "paths must be under"):
+            public_docs.output_path(outside)
         escape = self.tmp / "escape"
-        escape.symlink_to(public_docs.ROOT / "docs", target_is_directory=True)
+        escape.symlink_to(outside, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "paths must be under"):
             public_docs.output_path(escape / "site")

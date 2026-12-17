@@ -10,6 +10,10 @@ use flow_model::{
     },
 };
 
+#[path = "mapped_condition.rs"]
+mod condition;
+pub use condition::MappedConditionQuery;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MappedHistoryCut<'a> {
     pub cut: PortCut<'a>,

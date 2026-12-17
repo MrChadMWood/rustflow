@@ -38,7 +38,7 @@ pub use workspace::{
     ControllerAttestedDriverReport, ControllerAttestedTaskLogs, DeletionPreview,
     DriverExecutionLease, ExpansionChildRequest, ExpansionFamilyStep, FileOutputIntent,
     IndexedContext, IndexedTurnInput, Initializer, InstalledBlob, InvocationDeadline,
-    KeyedExpansionRequest, LaunchIntent, MappedHistoryCut, MappedPairQuery,
+    KeyedExpansionRequest, LaunchIntent, MappedConditionQuery, MappedHistoryCut, MappedPairQuery,
     ObservationOutcomeInput, OwnerStamp, PreparedKeyedDiscovery, PreparedKeyedExpansion,
     PreparedKeyedExpansions, PreparedSourceCapture, PreparedStageQuarantine,
     PreparedWorkflowKeyedExpansion, PreparedWorkflowKeyedExpansions, PublicationLookup,

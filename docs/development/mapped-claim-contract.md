@@ -132,6 +132,101 @@ It works with the original authoring files and ambient timezone data absent.
 It does not load project code or admit work. Restored workspaces and
 PostgreSQL are outside this route.
 
+### Inspect a mapped condition at an exact workspace cut
+
+The same `flow mapped explain PROFILE` command accepts the following
+owner-private (mode `0600`) version-2 profile for one named mapped DATA input
+in a prepared local SQLite workspace:
+
+```json
+{
+  "version": 2,
+  "workspace": "/absolute/private/workspace",
+  "workspace_id": "<workspace ID>",
+  "incarnation": "<workspace incarnation>",
+  "workflow_id": "<workflow command ID>",
+  "task": "down",
+  "input": "payload",
+  "asset_binding": "<registered asset binding ID for the assigned source slice>",
+  "at": "42",
+  "since": "40"
+}
+```
+
+Use the workspace inspection's identity and sequence domain and the original
+workflow's command ID. Set `at` to the exact committed workspace cut to
+inspect and `since` to an earlier or equal committed cut from the same
+workspace history at or after workflow intention. The delta interval is
+`(since, at]`; the lower cut is a comparison point, independent of any
+sensor evaluation history. The workflow supplies its original target
+assignment, named producer output, TIME pins and registered relation; the
+reader enumerates the relation's source slices for that assignment. It
+validates that the selected binding names the exact producer Definition,
+environment, output and source coordinate. Use the binding ID from the
+[native asset registry](../formats/native-assets-candidate.md). The optional
+`materialization` field checks the ID against the evidence resolved at `at`.
+An older, crossed or future ID is refused.
+
+The report evaluates `(missing OR newly_accepted) AND NOT in_flight` over
+those slices. Coverage and activity apply only to the original workflow's
+assigned producer child. A retained permitted launch is `in_flight`; a
+proven quiescent completion is `idle`. After a successful completion with the
+named output present, the reader searches registration history backward from
+`at` for the latest original materialization of that child and binding. It
+verifies the exact producer and result and uses the original registration
+sequence for the delta. Re-registering an immutable record does not make it
+newly accepted. Its `accepted.commit` is the workspace producer command ID.
+The reader examines at most the workspace profile's query-row limit of
+materialization registration facts, under the native read budget. Coverage
+stays `unknown` when no exact evidence is proven, including when the row limit
+prevents resolution. Other mapped members remain `unknown`. Aggregate
+`any_updated` and `any_in_flight` use `null` for unknown. Invalid or crossed
+selectors refuse rather than falling back to a newer cut.
+
+The reader supports a single explicitly assigned input in an un-restored
+workspace. Monthly windows use the existing version-1 profile above.
+Cross-workflow coverage, activity in other runs, and queued reservations are
+outside this read. The passive response grants no sensor, queue or execution
+authority.
+
+### Native SQLite mapped sensor acceptance
+
+A trusted owner can use `SensorEvaluationOrigin::mapped_catalog_invocation`
+with a `Snapshot`, the exact mapped query above, and one approved ordinary
+scalar `CatalogTaskCut`. The native deployment namespace must match the
+workspace ID; the workspace and native deployment incarnations are pinned
+separately. Use a trigger in `ordinary-sensor-v1:mapped-condition-v1:<name>`.
+The generic ordinary sensor completion and detached trigger writer cannot
+accept this trigger's evaluations.
+
+The evaluator can propose the returned request using the existing sensor
+result format, or propose none. Only a newly accepted, idle update for the
+assigned child yields a permitted request. False and unknown explain why
+there is no such request. The native completion rereads the authenticated
+workspace cuts and compares every proposal to the exact permitted key and
+catalog cut. Repeated identical proposals collapse to one before native
+acceptance; any extra or crossed proposal rejects the entire completion.
+Separate occurrences rediscovering that update in the same trigger link
+the original immutable intent, even after dispatch. Reusing its key with a
+different target conflicts. Cursor CAS, intent links, catalog publication and
+the evaluator receipt use the existing atomic completion transaction.
+
+`SqliteTaskStore::complete_mapped_catalog_sensor` returns the receipt and
+condition report. For replay, obtain the original native cursor with
+`catalog_sensor_cursor` and reopen the original workspace `at` and `since`
+on a Snapshot. Both workspace cuts must authenticate and the reconstructed
+report must match the original invocation commitment; the current native
+cursor revision is independent of the workspace baseline. Exact replay
+needs no evaluator CAS read. If the original workspace evidence cannot be
+reopened, replay refuses. The owner still provides the original target and
+native completion metadata. Request listing and explicit dispatch use the
+existing native catalog sensor paths.
+
+The [installed local sensor route](../runbooks/local-sensor-evaluation.md#evaluate-one-mapped-update)
+uses this same acceptance path. It has no autonomous loop, PostgreSQL
+acceptance or general sensor targets, and no authority over activity beyond
+the original child.
+
 ## Native lifecycle
 
 - **Admission:** In the native immediate transaction, check active deployment,

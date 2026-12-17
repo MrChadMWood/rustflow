@@ -96,6 +96,12 @@ INSTALLED_CAPTURE = tuple(
         "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
     )
 )
+INSTALLED_MAPPED_SENSOR = cargo_test(
+    "wheel-installed-mapped-sensor",
+    "-j 2 -p flow-store --lib "
+    "workspace::dependency_tests::sparse_port_planner_tests::"
+    "sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut -- --exact",
+)
 REHEARSAL_NATIVE = (
     Check("changed-crate-clippy", words(
         "cargo clippy -p flow-cli -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
@@ -964,6 +970,11 @@ class Gate:
             }
             for spec in INSTALLED_CAPTURE:
                 self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), capture)
+            spec = INSTALLED_MAPPED_SENSOR
+            self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), {
+                "RF_MAPPED_SENSOR_INSTALLED_PYTHON": str(python),
+                "RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL": str(engine),
+            })
 
     def install_wheel(self, interpreter, venv, wheel, log):
         python = venv / "bin/python"
@@ -1513,6 +1524,7 @@ def workspace_summary(reports):
 def inventory(installed_supplements=False):
     for phase, checks in (*NATIVE, *JOURNEYS, ("installed-timer", INSTALLED_TIMER),
                           ("installed-capture", INSTALLED_CAPTURE),
+                          ("installed-mapped-sensor", (INSTALLED_MAPPED_SENSOR,)),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:
             bindings = " ".join(
