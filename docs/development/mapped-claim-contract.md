@@ -328,6 +328,35 @@ the authoring files and ambient calendar are gone.
 
 ### Bind the exact accepted inputs for a retained month
 
+#### Register the exact calendar inputs
+
+In an existing owner-private prepared workspace with monthly calendar windows
+enabled, use the stock console to register a sealed `partition_space`,
+`partition_time_axis`, or `partition_mapping` record:
+
+```sh
+flow mapped register-monthly-partition /absolute/private/monthly-registration.json \
+  --record-id "$reviewed_record_id"
+```
+
+The owner-private JSON file (mode `0600`) has `version: 1`, the absolute
+`workspace` path, its original `workspace_id` and `incarnation`, a
+`command:r128:…` `intent`, and the sealed asset `record` (including its schema
+version, type, content ID and payload). Use the content ID from the reviewed
+partition declaration as `--record-id`. Register spaces before time axes
+or mappings that refer to them. A time-axis record carries the exact TZif
+bytes and UTC horizon in its payload.
+
+The native writer authenticates the immutable record and its references. A
+crossed record pin or workspace identity refuses before writer acquisition.
+The response contains `record_id` and the native `receipt`. After an uncertain
+reply, resubmit the exact record with its original intent to recover that
+receipt; a changed declaration under a used intent refuses. Registration
+does not admit a task. Prepared workspace initialization, YAML preparation,
+and producer execution still use the source-built fixture in this journey.
+
+#### Verify the original predecessor receipts
+
 Add `definition_id` to the version-1 monthly explanation profile above,
 using the exact `data.definition_ref.definition_id` independently selected
 from the original run. Use the same owner-private workspace and profile file:
@@ -387,11 +416,20 @@ refuse. `flow materialize --yaml` still refuses this mapped shape through
 the unpartitioned bytes route.
 
 `test_stock_binds_original_yaml_month_receipts_and_artifact` exercises stock
-execution after removing the authoring files, crossed pins, missing or
-corrupted original bytes, and exact offline replay. The stopped fixture
+calendar input registration and exact registration receipt replay, then stock
+consumer execution after removing the authoring files, crossed pins, missing
+or corrupted original bytes, and exact offline replay. The stopped fixture
 exercises refusal for a consumer already owned by the development workflow.
 `test_stock_monthly_unconfirmed_effect_keeps_the_original_hold` checks that a
 callable that effects a change before failing is neither accepted nor repeated.
+
+Use the same exact-wheel and source-built inputs described above, then run:
+
+```sh
+PYTHONPATH=tools/tests python -B -m unittest \
+  test_monthly_calendars.MonthlyCalendars.test_stock_binds_original_yaml_month_receipts_and_artifact \
+  test_monthly_calendars.MonthlyCalendars.test_stock_monthly_unconfirmed_effect_keeps_the_original_hold
+```
 
 To exercise the native boundary separately, set `RF_MONTHLY_NATIVE_FIXTURE`
 to the retained fixture directory for

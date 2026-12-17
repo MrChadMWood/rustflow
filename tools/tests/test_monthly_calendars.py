@@ -45,8 +45,10 @@ class MonthlyCalendars(unittest.TestCase):
         self.marker = self.root / "executions.marker"
         self.next_intent = 100
         self.observations.append(dict(case=self.id(), root=str(self.root)))
-        self.native("init", "--workspace", str(self.workspace), "--intent", "command:r128:" + "a" * 32,
-                    "--monthly-calendar-windows")
+        self.workspace_identity = self.native(
+            "init", "--workspace", str(self.workspace), "--intent", "command:r128:" + "a" * 32,
+            "--monthly-calendar-windows",
+        )["data"]
 
     @classmethod
     def tearDownClass(cls):
@@ -60,11 +62,80 @@ class MonthlyCalendars(unittest.TestCase):
         with mock.patch.dict(os.environ, getattr(self, "ambient_environment", {})):
             return registry.AssetRegistry.asset(self, *arguments, **keywords)
     seal = registry.AssetRegistry.seal
-    register = registry.AssetRegistry.register
     capture = authoring.AssetAuthoring.capture
     prepare = authoring.AssetAuthoring.prepare
     prepare_yaml = authoring.AssetAuthoring.prepare_yaml
     call = authoring.AssetAuthoring.call
+
+    def register(self, record):
+        if not getattr(self, "stock_partition_registration", False):
+            return registry.AssetRegistry.register(self, record)
+
+        profile = self.root / f"monthly-registration-{self.next_intent}.json"
+        profile.touch(mode=0o600)
+        scope = self.workspace_identity
+        intent = "command:r128:" + f"{self.next_intent:032x}"
+        self.next_intent += 1
+        request = dict(
+            version=1, workspace=str(self.workspace), workspace_id=scope["workspace_id"],
+            incarnation=scope["incarnation"], intent=intent, record=record,
+        )
+        record_id = record["record_id"]
+        console = Path(os.environ["RF_MONTHLY_MAPPING_FLOW"]).resolve(strict=True)
+
+        def installed(config=request, pin=record_id, *, error=None):
+            profile.write_text(json.dumps(config), encoding="utf-8")
+            argv = [str(console), "mapped", "register-monthly-partition", str(profile), "--record-id", pin]
+            result = subprocess.run(
+                argv, capture_output=True, text=True, timeout=15,
+                env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
+            )
+            self.observations.append(dict(
+                case=self.id(), argv=argv, exit=result.returncode,
+                stdout=result.stdout, stderr=result.stderr,
+            ))
+            if error is not None:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(error, result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        metadata_uri = (self.workspace / "metadata.sqlite").as_uri() + "?mode=ro"
+        if not hasattr(self, "first_registered_partition"):
+            with database(metadata_uri, uri=True) as db:
+                before = db.execute("SELECT last_sequence FROM workspace_header").fetchone()
+            crossed = record_id[:-1] + ("1" if record_id.endswith("0") else "0")
+            installed(pin=crossed, error="MONTHLY_PARTITION_RECORD_MISMATCH")
+            changed = record | {"payload": record["payload"] | {"members": []}}
+            installed(request | {"record": changed}, error="IDENTITY_MISMATCH")
+            for field, error in (
+                ("workspace_id", "MONTHLY_PARTITION_WORKSPACE_MISMATCH"),
+                ("incarnation", "MONTHLY_PARTITION_WORKSPACE_MISMATCH"),
+            ):
+                identity = request[field]
+                wrong = identity[:-1] + ("1" if identity.endswith("0") else "0")
+                installed(request | {field: wrong}, error=error)
+            with database(metadata_uri, uri=True) as db:
+                self.assertEqual(db.execute("SELECT last_sequence FROM workspace_header").fetchone(), before)
+            self.first_registered_partition = intent
+        elif not hasattr(self, "checked_partition_intent_collision"):
+            installed(request | {"intent": self.first_registered_partition}, error="INTENT_COLLISION")
+            self.checked_partition_intent_collision = True
+
+        response = installed()
+        receipt = json.loads(response)
+        self.assertEqual(receipt["record_id"], record_id)
+        self.assertEqual(receipt["receipt"]["intent_id"], intent)
+        self.assertEqual(receipt["receipt"]["incarnation"], scope["incarnation"])
+        self.assertEqual(installed(), response)
+        with database(metadata_uri, uri=True) as db:
+            self.assertEqual(db.execute(
+                "SELECT sequence FROM facts WHERE kind = 'ASSET_RECORD_REGISTERED' AND entity_id = ?",
+                (record_id,),
+            ).fetchall(), [(int(receipt["receipt"]["committed_sequence"]),)])
+        return record_id
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
         argv = mapped.MappedExecution.argv(self, operation, intent, trust, interpreter)
@@ -412,6 +483,7 @@ def day_total(first, second, *, context: TaskContext):
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_stock_binds_original_yaml_month_receipts_and_artifact(self):
+        self.stock_partition_registration = True
         self.fixture()
         self.monthly_roots_only = True
         manifest, (module,) = self.prepare_project(
@@ -614,6 +686,7 @@ def day_total(first, second, *, context: TaskContext):
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_stock_monthly_unconfirmed_effect_keeps_the_original_hold(self):
+        self.stock_partition_registration = True
         self.fixture()
         self.monthly_roots_only = True
         self.prepare_project(yaml=True, declare_total_asset=True, file_second=True,
