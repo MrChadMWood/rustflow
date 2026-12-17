@@ -160,9 +160,9 @@ fn campaign_store_refuses_previous_ordinary_sqlite_format() {
     assert_eq!(
         raw.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
             .unwrap(),
-        99
+        100
     );
-    raw.pragma_update(None, "user_version", 98).unwrap();
+    raw.pragma_update(None, "user_version", 99).unwrap();
     drop(raw);
     assert!(matches!(
         SqliteTaskStore::open_read_only(&db),
