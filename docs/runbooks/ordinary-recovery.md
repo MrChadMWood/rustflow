@@ -419,7 +419,30 @@ flow recovery-status --postgres
 ```
 
 For this unconfigured route, the destination must already be inactive. Do
-not expose it to workers until validation and activation succeed. Leave the
+not expose it to workers until validation and activation succeed.
+
+A backup taken while the source was **active** (for example after the
+original control database was lost) also loads inactive. Deployment
+authority is bound to the physical database that installed it, so a logical
+reload into another database, another cluster or the same database name
+(`DROP DATABASE`/`CREATE DATABASE` or `pg_restore --clean`) reports
+`"active": false` under the original incarnation. Surviving runners and any
+process using the original incarnation are refused there: attach, claim,
+renewal, completion and worker registration all fail without writing. Because
+the copy still stores the original active flag and live attempts, validation
+and activation refuse until you fence it explicitly:
+
+```sh
+flow recovery-status --postgres            # active: false, original incarnation
+flow recovery-deactivate --postgres --expect-incarnation "$old"
+flow recovery-validate --postgres --expect-incarnation "$old"
+flow recovery-activate --postgres --expect-incarnation "$old"
+```
+
+Deactivation holds each copied live attempt; activation then installs a fresh
+incarnation bound to this database. A physical clone (base backup, PITR,
+storage snapshot or promoted replica) keeps the physical identity and is not
+detected; fence its source and treat it like an active source. Leave the
 original database inactive. Stop before activation for the passive routes
 below.
 

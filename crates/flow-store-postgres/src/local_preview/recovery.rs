@@ -158,6 +158,12 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         let copied = recovery_identity(&mut tx)?;
         require_inactive(&copied.deployment, expected, copied.active)?;
+        // An unfenced restored copy must be deactivated first.
+        require_inactive(
+            &copied.deployment,
+            expected,
+            deployment_activity(&mut tx)?.0,
+        )?;
         let references = copied.validate_history(&mut tx)?;
         tx.commit()?;
         // Validation proves the pinned bytes for the captured inactive cut.
@@ -207,6 +213,11 @@ fn stage_named_json_copy(
     let mut tx = read_transaction(client)?;
     let preview = recovery_identity(&mut tx)?;
     require_inactive(&preview.deployment, expected, preview.active)?;
+    require_inactive(
+        &preview.deployment,
+        expected,
+        deployment_activity(&mut tx)?.0,
+    )?;
     if !preview.named_json || preview.placed.is_some() {
         return Err(Error::UnsupportedFormat);
     }
@@ -272,8 +283,13 @@ fn rekey_preview(
             &[&incarnation, &copied.incarnation],
         )? != 1
         || tx.execute(
-            "UPDATE flow_native_v1.deployment SET incarnation = $1, active = $3
-                 WHERE singleton AND NOT active AND incarnation = $2",
+            concat!(
+                "UPDATE flow_native_v1.deployment SET incarnation = $1, active = $3,
+                        physical_binding = CASE WHEN $3 THEN ",
+                physical_binding!(),
+                " ELSE physical_binding END
+                  WHERE singleton AND NOT active AND incarnation = $2"
+            ),
             &[&incarnation, &copied.incarnation, &activate],
         )? != 1
     {
@@ -331,15 +347,19 @@ fn lock_preview(tx: &mut Transaction<'_>, expected: &str) -> Result<Preview, Err
     validate(valid_key(expected))?;
     // Check the deployment again after taking the lock: a configuration or
     // another operator could have committed while the lock was contended.
-    let mut observed = recovery_identity(tx)?;
+    let observed = recovery_identity(tx)?;
     if observed.deployment.incarnation != expected {
         return Err(Rejection::Inactive.into());
     }
-    observed.active = restore::lock_deployment(tx, &observed.deployment)?;
-    let current = recovery_identity(tx)?;
+    // Recovery commands act on the stored flag. A physically unbound restore
+    // is inactive for every command, but still needs explicit deactivation
+    // (which holds its copied live attempts) before validation or activation.
+    let flag = restore::lock_deployment_flag(tx, &observed.deployment)?;
+    let mut current = recovery_identity(tx)?;
     if current != observed {
         return Err(Rejection::Inactive.into());
     }
+    current.active = flag;
     Ok(current)
 }
 

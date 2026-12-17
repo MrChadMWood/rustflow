@@ -720,9 +720,13 @@ fn preview_identity(tx: &mut impl TransactionSql) -> Result<(Deployment, bool), 
     check_preview_objects(tx)?;
     let row = tx
         .query_opt(
-            "SELECT d.incarnation, d.active FROM flow_native_v1.deployment d
-             JOIN flow_native_v1.local_preview_v1 p USING (singleton, incarnation)
-             WHERE d.singleton AND d.namespace = $1",
+            concat!(
+                "SELECT d.incarnation, d.active AND d.physical_binding = ",
+                physical_binding!(),
+                " FROM flow_native_v1.deployment d
+                 JOIN flow_native_v1.local_preview_v1 p USING (singleton, incarnation)
+                 WHERE d.singleton AND d.namespace = $1"
+            ),
             &[&NAMESPACE],
         )?
         .ok_or(Error::UnsupportedFormat)?;
