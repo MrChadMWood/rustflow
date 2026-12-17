@@ -323,6 +323,9 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         // local codecs have no exercised passive copy route.
         || (head.owned_domains && ordinary_object::exists(tx)?)
         || ordinary_object::has_trusted_local_codecs(tx, &deployment)?
+        // Accepted bytes in a configured versioned bucket have no exercised
+        // passive copy or restore route.
+        || ordinary_object::has_configured_s3(tx, &deployment)?
     {
         return Err(Error::UnsupportedFormat);
     }

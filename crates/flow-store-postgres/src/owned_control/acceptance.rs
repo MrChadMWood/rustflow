@@ -212,15 +212,55 @@ impl Acceptance {
         artifact_deadline: Instant,
         sql_deadline: impl Fn() -> Instant,
     ) -> Result<Receipt, Error> {
+        validate(bundle::local_return(bundle).is_some())?;
+        self.complete_preview_managed_object(
+            completion,
+            bundle,
+            (
+                &|reference: &flow_model::artifact_ref::ArtifactRef,
+                  limit: u64,
+                  deadline: Instant| {
+                    artifacts.verify_durable(reference, limit, deadline)
+                },
+                byte_limit,
+            ),
+            placed,
+            artifact_deadline,
+            sql_deadline,
+        )
+    }
+
+    /// Accept one runner-managed object return whose retained plan pins
+    /// either the local CAS or a configured versioned bucket. The trusted
+    /// runner supplies `verify` for that storage: it must read the exact
+    /// reference (for S3, the pinned version) and check its digest and size
+    /// within the limit outside SQL. A verification error is returned before
+    /// any envelope is retained.
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn complete_preview_managed_object(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        (verify, byte_limit): (
+            &dyn Fn(
+                &flow_model::artifact_ref::ArtifactRef,
+                u64,
+                Instant,
+            ) -> Result<(), flow_model::Error>,
+            u64,
+        ),
+        placed: bool,
+        artifact_deadline: Instant,
+        sql_deadline: impl Fn() -> Instant,
+    ) -> Result<Receipt, Error> {
         let prepared = checkpoint::prepare_preview_json(completion, Some(bundle), true)?;
-        let reference = bundle::local_return(bundle).ok_or(Rejection::Invalid)?;
+        let reference = bundle::managed_return(bundle).ok_or(Rejection::Invalid)?;
+        // The retained plan's storage decides which reference kind matches.
         let limit = self.0.snapshot(sql_deadline(), |tx, deployment| {
             ordinary_object::preview_json(tx, deployment, placed)?
                 .return_limit(tx, deployment, completion, bundle, byte_limit)
         })?;
-        artifacts
-            .verify_durable(reference, limit, artifact_deadline)
-            .map_err(Error::Artifact)?;
+        verify(reference, limit, artifact_deadline).map_err(Error::Artifact)?;
         self.0.command(sql_deadline(), |tx, deployment| {
             ordinary_object::preview_json(tx, deployment, placed)?;
             prepared.retain_preview(tx, deployment)
@@ -243,8 +283,8 @@ impl Acceptance {
         placed: bool,
         until: Instant,
     ) -> Result<Option<Receipt>, Error> {
-        let local = bundle.and_then(bundle::local_return).is_some();
-        checkpoint::prepare_preview_json(completion, bundle, local)?;
+        let managed = bundle.and_then(bundle::managed_return).is_some();
+        checkpoint::prepare_preview_json(completion, bundle, managed)?;
         self.0.snapshot(until, |tx, deployment| {
             ordinary_object::preview_json(tx, deployment, placed)?;
             checkpoint::lookup_preview_result(tx, deployment, completion, bundle)

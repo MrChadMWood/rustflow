@@ -66,6 +66,7 @@ pub(crate) mod monthly_materialization;
 mod named;
 #[path = "object_io.rs"]
 mod object_io;
+use object_io::{ObjectStore, OwnedObjectStore};
 #[cfg(feature = "operator-shared-worker")]
 #[path = "operator_shared_receipt.rs"]
 pub(crate) mod operator_shared_receipt;
@@ -142,6 +143,10 @@ pub(crate) enum Error {
     CompletionUnknown,
     Output,
     Artifact,
+    /// A configured S3 object store refused with this exact code.
+    ObjectStore(&'static str),
+    /// The configured object store is outside this command's route.
+    ObjectStoreUnsupported,
     #[cfg(any(test, feature = "operator-shared-worker"))]
     RetainedDecoder,
     Materialization,
@@ -215,6 +220,8 @@ impl Error {
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
             Self::Output => "could not write local report",
             Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
+            Self::ObjectStore(code) => return format!("{code}: configured object store refused; no attempt was accepted (check the store configuration, versioning, reachability and the exact retained object version)").into(),
+            Self::ObjectStoreUnsupported => "--object-store supports PostgreSQL run and resume of an ordinary managed-object graph (unconfigured built-in JSON, or configured placement with built-in JSON, trusted pickle or a pinned custom codec); it excludes owned domains, named outputs, byte artifacts, preprovisioned first runs, max-attempts, linked execution, restore and passive copy",
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::MaterializationStaging => "materialization output staging failed in the local artifact store",
             Self::PlacementConfig => "invalid ordinary placement configuration",
@@ -300,6 +307,8 @@ enum Args {
         mode: Mode,
         backend: Backend,
         artifact_root: Option<PathBuf>,
+        /// Owner-private configuration of a versioned S3 object store.
+        object_store: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
         stop_after_attempt: bool,
@@ -463,6 +472,7 @@ impl Args {
             _ => return Err(Error::Usage),
         };
         let (mut backend, mut python, mut workers, mut artifact_root) = (None, None, None, None);
+        let mut object_store = None;
         let mut environment = None;
         let mut expected_incarnation = None;
         let mut stop_after_attempt = false;
@@ -496,6 +506,11 @@ impl Args {
                 }
                 Some("--artifact-root") if mode.is_some() && artifact_root.is_none() => {
                     artifact_root = Some(absolute_path(value()?)?);
+                }
+                Some("--object-store")
+                    if matches!(mode, Some(Mode::Run | Mode::Resume)) && object_store.is_none() =>
+                {
+                    object_store = Some(absolute_path(value()?)?);
                 }
                 Some("--max-attempts")
                     if matches!(mode, Some(Mode::Run | Mode::Resume)) && !stop_after_attempt =>
@@ -556,10 +571,16 @@ impl Args {
             return Err(Error::Usage);
         }
         if let Some(mode) = mode {
+            if object_store.is_some()
+                && (artifact_root.is_some() || !matches!(backend, Backend::Postgres))
+            {
+                return Err(Error::Usage);
+            }
             Ok(Self::Execute {
                 mode,
                 backend,
                 artifact_root,
+                object_store,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
                 stop_after_attempt,
@@ -1292,10 +1313,11 @@ fn command() -> Result<u8> {
             };
             link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
-            let mut graph = original.selected(&link, repair, cas.as_ref())?;
+            let mut graph =
+                original.selected(&link, repair, cas.as_ref().map(OwnedObjectStore::view))?;
             graph.stop_after_attempt = stop_after_attempt;
             if graph.objects.is_some() {
-                preflight_linked_objects(&graph, &[], cas.as_ref())?;
+                preflight_linked_objects(&graph, &[], cas.as_ref().map(OwnedObjectStore::view))?;
             }
             let Some(endpoint) = target_endpoint else {
                 write_response(&DryRunReport {
@@ -1312,7 +1334,7 @@ fn command() -> Result<u8> {
                 Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
-                cas.as_ref(),
+                cas.as_ref().map(OwnedObjectStore::view),
             )
         }
         Args::Rerun {
@@ -1383,10 +1405,11 @@ fn command() -> Result<u8> {
             };
             link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
-            let mut graph = original.selected(&link, repair, cas.as_ref())?;
+            let mut graph =
+                original.selected(&link, repair, cas.as_ref().map(OwnedObjectStore::view))?;
             graph.stop_after_attempt = stop_after_attempt;
             if graph.objects.is_some() {
-                preflight_linked_objects(&graph, &[], cas.as_ref())?;
+                preflight_linked_objects(&graph, &[], cas.as_ref().map(OwnedObjectStore::view))?;
             }
             let Some(db) = db else {
                 write_response(&DryRunReport {
@@ -1403,7 +1426,7 @@ fn command() -> Result<u8> {
                 Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
-                (cas.as_ref(), None),
+                (cas.as_ref().map(OwnedObjectStore::view), None),
                 |deployment| store::open_sqlite_worker(&db, deployment),
             )
         }
@@ -1444,6 +1467,7 @@ fn command() -> Result<u8> {
             mode,
             backend,
             artifact_root,
+            object_store,
             python,
             workers,
             stop_after_attempt,
@@ -1498,13 +1522,34 @@ fn command() -> Result<u8> {
                     return Err(Error::Contract);
                 }
             }
+            if object_store.is_some()
+                && (!matches!(mode, Mode::Run | Mode::Resume)
+                    || !plan.artifacts
+                    || !plan.has_objects()
+                    || plan.has_named()
+                    || plan.has_deferral()
+                    || plan.keyed_child.is_some()
+                    || plan.monthly_window.is_some()
+                    || plan.all_mapping.is_some()
+                    || stop_after_attempt
+                    || expected_incarnation.is_some()
+                    || plan
+                        .placement
+                        .as_ref()
+                        .is_some_and(placement::Config::has_owned_domains))
+            {
+                return Err(Error::ObjectStoreUnsupported);
+            }
+            // Either a private local CAS root or a configured S3 store holds
+            // the managed objects of this graph.
+            let has_storage = artifact_root.is_some() || object_store.is_some();
             let pg_local_json = matches!(backend, Backend::Postgres) && plan.has_objects();
             if expected_incarnation.is_some()
                 && (!pg_local_json || !plan.artifacts || plan.placement.is_some())
             {
                 return Err(Error::Contract);
             }
-            if ((plan.has_objects() || plan.has_named()) && artifact_root.is_none())
+            if ((plan.has_objects() || plan.has_named()) && !has_storage)
                 || (stop_after_attempt
                     && (!(plan.has_objects()
                         || plan.has_named()
@@ -1537,7 +1582,7 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
-            if plan.has_deadlines() && artifact_root.is_some() {
+            if plan.has_deadlines() && has_storage {
                 return Err(Error::Contract);
             }
             if environment.is_some()
@@ -1572,7 +1617,14 @@ fn command() -> Result<u8> {
                 child::verify_declarations(&python, &plan)?;
             }
             let mut graph = if pg_local_json {
-                Graph::new_postgres_local_json(&plan)?
+                Graph::new_postgres_objects(
+                    &plan,
+                    if object_store.is_some() {
+                        flow_store_postgres::ManagedObjectStorage::VersionedS3
+                    } else {
+                        flow_store_postgres::ManagedObjectStorage::LocalCas
+                    },
+                )?
             } else {
                 Graph::new(&plan)?
             };
@@ -1583,11 +1635,9 @@ fn command() -> Result<u8> {
                 .map(|config| {
                     let sqlite = matches!(backend, Backend::Sqlite(_));
                     let placed_objects = (plan.has_named() || plan.is_placed_object_plan())
-                        && artifact_root.is_some()
+                        && has_storage
                         && !stop_after_attempt;
-                    if (!placed_objects && (plan.artifacts || artifact_root.is_some()))
-                        || workers != 1
-                    {
+                    if (!placed_objects && (plan.artifacts || has_storage)) || workers != 1 {
                         return Err(Error::PlacementUnsupported);
                     }
                     let objects = if !placed_objects {
@@ -1627,7 +1677,7 @@ fn command() -> Result<u8> {
                             Workers::Unconfigured(workers),
                             &graph,
                             None,
-                            (cas.as_ref(), None),
+                            (cas.as_ref().map(OwnedObjectStore::view), None),
                             |deployment| store::open_sqlite_worker(&db, deployment),
                         );
                     }
@@ -1647,7 +1697,7 @@ fn command() -> Result<u8> {
                         mode,
                         Launch::new(workers, prepared, environment.as_ref()),
                         &graph,
-                        cas.as_ref(),
+                        cas.as_ref().map(OwnedObjectStore::view),
                         |store, workers| {
                             run_workers(
                                 &store,
@@ -1655,7 +1705,7 @@ fn command() -> Result<u8> {
                                 workers,
                                 &graph,
                                 None,
-                                (cas.as_ref(), None),
+                                (cas.as_ref().map(OwnedObjectStore::view), None),
                                 |deployment| store::open_sqlite_worker(&db, deployment),
                             )
                         },
@@ -1693,29 +1743,46 @@ fn command() -> Result<u8> {
                             Workers::Unconfigured(workers),
                             &graph,
                             None,
-                            cas.as_ref(),
+                            cas.as_ref().map(OwnedObjectStore::view),
                         );
                     }
                     if prepared.is_none()
                         && !graph.artifacts
                         && graph.objects.is_none()
-                        && artifact_root.is_none()
+                        && !has_storage
                     {
                         return run_postgres_scalar(&endpoint, mode, &python, workers, &graph);
                     }
-                    if plan.artifacts && artifact_root.is_some() && matches!(mode, Mode::Run) {
+                    if plan.artifacts && has_storage && matches!(mode, Mode::Run) {
                         endpoint.require_fresh()?;
                     }
-                    let cas =
-                        artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
+                    // A configured store is checked (versioning enabled,
+                    // credentials accepted) before the database is written.
+                    let cas = match &object_store {
+                        Some(path) => Some(configured_object_store(path)?),
+                        None => artifact_store(
+                            &plan,
+                            artifact_root.as_deref(),
+                            matches!(mode, Mode::Run),
+                        )?,
+                    };
+                    let storage = cas.as_ref().map(|store| store.view().storage());
+                    let open = |store: Result<PostgresTasks>| {
+                        store.map(|mut store| {
+                            if let Some(storage) = storage {
+                                store.set_managed_object_storage(storage);
+                            }
+                            store
+                        })
+                    };
                     let placed_checkpoint = graph.deferral_root().is_some() && prepared.is_some();
                     run(
                         match mode {
-                            Mode::Run => endpoint.initialize()?,
+                            Mode::Run => open(endpoint.initialize())?,
                             Mode::Resume => {
-                                let reader = endpoint.open_read_only()?;
+                                let reader = open(endpoint.open_read_only())?;
                                 if prepared.is_some() {
-                                    endpoint.open_worker(reader.deployment())?
+                                    open(endpoint.open_worker(reader.deployment()))?
                                 } else {
                                     reader
                                 }
@@ -1725,7 +1792,7 @@ fn command() -> Result<u8> {
                         mode,
                         Launch::new(workers, prepared, None),
                         &graph,
-                        cas.as_ref(),
+                        cas.as_ref().map(OwnedObjectStore::view),
                         |store, workers| {
                             if placed_checkpoint {
                                 let cohort = postgres_cohort(
@@ -1743,7 +1810,7 @@ fn command() -> Result<u8> {
                                     workers,
                                     &graph,
                                     None,
-                                    cas.as_ref(),
+                                    cas.as_ref().map(OwnedObjectStore::view),
                                 )
                             }
                         },
@@ -2008,7 +2075,7 @@ fn artifact_store(
     plan: &Plan,
     root: Option<&Path>,
     create: bool,
-) -> Result<Option<LocalArtifacts>> {
+) -> Result<Option<OwnedObjectStore>> {
     match (plan.artifacts, root) {
         (false, None) => Ok(None),
         (true, Some(root)) => (if create {
@@ -2016,10 +2083,21 @@ fn artifact_store(
         } else {
             LocalArtifacts::open(root, NAMESPACE)
         })
-        .map(Some)
+        .map(|cas| Some(OwnedObjectStore::Local(cas)))
         .map_err(|_| Error::Artifact),
         _ => Err(Error::Artifact),
     }
+}
+
+/// Open the deployment-configured versioned S3 object store for a managed
+/// object graph and refuse before any database change unless the bucket
+/// has versioning enabled.
+fn configured_object_store(path: &Path) -> Result<OwnedObjectStore> {
+    let store = object_io::s3::S3Store::from_file(path).map_err(Error::ObjectStore)?;
+    store
+        .require_versioned(Instant::now() + Duration::from_secs(10))
+        .map_err(Error::ObjectStore)?;
+    Ok(OwnedObjectStore::S3(store))
 }
 
 fn rerun_repair<'a, 'b>(
@@ -2122,7 +2200,7 @@ fn resume_linked(
             &plan,
             &Graph::new(&plan)?,
             repaired.as_deref(),
-            cas.as_ref(),
+            cas.as_ref().map(OwnedObjectStore::view),
             |target, graph, link| {
                 run_workers(
                     &target,
@@ -2130,7 +2208,7 @@ fn resume_linked(
                     Workers::Unconfigured(workers),
                     graph,
                     Some(link),
-                    (cas.as_ref(), None),
+                    (cas.as_ref().map(OwnedObjectStore::view), None),
                     |deployment| store::open_sqlite_worker(&db, deployment),
                 )
             },
@@ -2143,7 +2221,7 @@ fn resume_linked(
                 &plan,
                 &Graph::new_postgres_local_json(&plan)?,
                 repaired.as_deref(),
-                cas.as_ref(),
+                cas.as_ref().map(OwnedObjectStore::view),
                 |target, graph, link| {
                     run_postgres_bound(
                         &endpoint,
@@ -2152,7 +2230,7 @@ fn resume_linked(
                         Workers::Unconfigured(workers),
                         graph,
                         Some(link),
-                        cas.as_ref(),
+                        cas.as_ref().map(OwnedObjectStore::view),
                     )
                 },
             )
@@ -2174,7 +2252,7 @@ fn continue_linked<S: PreviewStore + Send>(
     plan: &Plan,
     original: &Graph<'_>,
     edited: Option<&str>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     execute: impl FnOnce(S, &Graph<'_>, &PreviewRerun) -> Result<u8>,
 ) -> Result<u8>
 where
@@ -2213,7 +2291,7 @@ fn run<S: PreviewStore + Send>(
     mode: Mode,
     launch: Launch<'_>,
     graph: &Graph<'_>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     execute: impl FnOnce(S, Workers) -> Result<u8>,
 ) -> Result<u8>
 where
@@ -2324,7 +2402,12 @@ where
                     .all(|task| task.invocation.loss_policy == LossPolicy::Hold))
             .then(|| graph.input_bindings());
             if let Some(named) = &graph.named {
-                named.bind(&mut store, mode, graph, cas.ok_or(Error::Artifact)?)?;
+                named.bind(
+                    &mut store,
+                    mode,
+                    graph,
+                    cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?,
+                )?;
             } else if let Some(once) = graph.once_scopes()? {
                 match mode {
                     Mode::Run => store.sqlite_mut()?.submit_local_preview_once_plan(
@@ -2502,7 +2585,7 @@ fn run_workers<S: PreviewStore + Send>(
     workers: Workers,
     graph: &Graph<'_>,
     link: Option<&PreviewRerun>,
-    (cas, named_endpoint): (Option<&LocalArtifacts>, Option<&SocketEndpoint>),
+    (cas, named_endpoint): (Option<ObjectStore<'_>>, Option<&SocketEndpoint>),
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
 ) -> Result<u8>
 where
@@ -2615,7 +2698,7 @@ fn run_postgres_bound(
     workers: Workers,
     graph: &Graph<'_>,
     link: Option<&PreviewRerun>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
 ) -> Result<u8> {
     let placed = matches!(workers, Workers::Configured(..));
     let route = if graph.named.is_some() {
@@ -2647,7 +2730,7 @@ fn run_postgres_workers(
     workers: Workers,
     graph: &Graph<'_>,
     link: Option<&PreviewRerun>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
 ) -> Result<u8> {
     // All sessions are attached before any native claim is issued, including
     // the independent readback and each worker's renewal/acceptance owners.
@@ -2805,11 +2888,16 @@ impl<'a> Graph<'a> {
     }
 
     fn new_postgres_local_json(plan: &'a Plan) -> Result<Self> {
-        Self::build_with(
-            plan,
-            plan.digest()?,
-            PostgresTasks::local_json_output_contract,
-        )
+        Self::new_postgres_objects(plan, flow_store_postgres::ManagedObjectStorage::LocalCas)
+    }
+
+    fn new_postgres_objects(
+        plan: &'a Plan,
+        storage: flow_store_postgres::ManagedObjectStorage,
+    ) -> Result<Self> {
+        Self::build_with(plan, plan.digest()?, |objects| {
+            PostgresTasks::managed_output_contract(objects, storage)
+        })
     }
 
     fn build_with(
@@ -2925,7 +3013,7 @@ impl<'a> Graph<'a> {
         &self,
         link: &PreviewRerun,
         repair: Option<(&[String], &'a str)>,
-        cas: Option<&LocalArtifacts>,
+        cas: Option<ObjectStore<'_>>,
     ) -> Result<Self> {
         if (link.named_input.is_none() && link.objects != self.objects)
             || (link.artifacts || link.objects.is_some()) != self.artifacts
@@ -3031,11 +3119,12 @@ impl<'a> Graph<'a> {
 }
 
 fn read_artifact(
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     reference: &flow_model::artifact_ref::ArtifactRef,
     deadline: Instant,
 ) -> Result<WireValue> {
-    cas.ok_or(Error::Artifact)?
+    cas.and_then(ObjectStore::local)
+        .ok_or(Error::Artifact)?
         .read_verified(reference, MAX_ARTIFACT_BYTES, deadline)
         .map_err(|_| Error::Artifact)
         .and_then(|bytes| WireValue::bytes(&bytes))
@@ -3044,7 +3133,7 @@ fn read_artifact(
 fn preflight_artifacts(
     snapshot: &[TaskSnapshot],
     graph: &Graph<'_>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut required = BTreeSet::new();
@@ -3074,7 +3163,7 @@ fn preflight_artifacts(
 fn preflight_linked_objects(
     graph: &Graph<'_>,
     snapshot: &[TaskSnapshot],
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
 ) -> Result<()> {
     preflight_objects(graph, snapshot, cas, ObjectPreflight::Linked)
 }
@@ -3089,7 +3178,7 @@ enum ObjectPreflight {
 fn preflight_objects(
     graph: &Graph<'_>,
     snapshot: &[TaskSnapshot],
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     scope: ObjectPreflight,
 ) -> Result<()> {
     let objects = graph.objects.as_ref().ok_or(Error::Native)?;
@@ -3165,8 +3254,13 @@ fn preflight_objects(
                 .checked_sub(reference.byte_count())
                 .ok_or(Error::Artifact)?;
             if checked.insert((reference.blob_digest(), reference.byte_count())) {
-                cas.copy_verified(reference, io::sink(), codec.max_bytes, deadline)
-                    .map_err(|_| Error::Artifact)?;
+                cas.verify(reference, codec.max_bytes, deadline)
+                    .map_err(|error| match cas {
+                        ObjectStore::Local(_) => Error::Artifact,
+                        // Name the exact refusal: unavailable store, missing or
+                        // mismatched version, or digest/length mismatch.
+                        ObjectStore::S3(_) => Error::ObjectStore(error.0),
+                    })?;
             }
         }
     }
@@ -3353,7 +3447,7 @@ where
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
-        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        artifact: Option<(ObjectStore<'_>, Option<u64>)>,
         timing: Publication,
     ) -> Result<flow_model::native_task::Receipt> {
         match self {
@@ -3376,7 +3470,7 @@ fn work<S: PreviewStore + Send>(
     python: &Path,
     graph: &Graph<'_>,
     worker: Worker<'_>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     stop: &AtomicBool,
 ) -> Result<Option<Error>>
 where
@@ -3449,7 +3543,10 @@ where
             let WorkerDb::Standard(store) = &mut store else {
                 return Err(Error::Contract);
             };
-            seal = keyed.expand(store.sqlite_mut()?, cas.ok_or(Error::Artifact)?)?;
+            seal = keyed.expand(
+                store.sqlite_mut()?,
+                cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?,
+            )?;
             if seal.as_ref().is_some_and(|seal| !seal.children.is_empty()) {
                 // The batch may just have become visible after the ready read.
                 continue;
@@ -3513,7 +3610,10 @@ where
                     control.as_mut().ok_or(Error::Contract)?,
                     entry,
                     &claim,
-                    (python, cas.ok_or(Error::Artifact)?),
+                    (
+                        python,
+                        cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?,
+                    ),
                     (pin, started),
                 )
             } else if let Some(named) = &graph.named {
@@ -3537,7 +3637,10 @@ where
                     store,
                     (control.as_mut(), named_acceptance.as_mut()),
                     entry,
-                    (python, cas.ok_or(Error::Artifact)?),
+                    (
+                        python,
+                        cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?,
+                    ),
                     started,
                 )
             } else {
@@ -3810,7 +3913,7 @@ fn execute(
     entry: &Entry<'_>,
     claim: &Admission,
     timing: Preparation<'_>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     objects: Option<&ObjectPlan>,
 ) -> Result<AttemptResult> {
     let reply = exchange(store, launch, entry, claim, timing, cas, objects, |_| ())?;
@@ -3821,7 +3924,7 @@ fn execute(
             Ok(
                 match stage
                     .freeze(limit, size)
-                    .and_then(|prefix| prefix.install(cas, deadline))
+                    .and_then(|prefix| prefix.store(cas, deadline))
                 {
                     Ok(reference) => {
                         AttemptResult::Finished(ReturnValue::Artifact(reference), Some(limit))
@@ -3870,7 +3973,7 @@ fn exchange<'a>(
     entry: &'a Entry<'a>,
     claim: &'a Admission,
     timing: Preparation<'_>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     objects: Option<&'a ObjectPlan>,
     configure: impl FnOnce(&mut Request<'a>),
 ) -> Result<StagedReply> {
@@ -3917,7 +4020,7 @@ fn exchange<'a>(
         entry,
         (inline, references),
         objects,
-        cas.map(object_io::InputResolver::Local),
+        cas.map(ObjectStore::resolver),
         deadline,
         (|| timing.check(), |_, _| Ok(())),
         |mut request, descriptors| {
@@ -4154,14 +4257,15 @@ fn verify_predecessor_bundle(bundle: &ResultBundle, evidence: &PredecessorEviden
 
 fn stage_wire_return(
     value: WireValue,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     deadline: Instant,
 ) -> Result<ReturnValue> {
     match value {
         WireValue::Scalar(value) => Ok(value.into_return()),
         value => {
             let bytes = value.into_bytes().ok_or(Error::Artifact)?;
-            cas.ok_or(Error::Artifact)?
+            cas.and_then(ObjectStore::local)
+                .ok_or(Error::Artifact)?
                 .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
                 .map(ReturnValue::Artifact)
                 .map_err(|_| Error::Artifact)
@@ -4174,7 +4278,7 @@ fn accept_return<S: PreviewStore>(
     store: &mut S,
     claim: &Admission,
     value: Option<WireValue>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     started: Instant,
 ) -> Result<Option<flow_model::artifact_ref::ArtifactRef>>
 where
@@ -4264,7 +4368,7 @@ trait OutcomeWriter {
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
-        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        artifact: Option<(ObjectStore<'_>, Option<u64>)>,
         timing: Publication,
     ) -> Result<flow_model::native_task::Receipt>;
 
@@ -4279,14 +4383,14 @@ where
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
-        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        artifact: Option<(ObjectStore<'_>, Option<u64>)>,
         timing: Publication,
     ) -> Result<flow_model::native_task::Receipt> {
         match (bundle, artifact) {
             (Some(bundle), Some((cas, limit))) => self.complete_artifact(
                 completion,
                 bundle,
-                cas,
+                cas.local().ok_or(Error::Artifact)?,
                 limit,
                 timing.verification_deadline(),
             ),
@@ -4305,7 +4409,7 @@ fn finish(
     claim: &Admission,
     value: Option<ReturnValue>,
     stage: Option<AttemptFailure>,
-    cas: Option<&LocalArtifacts>,
+    cas: Option<ObjectStore<'_>>,
     object_limit: Option<u64>,
     timing: Publication,
 ) -> Result<Option<flow_model::artifact_ref::ArtifactRef>> {

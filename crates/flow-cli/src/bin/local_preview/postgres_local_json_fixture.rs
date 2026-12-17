@@ -66,7 +66,7 @@ def consumer(value):
             Mode::Run,
             Launch::new(2, None, None),
             &graph,
-            Some(&cas),
+            Some((&cas).into()),
             |store, workers| run_postgres_bound(
                 &endpoint,
                 store,
@@ -74,7 +74,7 @@ def consumer(value):
                 workers,
                 &graph,
                 None,
-                Some(&cas),
+                Some((&cas).into()),
             ),
         )
         .unwrap(),
@@ -166,7 +166,7 @@ def consumer(value):
             producer,
             &claim,
             Preparation::Legacy(started),
-            Some(&cas),
+            Some((&cas).into()),
             Some(objects),
         )
         .unwrap() else {
@@ -189,7 +189,7 @@ def consumer(value):
                     &claim,
                     Some(value),
                     None,
-                    Some(&cas),
+                    Some((&cas).into()),
                     limit,
                     Publication::Legacy(started)
                 ),
@@ -209,7 +209,7 @@ def consumer(value):
             &claim,
             Some(value),
             None,
-            Some(&cas),
+            Some((&cas).into()),
             limit,
             Publication::Legacy(started),
         )
@@ -296,7 +296,7 @@ def consumer(value):
             consumer,
             &consumer_claim,
             Preparation::Legacy(started),
-            Some(&cas),
+            Some((&cas).into()),
             Some(objects),
         )
         .unwrap();
@@ -316,7 +316,7 @@ def consumer(value):
             &consumer_claim,
             value,
             stage,
-            Some(&cas),
+            Some((&cas).into()),
             limit,
             Publication::Legacy(started),
         )

@@ -79,6 +79,8 @@ operator-scheduled-batch = ["flow-store/operator-scheduled-batch"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }
+# HTTPS for the configured versioned S3 object store (ring provider only).
+rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12", "ring"] }
 serde.workspace = true
 tokio-postgres = "=0.7.18"
 
