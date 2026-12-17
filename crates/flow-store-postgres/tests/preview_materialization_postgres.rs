@@ -2866,6 +2866,7 @@ fn placed_batch_admits_one_eligible_worker_and_accepts_every_output_atomically()
         ..PolicySnapshot::default()
     };
     let binding = TaskPlacement {
+        runtime: None,
         task: "snapshot".into(),
         capabilities: labels(&["write", "artifact:managed"]),
     };

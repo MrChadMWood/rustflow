@@ -137,6 +137,7 @@ fn placed_deferral_keeps_the_admitted_writer_and_checks_current_continuation_aut
     let bindings = BTreeMap::from([(
         source.id.task.clone(),
         TaskPlacement {
+            runtime: None,
             task: source.id.task.clone(),
             capabilities: capabilities.clone(),
         },
@@ -271,7 +272,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 96);
+    assert_eq!(version, 97);
     let first = first_store
         .claim(&source.id, &worker, MAX_LEASE_MS)
         .unwrap()

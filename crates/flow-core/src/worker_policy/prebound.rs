@@ -17,6 +17,10 @@ const MAX_FACTS: usize = 32;
 pub struct TaskPlacement {
     pub task: String,
     pub capabilities: BTreeSet<String>,
+    /// Hard runtime pins compared with the claimant's retained observation.
+    /// Omitted from the bytes when absent, so unpinned bindings are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeRequirement>,
 }
 
 /// Complete deployment-controlled view. A missing incarnation is not approved
@@ -32,6 +36,11 @@ pub struct PolicySnapshot {
     /// Authored offline slots for ordinary discovery. These never admit work.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub offline_profiles: BTreeMap<String, WorkerFacts>,
+    /// Launcher-measured runtimes keyed by logical slot, consumed by a cohort
+    /// registration transaction and retained on each new worker row. Never part
+    /// of the accepted policy bytes or of a generic activation.
+    #[serde(skip)]
+    pub registration_runtimes: BTreeMap<String, RuntimeObservation>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -48,6 +57,8 @@ pub struct RegisteredWorkerCompatibility {
     pub worker_incarnation: String,
     pub compatible: bool,
     pub reasons: Vec<CompatibilityReason>,
+    /// The incarnation's retained runtime observation, if any.
+    pub runtime: Option<RuntimeObservation>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -68,6 +79,10 @@ pub enum CompatibilityReason {
     PoolMismatch,
     QueueMismatch,
     MissingCapability { capability: String },
+    RuntimeUnobserved,
+    ImplementationMismatch { required: String, observed: String },
+    InterpreterMismatch { required: String, observed: String },
+    SdkMismatch { required: String, observed: String },
 }
 
 impl From<Ineligible> for CompatibilityReason {
@@ -81,6 +96,16 @@ impl From<Ineligible> for CompatibilityReason {
             Ineligible::PoolMismatch => Self::PoolMismatch,
             Ineligible::QueueMismatch => Self::QueueMismatch,
             Ineligible::MissingCapability(capability) => Self::MissingCapability { capability },
+            Ineligible::Runtime(mismatch) => match mismatch {
+                RuntimeMismatch::Unobserved => Self::RuntimeUnobserved,
+                RuntimeMismatch::Implementation { required, observed } => {
+                    Self::ImplementationMismatch { required, observed }
+                }
+                RuntimeMismatch::Interpreter { required, observed } => {
+                    Self::InterpreterMismatch { required, observed }
+                }
+                RuntimeMismatch::Sdk { required, observed } => Self::SdkMismatch { required, observed },
+            },
         }
     }
 }
@@ -108,7 +133,36 @@ fn labels(values: &BTreeSet<String>, max: usize) -> bool {
 
 impl TaskPlacement {
     fn valid(&self) -> bool {
-        valid_key(&self.task) && labels(&self.capabilities, MAX_FACTS)
+        valid_key(&self.task)
+            && labels(&self.capabilities, MAX_FACTS)
+            && self.runtime.as_ref().is_none_or(RuntimeRequirement::valid)
+    }
+
+    /// Runtime reasons for one claimant observation; empty without a requirement.
+    pub fn runtime_reasons(&self, observed: Option<&RuntimeObservation>) -> Vec<Ineligible> {
+        self.runtime
+            .as_ref()
+            .map(|required| {
+                required
+                    .reasons(observed)
+                    .into_iter()
+                    .map(Ineligible::Runtime)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Decode a retained canonical binding.
+    pub fn decode_retained(bytes: &[u8]) -> Result<Self, PlacementCheckError> {
+        use PlacementCheckError::InvalidStoredFacts;
+        if bytes.len() > MAX_BINDING_BYTES {
+            return Err(InvalidStoredFacts);
+        }
+        let binding: Self = serde_json::from_slice(bytes).map_err(|_| InvalidStoredFacts)?;
+        if binding.encode_for_submit().map_err(|_| InvalidStoredFacts)? != bytes {
+            return Err(InvalidStoredFacts);
+        }
+        Ok(binding)
     }
 
     pub fn encode_for_submit(&self) -> Result<Vec<u8>, Rejection> {
@@ -236,11 +290,16 @@ impl PolicySnapshot {
 
     /// Explain recorded compatibility for one exact invocation. The adapter
     /// separately verifies the head's real worker registrations.
+    ///
+    /// `observed` holds the retained runtime observation of each registered
+    /// incarnation read in the same snapshot (absent means none). Offline
+    /// profiles have no registration and are compared on declarations only.
     pub fn discover_task(
         &self,
         task: &str,
         definition: &str,
         placement: Option<&[u8]>,
+        observed: &BTreeMap<String, RuntimeObservation>,
     ) -> Result<RetainedTaskCompatibility, PlacementCheckError> {
         use PlacementCheckError::InvalidStoredFacts;
         self.verify_offline_definitions(definition)
@@ -261,10 +320,10 @@ impl PolicySnapshot {
         }
         let required = TaskRequirements {
             definition: DefinitionRevision {
-                task: binding.task,
+                task: binding.task.clone(),
                 revision: definition.into(),
             },
-            capabilities: binding.capabilities,
+            capabilities: binding.capabilities.clone(),
         };
         let policy = self.compile().map_err(|_| InvalidStoredFacts)?;
         let reasons = |worker| -> Result<Vec<Ineligible>, PlacementCheckError> {
@@ -276,7 +335,9 @@ impl PolicySnapshot {
         let mut compatible_registered_workers = Vec::new();
         let mut registered_workers = Vec::with_capacity(self.workers.len());
         for (incarnation, worker) in &self.workers {
-            let reasons = reasons(worker)?;
+            let runtime = observed.get(incarnation);
+            let mut reasons = reasons(worker)?;
+            reasons.extend(binding.runtime_reasons(runtime));
             if reasons.is_empty() {
                 compatible_registered_workers.push(incarnation.clone());
             }
@@ -284,6 +345,7 @@ impl PolicySnapshot {
                 worker_incarnation: incarnation.clone(),
                 compatible: reasons.is_empty(),
                 reasons: reasons.into_iter().map(CompatibilityReason::from).collect(),
+                runtime: runtime.cloned(),
             });
         }
         let offline_profiles = self
@@ -352,4 +414,56 @@ pub fn check_accepted(
         return Err(Denied(PlacementDenial::Incompatible(reasons)));
     }
     Ok(())
+}
+
+/// Claim-time predicate: the accepted declarations of `check_accepted` and the
+/// binding's runtime requirement against the claimant's retained observation,
+/// both read by the backend in the claim transaction. Declaration reasons come
+/// first; an unbound invocation or unaccepted worker is reported unchanged.
+pub fn check_claim_accepted(
+    snapshot: &[u8],
+    placement: Option<&[u8]>,
+    definition: &str,
+    incarnation: &str,
+    slot: &str,
+    observed: Option<&str>,
+) -> Result<(), PlacementCheckError> {
+    use PlacementCheckError::{Denied, InvalidStoredFacts};
+    let policy = check_accepted(snapshot, placement, definition, incarnation, slot);
+    let runtime = check_runtime(placement, observed)?;
+    match policy {
+        Ok(()) if runtime.is_empty() => Ok(()),
+        Ok(()) => Err(Denied(PlacementDenial::Incompatible(runtime))),
+        Err(Denied(PlacementDenial::Incompatible(mut reasons))) => {
+            reasons.extend(runtime);
+            Err(Denied(PlacementDenial::Incompatible(reasons)))
+        }
+        Err(error @ (Denied(_) | InvalidStoredFacts)) => Err(error),
+    }
+}
+
+/// Runtime reasons for a retained binding and a retained observation alone.
+/// A malformed binding or observation is invalid stored data, not a mismatch.
+pub fn check_runtime(
+    placement: Option<&[u8]>,
+    observed: Option<&str>,
+) -> Result<Vec<Ineligible>, PlacementCheckError> {
+    use PlacementCheckError::InvalidStoredFacts;
+    let observed = observed
+        .map(RuntimeObservation::decode_retained)
+        .transpose()
+        .map_err(|_| InvalidStoredFacts)?;
+    let Some(placement) = placement else {
+        return Ok(Vec::new());
+    };
+    let binding: TaskPlacement = serde_json::from_slice(
+        (placement.len() <= MAX_BINDING_BYTES)
+            .then_some(placement)
+            .ok_or(InvalidStoredFacts)?,
+    )
+    .map_err(|_| InvalidStoredFacts)?;
+    if !binding.valid() {
+        return Err(InvalidStoredFacts);
+    }
+    Ok(binding.runtime_reasons(observed.as_ref()))
 }

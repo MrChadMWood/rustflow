@@ -80,6 +80,7 @@ impl LocalOrdersKind {
             Self::Merge => (LOCAL_ORDERS_MERGE_TASK, LOCAL_ORDERS_MERGE_CAPABILITY),
         };
         TaskPlacement {
+            runtime: None,
             task: task.into(),
             capabilities: [capability.to_owned()].into(),
         }

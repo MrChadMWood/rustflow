@@ -130,6 +130,7 @@ fn exact_catalog_task_waits_then_replays_under_intent_lock() {
     ));
     assert!(store.ready(None, 10).unwrap().ready.is_empty());
     let placement = TaskPlacement {
+        runtime: None,
         task: pinned.task.clone(),
         capabilities: BTreeSet::new(),
     };

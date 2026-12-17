@@ -80,6 +80,7 @@ fn configured_object_copy_requires_terminal_receipts_and_grants_no_native_author
                 &BTreeMap::from([(
                     "load".into(),
                     TaskPlacement {
+                        runtime: None,
                         task: "load".into(),
                         capabilities: Default::default(),
                     },
@@ -532,6 +533,7 @@ fn malformed_graph_and_configured_store_refuse_before_effects() {
     let bindings = BTreeMap::from([(
         "a".into(),
         TaskPlacement {
+            runtime: None,
             task: "a".into(),
             capabilities: Default::default(),
         },

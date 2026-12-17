@@ -1684,9 +1684,27 @@ def _check_placement(placement, command):
             and all(map(selector, groups))
         )
 
+    def interpreter(value):
+        # A trusted local interpreter selection, measured by the engine.
+        return (
+            type(value) is str
+            and 0 < len(value) <= 4096
+            and os.path.isabs(value)
+            and "\0" not in value
+        )
+
+    def runtime_pins(value):
+        return (
+            fields(value, {"implementation", "python", "sdk"})
+            and value
+            and all(type(pin) is str and 0 < len(pin) <= 128 for pin in value.values())
+        )
+
     def profile(value):
         return (
-            fields(value, {"capabilities", "object_access", "online", "allow", "exclude", "supported"})
+            fields(value, {"capabilities", "object_access", "online", "allow", "exclude", "supported",
+                           "python"})
+            and ("python" not in value or interpreter(value["python"]))
             and names(value.get("capabilities", []), _PLACEMENT_FACT_LIMIT)
             and names(value.get("object_access", []), _PLACEMENT_FACT_LIMIT)
             and type(value.get("online", True)) is bool
@@ -1704,7 +1722,7 @@ def _check_placement(placement, command):
     if not fields(
         placement,
         {"expected_revision", "groups", "group_routes", "task_routes", "strict_routes",
-         "requires", "prefer", "profiles", "retain_offline", "domains"},
+         "requires", "runtime", "prefer", "profiles", "retain_offline", "domains"},
     ):
         raise ValueError("placement must be an object with only supported fields")
     if type(placement.get("retain_offline", False)) is not bool:
@@ -1747,6 +1765,8 @@ def _check_placement(placement, command):
         lambda value: names(value, _PLACEMENT_FACT_LIMIT),
     ):
         raise ValueError("invalid placement requires")
+    if not mapping(placement.get("runtime", {}), _TASK_LIMIT, _identifier, runtime_pins):
+        raise ValueError("invalid placement runtime")
     if not mapping(placement.get("prefer", {}), _TASK_LIMIT, _identifier, _native_key):
         raise ValueError("invalid placement prefer")
     if placement.get("prefer") and "domains" in placement:
@@ -3292,8 +3312,10 @@ def discover_placement(task, db=None, *, postgres=False):
     From one read-only snapshot, ``current_workers`` lists registered members,
     ``compatible_registered_workers`` lists compatible incarnation IDs, and
     ``offline_profiles`` lists declared offline slots with compatibility and
-    hard-policy reasons. The report requires no source or placement file and
-    makes no assertion about worker liveness.
+    hard-policy reasons. Each ``registered_workers`` entry also carries the
+    incarnation's retained measured ``runtime``; a task's ``runtime`` pins add
+    reasons such as ``interpreter_mismatch``. The report requires no source or
+    placement file and makes no assertion about worker liveness.
     """
     return _placement_read(
         _discover_placement_request(task, db, postgres=postgres), {"task": task},
@@ -3306,9 +3328,10 @@ def discover_worker_placement(worker_incarnation, db=None, *, postgres=False):
     From one read-only snapshot, each ``tasks`` row has the exact
     ``invocation``, ``definition`` and this worker's admitted ``attempts``.
     When the current policy accepts the incarnation (``accepted``), rows also
-    carry ``compatible`` and the hard-policy ``reasons``. A replaced
-    incarnation reports ``accepted: False`` and only its own attempts. The
-    report requires no source or placement file and does not assess liveness.
+    carry ``compatible`` and the hard-policy ``reasons``, including runtime
+    pin mismatches against the worker's retained measured ``runtime``. A
+    replaced incarnation reports ``accepted: False`` and only its own attempts.
+    The report requires no source or placement file and does not assess liveness.
     """
     result = _native(
         _discover_worker_placement_request(worker_incarnation, db, postgres=postgres),

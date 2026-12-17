@@ -175,6 +175,7 @@ fn placed_named_install_rolls_back_and_old_claim_can_complete() {
             (
                 name.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: name,
                     capabilities: Default::default(),
                 },

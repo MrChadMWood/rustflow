@@ -115,6 +115,8 @@ pub(super) fn run_owned(
             .map(|(id, eligible)| CohortMember {
                 id: id.into(),
                 eligible,
+                // Owned domains refuse per-slot interpreters.
+                python: None,
             })
             .collect(),
         BTreeSet::new(),

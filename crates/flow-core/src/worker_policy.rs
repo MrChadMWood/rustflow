@@ -2,6 +2,8 @@
 
 mod groups;
 pub mod prebound;
+mod runtime;
+pub use runtime::{MAX_RUNTIME_BYTES, RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
 pub use groups::{GroupError, GroupScope, GroupSelector, TaskGroup, TaskGroups, TaskSelection};
 
 use serde::{Deserialize, Serialize};
@@ -75,6 +77,9 @@ pub enum Ineligible {
     PoolMismatch,
     QueueMismatch,
     MissingCapability(String),
+    /// The task's retained runtime requirement is not met by the worker's
+    /// retained runtime observation. Produced only where both are read.
+    Runtime(RuntimeMismatch),
 }
 
 /// One configured candidate for the proposed domain, including candidates that

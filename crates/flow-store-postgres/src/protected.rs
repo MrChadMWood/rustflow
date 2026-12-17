@@ -363,9 +363,7 @@ impl<'a> ClaimRequest<'a> {
             named_output.as_ref().map(|(expected, _)| *expected),
             &predecessors,
         )?;
-        if let Some(revision) = policy.revision {
-            placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
-        }
+        placement::check_claim(tx, policy.revision, &invocation, worker_incarnation, &slot)?;
         let Some(scoped) = write_scope::check_claim(tx, id, None)? else {
             return Ok(None);
         };

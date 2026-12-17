@@ -1,6 +1,12 @@
 use super::*;
-use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
-use std::collections::BTreeMap;
+use crate::native_task::{
+    RetainedPlacementStatus, RuntimeCompatibility, RuntimeMismatch, RuntimeObservation,
+    RuntimeRequirement,
+};
+use flow_core::worker_policy::{
+    DefinitionRevision, Ineligible, WorkerFacts, prebound::CompatibilityReason,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn submission(invocation: &Invocation) -> PreviewSubmission<'_> {
     PreviewSubmission {
@@ -18,6 +24,7 @@ fn policy(tasks: &[PreviewSubmission<'_>]) -> (BTreeMap<String, TaskPlacement>, 
             (
                 name.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: name,
                     capabilities: ["python".into()].into(),
                 },
@@ -697,6 +704,7 @@ fn configured_preview_rejects_missing_or_mismatched_binding_for_retry() {
         .unwrap()
         .unwrap();
     let wrong = TaskPlacement {
+        runtime: None,
         task: "other".into(),
         ..bindings["a"].clone()
     };
@@ -778,4 +786,193 @@ fn extended_retry_cannot_install_or_add_placement() {
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     store.verify_local_preview_plan(&plan).unwrap();
+}
+
+fn measured(python: &str) -> RuntimeObservation {
+    RuntimeObservation {
+        implementation: "CPython".into(),
+        python: python.into(),
+        system: "Linux".into(),
+        machine: "x86_64".into(),
+        sdk: "0.1.0.dev0+gtest".into(),
+    }
+}
+
+/// A launcher-measured runtime is retained with each fresh incarnation in the
+/// registration transaction; a pinned task is refused at claim, before any
+/// admission, by a worker whose retained runtime does not meet its pins, and
+/// both query directions explain the mismatch from the same snapshot.
+#[test]
+fn configured_preview_retains_measured_runtimes_and_refuses_runtime_mismatch() {
+    let scratch = Scratch::new("preview-runtime-pins");
+    let path = scratch.path().join("tasks.db");
+    let mut control = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut worker = SqliteTaskStore::open(&path).unwrap();
+    let (a, b) = (task("a"), task("b"));
+    let plan = [submission(&a), submission(&b)];
+    let (mut bindings, mut policy) = policy(&plan);
+    let required = RuntimeRequirement {
+        python: Some("3.14".into()),
+        ..RuntimeRequirement::default()
+    };
+    bindings.get_mut("b").unwrap().runtime = Some(required.clone());
+    let facts = policy.workers.remove("runner").unwrap();
+    for slot in ["py313", "py314"] {
+        policy.workers.insert(
+            slot.into(),
+            WorkerFacts {
+                slot: slot.into(),
+                ..facts.clone()
+            },
+        );
+    }
+
+    // A malformed measurement registers nothing.
+    let mut invalid = policy.clone();
+    invalid
+        .registration_runtimes
+        .insert("py313".into(), measured("/opt/python"));
+    assert!(matches!(
+        control.configure_local_preview(&plan, &bindings, None, &invalid),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(worker_count(&control), 0);
+
+    policy.registration_runtimes = BTreeMap::from([
+        ("py313".into(), measured("3.13.15")),
+        ("py314".into(), measured("3.14.7")),
+    ]);
+    let (revision, workers) = control
+        .configure_local_preview(&plan, &bindings, None, &policy)
+        .unwrap();
+    let (old, new) = (&workers["py313"], &workers["py314"]);
+    // The accepted policy bytes carry no registration measurement.
+    let retained: Vec<u8> = control
+        .conn
+        .query_row(
+            "SELECT snapshot FROM placement_policy WHERE revision = ?1",
+            [revision],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!String::from_utf8(retained).unwrap().contains("3.13.15"));
+
+    let mismatch = vec![Ineligible::Runtime(RuntimeMismatch::Interpreter {
+        required: "3.14".into(),
+        observed: "3.13.15".into(),
+    })];
+    assert!(matches!(
+        worker.claim(&b.id, old, 60_000),
+        Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(reasons)))
+            if reasons == mismatch
+    ));
+    assert!(matches!(state(&control, "b"), TaskState::Queued));
+    let attempts: i64 = control
+        .conn
+        .query_row("SELECT count(*) FROM attempt", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(attempts, 0);
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let explain = |id: &InvocationId, incarnation: &str| {
+        reader
+            .explain_retained_placement(id, incarnation)
+            .unwrap()
+            .unwrap()
+    };
+    let denied = explain(&b.id, old);
+    // Declarations and runtime are reported separately.
+    assert_eq!(denied.policy, RetainedPlacementStatus::Compatible);
+    assert_eq!(
+        denied.runtime,
+        RuntimeCompatibility::Mismatch(
+            required.clone(),
+            vec![RuntimeMismatch::Interpreter {
+                required: "3.14".into(),
+                observed: "3.13.15".into(),
+            }]
+        )
+    );
+    assert_eq!(denied.observed_runtime, Some(measured("3.13.15")));
+    assert_eq!(
+        explain(&b.id, new).runtime,
+        RuntimeCompatibility::Match(required.clone())
+    );
+    let unpinned = explain(&a.id, old);
+    assert_eq!(unpinned.runtime, RuntimeCompatibility::NotRequired);
+    assert_eq!(unpinned.observed_runtime, Some(measured("3.13.15")));
+
+    let discovered = reader.discover_local_preview_placements(None).unwrap();
+    let rows = |task: &str| {
+        discovered
+            .iter()
+            .find(|report| report.invocation.task == task)
+            .unwrap()
+            .compatibility
+            .registered_workers
+            .iter()
+            .map(|row| (row.worker_incarnation.clone(), row))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let b_rows = rows("b");
+    assert_eq!(
+        b_rows[old].reasons,
+        [CompatibilityReason::InterpreterMismatch {
+            required: "3.14".into(),
+            observed: "3.13.15".into(),
+        }]
+    );
+    assert_eq!(b_rows[old].runtime, Some(measured("3.13.15")));
+    assert!(b_rows[new].compatible);
+    assert!(rows("a").values().all(|row| row.compatible));
+
+    let admitted = worker.claim(&b.id, new, 60_000).unwrap().unwrap();
+    assert_eq!(admitted.fence.epoch, 1);
+    assert!(worker.claim(&a.id, old, 60_000).unwrap().is_some());
+}
+
+/// Without any accepted policy a bound runtime requirement still holds: an
+/// unmeasured registration is refused as unobserved, never silently admitted.
+#[test]
+fn unconfigured_runtime_requirement_refuses_an_unmeasured_registration() {
+    let scratch = Scratch::new("unconfigured-runtime-pin");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let invocation = Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: "load".into(),
+        },
+        ..task("load")
+    };
+    store
+        .submit_placed(
+            &invocation,
+            &TaskPlacement {
+                runtime: Some(RuntimeRequirement {
+                    implementation: Some("CPython".into()),
+                    ..RuntimeRequirement::default()
+                }),
+                task: "load".into(),
+                capabilities: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let unmeasured = store.register_worker("loader").unwrap();
+    assert!(matches!(
+        store.claim(&invocation.id, &unmeasured, 60_000),
+        Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(reasons)))
+            if reasons == [Ineligible::Runtime(RuntimeMismatch::Unobserved)]
+    ));
+    let report = store
+        .explain_retained_placement(&invocation.id, &unmeasured)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.policy, RetainedPlacementStatus::Unconfigured);
+    assert!(matches!(
+        report.runtime,
+        RuntimeCompatibility::Mismatch(_, ref reasons) if reasons == &[RuntimeMismatch::Unobserved]
+    ));
+    assert_eq!(report.observed_runtime, None);
 }

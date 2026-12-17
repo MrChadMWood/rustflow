@@ -170,7 +170,7 @@ mod write_scope;
 pub use placement::{
     AdmittedPlacementSelector, PlacementDenial, PlacementWorkerSelector, PolicySnapshot,
     RetainedPlacementDiscovery, RetainedPlacementExplanation, RetainedPlacementStatus,
-    RuntimeCompatibility, TaskPlacement,
+    RuntimeCompatibility, RuntimeMismatch, RuntimeObservation, RuntimeRequirement, TaskPlacement,
 };
 #[cfg(target_os = "linux")]
 pub use trigger::ScheduledEmptyCapture;
@@ -195,9 +195,9 @@ pub use trigger::{
 
 const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
-const FORMAT_VERSION: i32 = 71;
+const FORMAT_VERSION: i32 = 72;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 96;
+const ORDINARY_FORMAT_VERSION: i32 = 97;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -816,7 +816,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn register_worker(&mut self, worker: &str) -> Result<String> {
-        self.write(|tx, deployment| register_worker_in_transaction(tx, deployment, worker))
+        self.write(|tx, deployment| register_worker_in_transaction(tx, deployment, worker, None))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
@@ -921,15 +921,20 @@ impl TaskCommands for SqliteTaskStore {
     }
 }
 
+/// Allocate a fresh incarnation. A launcher-measured runtime observation is
+/// bound to it in the same insert and can never be added or replaced later.
 fn register_worker_in_transaction(
     tx: &Connection,
     deployment: &Deployment,
     worker: &str,
+    runtime: Option<&flow_core::worker_policy::RuntimeObservation>,
 ) -> Result<String> {
     require(valid_key(worker))?;
+    let runtime = runtime.map(|observed| observed.encode()).transpose()?;
     Ok(tx.query_row(
-        "INSERT INTO worker VALUES (lower(hex(randomblob(16))), ?1, ?2) RETURNING incarnation",
-        params![deployment.incarnation, worker],
+        "INSERT INTO worker (incarnation, deployment, logical_id, runtime)
+         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3) RETURNING incarnation",
+        params![deployment.incarnation, worker, runtime],
         |r| r.get(0),
     )?)
 }
