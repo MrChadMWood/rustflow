@@ -338,7 +338,7 @@ impl Inbox {
         )?;
         let Some(VerifiedTerminal {
             terminal: InboxTerminal::Delivered(expected),
-            merge: Some(observation),
+            merge: Some(effect),
         }) = found
         else {
             return Err(InboxError::InconsistentTerminal);
@@ -347,7 +347,7 @@ impl Inbox {
             return Err(InboxError::InconsistentTerminal);
         }
         tx.commit()?;
-        Ok(observation)
+        Ok(effect.into_observation(pins))
     }
 
     /// Arbitrate the stable operation, then append one delivery per exact input.
@@ -603,7 +603,7 @@ fn lookup_terminal(
 
 struct VerifiedTerminal {
     terminal: InboxTerminal,
-    merge: Option<orders::merge::TargetObservation>,
+    merge: Option<orders::merge::Effect>,
 }
 
 fn verify_terminal(
@@ -659,7 +659,7 @@ fn verify_terminal(
         Some((orders::Target::Merge, pins)) => {
             let effect = read_merge(conn, intent.operation(), pins)?;
             let expected = binding.confirmation(intent, raw_intent, Some(effect.proof()))?;
-            merge = Some(effect.into_observation());
+            merge = Some(effect);
             expected
         }
         None => binding.confirmation(intent, raw_intent, None)?,

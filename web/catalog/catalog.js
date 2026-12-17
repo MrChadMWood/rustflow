@@ -625,6 +625,26 @@ function showCaptureAssetEdge(parent, run, root) {
     add(section, "p", "The confirmation binds this supplied landing version to one historical orders-table effect. It does not prove actual reads, current target state, or scheduling authority.");
 }
 
+function showOrdersMergeObservation(entry, dl, observed) {
+    field(dl, "Historical target schema digest", observed.target_schema);
+    field(dl, "Prior target row version", observed.prior_target_version ?? "No prior row");
+    field(dl, "Historical target row version", observed.target_version);
+    field(dl, "Native merge branch", {insert: "Inserted", update: "Updated", retain: "Retained existing row"}[observed.branch]);
+
+    const {transform} = observed;
+    const details = add(entry, "dl", "");
+    field(details, "Native transform implementation", transform.implementation);
+    field(details, "SQL dialect", transform.dialect);
+    field(details, "SQL statement", transform.sql);
+    field(details, "Match influences", transform.match_influences.join(" "));
+    field(details, "Filter influences", observed.branch === "insert"
+        ? "The conflict-update filter was not applicable."
+        : transform.filter_influences.join(" "));
+    field(details, "Direct value derivations", observed.branch === "retain"
+        ? "No value written; the prior orders.body was retained."
+        : transform.write_derivations.map(([input, output]) => `${input} → ${output}`).join("; "));
+}
+
 function showPostgresOrdered(parent, point) {
     const section = add(parent, "section", "");
     const title = "Exact PostgreSQL ordered deliveries";
@@ -652,11 +672,9 @@ function showPostgresOrdered(parent, point) {
             field(dl, "Changed rows", effect.changed_rows);
             field(dl, "Destination receipt digest", effect.receipt_digest);
             field(dl, "Output materialization", "None recorded");
-            if (effect.target_observation) {
-                field(dl, "Historical target schema digest", effect.target_observation.target_schema);
-                field(dl, "Historical target row version", effect.target_observation.target_version);
-            }
         }
+        if (effect?.target_observation) showOrdersMergeObservation(entry, dl, effect.target_observation);
+        else if (label !== "Independent audit") field(dl, "Native transform provenance", "Unknown");
         showConsumption(entry, delivery.input);
     }
     if (point.completed_empty) {

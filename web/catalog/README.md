@@ -2097,11 +2097,27 @@ accepted native confirmation, including its target incarnation. Requested
 observations for a held merge or a missing, changed or crossed receipt refuse
 the export. Omit the field for a native-only export.
 
-The static view displays the recorded SQLite DDL digest and the resulting
-historical orders-row version; the version is the digest of the retained
-ordered merge's resulting business row. The reader uses the observed effect
-record, with no lookup of the current orders table. The profile locator and
-private business row are never included in the snapshot. Source snapshots
-and CAS are unavailable during export; PostgreSQL and the SQLite files are
-offline before Chromium opens the sealed cuts. This covers a historical
-stock merge target, without an SQL transform or column-lineage claim.
+The static view displays the recorded SQLite DDL digest and prior and
+resulting row versions (digests of the original transaction's business row).
+It also shows the fixed stock implementation and the exact SQLite upsert
+statement it uses. Match influences are the fixed singleton key and, when a
+row exists, the Rust same-order guard. The SQLite byte comparison of the
+existing and proposed JSON body is the conflict-update filter. When the
+receipt shows a write, the view shows the direct mappings from the stock
+reader's normalized `order`, `units`, and `currency` into the corresponding
+JSON members of `orders.body`. A confirmed no-op retains its prior row; it
+does not write those values. The receipt identifies the executed insert,
+update or retain outcome, rather than providing a general ordered `MERGE`
+branch list. A held merge or an export without the optional locator shows
+native transform provenance as **Unknown**.
+
+The detached browser checks the historical effect's version and reader pins
+against the destination receipt and native outcome and checks the recipe
+against the fixed implementation version. The reader uses the original
+effect record without querying the current orders table. The profile locator,
+SQL parameter values, and private business row are never included in the
+snapshot. Source snapshots and CAS are unavailable during export; PostgreSQL
+and the SQLite files are offline before Chromium opens the sealed cuts.
+These are facts about the bounded native stock merge and its normalized
+input; they do not infer lineage from arbitrary SQL or promote reported
+OpenLineage facets to executed behavior.

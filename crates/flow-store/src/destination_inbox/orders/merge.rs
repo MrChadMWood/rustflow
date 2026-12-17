@@ -18,6 +18,13 @@ const RECEIPT_SCHEMA: &str = "CREATE TABLE inbox_order_merge (
         changed_rows INTEGER NOT NULL CHECK (changed_rows BETWEEN 0 AND 1)
     ) STRICT, WITHOUT ROWID";
 const BODY_LIMIT: usize = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT as usize;
+// Format 4's effect/v1 identifies this implementation, including the Rust
+// guard and payload projection below. Changing those semantics requires a new
+// effect version; an older receipt must not inherit the new interpretation.
+const EFFECT_VERSION: &str = "rustflow/inbox-orders-merge-effect/v1";
+const UPSERT_SQL: &str = "INSERT INTO orders VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET body = excluded.body
+         WHERE orders.body IS NOT excluded.body";
 
 /// The same fixed conditional upsert used by the private orders operator.
 /// The caller owns the effect transaction, receipt and dispatch authority.
@@ -25,12 +32,7 @@ pub fn conditional_upsert(
     tx: &rusqlite::Transaction<'_>,
     payload: &[u8],
 ) -> rusqlite::Result<usize> {
-    tx.execute(
-        "INSERT INTO orders VALUES (1, ?1)
-         ON CONFLICT(id) DO UPDATE SET body = excluded.body
-         WHERE orders.body IS NOT excluded.body",
-        [payload],
-    )
+    tx.execute(UPSERT_SQL, [payload])
 }
 
 pub fn target_schema() -> String {
@@ -147,12 +149,55 @@ pub(in crate::destination_inbox) struct Effect {
     count: u64,
 }
 
-/// Digests from one historical merge receipt, excluding any business payload.
+/// One historical stock merge and the fixed recipe for its effect version.
+/// Neither input nor target business values are included.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct TargetObservation {
     pub target_schema: String,
     pub target_version: String,
+    pub prior_target_version: Option<String>,
+    pub source_schema: String,
+    pub reader: String,
+    pub branch: Branch,
+    pub transform: Transform,
 }
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Branch {
+    Insert,
+    Update,
+    Retain,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Transform {
+    implementation: &'static str,
+    dialect: &'static str,
+    sql: &'static str,
+    match_influences: &'static [&'static str],
+    filter_influences: &'static [&'static str],
+    // Paths from the normalized stock input to JSON within orders.body.
+    write_derivations: Option<&'static [(&'static str, &'static str)]>,
+}
+
+const WRITE_TRANSFORM: Transform = Transform {
+    implementation: EFFECT_VERSION,
+    dialect: "SQLite",
+    sql: UPSERT_SQL,
+    match_influences: &[
+        "The upsert matches the fixed singleton id 1 against orders.id.",
+        "When a row exists, the Rust guard requires input.order to equal orders.body.order_id.",
+    ],
+    filter_influences: &[
+        "On conflict, SQLite updates only when the existing and proposed orders.body bytes differ.",
+    ],
+    write_derivations: Some(&[
+        ("input.order", "orders.body.order_id"),
+        ("input.units", "orders.body.units"),
+        ("input.currency", "orders.body.currency"),
+    ]),
+};
 
 impl Effect {
     fn observed(
@@ -176,7 +221,7 @@ impl Effect {
         let target_version = blob_digest(&after);
         let version = blob_digest(
             &serde_json::to_vec(&(
-                "rustflow/inbox-orders-merge-effect/v1",
+                EFFECT_VERSION,
                 operation,
                 &pins.source_schema,
                 &pins.reader,
@@ -224,10 +269,30 @@ impl Effect {
         (&self.version, self.count)
     }
 
-    pub(in crate::destination_inbox) fn into_observation(self) -> TargetObservation {
+    pub(in crate::destination_inbox) fn into_observation(
+        self,
+        pins: &ReaderPins,
+    ) -> TargetObservation {
+        // observed() verified that count equals the exact before/after
+        // difference. A missing prior row is distinct from a retained row.
+        let branch = match (&self.before, self.count) {
+            (None, _) => Branch::Insert,
+            (Some(_), 0) => Branch::Retain,
+            (Some(_), _) => Branch::Update,
+        };
         TargetObservation {
             target_schema: self.schema,
             target_version: self.target_version,
+            prior_target_version: self.before.as_deref().map(blob_digest),
+            source_schema: pins.source_schema.clone(),
+            reader: pins.reader.clone(),
+            branch,
+            transform: Transform {
+                write_derivations: WRITE_TRANSFORM
+                    .write_derivations
+                    .filter(|_| self.count != 0),
+                ..WRITE_TRANSFORM
+            },
         }
     }
 

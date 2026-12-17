@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 
 from browser_test import server
-from native_consumption_browser_test import read_generation
+from native_consumption_browser_test import browse as browse_negative, read_generation, reseal_run_detail
 from ordinary_ancestry_browser_test import HEAD, READER, UNAVAILABLE, provision_reader
 from incremental_capture import digest
 from ordinary_postgres_ordered_inbox import copy_inbox
@@ -21,6 +21,9 @@ from playwright.sync_api import expect, sync_playwright
 
 MERGE = "local-postgres-stock-orders-merge-v1"
 AUDIT = "local-postgres-stock-orders-inbox-v1"
+SQL = """INSERT INTO orders VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET body = excluded.body
+         WHERE orders.body IS NOT excluded.body"""
 
 
 def pin(deployment, kind, facts):
@@ -84,14 +87,18 @@ def publisher(pg, directory, cuts, target_observations):
                 profile["ordered_merge_destination"] = str(target)
                 with closing(sqlite3.connect(f"{target.as_uri()}?mode=ro", uri=True)) as db:
                     for count, facts in enumerate((original, changed)):
-                        [(schema, version, body, confirmation)] = db.execute("""
-                            SELECT m.target_schema, m.target_version, m.after_body, t.confirmation
+                        [(schema, version, prior, body, source, reader, confirmation)] = db.execute("""
+                            SELECT m.target_schema, m.target_version, m.before_body, m.after_body,
+                                   m.source_schema, m.reader, t.confirmation
                             FROM inbox_order_merge m JOIN inbox_terminal t USING (operation)
                             WHERE m.before_body IS NOT NULL AND m.changed_rows = ?
                         """, [count]).fetchall()
                         assert json.loads(confirmation)["applied"] == facts[1]["materializations"]
                         assert version == digest(body)
-                        target_observations.append(dict(target_schema=schema, target_version=version))
+                        target_observations.append(dict(
+                            target_schema=schema, target_version=version, prior_target_version=digest(prior),
+                            source_schema=source, reader=reader, branch="update" if count else "retain",
+                        ))
                 assert target_observations[0]["target_schema"] == target_observations[1]["target_schema"]
                 assert target_observations[0]["target_version"] != target_observations[1]["target_version"]
             reply = json.loads(export(profile))
@@ -125,6 +132,11 @@ def publisher(pg, directory, cuts, target_observations):
                     copy_inbox(target, pg.root / "crossed-schema.sqlite", """
                         UPDATE inbox_order_merge SET target_schema = source_schema WHERE changed_rows = 0
                     """),
+                    copy_inbox(target, pg.root / "corrupt-prior.sqlite", """
+                        UPDATE inbox_order_merge SET before_body =
+                            CAST(REPLACE(CAST(before_body AS TEXT), '"currency":null', '"currency":"JPY"') AS BLOB)
+                        WHERE changed_rows = 1 AND before_body IS NOT NULL
+                    """),
                 ]
                 for path in [moved[0][1], pg.root / "second-merge.sqlite", pg.root / "missing.sqlite", *damaged]:
                     assert not export(dict(profile, ordered_merge_destination=str(path)), refused=True)
@@ -155,10 +167,41 @@ def browse(directory, cuts, target_observations):
     assert original["input"] == dict(confirmed["input"], retained_confirmation=None)
     assert old_run["postgres_ordered"]["audit"] == new_run["postgres_ordered"]["audit"]
     assert old_run["postgres_ordered"]["changed"] is None
-    assert confirmed["effect"]["target_observation"] == target_observations[0]
-    assert new_run["postgres_ordered"]["changed"]["effect"]["target_observation"] == target_observations[1]
+    for point, expected in zip((confirmed, new_run["postgres_ordered"]["changed"]), target_observations, strict=True):
+        observation = dict(point["effect"]["target_observation"])
+        recipe = observation.pop("transform")
+        assert observation == expected
+        assert recipe["sql"] == SQL and recipe["dialect"] == "SQLite"
     assert "target_observation" not in new_run["postgres_ordered"]["audit"]["effect"]
     held_head = (directory / "generations" / first / "root.json").read_bytes()
+
+    def crossed_effect(run):
+        ordered = run["postgres_ordered"]
+        old = ordered["original"]["effect"]["target_observation"]
+        # Cross only the two version pins: the substituted branch still
+        # correctly describes an update, and the native outcome is unchanged.
+        changed = ordered["changed"]["effect"]["target_observation"]
+        changed["prior_target_version"], changed["target_version"] = changed["target_version"], old["target_version"]
+
+    def substituted_recipe(run):
+        recipe = run["postgres_ordered"]["changed"]["effect"]["target_observation"]["transform"]
+        recipe["sql"] = "SELECT 1"
+
+    def held_with_receipt(run):
+        run["postgres_ordered"]["original"]["effect"] = confirmed["effect"]
+
+    refused = []
+    for name, generation, mutate in (
+        ("crossed-effect", second, crossed_effect),
+        ("substituted-recipe", second, substituted_recipe),
+        ("held-with-receipt", first, held_with_receipt),
+    ):
+        forged = directory.parent / name / "catalog"
+        sibling = first if generation == second else second
+        shutil.copytree(directory, forged, ignore=shutil.ignore_patterns(sibling))
+        (forged / HEAD).write_bytes((forged / "generations" / generation / "root.json").read_bytes())
+        root, _, paths = reseal_run_detail(forged, mutate)
+        refused.append((name, root, paths))
 
     def serve_head(body):
         staged = directory.parent / "next-root.json"
@@ -202,12 +245,15 @@ def browse(directory, cuts, target_observations):
                 expect(audit).to_contain_text(original["input"]["materialization"])
                 expect(audit).not_to_contain_text(original["scope"]["target_incarnation"])
                 expect(audit).to_contain_text("Confirmed changed effect")
+                expect(audit.get_by_text("SQL statement", exact=True)).to_have_count(0)
                 if root is old_root:
                     expect(effect).to_contain_text("Held; destination outcome unknown")
                     expect(effect.locator("dt:text-is('Hold generation') + dd")).to_have_text(original["hold_generation"])
                     expect(effect).not_to_contain_text(confirmed["input"]["retained_confirmation"]["commit"])
                     expect(changed).to_have_count(0)
                     expect(effect.get_by_text("Historical target row version")).to_have_count(0)
+                    expect(effect.locator("dt:text-is('Native transform provenance') + dd")).to_have_text("Unknown")
+                    expect(effect.get_by_text("SQL statement", exact=True)).to_have_count(0)
                 else:
                     expect(effect).to_contain_text("Confirmed no-op")
                     expect(effect.locator("dt:text-is('Changed rows') + dd")).to_have_text("0")
@@ -221,6 +267,19 @@ def browse(directory, cuts, target_observations):
                             observed["target_schema"])
                         expect(region.locator("dt:text-is('Historical target row version') + dd")).to_have_text(
                             observed["target_version"])
+                        expect(region.locator("dt:text-is('Prior target row version') + dd")).to_have_text(
+                            observed["prior_target_version"])
+                        expect(region.locator("dt:text-is('SQL dialect') + dd")).to_have_text("SQLite")
+                        expect(region.locator("dt:text-is('SQL statement') + dd")).to_have_text(SQL)
+                        expect(region.locator("dt:text-is('Match influences') + dd")).to_contain_text("input.order")
+                        expect(region.locator("dt:text-is('Filter influences') + dd")).to_contain_text("bytes differ")
+                    expect(effect.locator("dt:text-is('Native merge branch') + dd")).to_have_text("Retained existing row")
+                    expect(changed.locator("dt:text-is('Native merge branch') + dd")).to_have_text("Updated")
+                    expect(effect.locator("dt:text-is('Direct value derivations') + dd")).to_have_text(
+                        "No value written; the prior orders.body was retained.")
+                    expect(changed.locator("dt:text-is('Direct value derivations') + dd")).to_have_text(
+                        "input.order → orders.body.order_id; input.units → orders.body.units; "
+                        "input.currency → orders.body.currency")
                 expect(section).to_contain_text("did not consume earlier backlog")
                 expect(section).to_contain_text(run["postgres_ordered"]["completed_empty"]["commit"])
                 expect(section.get_by_role("button")).to_have_count(0)
@@ -229,6 +288,9 @@ def browse(directory, cuts, target_observations):
                 assert all(method == "GET" and uri in {url + path for path in allowed} for method, uri in requests)
                 assert all(("GET", url + path) in requests for path in paths)
                 page.close()
+            for name, root, paths in refused:
+                browse_negative(browser, url.removesuffix("catalog/") + f"{name}/catalog/",
+                                MERGE, root, None, paths, mixed=True)
     assert (directory / "generations" / first / "root.json").read_bytes() == held_head
     assert (directory / "generations" / second / "root.json").read_bytes() == confirmed_head
 
@@ -252,7 +314,7 @@ def main():
                         publish=publisher(pg, catalog, cuts, target_observations))
         assert not pg.root.exists()
         browse(catalog, cuts, target_observations)
-    print("PASS installed ordered held/no-op/changed/audit catalog with historical SQLite target evidence, stopped exact GET")
+    print("PASS ordered held/no-op/changed/audit catalog with native SQLite merge provenance, stopped exact GET")
 
 
 if __name__ == "__main__":

@@ -145,13 +145,8 @@ fn merge_receipt_reopens_original_zero_after_business_row_changes() {
     let first = intent("first", "cut-1", &[1]);
     let noop = intent("noop", "cut-2", &[2]);
     let changed = intent("changed", "cut-3", &[3]);
-    assert_eq!(
-        writer
-            .apply_orders(&first, &writes, &batch(1, 2))
-            .unwrap()
-            .changed_rows(),
-        1
-    );
+    let first_receipt = writer.apply_orders(&first, &writes, &batch(1, 2)).unwrap();
+    assert_eq!(first_receipt.changed_rows(), 1);
     let equal = batch(2, 2);
     let receipt = writer.apply_orders(&noop, &writes, &equal).unwrap();
     assert_eq!(receipt.changed_rows(), 0);
@@ -174,8 +169,22 @@ fn merge_receipt_reopens_original_zero_after_business_row_changes() {
     let historical = |confirmation| {
         Inbox::read_orders_merge_observation(&path, &writes, &equal.pins, confirmation)
     };
+    let inserted = historical(&first_receipt).unwrap();
     let original = historical(&receipt).unwrap();
     let successor = historical(&changed_receipt).unwrap();
+    assert_eq!(inserted.branch, orders::merge::Branch::Insert);
+    assert_eq!(inserted.prior_target_version, None);
+    assert_eq!(original.branch, orders::merge::Branch::Retain);
+    assert_eq!(original.prior_target_version, Some(inserted.target_version));
+    assert_eq!(successor.branch, orders::merge::Branch::Update);
+    assert_eq!(
+        successor.prior_target_version.as_deref(),
+        Some(original.target_version.as_str())
+    );
+    assert!(serde_json::to_value(&original.transform).unwrap()["write_derivations"].is_null());
+    assert_eq!(inserted.transform, successor.transform);
+    assert_eq!(original.source_schema, equal.pins.source_schema);
+    assert_eq!(original.reader, equal.pins.reader);
     assert_eq!(original.target_schema, orders::merge::target_schema());
     assert_eq!(original.target_schema, successor.target_schema);
     assert_eq!(
@@ -186,6 +195,20 @@ fn merge_receipt_reopens_original_zero_after_business_row_changes() {
     let crossed =
         ConsumptionConfirmation::for_intent(&noop, changed_receipt.receipt_digest(), 0).unwrap();
     assert_eq!(historical(&crossed), Err(InboxError::InconsistentTerminal));
+    // Changing only the successor's prior row to another valid, distinct
+    // body would still imply an update. The accepted receipt binds the actual
+    // prior version, so this cannot supply a new provenance account.
+    writer
+        .conn
+        .execute(
+            "UPDATE inbox_order_merge SET before_body = ?1 WHERE operation = 'changed'",
+            [br#"{"order_id":"A-17","units":4,"currency":null}"#.as_slice()],
+        )
+        .unwrap();
+    assert_eq!(
+        historical(&changed_receipt),
+        Err(InboxError::InconsistentTerminal)
+    );
     writer
         .conn
         .execute(

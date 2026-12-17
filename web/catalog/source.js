@@ -843,18 +843,60 @@ async function historicalOrdersTarget(target, definition, confirmation, scope, r
         === await confirmationOutcome(root, scope, confirmation, observed.receipt_digest, observed.changed_rows);
 }
 
-// Match Rust's Confirmation serialization, retaining a u64 generation
-// as its validated decimal token rather than rounding through a JS number.
-async function confirmationOutcome(root, scope, point, receiptDigest, changedRows) {
+// Retain a u64 generation as a validated decimal token rather than rounding
+// it through a JS number when reconstructing Rust's receipt inputs.
+function confirmationScopeJson(root, scope) {
     const scopeFields = JSON.stringify({
         namespace: root.native.workspace, consumer: scope.consumer,
         target: scope.target, target_incarnation: scope.target_incarnation,
     });
-    const nativeScope = `${scopeFields.slice(0, -1)},"generation":${scope.generation}}`;
+    return `${scopeFields.slice(0, -1)},"generation":${scope.generation}}`;
+}
+
+async function confirmationOutcome(root, scope, point, receiptDigest, changedRows) {
+    const nativeScope = confirmationScopeJson(root, scope);
     const fields = JSON.stringify([point.operation, point.input_selection_digest,
         receiptDigest, [point.materialization], changedRows]);
     const outcome = `["rustflow/consumption-confirmation/v1",${nativeScope},${fields.slice(1)}`;
     return `sha256:${await sha256(new TextEncoder().encode(outcome))}`;
+}
+
+async function ordersMergeObservation(root, scope, input, effect) {
+    const observed = effect.target_observation;
+    if (!shape(observed, "target_schema", "target_version", "prior_target_version",
+        "source_schema", "reader", "branch", "transform")) return false;
+    const {target_schema, target_version, prior_target_version, source_schema, reader, branch, transform} = observed;
+    if (![target_schema, target_version, source_schema, reader].every(digest)
+        || !nullable(digest, prior_target_version)
+        || effect.changed_rows !== Number(prior_target_version !== target_version)
+        || branch !== (prior_target_version === null ? "insert"
+            : effect.changed_rows === 0 ? "retain" : "update")
+        || !shape(transform, "implementation", "dialect", "sql",
+            "match_influences", "filter_influences", "write_derivations")) return false;
+
+    const hash = async text => `sha256:${await sha256(new TextEncoder().encode(text))}`;
+    const {implementation, dialect, sql, match_influences, filter_influences, write_derivations} = transform;
+    // Pin the fixed format-4 recipe exported by the v1 implementation in
+    // flow-store's destination_inbox/orders/merge.rs. The text is never parsed
+    // for lineage, and the publisher cannot attach a different recipe to v1.
+    const recipeDigest = branch === "retain"
+        ? "sha256:14b8e67a4cd25238c3ad0c620ace677fd6daeb95193ee91d86bf1cf6606241e2"
+        : "sha256:97601b58240d8e73719c05e887345975dcc6acbfa14c5f534fffcadf8f611df3";
+    if (implementation !== "rustflow/inbox-orders-merge-effect/v1"
+        || await hash(JSON.stringify([implementation, dialect, sql, match_influences,
+            filter_influences, write_derivations])) !== recipeDigest) return false;
+
+    const version = await hash(JSON.stringify([implementation, input.operation, source_schema,
+        reader, target_schema, prior_target_version, target_version, effect.changed_rows]));
+    const fields = JSON.stringify({operation: input.operation,
+        selection: input.input_selection_digest, inputs: [input.materialization]});
+    const intent = `{"scope":${confirmationScopeJson(root, scope)},${fields.slice(1)}`;
+    const intentDigest = await hash(`["rustflow/protected-consumption-intent/v1",${intent}]`);
+    const retainedIntent = `${intent.slice(0, -1)},"digest":"${intentDigest}"}`;
+    const writes = JSON.stringify([root.native.workspace, [["resource", scope.target, null]]]);
+    return effect.receipt_digest === await hash(JSON.stringify([
+        "rustflow/destination-inbox/orders-merge-receipt/v1", scope.digest, writes, retainedIntent, version,
+    ]));
 }
 
 async function postgresOrdered(v, run, root) {
@@ -882,10 +924,7 @@ async function postgresOrdered(v, run, root) {
                 && effect.output_materialization === null
                 && input.retained_confirmation.outcome_digest
                     === await confirmationOutcome(root, point.scope, input, effect.receipt_digest, effect.changed_rows))) return false;
-            const observed = effect.target_observation;
-            if (hasObservation && (point === audit
-                || !shape(observed, "target_schema", "target_version")
-                || !digest(observed.target_schema) || !digest(observed.target_version))) return false;
+            if (hasObservation && (point === audit || !await ordersMergeObservation(root, point.scope, input, effect))) return false;
         }
     }
     const input = original.input;
