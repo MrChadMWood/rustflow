@@ -1436,7 +1436,8 @@ fn command() -> Result<u8> {
                         || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
-                        || !plan.is_json_object_plan()
+                        || !(plan.is_json_object_plan()
+                            || (plan.placement.is_some() && plan.is_placed_object_plan()))
                         || plan.has_extended_retry()
                         || (plan.placement.is_none()
                             && plan.tasks.iter().any(|task| task.retry.is_some()))))
@@ -1480,7 +1481,7 @@ fn command() -> Result<u8> {
                     // Owned scalar graphs have no artifact root. Owned object
                     // graphs use the placed local managed-object route.
                     || if plan.has_objects() {
-                        !plan.is_placed_object_plan(false) || artifact_root.is_none()
+                        !plan.is_placed_object_plan() || artifact_root.is_none()
                     } else {
                         plan.artifacts || artifact_root.is_some()
                     })
@@ -1503,7 +1504,7 @@ fn command() -> Result<u8> {
                 .as_ref()
                 .map(|config| {
                     let sqlite = matches!(backend, Backend::Sqlite(_));
-                    let placed_objects = (plan.has_named() || plan.is_placed_object_plan(sqlite))
+                    let placed_objects = (plan.has_named() || plan.is_placed_object_plan())
                         && artifact_root.is_some()
                         && !stop_after_attempt;
                     if (!placed_objects && (plan.artifacts || artifact_root.is_some()))

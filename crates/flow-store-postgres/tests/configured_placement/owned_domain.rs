@@ -1021,10 +1021,18 @@ fn owned_object_domain_accepts_verified_bytes_once_across_retained_handoff() {
         max_bytes: 4096,
         module: None,
     };
+    // Configured placement also pins trusted pickle; the native acceptance
+    // never decodes, it verifies the exact encoded bytes.
     let objects = ObjectPlan {
         outputs: BTreeMap::from([
             ("producer".into(), codec.clone()),
-            ("sibling".into(), codec.clone()),
+            (
+                "sibling".into(),
+                ObjectCodec {
+                    id: CodecId::Pickle,
+                    ..codec.clone()
+                },
+            ),
         ]),
     };
     let [producer, sibling, consumer] = ["producer", "sibling", "consumer"].map(|name| {
@@ -1283,14 +1291,51 @@ fn owned_object_domain_accepts_verified_bytes_once_across_retained_handoff() {
     let next = call(control.claim_owned_ordinary(&sibling.id, replacement, 60_000, g2, deadline()))
         .unwrap();
     assert_eq!(next.fence.epoch, 1);
+    const PICKLED: &[u8] = b"\x80\x05\x95\x07\x00\x00\x00\x00\x00\x00\x00]\x94(K\x01K\x02e.";
+    let pickled = cas.install(PICKLED, 4096, deadline()).unwrap();
+    let pickle_bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(pickled)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let pickle_completion = Completion {
+        commit: format!("local:{}", next.fence.attempt),
+        fence: next.fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: pickle_bundle.outcome_digest(),
+    };
+    // The refused duplicate retired the first acceptance session.
+    let mut accept = call(Acceptance::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        deadline(),
+    ));
+    assert_eq!(
+        call(accept.complete_preview_json_object(
+            &pickle_completion,
+            &pickle_bundle,
+            (&cas, 4096),
+            true,
+            deadline(),
+            deadline,
+        ))
+        .completion,
+        pickle_completion
+    );
     assert_eq!(
         admissions(&mut admin),
         [
             ("consumer".into(), replacement.into(), "active".into(), 2),
             ("producer".into(), old.into(), "complete".into(), 1),
-            ("sibling".into(), replacement.into(), "active".into(), 2),
+            ("sibling".into(), replacement.into(), "complete".into(), 2),
         ]
     );
+    assert_eq!(receipts(&mut admin), 2);
     // There is no passive copy validator for owned object graphs yet.
     assert!(matches!(
         PostgresTasks::local_preview_recovery_status(&mut admin),

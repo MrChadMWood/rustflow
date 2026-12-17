@@ -303,8 +303,10 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
         || (named_json && (cutoff || checkpoint))
         || (head.owned_domains && (cutoff || checkpoint || named_json))
-        // Owned managed-object graphs have no passive copy validator yet.
+        // Owned managed-object graphs and placed trusted pickle or custom
+        // local codecs have no exercised passive copy route.
         || (head.owned_domains && ordinary_object::exists(tx)?)
+        || ordinary_object::has_trusted_local_codecs(tx, &deployment)?
     {
         return Err(Error::UnsupportedFormat);
     }

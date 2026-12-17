@@ -107,9 +107,9 @@ _PLACED_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom
 _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
-    "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
-    "without retries on the unconfigured route; "
-    "placement permits only a fixed one-retry policy and no --max-attempts"
+    "PostgreSQL output_codec requires run/resume with --artifact-root; the unconfigured "
+    "route accepts built-in JSON v1 without retries, and placement also accepts trusted "
+    "pickle v1 or a packaged custom codec with only a fixed one-retry policy and no --max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
@@ -2095,7 +2095,7 @@ def _execution_request(
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
-    placed_codecs = ("json",) if postgres else (*_BUILTIN_OBJECT_CODECS, "custom")
+    placed_codecs = (*_BUILTIN_OBJECT_CODECS, "custom")
     if placed_objects and (
         not objects or any(
             entry.get("output_codec", {}).get("id", "json") not in placed_codecs
@@ -2111,8 +2111,10 @@ def _execution_request(
                 plan["tasks"], json_only=postgres or repair_source is not None,
             )
         elif object_postgres and not named:
+            # Configured placement accepts the same trusted codecs on both
+            # local backends; unconfigured PostgreSQL objects stay JSON.
             if any(
-                entry.get("output_codec", {}).get("id", "json") != "json"
+                (not placed_objects and entry.get("output_codec", {}).get("id", "json") != "json")
                 or ("retry" in entry and (not placed_objects or len(entry["retry"]) > 1))
                 for entry in plan["tasks"]
             ):
@@ -2139,7 +2141,7 @@ def _execution_request(
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
-    if not postgres and (placed_objects or named) and (modules := _pinned_codec_modules(plan["tasks"])):
+    if (placed_objects or (named and not postgres)) and (modules := _pinned_codec_modules(plan["tasks"])):
         plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
@@ -2950,7 +2952,11 @@ def _report(
                 obj = info["object"]
                 if info.keys() != {"status", "worker", "object"}:
                     raise ValueError
-                codec = _check_object_reference(obj, json_only=json_objects_only)
+                # Configured PostgreSQL object reports (with a placement
+                # revision) may carry trusted pickle or custom codecs.
+                codec = _check_object_reference(
+                    obj, json_only=json_objects_only and "placement_revision" not in fields,
+                )
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]

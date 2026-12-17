@@ -387,7 +387,8 @@ from pathlib import Path
 from time import monotonic, sleep
 from flow_sdk.local import task
 
-PAYLOAD = "owned-object:caf\u00e9\U0001f680" * (48 * 1024)
+def payload():
+    return "owned-object:caf\u00e9\U0001f680" * (48 * 1024)
 
 def enter(name):
     with Path(name + ".effect").open("ab") as effects:
@@ -403,18 +404,18 @@ def wait_for_release(name):
 def a_producer():
     enter("a_producer")
     wait_for_release("release")
-    return {"payload": PAYLOAD, "rows": [1, None, False, 2.5]}
+    return {"payload": payload(), "rows": [1, None, False, 2.5]}
 
 @task(inputs={"value": "a_producer"})
 def b_consumer(value):
-    assert value == {"payload": PAYLOAD, "rows": [1, None, False, 2.5]}
+    assert value == {"payload": payload(), "rows": [1, None, False, 2.5]}
     enter("b_consumer")
     return len(value["payload"])
 
 @task(output_codec="json")
 def c_sibling():
     enter("c_sibling")
-    return {"sibling": [True, None], "payload": PAYLOAD}
+    return {"sibling": [True, None], "payload": payload()}
 """
 OBJECT_PAYLOAD_CHARS = len("owned-object:caf\u00e9\U0001f680") * 48 * 1024
 
@@ -438,6 +439,7 @@ def object_journey(pg):
     case.source.write_text(OBJECT_SOURCE, encoding="utf-8")
     case.set_policy(object_configuration())
     cas = case.cwd / "cas"
+    cas.mkdir(mode=0o700)
     flow = pg.flow
 
     def command(op):
@@ -468,7 +470,7 @@ def object_journey(pg):
     case.set_policy(object_configuration() | {"prefer": {"a_producer": "original"}})
     case.run("owned objects refuse preference", command("run"), codes=(2,))
     case.set_policy(object_configuration())
-    require(not cas.exists(), "refused owned object run created an artifact root")
+    require(not any(cas.iterdir()), "refused owned object run initialized the artifact root")
     with case.live(command("run")) as original:
         try:
             wait_for(case.cwd / "a_producer.effect", original)
@@ -501,11 +503,13 @@ def object_journey(pg):
             "stale owner admitted new work")
 
     # Ordinary drain-first transfer: with no active member, replace the idle
-    # replacement with a fresh incarnation of the original slot.
+    # incumbent with a fresh incarnation of its slot.
     idle = sdk("drain", "pipeline", moved["token"])
-    case.run("refuse the pre-handoff token", operator("handoff", "pipeline", drained["token"], slot="original"),
-             codes=(2,))
-    fresh_grant = sdk("handoff-fresh", "pipeline", idle["token"], "original")
+    case.run("refuse the pre-handoff token",
+             operator("handoff", "pipeline", drained["token"], slot="replacement"), codes=(2,))
+    case.run("refuse a fresh slot that is neither offline nor the incumbent",
+             operator("handoff", "pipeline", idle["token"], slot="original"), codes=(2,))
+    fresh_grant = sdk("handoff-fresh", "pipeline", idle["token"], "replacement")
     fresh = fresh_grant["owner"]
     require(fresh not in (owner, replacement) and fresh_grant["generation"] == 3
             and fresh_grant["placement_revision"] == 2 and not fresh_grant["draining"],
