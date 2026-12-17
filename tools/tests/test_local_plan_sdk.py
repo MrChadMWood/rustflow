@@ -446,7 +446,7 @@ class LocalPlanSDK(unittest.TestCase):
             "trigger": (
                 'after=["root"], trigger="all_done"',
                 "only inputs, resources, retry, loss_policy, deadline_at_ms, after, trigger_rule, assets, "
-                "subsettable, output_codec, outputs and infer_inputs",
+                "subsettable, output_codec, outputs, infer_inputs and once",
             ),
         }
         for spelling in ('"all_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):
@@ -487,6 +487,65 @@ class LocalPlanSDK(unittest.TestCase):
                             command(*args)
             native.assert_not_called()
             self.assertFalse(db.exists())
+
+    def test_once_scopes_are_canonical_plan_pins_with_a_narrow_route(self):
+        source = _IMPORT + textwrap.dedent("""
+            @task(once=[{"partition": "d2", "asset": "wh:orders"}, {"asset": "wh:audit"}],
+                  retry={"delay_ms": 5})
+            def load(): return 1
+
+            @task(inputs={"value": "load"}, once={"asset": "wh:orders", "partition": "d3"})
+            def publish(value): return value
+        """)
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(local, "_native") as native,
+        ):
+            path = Path(folder) / "dag.py"
+            path.write_text(source, encoding="utf-8")
+            tasks = {entry["name"]: entry for entry in local.plan(path)["tasks"]}
+            self.assertEqual(
+                tasks["load"]["once"],
+                [{"asset": "wh:audit"}, {"asset": "wh:orders", "partition": "d2"}],
+            )
+            self.assertEqual(tasks["publish"]["once"], [{"asset": "wh:orders", "partition": "d3"}])
+            db = Path(folder) / "db"
+            refusals = {
+                "overlap": ('@task(once={"asset": "wh:orders"})\ndef extra(): pass\n', "must not overlap"),
+                "self overlap": (
+                    '@task(once=[{"asset": "a"}, {"asset": "a", "partition": "p"}])\ndef extra(): pass\n',
+                    "once requires",
+                ),
+                "bad key": ('@task(once={"asset": "a b"})\ndef extra(): pass\n', "once requires"),
+                "unknown field": ('@task(once={"asset": "a", "slice": "p"})\ndef extra(): pass\n', "once requires"),
+                "not literal": ('@task(once=dict(asset="a"))\ndef extra(): pass\n', "once requires"),
+                "loss policy": (
+                    '@task(once={"asset": "x"}, loss_policy="retry_safe")\ndef extra(): pass\n',
+                    "once requires an unconfigured",
+                ),
+                "extended retry": (
+                    '@task(once={"asset": "x"}, retry={"delay_ms": 5, "max_retries": 2})\ndef extra(): pass\n',
+                    "once requires an unconfigured",
+                ),
+            }
+            for reason, (suffix, diagnostic) in refusals.items():
+                with self.subTest(reason=reason):
+                    path.write_text(source + suffix, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        local.plan(path)
+            path.write_text(source, encoding="utf-8")
+            for command, args, kwargs in (
+                (local.run, (path, None), {"postgres": True}),
+                (local.resume, (path, None), {"postgres": True}),
+                (local.run, (path, db), {"artifact_root": Path(folder) / "cas"}),
+            ):
+                with self.subTest(command=command.__name__, **kwargs):
+                    with self.assertRaisesRegex(ValueError, "once requires an unconfigured"):
+                        command(*args, **kwargs)
+            native.assert_not_called()
+            self.assertFalse(db.exists())
+        with self.assertRaisesRegex(ValueError, "once requires"):
+            local.task(once={"asset": ""})
 
     def test_worker_validates_graph_but_receives_only_data_kwargs(self):
         def request(**changes):

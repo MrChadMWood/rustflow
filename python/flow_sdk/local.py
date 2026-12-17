@@ -96,6 +96,16 @@ _HOOK_RULES = ("on_success", "on_failure")
 _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
+_ONCE_SCOPE_ERROR = (
+    "once requires an unconfigured scalar SQLite run, resume or rerun without assets, "
+    "loss_policy, deadlines, control rules, checkpoints or managed outputs"
+)
+_ONCE_VALUE_ERROR = (
+    'once requires a {"asset": KEY, "partition": KEY} mapping (partition optional) or a list '
+    "of one to eight such distinct, non-overlapping mappings; keys use 1-128 letters, digits, "
+    "'_', '-', '.' or ':'"
+)
+_ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
@@ -297,6 +307,7 @@ def task(
     output_codec=_OBJECT_OMITTED,
     outputs=None,
     semantic_yield=None,
+    once=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
@@ -322,6 +333,16 @@ def task(
     or is still running. The default is to hold the lost attempt. This option
     requires an unconfigured scalar Python SQLite or PostgreSQL run or resume and cannot
     share a task with ``retry`` or ``deadline_at_ms``.
+
+    Set ``once={"asset": "warehouse:orders", "partition": "2026-11-29"}`` (or a
+    list of up to eight such scopes; omit ``partition`` for the whole asset) to
+    declare the write scope this task's effect covers and require manual
+    recovery for it. RustFlow admits that scope at most once: the admission is
+    retained after success or failure, a lost attempt is held until an operator
+    resolves it with ``flow recovery``, and resume, ``retry``, rerun or a
+    changed definition never start the task again. Independent scopes and tasks
+    continue. This option requires an unconfigured scalar SQLite run, resume or
+    rerun. A ``retry`` declared on the same task never repeats it.
 
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
@@ -380,6 +401,10 @@ def task(
     """
     if infer_inputs is not None and type(infer_inputs) is not bool:
         raise ValueError("infer_inputs must be Boolean")
+    if once is not None:
+        _once_scopes(once)
+        if loss_policy is not None or deadline_at_ms is not _DEADLINE_OMITTED:
+            raise ValueError("once cannot be combined with loss_policy or deadline_at_ms")
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
     if loss_policy is not None and retry is not None:
@@ -417,6 +442,54 @@ def task(
 
 def _identifier(value):
     return type(value) is str and _IDENTIFIER.fullmatch(value) is not None
+
+
+def _once_scopes(value):
+    """Canonical sorted once-only scopes from literal mappings, or ValueError."""
+    items = value if type(value) is list else [value]
+    if not 1 <= len(items) <= 8:
+        raise ValueError(_ONCE_VALUE_ERROR)
+    scopes = []
+    for item in items:
+        if (
+            type(item) is not dict or "asset" not in item or item.keys() - {"asset", "partition"}
+            or not all(type(key) is str and _ONCE_KEY.fullmatch(key) for key in item.values())
+        ):
+            raise ValueError(_ONCE_VALUE_ERROR)
+        scopes.append({key: item[key] for key in ("asset", "partition") if key in item})
+    scopes.sort(key=lambda scope: (scope["asset"], scope.get("partition", "")))
+    for index, scope in enumerate(scopes):
+        for other in scopes[:index]:
+            if other["asset"] == scope["asset"] and (
+                "partition" not in other or "partition" not in scope
+                or other["partition"] == scope["partition"]
+            ):
+                raise ValueError(_ONCE_VALUE_ERROR)
+    return scopes
+
+
+def _task_once(node):
+    def literal(item):
+        if not isinstance(item, ast.Dict) or not all(
+            isinstance(key, ast.Constant) and isinstance(value, ast.Constant)
+            for key, value in zip(item.keys, item.values)
+        ):
+            raise _declaration_error(node, _ONCE_VALUE_ERROR)
+        mapping = {}
+        for key, value in zip(item.keys, item.values):
+            if key.value in mapping:
+                raise _declaration_error(node, _ONCE_VALUE_ERROR)
+            mapping[key.value] = value.value
+        return mapping
+
+    if isinstance(node, ast.List):
+        value = [literal(item) for item in node.elts]
+    else:
+        value = literal(node)
+    try:
+        return _once_scopes(value)
+    except ValueError as exc:
+        raise _declaration_error(node, str(exc)) from None
 
 
 def _asset_key(value):
@@ -472,18 +545,22 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
         if (
             option not in (
                 "inputs", "resources", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
-                "assets", "subsettable", "output_codec", "outputs", "infer_inputs",
+                "assets", "subsettable", "output_codec", "outputs", "infer_inputs", "once",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
                 "@task accepts only inputs, resources, retry, loss_policy, deadline_at_ms, after, "
-                "trigger_rule, assets, subsettable, output_codec, outputs and infer_inputs, each at most once",
+                "trigger_rule, assets, subsettable, output_codec, outputs, infer_inputs and once, "
+                "each at most once",
             )
         seen.add(option)
         if option == "infer_inputs":
             options[option] = _literal_inference(value)
+            continue
+        if option == "once":
+            options[option] = _task_once(value)
             continue
         if option == "loss_policy":
             if not isinstance(value, ast.Constant) or value.value != "retry_safe":
@@ -543,6 +620,10 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             options["retry"] = _task_retry(value)
     if {"loss_policy", "retry"} <= seen:
         raise _declaration_error(node, "loss_policy and retry cannot be declared on the same task")
+    if "once" in seen and not seen.isdisjoint(
+        ("loss_policy", "deadline_at_ms", "trigger_rule", "assets", "subsettable", "output_codec", "outputs")
+    ):
+        raise _declaration_error(node, _ONCE_SCOPE_ERROR)
     if {"loss_policy", "deadline_at_ms"} <= seen:
         raise _declaration_error(
             node, "loss_policy and deadline_at_ms cannot be declared on the same task"
@@ -1020,6 +1101,8 @@ def _plan(
         )
     ):
         raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
+    if any("once" in options for options in tasks.values()):
+        _check_once_plan(tasks.values(), has_asset_declaration)
     deferring = [options for options in tasks.values() if "deferral" in options]
     if deferring:
         root = deferring[0]
@@ -1221,7 +1304,7 @@ def _yaml_projection(report, raw, digest):
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
-                "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs",
+                "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
             }
         ):
             raise invalid
@@ -1269,6 +1352,14 @@ def _yaml_projection(report, raw, digest):
             if entry["loss_policy"] != "retry_safe" or "retry" in entry or "deadline_at_ms" in entry:
                 raise invalid
             tasks[name]["loss_policy"] = entry["loss_policy"]
+        if "once" in entry:
+            try:
+                scopes = _once_scopes(entry["once"])
+            except ValueError:
+                raise invalid from None
+            if scopes != entry["once"]:
+                raise invalid
+            tasks[name]["once"] = scopes
         if "deadline_at_ms" in entry:
             deadline = entry["deadline_at_ms"]
             if not _positive_i64(deadline):
@@ -1499,6 +1590,8 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
                 arguments.append(f"retry={options['retry']!r}")
             if "loss_policy" in options:
                 arguments.append(f"loss_policy={options['loss_policy']!r}")
+            if "once" in options:
+                arguments.append(f"once={options['once']!r}")
             if "deadline_at_ms" in options:
                 arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
             if "output_codec" in options:
@@ -1715,6 +1808,30 @@ def _reject_extended_retry(tasks):
             "extended retry requires unconfigured scalar SQLite run or resume, "
             "or supported SQLite object execution"
         )
+
+
+def _check_once_plan(tasks, has_asset_declaration=False):
+    """One plan cannot admit overlapping once scopes, or mix routes without once support."""
+    tasks = list(tasks)
+    declared = [scope for options in tasks for scope in options.get("once", ())]
+    try:
+        _once_scopes(declared)
+    except ValueError:
+        raise ValueError("once scopes of different tasks in one plan must not overlap") from None
+    if has_asset_declaration or any(
+        not options.keys().isdisjoint((
+            "deferral", "semantic_yield", "trigger_rule", "output_codec", "named_outputs",
+            "input_slots", "subsettable", "loss_policy", "deadline_at_ms", "assets",
+        ))
+        or len(options.get("retry", {})) > 1
+        for options in tasks
+    ):
+        raise ValueError(_ONCE_SCOPE_ERROR)
+
+
+def _reject_once(tasks):
+    if any("once" in entry for entry in tasks):
+        raise ValueError(_ONCE_SCOPE_ERROR)
 
 
 def _reject_loss_policy(tasks):
@@ -2126,6 +2243,12 @@ def _execution_request(
         attempt_args = ["--max-attempts", "1"]
     if not (unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)):
         _reject_loss_policy(plan["tasks"])
+    if not (
+        unconfigured_scalar_sqlite
+        or (command == "rerun" and not postgres and artifact_root is None
+            and repair_source is None and placement is None)
+    ):
+        _reject_once(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
             plan["tasks"], extended_retry=placed_objects and not object_postgres,
@@ -2588,6 +2711,7 @@ def explain(source, *, placement, task=None, worker=None, yaml=None):
     plan = _execution_plan(source, yaml=yaml, allow_assets=False)
     _reject_objects(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
+    _reject_once(plan["tasks"])
     _check_restricted_execution_tasks(plan["tasks"])
     profiles = placement["profiles"]
     names = [entry["name"] for entry in plan["tasks"]]
@@ -3718,6 +3842,7 @@ def preview_materialization(source, *, asset=None, assets=None):
     if any("semantic_yield" in entry for entry in entries):
         _semantic_yield_producer(entries)
     _reject_loss_policy(entries)
+    _reject_once(entries)
     _reject_objects(entries)
     _reject_deadlines(entries)
     _reject_all_done(entries)
@@ -3865,6 +3990,7 @@ def materialize(
             raise ValueError("semantic_yield requires all-required materialization")
         _semantic_yield_producer(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
+    _reject_once(plan["tasks"])
     _reject_objects(plan["tasks"])
     _reject_deadlines(plan["tasks"])
     _reject_all_done(plan["tasks"])
