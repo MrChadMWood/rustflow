@@ -266,13 +266,13 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     selector = ("--attempt", new_attempt, "--hold-generation", str(held["hold_generation"]))
     if restart_held:
         def original_reservation():
-            return native("""
+            return native(f"""
                 SELECT a.id, a.state,
                        a.deadline_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000),
                        r.generation, r.released
                 FROM flow_native_v1.attempt a
                 JOIN flow_native_v1.write_reservation r USING (run, revision, task, epoch)
-                WHERE a.task = 'orders-3' AND a.epoch = 1 AND a.dispatch_gate = 'authorized'
+                WHERE a.id = '{new_attempt}' AND a.epoch = 1 AND a.dispatch_gate = 'authorized'
             """)
 
         def consumptions():
@@ -289,8 +289,9 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         held_consumptions = consumptions()
         held_reservations = reservations()
         held_reservation = f"{new_attempt}|held|t|{held['hold_generation']}|f"
-        require(original_reservation() == held_reservation,
-                "lease expiry dropped or released the original reservation")
+        observed_reservation = original_reservation()
+        require(observed_reservation == held_reservation,
+                f"expired reservation changed: expected {held_reservation!r}, got {observed_reservation!r}")
         successor_status = run("ordered-status", *changed_pins)
         pg.crash_and_reopen()
         require(run("ordered-status", *same_pins) == held
