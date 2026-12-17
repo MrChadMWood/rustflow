@@ -1845,8 +1845,13 @@
         "R32-M1-01",
         "R32-M1-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -j1 -p flow-store --lib native_task::tests::claim_race::concurrent_claims_of_one_invocation_have_one_winner_and_the_loser_refreshes -- --exact && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_claim_race.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_claim_race.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "Two workers with separate connections both see one queued invocation as ready and claim it concurrently; exactly one attempt is admitted and the loser receives no admission, refreshes and continues. Native SQLite pauses the winner's real claim at commit until the loser's claim reports SQLITE_BUSY, in both orders, and the loser then claims and completes independent work. Installed SQLite and dedicated PostgreSQL run one `flow resume --workers 2` cohort whose explicit retry becomes eligible to both workers at once while a separate session withholds write authority; PostgreSQL observes both worker claim statements waiting on the held invocation row before release. Each backend admits one second attempt, executes the body once and reports the accepted value without a worker error. The opt-in native PostgreSQL race `real_postgres::races_recovery_and_replay_on_postgres` additionally checks the loser's refreshed ready read and repeated claim (docs/development/native-task-postgres.md).",
+        "limitations": "Same-host workers in one installed process, local SQLite and one disposable PostgreSQL 16.4 server over a Unix socket. SQLite exposes no busy waiters, so the installed SQLite lane infers both claims from both pollers holding the eligible task while the writer lock is withheld; the native SQLite fixture observes the contention directly. Independent hosts, separate worker processes and failover are outside this binding.",
+        "inputs": "An exact source-built Linux preview wheel with its matching GIL-enabled CPython, locked Cargo dependencies, Docker and a cached postgres:16.4 image for the PostgreSQL lane. See docs/development/native-task-commands.md."
+      }
     },
     {
       "acceptance_id": "R32-P02",
