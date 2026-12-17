@@ -105,6 +105,10 @@ impl Recipe {
         exact: &ExactCaptureRequest,
         boundary: &OrderedCaptureBoundary<'_>,
     ) -> Result<Self, Error> {
+        // The dense-calendar gate is SQLite-only; never retain it as sparse.
+        if matches!(boundary, OrderedCaptureBoundary::Dense { .. }) {
+            return Err(Rejection::Invalid.into());
+        }
         Ok(Self {
             exact: exact.canonical_json(),
             edge: match boundary {

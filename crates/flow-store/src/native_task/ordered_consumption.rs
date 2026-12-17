@@ -2,7 +2,7 @@
 #[cfg(target_os = "linux")]
 use super::materialization::local_text_check::capture;
 use super::*;
-use capture_order::{CompletedEmptyOrder, EmptyPredecessorCondition};
+use capture_order::{CompletedEmptyOrder, DenseCalendarOrder, EmptyPredecessorCondition};
 use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
 };
@@ -71,6 +71,13 @@ pub enum OrderedCaptureBoundary<'a> {
     AfterCompletedEmpty {
         order: &'a CompletedEmptyOrder,
         next: InitialBoundary<'a>,
+    },
+    /// A strict unit in a dense-calendar scope: the origin (`edge: None`) or
+    /// the exact sparse edge, plus explicit coverage of every calendar slot
+    /// between the prior nonempty batch and this one.
+    Dense {
+        calendar: &'a DenseCalendarOrder,
+        edge: Option<capture_order::CaptureOrderSuffix<'a>>,
     },
 }
 
@@ -173,6 +180,8 @@ struct Recipe {
     pass: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     atomic_group: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dense: Option<DenseCalendarOrder>,
 }
 
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
@@ -199,7 +208,10 @@ impl Recipe {
         Self {
             exact: exact.canonical_json(),
             edge: match boundary {
-                OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
+                OrderedCaptureBoundary::After(edge)
+                | OrderedCaptureBoundary::Dense {
+                    edge: Some(edge), ..
+                } => Some((edge.prior.into(), edge.first.into())),
                 _ => None,
             },
             after_empty: match boundary {
@@ -210,6 +222,10 @@ impl Recipe {
             },
             pass: None,
             atomic_group: false,
+            dense: match boundary {
+                OrderedCaptureBoundary::Dense { calendar, .. } => Some(calendar.clone()),
+                _ => None,
+            },
         }
     }
 
@@ -226,6 +242,8 @@ impl Recipe {
         if format != FORMAT
             || recipe.edge.is_some() && recipe.after_empty.is_some()
             || recipe.atomic_group && recipe.pass.is_some()
+            || recipe.dense.is_some()
+                && (recipe.after_empty.is_some() || recipe.atomic_group || recipe.pass.is_some())
             || recipe
                 .pass
                 .as_deref()
@@ -311,16 +329,22 @@ struct ScopeBinding {
 // byte-for-byte and domain-tag grouped ones at the same width. A request
 // still carries the canonical sha256 policy digest, never this storage tag.
 const GROUP_POLICY_PREFIX: &str = "group1:";
+// Dense-calendar scopes are tagged the same way, so an ordinary sparse
+// declaration with the calendar's policy digest cannot bypass the dense gate.
+const DENSE_POLICY_PREFIX: &str = "dense1:";
 
-fn stored_policy(policy: &str, acceptance: AcceptancePolicy) -> Option<String> {
+fn stored_policy(policy: &str, acceptance: AcceptancePolicy, dense: bool) -> Option<String> {
     if !valid_digest(policy) {
         return None;
     }
-    Some(match acceptance {
-        AcceptancePolicy::StrictPerBatch => policy.into(),
-        AcceptancePolicy::AtomicGroupInSourceOrder => {
-            format!("{GROUP_POLICY_PREFIX}{}", policy.strip_prefix("sha256:")?)
+    let hex = policy.strip_prefix("sha256:")?;
+    Some(match (acceptance, dense) {
+        (AcceptancePolicy::StrictPerBatch, false) => policy.into(),
+        (AcceptancePolicy::StrictPerBatch, true) => format!("{DENSE_POLICY_PREFIX}{hex}"),
+        (AcceptancePolicy::AtomicGroupInSourceOrder, false) => {
+            format!("{GROUP_POLICY_PREFIX}{hex}")
         }
+        (AcceptancePolicy::AtomicGroupInSourceOrder, true) => return None,
     })
 }
 
@@ -328,13 +352,15 @@ pub(super) fn require_order_read_scope(
     conn: &Connection,
     order: &AuthorizedOrder<'_>,
 ) -> Result<()> {
-    if let Some(active) = binding(conn, order.scope)?
-        && active.policy.starts_with(GROUP_POLICY_PREFIX)
-    {
-        require(
-            active.source == order.source
-                && stored_policy(order.policy, order.acceptance).as_ref() == Some(&active.policy),
-        )?;
+    if let Some(active) = binding(conn, order.scope)? {
+        let dense = active.policy.starts_with(DENSE_POLICY_PREFIX);
+        if dense || active.policy.starts_with(GROUP_POLICY_PREFIX) {
+            require(
+                active.source == order.source
+                    && stored_policy(order.policy, order.acceptance, dense).as_ref()
+                        == Some(&active.policy),
+            )?;
+        }
     }
     Ok(())
 }
@@ -641,6 +667,29 @@ impl SqliteTaskStore {
         )
     }
 
+    /// Bind a strict scope to a trusted dense civil calendar. The origin is
+    /// the first nonempty source batch and must fall in the calendar's first
+    /// slot. Every later strict unit must use `OrderedCaptureBoundary::Dense`.
+    pub fn bind_dense_ordered_capture_scope(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        initial: InitialBoundary<'_>,
+        calendar: &DenseCalendarOrder,
+    ) -> Result<()> {
+        let policy = calendar.policy_digest().ok_or(Rejection::Invalid)?;
+        self.bind_ordered_scope_with(
+            authority,
+            scope,
+            source,
+            &policy,
+            initial,
+            (AcceptancePolicy::StrictPerBatch, None, None),
+            Some(calendar),
+        )
+    }
+
     /// Atomic group variant rooted at exact completed-empty source evidence.
     pub fn bind_grouped_ordered_scope_after_completed_empty(
         &mut self,
@@ -672,13 +721,33 @@ impl SqliteTaskStore {
         source: &str,
         policy: &str,
         initial: InitialBoundary<'_>,
-        (acceptance, empty, pass): (
+        options: (
             AcceptancePolicy,
             Option<&CompletedEmptyOrder>,
             Option<&OrderedCapturePass>,
         ),
     ) -> Result<()> {
-        let stored_policy = stored_policy(policy, acceptance).ok_or(Rejection::Invalid)?;
+        self.bind_ordered_scope_with(authority, scope, source, policy, initial, options, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_ordered_scope_with(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        policy: &str,
+        initial: InitialBoundary<'_>,
+        (acceptance, empty, pass): (
+            AcceptancePolicy,
+            Option<&CompletedEmptyOrder>,
+            Option<&OrderedCapturePass>,
+        ),
+        dense: Option<&DenseCalendarOrder>,
+    ) -> Result<()> {
+        require(dense.is_none() || empty.is_none() && pass.is_none())?;
+        let stored_policy =
+            stored_policy(policy, acceptance, dense.is_some()).ok_or(Rejection::Invalid)?;
         require(
             valid_key(source)
                 && valid_key(initial.commit)
@@ -697,7 +766,7 @@ impl SqliteTaskStore {
             };
             #[cfg(target_os = "linux")]
             let checked_pin = check.as_ref().map(|check| -> Result<_> {
-                if empty.is_some() || acceptance != AcceptancePolicy::StrictPerBatch {
+                if empty.is_some() || dense.is_some() || acceptance != AcceptancePolicy::StrictPerBatch {
                     return Err(Rejection::Conflict.into());
                 }
                 require_checked_source(tx, source, check)?;
@@ -750,7 +819,8 @@ impl SqliteTaskStore {
             } else {
                 matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
                     && first.commit == initial.commit
-                    && (acceptance == AcceptancePolicy::AtomicGroupInSourceOrder || first.materializations.len() == 1))
+                    && (acceptance == AcceptancePolicy::AtomicGroupInSourceOrder || first.materializations.len() == 1)
+                    && dense.is_none_or(|calendar| calendar.slot(&first.capture.window) == Some(0)))
             };
             if !valid_origin {
                 return Err(Rejection::Conflict.into());
@@ -1063,7 +1133,12 @@ fn check(
     if intent.inputs() != inputs
         || ordered_operation(intent.scope(), inputs, acceptance)? != intent.operation()
         || request.source != active.source
-        || stored_policy(request.policy, acceptance).as_ref() != Some(&active.policy)
+        || stored_policy(request.policy, acceptance, recipe.dense.is_some()).as_ref()
+            != Some(&active.policy)
+        || recipe
+            .dense
+            .as_ref()
+            .is_some_and(|calendar| calendar.policy_digest().as_deref() != Some(request.policy))
     {
         return Err(Rejection::Conflict.into());
     }
@@ -1134,5 +1209,51 @@ fn check(
             return Ok(false);
         }
     }
+    if let Some(calendar) = &recipe.dense
+        && !dense_covered(conn, namespace, &active.source, calendar, unit)?
+    {
+        return Ok(false);
+    }
     Ok(unit.decision == Decision::PredecessorSatisfied)
+}
+
+/// The sparse edge names the prior nonempty batch; the dense calendar also
+/// needs explicit coverage of each slot strictly between the two batches.
+/// A missing, nonempty or unaccepted slot waits. An unknown or out-of-order
+/// window is a declaration error.
+fn dense_covered(
+    conn: &Connection,
+    namespace: &str,
+    source: &str,
+    calendar: &DenseCalendarOrder,
+    unit: &flow_core::capture_order::AcceptanceUnit<'_>,
+) -> Result<bool> {
+    let [next] = unit.apply_in_order.as_slice() else {
+        return Err(Rejection::Conflict.into());
+    };
+    let slot = calendar
+        .slot(&next.capture.window)
+        .ok_or(Rejection::Conflict)?;
+    let (prior, from) = match &unit.requirement {
+        Requirement::DeclaredSourceOrigin(_) if slot == 0 => return Ok(true),
+        Requirement::PriorBatch { batch, .. } => {
+            let from = calendar
+                .slot(&batch.capture.window)
+                .filter(|from| *from < slot)
+                .ok_or(Rejection::Conflict)?;
+            let revision = batch.capture.revision().ok_or(CommandError::Format)?;
+            ((revision, batch.commit.as_str()), from)
+        }
+        _ => return Err(Rejection::Conflict.into()),
+    };
+    let prior = InitialBoundary {
+        revision: prior.0,
+        commit: prior.1,
+    };
+    for window in &calendar.windows[from + 1..slot] {
+        if !capture_order::dense_slot_covered(conn, namespace, source, prior, window)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

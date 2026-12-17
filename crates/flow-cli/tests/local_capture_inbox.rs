@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+#[path = "local_capture_inbox/dense_calendar.rs"]
+mod dense_calendar;
 #[path = "local_capture_inbox/poll_observation.rs"]
 mod poll_observation;
 #[path = "local_capture_inbox/sealed_json.rs"]
