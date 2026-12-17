@@ -2062,7 +2062,12 @@
         "R32-M2-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store-postgres --test predecessors_postgres bounded_ready_sweep_revisits_newly_unblocked_work -- --ignored --exact && python3 -EBs tests/installed/ordinary_postgres_retry_safe_loss.py \"$wheel\" && python3 -EBs tests/installed/ordinary_postgres_retry_safe_loss.py \"$wheel\" --yaml",
+        "inputs": "Linux, locked Cargo dependencies, a fresh private PostgreSQL 16 Unix-socket database for the native fixture, a cached PostgreSQL 16.4 image for installed tests, and an exact-source preview wheel.",
+        "covers": "Native readiness advances through blocked pages and recovers work behind the cursor on a fresh sweep without a wake hint; a replacement accepts at the next epoch, stale completion refuses, and held rows stay identical. Installed Python and YAML retained plans run independent work after restart while the original lease is live and recover only the retry-safe task once expiry makes it eligible.",
+        "limitations": "Same-host PostgreSQL, and up to 64 tasks on the installed retained-plan route. General installed multi-page discovery and shared-host qualification remain open."
+      },
       "adjustments": [
         "Treat wake hints as optional discovery over durable readiness. Exercise lost/duplicate hints, startup/reconnect scans, retry eligibility and lease expiry without a new notification; bounded scans must continue beyond filtered/held pages and begin fresh sweeps so independent eligible work is not stranded. Verify actual authoritative admission, including conservative polling when optional accelerators are unavailable."
       ]
