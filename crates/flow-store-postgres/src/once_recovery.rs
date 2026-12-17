@@ -47,9 +47,7 @@ impl PostgresTasks {
             if candidate.epoch != 0 || candidate.state != "ready"
                 || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
             { return Ok(None); }
-            if let Some(revision) = policy {
-                placement::check_claim(tx, revision, &candidate, worker, &slot)?;
-            }
+            placement::check_claim(tx, policy, &candidate, worker, &slot)?;
             if !write_scope::lock_anchors(tx, id)? { return Err(Error::Invariant); }
             // Re-read guard ownership and overlap after waiting on anchors.
             check_binding(tx, decision, true)?;

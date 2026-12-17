@@ -135,6 +135,7 @@ fn artifact_graph_reopens_with_exact_retained_and_recomputed_lineage() {
         (
             name.clone(),
             TaskPlacement {
+                runtime: None,
                 task: name,
                 capabilities: ["executor:python".into()].into(),
             },

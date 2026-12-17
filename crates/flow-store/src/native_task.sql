@@ -15,7 +15,9 @@ CREATE TABLE deployment_history (
 CREATE TABLE worker (
     incarnation TEXT PRIMARY KEY,
     deployment TEXT NOT NULL,
-    logical_id TEXT NOT NULL
+    logical_id TEXT NOT NULL,
+    -- Launcher-measured runtime bound once at registration; NULL when unobserved.
+    runtime TEXT CHECK (runtime IS NULL OR length(CAST(runtime AS BLOB)) BETWEEN 2 AND 1024)
 ) STRICT;
 
 -- Immutable accepted snapshots. No rows means explicitly unconfigured.

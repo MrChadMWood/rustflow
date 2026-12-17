@@ -88,6 +88,7 @@ fn ordinary_compaction_and_ingestion_share_resource_admission() {
     maintainer.activate_placement(None, &policy).unwrap();
     let writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     let placement = |inv: &Invocation| TaskPlacement {
+        runtime: None,
         task: inv.id.task.clone(),
         capabilities: [CAPABILITY.into()].into(),
     };

@@ -151,6 +151,7 @@ impl Config {
             },
         ]);
         PolicySnapshot {
+            registration_runtimes: Default::default(),
             tasks: [LOCAL_ORDERS_INBOX_TASK, LOCAL_ORDERS_MERGE_TASK]
                 .map(str::to_owned)
                 .into(),

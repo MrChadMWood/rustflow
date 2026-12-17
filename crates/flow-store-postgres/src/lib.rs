@@ -381,6 +381,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                   WHERE attrelid = to_regclass('flow_native_v1.placement_head')
                     AND attname = 'owned_domains' AND NOT attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.worker')
+                   AND conname = 'worker_runtime_v1' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.scheduling_domain') IS NOT NULL
                AND to_regclass('flow_native_v1.scheduling_domain_member') IS NOT NULL
                AND to_regclass('flow_native_v1.scheduling_domain_generation') IS NOT NULL
@@ -908,14 +911,18 @@ fn receipt(row: Row, namespace: &str) -> Receipt {
     }
 }
 
+/// Allocate a fresh incarnation. A launcher-measured runtime observation is
+/// bound to it in the same insert and can never be added or replaced later.
 fn register_worker_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     worker: &str,
+    runtime: Option<&flow_core::worker_policy::RuntimeObservation>,
 ) -> Result<String, Error> {
+    let runtime = runtime.map(|observed| observed.encode()).transpose()?;
     Ok(tx.query_one(
-        "INSERT INTO flow_native_v1.worker (deployment, logical_id) VALUES ($1, $2) RETURNING incarnation",
-        &[&deployment.incarnation, &worker],
+        "INSERT INTO flow_native_v1.worker (deployment, logical_id, runtime) VALUES ($1, $2, $3) RETURNING incarnation",
+        &[&deployment.incarnation, &worker, &runtime],
     )?.try_get(0)?)
 }
 
@@ -928,7 +935,7 @@ impl TaskCommands for PostgresTasks {
 
     fn register_worker(&mut self, worker: &str) -> Result<String, Error> {
         validate(valid_key(worker))?;
-        self.command(|tx| register_worker_in(tx, &self.deployment, worker))
+        self.command(|tx| register_worker_in(tx, &self.deployment, worker, None))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {

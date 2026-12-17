@@ -324,7 +324,22 @@ def check_damaged_offline_policy(case):
         replace_snapshot(original)
 
 
+MEASURE = (
+    "import json; from flow_sdk.local import environment; r = environment(); "
+    "print(json.dumps({'implementation': r['python']['implementation'], "
+    "'python': r['python']['version'], 'system': r['platform']['system'], "
+    "'machine': r['platform']['machine'], 'sdk': r['distribution']['version']}))"
+)
+
+
+def measured_runtime(case, python=None):
+    """The runtime identity the launcher retains for a worker using ``python``."""
+    python = python or case.journey.flow.with_name("python")
+    return json.loads(case.run("measure worker runtime", [python, "-I", "-c", MEASURE]))
+
+
 def check_retained_placement(case, final, *, slot="replacement"):
+    runtime = measured_runtime(case)
     placed = json.loads(discover(case, "c_capped"))
     original = json.loads(discover(case, "a_held"))
     run, revision = (placed["invocation"][key] for key in ("run", "revision"))
@@ -347,7 +362,8 @@ def check_retained_placement(case, final, *, slot="replacement"):
         )
         registered_workers = [
             {"worker_incarnation": incarnation, "compatible": incarnation == current_workers[slot],
-             "reasons": [] if incarnation == current_workers[slot] else peer_reasons}
+             "reasons": [] if incarnation == current_workers[slot] else peer_reasons,
+             "runtime": runtime}
             for incarnation in sorted(current_workers.values())
         ]
         require(
@@ -390,7 +406,8 @@ def check_retained_placement(case, final, *, slot="replacement"):
         and report["worker_incarnation"] == selected
         and report["worker_slot"] == slot
         and report["placement_revision"] == 2
-        and report["runtime"] == "unknown"
+        and report["runtime"] == {"status": "not_required"}
+        and report["observed_runtime"] == runtime
         and report["policy"] == {"status": "compatible"},
         f"incorrect retained placement explanation: {report}",
     )

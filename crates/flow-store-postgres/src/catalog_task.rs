@@ -763,6 +763,7 @@ impl CatalogInvocation {
             return Err(Error::Invariant);
         }
         let placement = TaskPlacement {
+            runtime: None,
             task: cut.task.clone(),
             capabilities: Default::default(),
         }

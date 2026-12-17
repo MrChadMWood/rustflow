@@ -37,6 +37,7 @@ fn checkpoint_admission_pins_rollback_and_reentry_keep_exact_object_authority() 
             (
                 task.id.task.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: task.id.task.clone(),
                     capabilities: Default::default(),
                 },
