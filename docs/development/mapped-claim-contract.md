@@ -316,3 +316,24 @@ The fixture joins leap February and the March DST transition. It distinguishes
 a missing required output from dates absent in sparse membership, refuses an
 incomplete assignment before execution, and reads the original pins after a
 new membership and relation are registered.
+
+The same two executables can exercise a prepared **AssetWorkflow** Definition
+with `test_monthly_calendars.MonthlyCalendars.test_installed_stopped_explain_of_prepared_yaml_definition`.
+The stock wheel validates the YAML; the development `flow` prepares and runs
+it in the existing owner workspace. An excluded registered mapping pair,
+an incomplete required-input group and a crossed TIME pin each refuse before
+any task admission. The installed stopped `mapped explain` then reads the
+original Definition, required window and exact producer result records after
+the authoring files and ambient calendar are gone.
+
+Stock execution of that Definition remains unsupported. `flow materialize
+--yaml` checks the full manifest and refuses the mapped shape before opening
+the project or a writer. `flow mapped run-window` admits the stock
+profile's named scalar roots and optional publication, rather than a prepared
+Definition with independently registered inputs. `flow mapped project`
+consumes one owner-approved origin with a fixed scalar projection. To execute
+the prepared Definition in stock, native admission must authenticate the
+Definition and its exact owner-workspace cut, registered assignments, and
+input receipt/artifact bindings together before an ordinary task can claim.
+Passing a lowered task list or a caller-supplied revision to a stock command
+does not carry that authority.

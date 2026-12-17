@@ -152,7 +152,7 @@ class MonthlyCalendars(unittest.TestCase):
         self.ambient_file.rename(self.root / "registered-calendar-update-input.tzif")
         self.assertEqual(self.preview()["data"]["utc_intervals"], preview["utc_intervals"])
 
-    def prepare_project(self, yaml=False, *, fail_second=False):
+    def prepare_project(self, yaml=False, *, fail_second=False, declare_total_asset=False):
         second = "raise RuntimeError('fixture lost the required output')" if fail_second else "return 7"
         entry = f'''from pathlib import Path
 from flow_sdk import DAG,asset,AssetKey,context_ref,RequiredInputWindow
@@ -201,6 +201,8 @@ producers:
         input_names: [first, second]
         window: {{axis_binding_id: '{self.hour_time}', grain: MONTH, anchor_local_seconds: '1710460800', preceding_grains: '0'}}
 '''
+        if declare_total_asset:
+            source += "    assets:\n      result: {namespace: monthly, path: [total]}\n"
         module = f'''from pathlib import Path
 from flow_sdk import task,TaskContext
 @task
@@ -219,7 +221,143 @@ def day_total(first, second, *, context: TaskContext):
     Path({str(self.marker)!r}).open('a').write('total\\n')
     return first+second
 '''
-        self.prepare_yaml(source, {"tasks": module})
+        return self.prepare_yaml(source, {"tasks": module})
+
+    @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
+    def test_installed_stopped_explain_of_prepared_yaml_definition(self):
+        self.fixture()
+        manifest, (module,) = self.prepare_project(yaml=True, declare_total_asset=True)
+        source, implementation = manifest.read_text(), module.read_text()
+        # Distinguish both original values and their argument order.
+        implementation = implementation.replace(
+            "    return 7\n@task\ndef day_total", "    return 9\n@task\ndef day_total",
+        ).replace("    return first+second", "    return first * 10 + second")
+        console = Path(os.environ["RF_MONTHLY_MAPPING_FLOW"]).resolve(strict=True)
+        metadata_uri = (self.workspace / "metadata.sqlite").as_uri() + "?mode=ro"
+
+        def installed(*arguments):
+            return subprocess.run(
+                [str(console), *map(str, arguments)],
+                env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
+                capture_output=True, text=True, timeout=15,
+            )
+
+        passive = installed("validate-asset-yaml", manifest)
+        self.assertEqual(passive.returncode, 0, passive.stderr)
+        checked = json.loads(passive.stdout)
+        consumer = next(task for task in checked["manifest"]["producers"] if task["path"] == "day_total")
+        self.assertFalse(checked["execution_authorized"])
+        self.assertEqual(consumer["input_windows"]["month"], {
+            "input_names": ["first", "second"], "window": self.query,
+        })
+        self.assertEqual(
+            {binding["mapping_relation_id"] for binding in consumer["bindings"].values()},
+            {self.relation},
+        )
+        # Stock validates the same mapped declaration but cannot admit it
+        # under the whole-asset bytes contract. Refusal precedes project I/O.
+        db, cas = self.root / "stock.sqlite", self.root / "stock-cas"
+        cas.mkdir(mode=0o700)
+        refused = installed(
+            "materialize", self.root / "absent.py", "--yaml", manifest,
+            "--db", db, "--artifact-root", cas,
+        )
+        self.assertEqual(refused.returncode, 2, refused)
+        self.assertFalse(refused.stdout)
+        diagnostic = json.loads(refused.stderr)
+        self.assertEqual(diagnostic["error"]["code"], "UNSUPPORTED_ASSET_YAML_MATERIALIZATION")
+        self.assertFalse(diagnostic["execution_authorized"])
+        self.assertFalse(diagnostic["apply_authorized"])
+        self.assertFalse(list(self.root.glob("stock.sqlite*")))
+        self.assertFalse(list(cas.iterdir()))
+
+        def assert_refused(number, code):
+            result = self.call(intent="command:r128:" + f"{number:032x}")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(json.loads(result.stdout)["error"]["code"], code)
+            self.assertFalse(self.marker.exists())
+            with database(metadata_uri, uri=True) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM runtime_admissions").fetchone(), (0,))
+
+        crossed = self.register(self.seal("partition_mapping", dict(
+            source_space_revision_id=self.assignments["hour_a"]["space_revision_id"],
+            target_space_revision_id=self.day_space, pairs=[[0, 0]],
+        )))
+        self.source.unlink()
+        self.prepare_yaml(source.replace(self.relation, crossed), {"tasks": implementation})
+        assert_refused(2150, "PARTITION_MAPPING_PAIR_EXCLUDED")
+        self.source.unlink()
+        self.prepare_yaml(
+            source.replace("input_names: [first, second]", "input_names: [first]"),
+            {"tasks": implementation},
+        )
+        assert_refused(2151, "INPUT_WINDOW_MEMBER_SET_MISMATCH")
+        self.source.unlink()
+        manifest, (module,) = self.prepare_yaml(source, {"tasks": implementation})
+        crossed_time = self.assignments | {
+            "hour_b": self.assignments["hour_b"] | {"time_axis_binding_id": self.day_time},
+        }
+        self.assignments_file.write_text(json.dumps(crossed_time))
+        assert_refused(2152, "TIME_AXIS_SELECTION_MISMATCH")
+
+        self.assignments_file.write_text(json.dumps(self.assignments))
+        intent = "command:r128:" + f"{2153:032x}"
+        run = self.call(intent=intent)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        data = json.loads(run.stdout)["data"]
+        workflow = data["workflow"]
+        command = workflow["command"]
+        self.assertEqual(workflow["execution"], "SUCCEEDED")
+        effects = self.marker.read_text()
+        self.assertCountEqual(effects.splitlines(), ["first", "second", "total"])
+        self.assertEqual(
+            workflow["tasks"]["day_total"]["outputs"]["result"]["result"]["payload"]["value"],
+            {"tag": "int", "decimal": "79"},
+        )
+        for path in (self.source, manifest, module, self.root / "registered-calendar-input.tzif"):
+            path.unlink()
+        retained = self.call("inspect", intent=intent)
+        self.assertEqual(retained.returncode, 0, retained.stdout + retained.stderr)
+        self.assertEqual(json.loads(retained.stdout)["data"], data)
+
+        config = self.root / "yaml-explanation.json"
+        request = dict(
+            version=1, workspace=str(self.workspace), workspace_id=command["workspace"],
+            workflow_id=command["command_id"], task="day_total", window="month",
+        )
+        config.touch(mode=0o600)
+        config.write_text(json.dumps(request), encoding="utf-8")
+        with database(metadata_uri, uri=True) as db:
+            before = db.execute("SELECT last_sequence FROM workspace_header").fetchone()
+        read = installed("mapped", "explain", config)
+        self.assertEqual(read.returncode, 0, read.stderr)
+        report = json.loads(read.stdout)
+        self.assertFalse(report["execution_authorized"])
+        self.assertEqual(report["workflow_id"], request["workflow_id"])
+        self.assertEqual(report["definition_id"], data["definition_ref"]["definition_id"])
+        self.assertEqual(report["target_partition"], command["arguments"]["partition"])
+        self.assertEqual(report["window_pin"]["axis_binding_id"], self.hour_time)
+        self.assertEqual(report["window_pin"]["subset"]["member_indices"], [0, 1])
+        for row, name, producer in zip(
+            report["required_inputs"], ("first", "second"), ("hour_a", "hour_b"), strict=True,
+        ):
+            receipt = workflow["tasks"][producer]
+            self.assertEqual(row["input"], name)
+            self.assertEqual(row["mapping_relation_id"], self.relation)
+            self.assertEqual(row["source_partition"], self.assignments[producer])
+            self.assertEqual(row["producer_command_id"], receipt["command"]["command_id"])
+            self.assertEqual(row["producer_output"], "result")
+            self.assertEqual(row["output"], {
+                "state": "present", "execution": "SUCCEEDED",
+                "result_id": receipt["outputs"]["result"]["result"]["record_id"],
+            })
+        self.assertEqual(installed("mapped", "explain", config).stdout, read.stdout)
+        with database(metadata_uri, uri=True) as db:
+            self.assertEqual(db.execute("SELECT last_sequence FROM workspace_header").fetchone(), before)
+        self.assertEqual(self.marker.read_text(), effects)
+        self.observations.append(dict(
+            case=self.id(), stock_refusal=diagnostic, stopped_report=report, completed=True,
+        ))
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_installed_stopped_mapping_keeps_exact_requirements(self):
