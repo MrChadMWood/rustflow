@@ -5,7 +5,7 @@ pub mod ordered_s3;
 #[cfg(target_os = "linux")]
 mod orders_landing;
 #[cfg(target_os = "linux")]
-pub use orders_landing::orders_inbox_reader;
+pub use orders_landing::{observe_orders_landing_schema, orders_inbox_reader};
 
 use crate::{
     destination_inbox::{InboxRecovery, InboxWriter},

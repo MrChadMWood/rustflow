@@ -140,6 +140,14 @@ pub(in crate::runner) fn execute(
             )
         }
         (Some("ordinary-receipt"), [plan]) => ordinary::inspect(&reader, plan.as_ref(), uid),
+        (Some("ordinary-receipt"), [plan, commit, materialization]) => ordinary::inspect_landing(
+            &reader,
+            plan.as_ref(),
+            commit,
+            materialization,
+            &artifacts,
+            uid,
+        ),
         (Some("checkpoint"), [source]) => {
             let head = reader.checkpoint(source)?;
             write_response(&json!({

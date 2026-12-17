@@ -13,7 +13,7 @@ use flow_model::{
 };
 use flow_store::native_artifacts::LocalArtifacts;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -259,6 +259,45 @@ pub(super) fn read_input(
     )?)
 }
 
+pub(super) fn inspect_landing(
+    reader: &SqliteTaskStore,
+    plan: &Path,
+    commit: &str,
+    materialization: &str,
+    artifacts: &Path,
+    uid: u32,
+) -> Result<u8> {
+    let exact = read_input(reader, plan, materialization, uid)?;
+    if exact.receipt().completion.commit != commit {
+        return Err(Error::CaptureConfig);
+    }
+    let landing = exact.landing()?;
+    let cas = LocalArtifacts::open(artifacts, &reader.deployment().namespace)
+        .map_err(|_| Error::Artifact)?;
+    let bytes = cas
+        .read_verified(
+            &landing.artifact,
+            orders_snapshot::LIMIT,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .map_err(|_| Error::Artifact)?;
+    let schema =
+        flow_runtime::capture_inbox::observe_orders_landing_schema(&bytes, &exact.capture().schema)
+            .ok_or(Error::CaptureSnapshot)?;
+    let mut report = receipt_report(
+        exact.capture(),
+        exact.receipt(),
+        std::slice::from_ref(&landing),
+    );
+    report["landing"] = json!({
+        "materialization": landing.id,
+        "artifact": landing.artifact.to_value(),
+        "schema": schema,
+    });
+    write_response(&report)?;
+    Ok(0)
+}
+
 pub(super) fn poll(
     reader: SqliteTaskStore,
     db: &Path,
@@ -461,14 +500,22 @@ fn report_receipt(
     receipt: &Receipt,
     records: &[NativeMaterialization],
 ) -> Result<u8> {
-    write_response(&json!({
+    write_response(&receipt_report(capture, receipt, records))?;
+    Ok(0)
+}
+
+fn receipt_report(
+    capture: &EmptyCapture,
+    receipt: &Receipt,
+    records: &[NativeMaterialization],
+) -> Value {
+    json!({
         "version": 1, "status": "accepted", "commit": receipt.completion.commit,
         "source": capture.source, "revision": capture.revision(),
         "window": capture.window, "schema": capture.schema,
         "materializations": records.iter().map(|record| &record.id).collect::<Vec<_>>(),
         "receipt": receipt,
-    }))?;
-    Ok(0)
+    })
 }
 
 fn report_status(capture: &EmptyCapture, id: &InvocationId, status: &str) -> Result<u8> {

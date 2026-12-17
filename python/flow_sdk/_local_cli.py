@@ -306,6 +306,11 @@ def main(argv=None):
             operation.add_argument("--max-attempts", type=int, choices=(1,))
         elif verb in ("ordinary-poll", "ordinary-receipt") or verb.startswith("scheduled-"):
             operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
+            if verb == "ordinary-receipt":
+                operation.add_argument("--landing-schema", action="store_true",
+                                       help="verify retained bytes and observe the exact stock SQLite landing schema")
+                operation.add_argument("--commit", help="exact accepted commit from the receipt")
+                operation.add_argument("--materialization", help="exact landing materialization from the receipt")
             if verb in ("ordinary-poll", "scheduled-poll"):
                 operation.add_argument("--snapshot", metavar="FILE", required=True)
                 operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by the owner plan")
@@ -1499,6 +1504,13 @@ def main(argv=None):
                 ))
             elif options.operation in ("ordinary-poll", "ordinary-receipt") or options.operation.startswith("scheduled-"):
                 args.append(os.path.abspath(options.plan))
+                if options.operation == "ordinary-receipt":
+                    if options.landing_schema:
+                        if options.postgres or not options.commit or not options.materialization:
+                            raise ValueError("--landing-schema requires SQLite, --commit and --materialization")
+                        args.extend((options.commit, options.materialization))
+                    elif options.commit is not None or options.materialization is not None:
+                        raise ValueError("--commit and --materialization require --landing-schema")
                 if options.operation == "scheduled-wake":
                     args.append(str(options.observed_utc))
                 if options.operation == "scheduled-poll":

@@ -1047,6 +1047,44 @@ original attempt is unsettled, and no fresh claim is granted. This declaration
 supports the one stock reader and its existing coverage contracts; arbitrary
 Python extraction functions and graph declarations are outside this route.
 
+#### Observe the schema of one exact stock orders landing
+
+On local SQLite, take the accepted `commit` and sole materialization ID
+from the plain `ordinary-receipt` response. Supply both with the original
+owner-issued stock orders plan:
+
+```sh
+flow capture ordinary-receipt ./orders-capture --plan poll.json \
+  --landing-schema --commit "$COMMIT" --materialization "$MATERIALIZATION"
+```
+
+The original receipt fields are unchanged. The added `landing` object
+contains the exact materialization, its verified `artifact` reference,
+and `schema` (encoding, ordered fields and digest). The top-level `schema`
+still identifies the source column declaration. The landing schema describes
+the encoded JSON field names, JSON types and whether a field occurs in all
+rows of this batch. It has no source integer widths; an omitted `currency`
+field does not appear, even if the source declares it. Its digest is the
+SHA-256 of compact JSON `[encoding, fields]`, with fields sorted by name
+and field keys serialized in `name`, `type`, `present_in_all_rows` order.
+Source schema, reader pin, commit, artifact digest and row values are not
+part of this shape identity. This observation establishes no target schema
+or DDL policy.
+
+The source snapshot and declaration can be offline; the exact retained CAS
+bytes must be available and intact. The command refuses empty polls,
+crossed pins, and records from other capture routes. It performs no writes
+or repair and does not persist a landing-schema observation. Plain
+`ordinary-receipt` without `--landing-schema` remains metadata-only and
+does not need CAS access.
+
+Focused check against an exact local preview wheel, with the wheel's Python
+minor version:
+
+```sh
+python3.14 -B tests/installed/ordinary_landing_schema.py "$WHEEL"
+```
+
 #### Capture a sealed JSON rows file under an owner plan
 
 For a non-orders source on local SQLite, declare a native file reader:
