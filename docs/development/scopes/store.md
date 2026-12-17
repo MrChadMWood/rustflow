@@ -583,9 +583,9 @@ The snapshot can explain a prerequisite. It cannot certify current
 eligibility, acquire a reservation, establish non-start or authorize work.
 No negative outcome, scheduling path, or write/schema change is introduced.
 
-#### Local atomic grouped consumption
+#### Atomic grouped consumption (SQLite and PostgreSQL)
 
-The ordinary SQLite ordered route remains strict by default. Plan a proposed
+The ordered route on both stores remains strict by default. Plan a proposed
 strict group into separate invocations, each with its own exact predecessor
 and confirmation. Submitting the group as one strict invocation is refused.
 An owner can instead provision a **fresh scope** with
@@ -617,6 +617,33 @@ strict invocations. An unresolved or held group still leaves its successor
 waiting; independently eligible scopes with disjoint writes can proceed.
 Use the existing original-receipt reconciliation path after lost
 acknowledgment, not another dispatch.
+
+PostgreSQL implements the same contract with the same method names on
+`PostgresTasks` (`bind_grouped_ordered_capture_scope`,
+`bind_grouped_ordered_scope_after_completed_empty`,
+`submit_grouped_ordered_gated_consumption`) and the same group operation
+digest (`capture_order::atomic_group_operation`). The scope row stores its
+contract in `ordered_capture_scope.acceptance` (`strict-per-batch` or
+`atomic-group-in-source-order`, schema marker
+`ordered_capture_scope_acceptance_v1`); a database without the marker is
+refused on attach. Submission and the claim transaction recheck that the
+retained recipe's `atomic_group` flag matches the scope contract, so a strict
+scope refuses a group as one invocation and a grouped scope refuses a strict
+declaration. Status and reconciliation resolve a group only when every member
+is consumed by the same original confirmation. A passive order read with the
+wrong acceptance mode for a bound grouped scope is refused on both stores.
+The stock merge destination applies one batch per operation and refuses a
+grouped contract; the plain stock inbox accepts one.
+Native cases on both stores run with `tools/test-grouped-order-cases.sh`
+(private `CARGO_TARGET_DIR`, cached `postgres:16.4`); the installed journeys
+are `tests/installed/grouped_inbox_delivery.py` and
+`tests/installed/grouped_postgres_inbox.py`.
+
+The public installed routes expose the contract explicitly; see
+[grouped delivery](../../runbooks/local-preview.md#deliver-an-explicitly-declared-source-order-group)
+for SQLite and
+[grouped ordered delivery](../../runbooks/postgres-preview.md#deliver-an-explicitly-declared-ordered-group)
+for PostgreSQL.
 
 This is a native local entry point tested with the atomic SQLite destination
 inbox. It does not enable grouped sensors, checked-sensor scopes, the stock

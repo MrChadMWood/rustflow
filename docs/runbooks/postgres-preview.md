@@ -650,6 +650,40 @@ or inactive copy cannot reconcile. Exact replay returns the recorded receipt
 without opening the inbox. Reconciliation does not read the landing bytes,
 apply the operation again, or attest that a process physically stopped.
 
+#### Deliver an explicitly declared ordered group
+
+Strict per-landing delivery is the default. To apply adjacent nonempty
+landings as one atomic inbox operation, declare the **atomic group in source
+order** contract when you provision a fresh plain inbox target:
+
+```sh
+flow capture ordered-init ./orders-capture --plan first.json --grouped \
+  --destination ./destination/grouped.sqlite
+flow capture ordered-deliver ./orders-capture --grouped --plan first.json \
+  --group-plan second.json --cut 2 \
+  --target-incarnation "$target_incarnation" --destination ./destination/grouped.sqlite
+flow capture ordered-deliver ./orders-capture --grouped --plan third.json \
+  --group-plan fourth.json --cut 4 --prior-plan second.json \
+  --target-incarnation "$target_incarnation" --destination ./destination/grouped.sqlite
+```
+
+`--plan` is the first member and each `--group-plan` adds the next member in
+source order; `--prior-plan` is the adjacent nonempty landing before the
+group. The group checks only that external predecessor, which must already be
+confirmed in the same target. A later group reports `not_admitted` while its
+predecessor group is unexecuted or held. A held group's destination effect
+does not count until `ordered-reconcile` confirms the exact original group.
+Use the same `--grouped`, `--plan`, `--group-plan`, `--cut` and
+`--prior-plan` pins with `ordered-status`, `ordered-recover` and
+`ordered-reconcile`.
+
+The contract is immutable per target incarnation: a strict target refuses a
+group, a grouped target refuses a strict delivery, and `--grouped` cannot be
+combined with `--normalize-orders` or `--merge-orders`. Every member keeps
+its own application identity for this consumer, so an admitted landing is
+refused when regrouped, delivered alone, or offered through another target
+incarnation.
+
 #### Normalize two historical orders schemas
 
 Provision a fresh inbox with `ordered-init --normalize-orders`. For each

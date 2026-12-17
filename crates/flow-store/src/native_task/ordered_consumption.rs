@@ -7,7 +7,6 @@ use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
 };
 use flow_model::{
-    identity::blob_digest,
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
     native_selection::ExactCaptureRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
@@ -281,16 +280,7 @@ fn ordered_operation(
             .application_digest(input)
             .map_err(CommandError::Selection),
         (AcceptancePolicy::AtomicGroupInSourceOrder, [_, ..]) => {
-            // Cut, page, reader and run cannot manufacture a new operation
-            // for the same ordered members. Per-input keys also exclude
-            // overlapping groups that do have different operation keys.
-            let bytes = serde_json::to_vec(&(
-                "rustflow/ordered-atomic-capture-operation/v1",
-                scope.digest(),
-                inputs,
-            ))
-            .map_err(|_| CommandError::Format)?;
-            Ok(blob_digest(&bytes))
+            capture_order::atomic_group_operation(scope, inputs).ok_or(CommandError::Format)
         }
         _ => Err(Rejection::Invalid.into()),
     }

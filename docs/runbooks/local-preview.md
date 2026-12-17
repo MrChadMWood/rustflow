@@ -1287,6 +1287,41 @@ policy orders capture acceptances, and the separate typed orders merge compares
 row contents without a monotonic source-version guard. Neither defines
 business-day ordering for sealed JSON.
 
+#### Deliver an explicitly declared source-order group
+
+Strict per-landing delivery above is the default; one record names one
+landing. To apply several adjacent landings as one destination operation,
+declare the **atomic group in source order** contract when you create the
+target, rooted at the source's first accepted landing:
+
+```sh
+flow capture append-inbox-init DIRECTORY --destination GROUPED.sqlite --grouped \
+  --plan "$first_plan" --commit "$first_commit" --materialization "$first_materialization"
+flow capture append-inbox-record DIRECTORY --destination GROUPED.sqlite --grouped \
+  --target-incarnation "$target_incarnation" \
+  --plan "$plan_1" --commit "$commit_1" --materialization "$materialization_1" \
+  --plan "$plan_2" --commit "$commit_2" --materialization "$materialization_2"
+```
+
+Repeat `--plan`, `--commit` and `--materialization` once per member in
+source order. The members must be a contiguous run of nonempty landings; a
+reordered or skipping group is refused. The inbox applies every member in
+one transaction under one group operation and the native store confirms all
+of them together. A group checks only its external predecessor: the adjacent
+earlier nonempty landing must already be confirmed in this target by an
+earlier group. Until then the record reports `not_admitted` and declares
+nothing as consumed; an unexecuted or held group is never a predecessor.
+
+Provision grouped targets before any record in the workspace, as for every
+ordered scope. The contract is fixed per target incarnation: without
+`--grouped`, a record on a grouped target is refused, and a strict target
+never accepts a group. Every member keeps its own application identity for
+this consumer: a landing already admitted by any inbox target of the
+workspace, alone or in another group, cannot be regrouped, and initializing
+another target incarnation does not reset that. Repeating the exact group
+command returns its original receipt. This route has no public lease-expiry
+recovery or reconciliation for a lost group delivery.
+
 #### Schedule one sealed JSON capture
 
 In a fresh stock Linux SQLite workspace, add `scheduled_day` to the

@@ -13,7 +13,10 @@ use flow_runtime::{
 };
 use flow_store::{
     destination_inbox::{Inbox, orders},
-    native_task::{OrderedCaptureBoundary, capture_order::CaptureOrderSuffix},
+    native_task::{
+        OrderedCaptureBoundary, OrderedCaptureLoad,
+        capture_order::{CaptureOrderSuffix, atomic_group_operation},
+    },
 };
 use flow_store_postgres::{
     LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, MergeSensorWake, OrderedConsumptionPins,
@@ -87,11 +90,34 @@ pub(super) fn execute(
         }
         _ => (None, args),
     };
+    // An explicitly declared atomic group contract on the plain stock inbox:
+    // `atomic-group <k>` names k further member plans in source order after
+    // the first. Strict per-batch delivery stays the default.
+    let (group, args) = match args {
+        [mode, count, rest @ ..] if mode == "atomic-group" => {
+            let count: usize = count.parse().map_err(|_| Error::Usage)?;
+            if target.is_some() || sensor.is_some() || count >= rest.len() {
+                return Err(Error::InboxConfig);
+            }
+            let (members, rest) = rest.split_at(count);
+            (Some(members), rest)
+        }
+        _ => (None, args),
+    };
+    let grouped = group.is_some();
     let (plan, rest) = args.split_first().ok_or(Error::Usage)?;
     let issued = load(plan.as_ref(), uid)?;
     let deployment = &issued.plan.deployment;
     let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
     let landing = Landing::read(&reader, &issued)?;
+    let mut members = vec![];
+    for member in group.unwrap_or_default() {
+        let member = load(member.as_ref(), uid)?;
+        if &member.plan.deployment != deployment {
+            return Err(Error::CaptureConfig);
+        }
+        members.push(Landing::read(&reader, &member)?);
+    }
     let kind = if target == Some(orders::Target::Merge) {
         LOCAL_ORDERS_MERGE
     } else {
@@ -136,7 +162,7 @@ pub(super) fn execute(
         let [inbox] = rest else {
             return Err(Error::Usage);
         };
-        if sensor.is_some() || !reader_name.is_empty() {
+        if sensor.is_some() || !reader_name.is_empty() || !members.is_empty() {
             return Err(Error::Usage);
         }
         let inbox = Path::new(inbox);
@@ -153,13 +179,23 @@ pub(super) fn execute(
         let incarnation = hex(&nonce);
         let scope = scope(&incarnation)?;
         let mut writer = PostgresTasks::attach(endpoint.connect(false)?, deployment.clone())?;
-        writer.bind_ordered_capture_scope(
-            deployment,
-            &scope,
-            orders_snapshot::STREAM,
-            &policy,
-            landing.boundary(),
-        )?;
+        if grouped {
+            writer.bind_grouped_ordered_capture_scope(
+                deployment,
+                &scope,
+                orders_snapshot::STREAM,
+                &policy,
+                landing.boundary(),
+            )?;
+        } else {
+            writer.bind_ordered_capture_scope(
+                deployment,
+                &scope,
+                orders_snapshot::STREAM,
+                &policy,
+                landing.boundary(),
+            )?;
+        }
         match target {
             Some(target) => Inbox::initialize_orders(inbox, &scope.digest(), &writes, target),
             None => Inbox::initialize(inbox, &scope.digest(), &writes),
@@ -167,6 +203,7 @@ pub(super) fn execute(
         .map_err(|_| Error::InboxConfig)?;
         write_response(&json!({
             "version": 1, "status": "bound", "target_incarnation": incarnation,
+            "acceptance": if grouped { "atomic-group-in-source-order" } else { "strict-per-batch" },
             "capture_receipt": landing.receipt,
         }))?;
         return Ok(0);
@@ -174,6 +211,7 @@ pub(super) fn execute(
 
     if let ("ordered-sensor-wake", [incarnation, cut, revision]) = (operation, rest) {
         if target != Some(orders::Target::Merge)
+            || grouped
             || sensor.is_some()
             || !valid_incarnation(incarnation)
         {
@@ -245,8 +283,15 @@ pub(super) fn execute(
     let orders = target
         .zip(reader_pins.as_ref())
         .map(|(target, pins)| orders::Selection { target, pins });
-    let readers = BTreeMap::from([(landing.schema.clone(), reader_pin)]);
-    let inputs = std::slice::from_ref(&landing.materialization);
+    let readers = std::iter::once(&landing)
+        .chain(&members)
+        .map(|member| (member.schema.clone(), reader_pin.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let inputs = &std::iter::once(&landing)
+        .chain(&members)
+        .map(|member| member.materialization.clone())
+        .collect::<Vec<_>>();
+    let last = members.last().unwrap_or(&landing).revision;
     let request = CaptureSelectionRequest {
         consumer: kind,
         target: kind,
@@ -256,18 +301,26 @@ pub(super) fn execute(
         source: orders_snapshot::STREAM,
         cut: cut.parse().map_err(|_| Error::InboxConfig)?,
         after: landing.revision - 1,
-        limit: 1,
+        limit: u32::try_from(inputs.len()).map_err(|_| Error::InboxConfig)?,
         readers: &readers,
         exact_inputs: Some(inputs),
     };
     let exact = ExactCaptureRequest::from_request(&request).map_err(|_| Error::InboxConfig)?;
-    let operation_key = scope
-        .application_digest(&inputs[0])
-        .map_err(|_| Error::InboxConfig)?;
+    let operation_key = if grouped {
+        atomic_group_operation(&scope, inputs).ok_or(Error::InboxConfig)?
+    } else {
+        scope
+            .application_digest(&inputs[0])
+            .map_err(|_| Error::InboxConfig)?
+    };
     let id = InvocationId {
         run: kind.into(),
         revision: blob_digest(incarnation.as_bytes()),
-        task: format!("orders-{}", landing.revision),
+        task: if grouped {
+            format!("group-{}-{last}", landing.revision)
+        } else {
+            format!("orders-{}", landing.revision)
+        },
     };
     let definition = if target.is_some() {
         blob_digest(format!("rustflow/normalized-orders-inbox-definition/v1\0{policy}").as_bytes())
@@ -359,7 +412,16 @@ pub(super) fn execute(
         Instant::now() + Duration::from_secs(5),
         orders,
         |store, d, admission, intent| {
-            if sensor.is_none() {
+            if grouped {
+                store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+                    id: &id,
+                    definition: &definition,
+                    scope: &scope,
+                    exact: &exact,
+                    boundary: boundary(),
+                    writes: &writes,
+                })?;
+            } else if sensor.is_none() {
                 store.submit_ordered_gated_consumption(
                     id.clone(),
                     definition.clone(),

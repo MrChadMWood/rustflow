@@ -1,4 +1,5 @@
-//! Strict singleton capture order on the shared native claim transaction.
+//! Strict per-batch and explicitly declared grouped capture order on the
+//! shared native claim transaction.
 use super::*;
 use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
@@ -12,8 +13,12 @@ use flow_model::{
     native_task::{AcceptedCaptureBatch, EmptyCapture},
     protected_admission::{ProtectedAdmission, StableKey, WriteScope, WriteSet},
 };
-use flow_store::native_task::capture_order::{
-    CaptureOrderSuffix, CompletedEmptyOrder, EmptyPredecessorCondition, MAX_ORIGIN_CUT,
+use flow_store::native_task::{
+    OrderedCaptureLoad,
+    capture_order::{
+        CaptureOrderSuffix, CompletedEmptyOrder, EmptyPredecessorCondition, MAX_ORIGIN_CUT,
+        atomic_group_operation,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +52,10 @@ struct Recipe {
     /// `After`, so those encodings stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after_empty: Option<(CompletedEmptyOrder, Pin)>,
+    /// Same retained flag as the SQLite recipe; absent for strict loads, so
+    /// strict encodings are unchanged. It must match the scope contract.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    atomic_group: bool,
 }
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
@@ -118,7 +127,21 @@ impl Recipe {
                 }
                 _ => None,
             },
+            atomic_group: false,
         })
+    }
+
+    fn for_acceptance(mut self, acceptance: AcceptancePolicy) -> Self {
+        self.atomic_group = acceptance == AcceptancePolicy::AtomicGroupInSourceOrder;
+        self
+    }
+
+    fn acceptance(&self) -> AcceptancePolicy {
+        if self.atomic_group {
+            AcceptancePolicy::AtomicGroupInSourceOrder
+        } else {
+            AcceptancePolicy::StrictPerBatch
+        }
     }
 
     /// Exact retained boundary; a recipe never carries both pins.
@@ -162,6 +185,7 @@ struct Declaration<'a> {
     exact: &'a ExactCaptureRequest,
     boundary: OrderedCaptureBoundary<'a>,
     writes: &'a WriteSet,
+    acceptance: AcceptancePolicy,
 }
 
 /// Native status only. A hold says nothing about destination finality.
@@ -179,13 +203,69 @@ struct Binding {
     source: String,
     policy: String,
     initial: Pin,
+    acceptance: AcceptancePolicy,
 }
+
+const STRICT: &str = "strict-per-batch";
+const GROUPED: &str = "atomic-group-in-source-order";
+
+fn acceptance_name(acceptance: AcceptancePolicy) -> &'static str {
+    match acceptance {
+        AcceptancePolicy::StrictPerBatch => STRICT,
+        AcceptancePolicy::AtomicGroupInSourceOrder => GROUPED,
+    }
+}
+
 fn binding(
     tx: &mut impl TransactionSql,
     scope: &ConsumptionScope,
 ) -> Result<Option<Binding>, Error> {
-    tx.query_opt("SELECT source, policy, initial_revision, initial_commit FROM flow_native_v1.ordered_capture_scope WHERE scope = $1", &[&scope.digest()])?
-        .map(|row| Ok(Binding { source: row.try_get(0)?, policy: row.try_get(1)?, initial: Pin(row.try_get(2)?, row.try_get(3)?) })).transpose()
+    tx.query_opt("SELECT source, policy, initial_revision, initial_commit, acceptance FROM flow_native_v1.ordered_capture_scope WHERE scope = $1", &[&scope.digest()])?
+        .map(|row| Ok(Binding {
+            source: row.try_get(0)?,
+            policy: row.try_get(1)?,
+            initial: Pin(row.try_get(2)?, row.try_get(3)?),
+            acceptance: match row.try_get::<_, &str>(4)? {
+                STRICT => AcceptancePolicy::StrictPerBatch,
+                GROUPED => AcceptancePolicy::AtomicGroupInSourceOrder,
+                _ => return Err(Error::Invariant),
+            },
+        })).transpose()
+}
+
+/// Exact stable operation for the declared contract. A strict unit keeps the
+/// per-input application operation; a group uses the shared group operation.
+fn ordered_operation(
+    scope: &ConsumptionScope,
+    inputs: &[String],
+    acceptance: AcceptancePolicy,
+) -> Result<String, Error> {
+    match (acceptance, inputs) {
+        (AcceptancePolicy::StrictPerBatch, [input]) => {
+            scope.application_digest(input).map_err(Error::Selection)
+        }
+        (AcceptancePolicy::AtomicGroupInSourceOrder, [_, ..]) => {
+            atomic_group_operation(scope, inputs).ok_or(Error::Invariant)
+        }
+        _ => Err(Rejection::Invalid.into()),
+    }
+}
+
+/// A passive order read must use the contract of a bound grouped scope.
+pub(super) fn require_order_read_scope(
+    tx: &mut impl TransactionSql,
+    order: &AuthorizedOrder<'_>,
+) -> Result<(), Error> {
+    if let Some(active) = binding(tx, order.scope)?
+        && active.acceptance == AcceptancePolicy::AtomicGroupInSourceOrder
+    {
+        validate(
+            active.source == order.source
+                && active.policy == order.policy
+                && order.acceptance == active.acceptance,
+        )?;
+    }
+    Ok(())
 }
 pub(super) fn present(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
@@ -217,7 +297,56 @@ impl PostgresTasks {
         policy: &str,
         initial: InitialBoundary<'_>,
     ) -> Result<(), Error> {
-        self.bind_ordered_scope(authority, scope, source, policy, initial, None)
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            policy,
+            initial,
+            (AcceptancePolicy::StrictPerBatch, None),
+        )
+    }
+
+    /// Provision a scope with the distinct, immutable atomic group contract
+    /// (`AtomicGroupInSourceOrder`), matching the SQLite grouped scope. Each
+    /// invocation applies one contiguous source-order group and checks only
+    /// its external predecessor. Strict per-batch remains the default.
+    pub fn bind_grouped_ordered_capture_scope(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        policy: &str,
+        initial: InitialBoundary<'_>,
+    ) -> Result<(), Error> {
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            policy,
+            initial,
+            (AcceptancePolicy::AtomicGroupInSourceOrder, None),
+        )
+    }
+
+    /// Atomic group variant rooted at exact completed-empty source evidence.
+    pub fn bind_grouped_ordered_scope_after_completed_empty(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        prior: InitialBoundary<'_>,
+        order: &CompletedEmptyOrder,
+    ) -> Result<(), Error> {
+        let policy = order.policy_digest().ok_or(Rejection::Invalid)?;
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            &policy,
+            prior,
+            (AcceptancePolicy::AtomicGroupInSourceOrder, Some(order)),
+        )
     }
 
     /// Bind an exact source-window policy to verified completed-empty source
@@ -232,7 +361,14 @@ impl PostgresTasks {
         order: &CompletedEmptyOrder,
     ) -> Result<(), Error> {
         let policy = order.policy_digest().ok_or(Rejection::Invalid)?;
-        self.bind_ordered_scope(authority, scope, source, &policy, prior, Some(order))
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            &policy,
+            prior,
+            (AcceptancePolicy::StrictPerBatch, Some(order)),
+        )
     }
 
     fn bind_ordered_scope(
@@ -242,9 +378,18 @@ impl PostgresTasks {
         source: &str,
         policy: &str,
         initial: InitialBoundary<'_>,
-        empty: Option<&CompletedEmptyOrder>,
+        (acceptance, empty): (AcceptancePolicy, Option<&CompletedEmptyOrder>),
     ) -> Result<(), Error> {
-        let local = local_orders_kind(scope.target(), scope.consumer(), None)?.is_some();
+        let kind = local_orders_kind(scope.target(), scope.consumer(), None)?;
+        let local = kind.is_some();
+        // The stock normalized audit and merge destinations apply exactly one
+        // source batch per operation; only the plain stock inbox and general
+        // scopes accept a declared group contract.
+        if acceptance == AcceptancePolicy::AtomicGroupInSourceOrder
+            && kind.is_some_and(|kind| kind != LocalOrdersKind::Inbox)
+        {
+            return Err(Rejection::Invalid.into());
+        }
         validate(
             valid_key(source)
                 && valid_digest(policy)
@@ -279,6 +424,7 @@ impl PostgresTasks {
             return if prior.source == source
                 && prior.policy == policy
                 && prior.initial.get() == initial
+                && prior.acceptance == acceptance
             {
                 tx.commit().map_err(Error::from)
             } else {
@@ -303,7 +449,8 @@ impl PostgresTasks {
             page.batches.is_empty()
         } else {
             matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
-                && first.commit == initial.commit && first.materializations.len() == 1)
+                && first.commit == initial.commit
+                && (acceptance == AcceptancePolicy::AtomicGroupInSourceOrder || first.materializations.len() == 1))
         };
         if !valid_origin {
             return Err(Rejection::Conflict.into());
@@ -315,18 +462,21 @@ impl PostgresTasks {
             policy,
             cut: initial.revision,
             initial: Some(initial),
-            acceptance: AcceptancePolicy::StrictPerBatch,
+            acceptance,
             on_unsatisfied: UnsatisfiedAction::WaitForRepair,
         };
         Self::read_order_window(&mut tx, &order, None)?;
         tx.execute(
-            "INSERT INTO flow_native_v1.ordered_capture_scope VALUES ($1,$2,$3,$4,$5)",
+            "INSERT INTO flow_native_v1.ordered_capture_scope
+             (scope, source, policy, initial_revision, initial_commit, acceptance)
+             VALUES ($1,$2,$3,$4,$5,$6)",
             &[
                 &scope.digest(),
                 &source,
                 &policy,
                 &initial.revision,
                 &initial.commit,
+                &acceptance_name(acceptance),
             ],
         )?;
         tx.commit()?;
@@ -353,9 +503,37 @@ impl PostgresTasks {
                     exact,
                     boundary,
                     writes,
+                    acceptance: AcceptancePolicy::StrictPerBatch,
                 },
             )?;
             Ok(())
+        })
+    }
+
+    /// Declare one exact contiguous group in source order on a grouped scope.
+    /// The destination must atomically apply the whole ordered intent and
+    /// attest that same list. Members keep their per-input application keys,
+    /// so a member already admitted alone or in another group cannot be
+    /// regrouped. The returned intent is a pin, not a reservation or grant.
+    pub fn submit_grouped_ordered_gated_consumption(
+        &mut self,
+        load: OrderedCaptureLoad<'_>,
+    ) -> Result<ProtectedConsumptionIntent, Error> {
+        self.command(|tx| {
+            let (_, intent) = Self::submit_ordered_intent_at(
+                tx,
+                &self.deployment.namespace,
+                Declaration {
+                    id: load.id.clone(),
+                    definition: load.definition.into(),
+                    scope: load.scope,
+                    exact: load.exact,
+                    boundary: load.boundary,
+                    writes: load.writes,
+                    acceptance: AcceptancePolicy::AtomicGroupInSourceOrder,
+                },
+            )?;
+            Ok(intent)
         })
     }
 
@@ -364,6 +542,14 @@ impl PostgresTasks {
         namespace: &str,
         declaration: Declaration<'_>,
     ) -> Result<bool, Error> {
+        Self::submit_ordered_intent_at(tx, namespace, declaration).map(|(ready, _)| ready)
+    }
+
+    fn submit_ordered_intent_at(
+        tx: &mut Transaction<'_>,
+        namespace: &str,
+        declaration: Declaration<'_>,
+    ) -> Result<(bool, ProtectedConsumptionIntent), Error> {
         let Declaration {
             id,
             definition,
@@ -371,16 +557,17 @@ impl PostgresTasks {
             exact,
             boundary,
             writes,
+            acceptance,
         } = declaration;
         let request = exact.as_request();
-        let Some([input]) = request.exact_inputs else {
+        let Some(inputs) = request.exact_inputs else {
             return Err(Rejection::Invalid.into());
         };
         if let OrderedCaptureBoundary::After(edge) = &boundary {
             flow_store::native_task::capture_order::coverage_after(request.cut, Some(*edge))
                 .map_err(Error::Selection)?;
         }
-        let recipe = Recipe::new(exact, &boundary)?;
+        let recipe = Recipe::new(exact, &boundary)?.for_acceptance(acceptance);
         let raw = recipe.encode()?;
         let kind = local_orders_kind(scope.target(), scope.consumer(), Some(&id.run))?;
         validate(kind == local_orders_kind(request.target, request.consumer, Some(&id.run))?)?;
@@ -397,6 +584,11 @@ impl PostgresTasks {
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
         )?;
         let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+        // A scope never switches contracts: a strict scope refuses a group as
+        // one invocation, and a grouped scope refuses a strict declaration.
+        if active.acceptance != acceptance {
+            return Err(Rejection::Conflict.into());
+        }
         let page = Self::read_capture_batches_for(
             tx,
             namespace,
@@ -409,11 +601,12 @@ impl PostgresTasks {
         let selection =
             CaptureSelection::from_page(namespace, &request, page).map_err(Error::Selection)?;
         validate(selection.scope() == scope)?;
-        let operation = scope.application_digest(input).map_err(Error::Selection)?;
+        let operation = ordered_operation(scope, inputs, acceptance)?;
         let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
             .map_err(Error::Selection)?;
         let admission = protected_admission(&selection, &operation, writes.clone())
             .map_err(Error::Selection)?;
+        validate(intent.inputs() == inputs)?;
         let ready = Self::check_order(tx, namespace, &active, &intent, exact, &recipe)?;
         let invocation = Invocation {
             id,
@@ -449,7 +642,7 @@ impl PostgresTasks {
         {
             return Err(Rejection::Conflict.into());
         }
-        Ok(ready)
+        Ok((ready, intent))
     }
 
     /// Match the exact retained declaration in one active, read-only snapshot.
@@ -556,11 +749,17 @@ impl PostgresTasks {
         let Some((intent, capture)) = Self::match_ordered_declaration(tx, pins)? else {
             return Err(Rejection::Conflict.into());
         };
-        let [input] = intent.inputs() else {
-            return Err(Error::Invariant);
-        };
         let namespace = &pins.deployment.namespace;
-        let commit = consumption::consumed_input(tx, pins.scope, input)?;
+        // One confirmation consumes every member of a group atomically. A
+        // member consumed by another commit is not this declaration's receipt.
+        let mut commits = Vec::with_capacity(intent.inputs().len());
+        for input in intent.inputs() {
+            commits.push(consumption::consumed_input(tx, pins.scope, input)?);
+        }
+        let commit = commits.first().cloned().flatten();
+        if commits.is_empty() || commits.iter().any(|member| *member != commit) {
+            return Err(Rejection::Conflict.into());
+        }
         let held = consumption::held_attempt(tx, namespace, pins.id)?;
         let status = match (commit, held) {
             (Some(commit), None) => {
@@ -669,7 +868,7 @@ impl PostgresTasks {
             writes,
         } = pins;
         let request = exact.as_request();
-        let Some([input]) = request.exact_inputs else {
+        let Some(inputs) = request.exact_inputs else {
             return Err(Rejection::Invalid.into());
         };
         let kind = local_orders_kind(scope.target(), scope.consumer(), Some(&id.run))?;
@@ -678,7 +877,8 @@ impl PostgresTasks {
             kind.check_writes(writes)?;
         }
         validate(
-            id.is_valid()
+            !inputs.is_empty()
+                && id.is_valid()
                 && valid_digest(definition)
                 && valid_key(first.commit)
                 && first.revision > 0,
@@ -689,12 +889,14 @@ impl PostgresTasks {
         {
             return Err(Rejection::Conflict.into());
         }
-        let recipe = Recipe::new(exact, boundary)?;
-        let expected = recipe.encode()?;
-        validate(expected.len() <= ExactCaptureRequest::MAX_BYTES)?;
         let Some(stored) = read_invocation(tx, id, false)? else {
             return Ok(None);
         };
+        // The scope's immutable contract selects the exact retained recipe.
+        let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+        let recipe = Recipe::new(exact, boundary)?.for_acceptance(active.acceptance);
+        let expected = recipe.encode()?;
+        validate(expected.len() <= ExactCaptureRequest::MAX_BYTES)?;
         let Some((scope_pin, raw)) = read_recipe(tx, id)? else {
             return Err(Rejection::Conflict.into());
         };
@@ -711,7 +913,6 @@ impl PostgresTasks {
         {
             return Err(Rejection::Conflict.into());
         }
-        let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
         let page = Self::read_capture_batches_for(
             tx,
             &deployment.namespace,
@@ -723,17 +924,21 @@ impl PostgresTasks {
         )?;
         let selection = CaptureSelection::from_page(&deployment.namespace, &request, page)
             .map_err(Error::Selection)?;
-        let [selected] = selection.batches() else {
+        let strict = active.acceptance == AcceptancePolicy::StrictPerBatch;
+        let (Some(selected), true) = (
+            selection.batches().first(),
+            !strict || selection.batches().len() == 1,
+        ) else {
             return Err(Rejection::Conflict.into());
         };
         if selection.scope() != *scope
             || selected.batch.capture.revision() != Some(first.revision)
             || selected.batch.commit != first.commit
-            || selected.batch.materializations.len() != 1
+            || (strict && selected.batch.materializations.len() != 1)
         {
             return Err(Rejection::Conflict.into());
         }
-        let operation = scope.application_digest(input).map_err(Error::Selection)?;
+        let operation = ordered_operation(scope, inputs, active.acceptance)?;
         let expected_intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
             .map_err(Error::Selection)?;
         let (_, retained) =
@@ -814,6 +1019,7 @@ impl PostgresTasks {
             serde_json::from_str(&raw).map_err(|_| Error::Invariant)?;
         if format != FORMAT
             || (recipe.edge.is_some() && recipe.after_empty.is_some())
+            || recipe.acceptance() != active.acceptance
             || recipe.encode()? != raw
         {
             return Err(Error::Invariant);
@@ -834,11 +1040,16 @@ impl PostgresTasks {
         recipe: &Recipe,
     ) -> Result<bool, Error> {
         let request = exact.as_request();
-        let Some([input]) = request.exact_inputs else {
+        let Some(inputs) = request.exact_inputs else {
             return Err(Rejection::Conflict.into());
         };
-        if intent.inputs() != std::slice::from_ref(input)
-            || intent.scope().application_digest(input).ok().as_deref() != Some(intent.operation())
+        let acceptance = recipe.acceptance();
+        if acceptance != active.acceptance
+            || intent.inputs() != inputs
+            || ordered_operation(intent.scope(), inputs, acceptance)
+                .ok()
+                .as_deref()
+                != Some(intent.operation())
             || request.source != active.source
             || request.policy != active.policy
         {
@@ -873,7 +1084,7 @@ impl PostgresTasks {
             policy: &active.policy,
             cut: request.cut,
             initial: Some(initial),
-            acceptance: AcceptancePolicy::StrictPerBatch,
+            acceptance,
             on_unsatisfied: UnsatisfiedAction::WaitForRepair,
         };
         let suffix = recipe
@@ -892,7 +1103,8 @@ impl PostgresTasks {
             || !match (&unit.requirement, suffix) {
                 (Requirement::DeclaredSourceOrigin(_), None) => true,
                 (Requirement::PriorBatch { batch, .. }, Some(edge)) => {
-                    batch.commit == edge.prior.commit && batch.materializations.len() == 1
+                    batch.commit == edge.prior.commit
+                        && (recipe.atomic_group || batch.materializations.len() == 1)
                 }
                 _ => false,
             }

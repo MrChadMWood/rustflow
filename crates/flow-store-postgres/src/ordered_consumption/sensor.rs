@@ -251,7 +251,8 @@ impl PostgresTasks {
         let trigger = trigger(scope);
         let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
         validate(
-            active.source == STOCK_ORDERS_STREAM
+            active.acceptance == AcceptancePolicy::StrictPerBatch
+                && active.source == STOCK_ORDERS_STREAM
                 && active.policy == wake.policy
                 && active.initial.get() == wake.initial
                 && wake.cut >= wake.initial.revision,
@@ -459,6 +460,7 @@ impl PostgresTasks {
                     exact: &exact,
                     boundary,
                     writes: &merge_writes(namespace)?,
+                    acceptance: AcceptancePolicy::StrictPerBatch,
                 },
             )?)?;
             return Ok(PageDecision {
