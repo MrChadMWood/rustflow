@@ -525,6 +525,11 @@ fn failure_report(
         let (error, pairs) = if let Some(error) = diagnostic.get("error") {
             details["pointer"] = error["pointer"].clone();
             details["admission_phase"] = error["admission_phase"].clone();
+            if code == "CONFLICTING_PREDECESSOR_MAPPING"
+                && let Some(values) = error.get("conflicting_values")
+            {
+                details["conflicting_values"] = values.clone();
+            }
             (
                 error,
                 [

@@ -101,6 +101,17 @@ fn asset_producer_fragments_preserve_keys_and_anchor_real_output_definitions() {
 }
 
 #[test]
+fn empty_detached_fragment_retains_its_container_key_anchor() {
+    let source = "# café\r\nschema_version: 1\r\ndag_id: generated\r\n'fragments':\r\n  - {}\r\n";
+    let error = diagnostic(source, "YAML_REQUIRED_FIELD");
+    assert_eq!(error["pointer"], "/fragments/0");
+    assert_eq!(error["source"]["coverage"], "KEY_ANCHOR");
+    assert_eq!(source_slice(source, &error["source"]), "'fragments'");
+    assert_eq!(error["source"]["line"], 4);
+    assert_eq!(error["source"]["column"], 1);
+}
+
+#[test]
 fn predecessor_fragments_compare_exact_pins_in_the_same_label() {
     use flow_model::{asset::AssetPayload, partition::MappingDeclaration};
     let limits = flow_model::Limits {

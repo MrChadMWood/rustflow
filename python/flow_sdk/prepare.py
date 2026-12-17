@@ -682,6 +682,15 @@ def _uv_wheels(wheels, output_dir, interpreter, uv, retain):
     return distributions
 
 
+class YamlPreparationError(ValueError):
+    """Native YAML refusal, including source-bound geometry when available."""
+
+    def __init__(self, diagnostic):
+        self.diagnostic = diagnostic
+        self.code = diagnostic["code"]
+        super().__init__(self.code)
+
+
 def prepare_yaml(
     source,
     modules,
@@ -704,6 +713,7 @@ def prepare_yaml(
 
     Original YAML is retained as entry data. Explicit source_locations also retains
     a known-source resource and native task-key anchors, spending the same quota.
+    Native validation refusals raise YamlPreparationError with a JSON diagnostic.
     Running the result uses the same prepared-project/native task path.
     """
     if type(source_locations) is not bool:
@@ -734,18 +744,25 @@ def prepare_yaml(
         arguments.append("--candidate-profile")
     result = subprocess.run(arguments, capture_output=True, text=True, timeout=30)
     envelope = json.loads(result.stdout)
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
     if result.returncode or envelope["error"] is not None:
-        raise ValueError(
-            envelope["error"]["code"]
-            if envelope.get("error")
-            else "YAML_PREPARATION_FAILED"
+        error = envelope["error"]
+        if error is None:
+            raise ValueError("YAML_PREPARATION_FAILED")
+        if error.get("details", {}).get("source_sha256") == digest:
+            raise YamlPreparationError(error)
+        if "source_sha256" in error.get("details", {}) or error.get("source_spans"):
+            raise ValueError("YAML_PREPARATION_BINDING_MISMATCH")
+        # A profile, input-open or diagnostic-budget refusal can lack geometry.
+        raise YamlPreparationError(
+            {key: error[key] for key in ("code", "cause_codes") if key in error}
         )
     report = envelope["data"]
     if (
         report.get("status") != "ASSET_MANIFEST_VALIDATED"
         or report.get("execution_authorized") is not False
         or report.get("apply_authorized") is not False
-        or report.get("source_sha256") != "sha256:" + hashlib.sha256(raw).hexdigest()
+        or report.get("source_sha256") != digest
     ):
         raise ValueError("YAML_PREPARATION_BINDING_MISMATCH")
     manifest = json.dumps(
@@ -828,20 +845,24 @@ def main():
     if args.yaml:
         if args.profile is None:
             parser.error("--yaml requires --profile")
-        prepare_yaml(
-            args.yaml,
-            args.module,
-            args.dependency_wheel,
-            args.out,
-            native_executable=args.native_executable,
-            profile=args.profile,
-            candidate_profile=args.candidate_profile,
-            interpreter=args.python,
-            uv=args.uv,
-            resolved_wheels=args.resolved_wheels,
-            native_extensions=args.native_extensions,
-            source_locations=args.source_locations,
-        )
+        try:
+            prepare_yaml(
+                args.yaml,
+                args.module,
+                args.dependency_wheel,
+                args.out,
+                native_executable=args.native_executable,
+                profile=args.profile,
+                candidate_profile=args.candidate_profile,
+                interpreter=args.python,
+                uv=args.uv,
+                resolved_wheels=args.resolved_wheels,
+                native_extensions=args.native_extensions,
+                source_locations=args.source_locations,
+            )
+        except YamlPreparationError as error:
+            print(json.dumps({"error": error.diagnostic}), file=sys.stderr)
+            raise SystemExit(1) from None
         return
     if args.source_locations:
         parser.error("--source-locations requires --yaml")

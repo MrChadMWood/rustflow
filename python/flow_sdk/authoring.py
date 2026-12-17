@@ -925,7 +925,7 @@ class PredecessorGroup:
         }
 
 
-def _predecessor_groups(groups, tasks=None):
+def _predecessor_groups(groups, tasks=None, *, check_mapping_pins=True):
     _require(
         type(groups) in (dict, types.MappingProxyType)
         and 0 < len(groups) <= _construction_limits.get().nodes
@@ -957,8 +957,11 @@ def _predecessor_groups(groups, tasks=None):
                         and binding["kind"] == "output"
                         and binding["task_path"] in specification.state_tasks
                         and binding["output_name"] == specification.state_output_name
-                        and binding["mapping_relation_id"]
-                        == specification.mapping_relation_id
+                        and (
+                            not check_mapping_pins
+                            or binding["mapping_relation_id"]
+                            == specification.mapping_relation_id
+                        )
                     )
         result[label] = specification.as_dict()
     return result
@@ -2504,6 +2507,9 @@ class DAG:
         return producers
 
     def definition(self, context):
+        return self._definition(context)
+
+    def _definition(self, context, *, check_mapping_pins=True):
         predecessors = self._partition_predecessors
         if self._generated_predecessors:
             predecessors = _merge_generated_predecessors(
@@ -2654,7 +2660,9 @@ class DAG:
             operational_policy_id=context["policy_id"],
         )
         if predecessors is not None:
-            result["partition_predecessors"] = _predecessor_groups(predecessors, tasks)
+            result["partition_predecessors"] = _predecessor_groups(
+                predecessors, tasks, check_mapping_pins=check_mapping_pins
+            )
         if keyed_expansions is not None:
             result["keyed_expansions"] = keyed_expansions
         requests = {
@@ -3037,8 +3045,8 @@ def definition_from_module(module, context):
 def definition_from_manifest(manifest: dict[str, Any], context: dict[str, Any]):
     """Lower a passive native manifest using only explicitly retained task modules.
 
-    This constructs proposals; native graph validation, scheduling and all result
-    authority remain the same as ordinary Python authoring.
+    This constructs proposals. Native graph validation checks predecessor-group
+    pins against the resolved inputs; the proposal preserves both exact IDs.
     """
     from ._manifest import lower_manifest
 

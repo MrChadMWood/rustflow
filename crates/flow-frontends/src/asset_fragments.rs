@@ -23,10 +23,25 @@ pub(crate) fn merge(root: &mut Node, budget: &mut Budget) -> Result<(), Error> {
     if items.is_empty() || items.len() > MAX_FRAGMENTS {
         return Err(at_key(&fragments, "RESOURCE_LIMIT"));
     }
+    // A bare sequence member can lack a lexical range. The container key is
+    // still a real anchor even after its entry has been detached from the root.
+    let fragment_error = |mut error: Error| {
+        if error.at.is_none() {
+            let mut anchor = fragments.key_origin.clone();
+            anchor.form = "KEY_ANCHOR";
+            error.at = Some(Box::new(anchor));
+        }
+        error
+    };
     for item in std::mem::take(items) {
-        budget.charge(1).map_err(|code| fail(&item, code))?;
-        if fields(&item, SECTIONS, &[])?.is_empty() {
-            return Err(fail(&item, "YAML_REQUIRED_FIELD"));
+        budget
+            .charge(1)
+            .map_err(|code| fragment_error(fail(&item, code)))?;
+        if fields(&item, SECTIONS, &[])
+            .map_err(fragment_error)?
+            .is_empty()
+        {
+            return Err(fragment_error(fail(&item, "YAML_REQUIRED_FIELD")));
         }
         let Kind::Map(sections) = item.kind else {
             unreachable!("fields accepted a non-mapping")

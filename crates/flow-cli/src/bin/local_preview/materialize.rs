@@ -35,15 +35,16 @@ use std::{
     time::Instant,
 };
 
+#[path = "materialize/yaml.rs"]
+mod yaml;
+
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
+    let mut args = args.peekable();
+    let authored_yaml = args.next_if(|arg| arg == "--asset-yaml-frame").is_some();
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
-    let (args, private_opt_in) = {
-        let mut args = args.peekable();
-        let opted_in = args
-            .next_if(|arg| arg == "--semantic-yield-candidate")
-            .is_some();
-        (args, opted_in)
-    };
+    let private_opt_in = args
+        .next_if(|arg| arg == "--semantic-yield-candidate")
+        .is_some();
     let Args::Execute {
         mode: Mode::Run,
         backend,
@@ -57,7 +58,19 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     else {
         return Err(Error::Usage);
     };
-    let plan = Plan::read_materialization(io::stdin().lock())?;
+    let mut input = io::stdin().lock();
+    let yaml_source = authored_yaml
+        .then(|| yaml::read_source(&mut input))
+        .transpose()?;
+    let plan = Plan::read_materialization(input)?;
+    let checked_publication = if let Some(source) = yaml_source {
+        if !matches!(backend, Backend::Sqlite(_)) || artifact_root.is_none() {
+            return Err(Error::Usage);
+        }
+        Some(yaml::publication(&source, &plan)?)
+    } else {
+        None
+    };
     let (prerequisites, task, followers) = materialization_order(&plan)?;
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
     if private_opt_in && task.semantic_yield.is_none() {
@@ -131,13 +144,23 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let artifact_input = prerequisites.len() == 1 && task.inputs.len() == 1;
     let prerequisite = prerequisites.first().copied();
     child::verify_declarations(&python, &plan)?;
-    let revision = plan.digest()?;
-    let publication = if let Some(empty_asset) = &plan.empty_asset {
-        PreviewMaterialization::new_mixed(&task.name, &revision, &task.assets, empty_asset)?
-    } else if let Some(requested) = selected_assets(&plan) {
-        PreviewMaterialization::new_subset_batch(&task.name, &revision, &task.assets, requested)?
-    } else {
-        PreviewMaterialization::new_batch(&task.name, &revision, &task.assets)?
+    let publication = match checked_publication {
+        Some(publication) => publication,
+        None => {
+            let revision = plan.digest()?;
+            if let Some(empty_asset) = &plan.empty_asset {
+                PreviewMaterialization::new_mixed(&task.name, &revision, &task.assets, empty_asset)?
+            } else if let Some(requested) = selected_assets(&plan) {
+                PreviewMaterialization::new_subset_batch(
+                    &task.name,
+                    &revision,
+                    &task.assets,
+                    requested,
+                )?
+            } else {
+                PreviewMaterialization::new_batch(&task.name, &revision, &task.assets)?
+            }
+        }
     };
     let chain = match prerequisites.as_slice() {
         [first, second] if !second.inputs.is_empty() => Some(DependentScalarPlan::new(
