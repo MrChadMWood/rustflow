@@ -1149,6 +1149,9 @@ it neither appears at cut 3 nor rewrites that cut's predecessor. A daily
 civil policy is separate: use `partition::predecessor` for the pinned calendar
 relation and resolve the required day's evidence. A sparse gap does not prove
 dense calendar coverage.
+[One native SQLite history](store.md#sparse-versus-dense-order-over-one-history-r32-w23-w02)
+contrasts the two orders: the sparse edge skips a completed-empty day, whereas
+the dense day requires that day's exact empty receipt.
 
 The caller independently supplies an authorized consumption scope, source,
 policy and fixed cut, plus a verified complete read of nonempty history
