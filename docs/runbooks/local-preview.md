@@ -1385,9 +1385,13 @@ flow recovery seal DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION 
 ```
 
 A seal records that the original never started. It keeps the hold and the
-inbox's write scope, and it does not authorize another attempt. The service
-reports any native refusal, such as for an authorized attempt, as
-`DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY`; then `flow recovery seal` shows
+inbox's write scope, and it does not authorize another attempt. Refusals are
+decided before anything is written, so they are definite: no seal exists and
+the hold is unchanged. An attempt whose dispatch was authorized cannot prove
+non-start and is refused with `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED`. Another
+route, plan or deployment refusal, or a different retained seal, is refused
+with `DISPATCH_SEAL_REFUSED`. Only `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` or a
+lost reply leaves the outcome uncertain; then `flow recovery seal` shows
 whether a seal exists. Each listener
 serves one connection and removes its socket. After a lost reply or an
 `..._UNKNOWN_CHECK_HISTORY` code, read the passive history instead of

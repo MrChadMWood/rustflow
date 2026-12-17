@@ -983,6 +983,106 @@ fn gated_route_reservation_is_atomic_and_does_not_grant_dispatch() {
     assert_eq!(replacement_hold.hold.writes, hold.writes);
 }
 
+/// An authorized gate cannot prove non-start. The trusted seal port reports
+/// that as a definite refusal decided before any write; a different retained
+/// seal is also a definite refusal. Neither changes the hold or its scopes.
+#[test]
+#[ignore = "requires a dedicated real PostgreSQL database"]
+fn seal_port_refuses_authorized_gate_and_conflicting_seal_before_any_write() {
+    use flow_model::native_dispatch_gate::{
+        DispatchGateSealing, SealDecision, SealDispatchGate, SealRefusal,
+    };
+    let mut admin = client();
+    let source = deployment("seal-refusal");
+    PostgresTasks::initialize(&mut admin, &source).unwrap();
+    let mut store = PostgresTasks::attach(client(), source.clone()).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let schema = blob_digest(b"schema");
+    seed_inputs(&mut store, &worker, &schema);
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let policy = blob_digest(b"policy");
+    let inputs = store.materializations("capture-accepted").unwrap();
+    let mut holds = Vec::new();
+    for (index, (run, authorize)) in [("authorized", true), ("reserved", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let ids = [inputs[index].id.clone()];
+        let request = request(&policy, &readers, Some(&ids));
+        let plan = store.plan_protected_inputs(&request).unwrap();
+        let intent = ProtectedConsumptionIntent::for_selection(&plan, run).unwrap();
+        let inv = invocation(run, plan.digest(), intent.contract_digest());
+        let declaration = store
+            .submit_gated_consumption(&inv, &request, run, &writes(run))
+            .unwrap();
+        let fence = store
+            .reserve_gated_consumption(&inv.id, &worker, 60_000, &declaration, &intent)
+            .unwrap()
+            .unwrap();
+        if authorize {
+            assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        }
+        store.cancel(&inv.id).unwrap();
+        holds.push((
+            inv.id.clone(),
+            store.inspect_hold(&inv.id).unwrap().unwrap(),
+        ));
+    }
+    let seal = |hold: &flow_model::native_hold::HoldDetails, reason: &str| SealDispatchGate {
+        authority: source.clone(),
+        hold: hold.clone(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new(reason).unwrap(),
+    };
+    let (authorized, authorized_hold) = &holds[0];
+    for _ in 0..2 {
+        assert_eq!(
+            DispatchGateSealing::seal_dispatch_without_authorization(
+                &mut store,
+                &seal(authorized_hold, "non-start")
+            )
+            .unwrap(),
+            SealDecision::Refused(SealRefusal::GateAuthorized)
+        );
+        assert_eq!(store.lookup_dispatch_gate_seal(authorized).unwrap(), None);
+        assert_eq!(
+            store.inspect_hold(authorized).unwrap().as_ref(),
+            Some(authorized_hold)
+        );
+    }
+    let (reserved, reserved_hold) = &holds[1];
+    let mut stale = seal(reserved_hold, "non-start");
+    stale.hold.summary.generation += 1;
+    assert_eq!(
+        DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &stale).unwrap(),
+        SealDecision::Refused(SealRefusal::Stale)
+    );
+    let first = seal(reserved_hold, "non-start");
+    assert_eq!(
+        DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &first).unwrap(),
+        SealDecision::Sealed
+    );
+    assert_eq!(
+        DispatchGateSealing::seal_dispatch_without_authorization(
+            &mut store,
+            &seal(reserved_hold, "different")
+        )
+        .unwrap(),
+        SealDecision::Refused(SealRefusal::NotSealable)
+    );
+    assert_eq!(
+        DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &first).unwrap(),
+        SealDecision::Retained
+    );
+    let retained = store.lookup_dispatch_gate_seal(reserved).unwrap().unwrap();
+    assert_eq!(retained.reason.as_str(), "non-start");
+    // A seal keeps the hold and its write scopes.
+    assert_eq!(
+        store.inspect_hold(reserved).unwrap().as_ref(),
+        Some(reserved_hold)
+    );
+}
+
 #[test]
 #[ignore = "requires the isolated PostgreSQL gated reservation dump"]
 fn seal_history_survives_postgres_restore() {
