@@ -1,0 +1,116 @@
+# Independent-host emulation for installed PostgreSQL journeys
+
+`tests/installed/isolated_hosts.py` runs installed RustFlow nodes on emulated
+independent hosts on one Linux machine, without root and without changing the
+system. `tests/installed/ordinary_postgres_independent_hosts.py` uses it for
+R32-B.
+
+## What a host is
+
+Run the journey as an unprivileged user. It re-executes itself in a private user
+namespace with its own network, mount and PID namespaces (the *lab*). The lab
+network namespace acts only as a switch: one bridge with no address of its own.
+Each emulated host is a separate set of child namespaces with one port on that
+bridge:
+
+| Property | Emulation |
+| --- | --- |
+| Process space | Its own PID namespace and `/proc`. Host loss sends SIGKILL to the host's PID 1, so the kernel kills every process on the host. The harness checks that PID 1 is gone. |
+| Hostname, IPC | Own UTS and IPC namespaces. |
+| Filesystem | Own mount namespace. `/run`, `/tmp`, `/var/tmp` and `/dev/shm` are private tmpfs mounts. The host's own directory appears as `/run/host`. The lab root, other hosts, the PostgreSQL socket directory, the Docker socket, the system `/run/rustflow`, the source checkout and `/home` are hidden. The OS image (`/usr`, and a read-only interpreter installation if it lives under `/home`) is shared read-only in effect, as on identically provisioned machines. Each host installs the exact wheel into its own venv. |
+| Network | Own network namespace and address `10.77.0.2x/24`. Worker bridge ports are isolated from one another, so a worker can reach only the database host's declared address. |
+| Database | A disposable PostgreSQL 16.4 container with `--network=none` and a private Unix socket (`postgres_preview.Journey`). The database host relays the declared `10.77.0.10:5432` address to that socket. The installed preview accepts only a Unix-socket DSN, so each worker host runs a host-local relay from `/run/host/pg/.s.PGSQL.5432` to the declared address. Both relays set `TCP_NODELAY`. |
+
+Each run checks isolation from inside every worker host. It confirms distinct
+namespaces, a private hostname and PID view, the hidden paths above, the
+reachable declared database, and that peer worker addresses are unreachable.
+The result is retained as `isolation.json`.
+
+Faults:
+
+* `kill()` loses the whole host. Its processes cannot return.
+* `partition()`/`heal()` takes the host's switch port down and up. Packets are
+  dropped silently, and established TCP connections are neither reset nor
+  closed.
+* `freeze()`/`thaw()` sends SIGSTOP/SIGCONT to every process on the host and
+  continues the lab-side `nsenter` parents.
+* `clock_env()`/`set_clock()` starts processes with an `LD_PRELOAD` shim built
+  for the run. The shim adds host-specific offsets to `CLOCK_MONOTONIC`,
+  `CLOCK_BOOTTIME` and `CLOCK_REALTIME`. Setting both offsets back by the pause
+  emulates a suspended VM, where monotonic time excludes the suspension and
+  the wall clock has not yet been corrected. No real clock changes. The shim
+  affects only dynamically linked callers that read clocks through libc.
+
+Prerequisites: unprivileged user namespaces, util-linux `unshare`, `nsenter`
+and `mount`, iproute2 `ip`/`bridge`, `socat`, a C compiler, and Docker with a
+cached `postgres:16.4` image.
+
+```sh
+TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/ordinary_postgres_independent_hosts.py \
+  "$wheel" --image postgres:16.4 --out "$evidence_dir"
+```
+
+The maintained selector is `postgres-independent-hosts`.
+
+## R32-B journey
+
+1. node-a runs `flow run dag.py --postgres --workers 1`. While its body runs
+   one branch, node-b and node-c join the same run with
+   `flow resume dag.py --postgres --workers 1`. They use the same backend
+   profile, the same source bytes and their own installations. PostgreSQL then
+   holds three concurrent active attempts from three workers on three hosts.
+   The hosts have no peer connections and no run-wide lock.
+2. node-a is lost. node-c is partitioned and paused. node-b finishes its branch,
+   reclaims both `retry_safe` branches after their leases expire, runs the join
+   and reports the completed run (exit 0). Every accepted value comes from
+   node-b's worker except the seed, which was accepted from node-a.
+3. node-c returns late. Its clocks are set back by the pause, so its own lease
+   window still appears valid. Its body returns and its engine sends the
+   completion to PostgreSQL. The completion transaction is rolled back (shown in
+   the server statement log), and the node reports
+   `local worker completion refused by the native fence` (exit 2). Attempts and
+   acceptance rows are unchanged.
+
+The killed host cannot return. The late-return part therefore uses the paused
+host, the closest emulation of a worker that only *appears* lost.
+
+### Finding: control-exchange latency budget
+
+Without `TCP_NODELAY` on the relays, Nagle/delayed-ACK interaction made each
+PostgreSQL round trip take about 45 ms. Idle readiness polls, plan
+verification and completion each issue about 20 sequential statements within
+the 900 ms `EXCHANGE_BUDGET` (`lease/postgres.rs`). At that latency, nodes
+failed intermittently with `local PostgreSQL configuration, connection or
+native store failed` or `local worker completion not confirmed` (exit 2). This
+happened even when no fault was injected. Direct client TCP sets `TCP_NODELAY`,
+so the relay setting is correct. The finding still means that the installed
+PostgreSQL route is not qualified for links with a round-trip time of tens of
+milliseconds. Per-poll schema verification dominates that budget.
+
+## Which bounded cases emulation can satisfy
+
+This review covers the acceptance cases whose bindings or limitations cite
+single-host scope, missing independent hosts or cross-host execution. In
+r3.2 (`REVISED-PLAN.md` sections 3, 5.1 and 5.5, `PROTOCOLS.md` section 6,
+`initial-release.md`), "host" and "node" mean a participant with its own
+processes, files and network identity that shares only the declared backend
+and storage. None of these cases requires distinct hardware, except where it
+names an external provider, real network transport such as TLS or S3, or
+shared-storage failover. Namespace emulation satisfies separate processes,
+files, hostnames, clocks and a partitionable network. It does not provide
+separate kernels, hardware failure domains, real WAN latency or a second
+PostgreSQL server.
+
+| Case | Status | What the host wording needs | Emulation verdict |
+| --- | --- | --- | --- |
+| R32-B | now bound | Nodes joining one run through one backend profile, worker loss and a late stale completion | Satisfied by emulation. Bound to the journey above. |
+| R32-WP01 | NOT_RUN | Compatible new workers participate without custom routing; its binding lacks cross-host PostgreSQL | The R32-B journey shows unrouted new nodes participating across hosts. The remaining limitations (registration lifecycle, named task-group profiles) are not about hosts. Not rebound here. |
+| R32-WP05 | NOT_RUN | Cross-worker dependency under the consumer's own task route | Emulable. R32-B shows a cross-host scalar handoff (seed on node-a, join on node-b) but not separate task routes or placement. |
+| R32-P01 | PASS (same host) | Concurrent claims; limitations exclude independent hosts and separate processes | Emulable. R32-B shows separate-process, cross-host claim ownership but not an observed contended claim. A cross-host variant of `ordinary_claim_race.py` is a small next step. |
+| R32-P15, R32-C, R32-P06, R32-P14 | mixed | Cancellation, rerun, repair and retry semantics; "cross-host" appears only as an exclusion | Emulable, but the route-specific journeys must be rerun across hosts. No case text requires distinct hardware. |
+| R32-W15, R32-W19, R32-W20, R32-W25, R32-P29, R32-P30, R32-P31, R32-P32, R32-P33 | mixed | Once-only/held protected scopes. Limitations cite "one host", "leases lapse by renewal deadlines, not network partitions" and "does not prove that a killed process stopped" | Emulable. `kill()` proves that every process of the lost host stopped, and `partition()` provides a real partition. These need the protected orders-merge or inbox routes adapted to the harness. Several remain native-only for reasons unrelated to hosts (no public once-only policy, regrouping). |
+| R32-WP11, R32-WP12, R32-WP16 | mixed | Placement, failover and measured modes. Limitations cite no independent hosts and no process loss | Emulable for liveness and process-loss behavior. WP16 performance comparisons on one shared machine are not independent-host measurements and stay qualified as such. |
+| R32-E | NOT_RUN | Two nodes evaluate the same sensor/schedule occurrence. Limitations include independent-host wake races | Emulable with two hosts running the trigger route against one PostgreSQL. Shared-PostgreSQL trigger routes are themselves still open. |
+| R32-P21 (M3-03) | NOT_RUN | Restore while old nodes exist; independent-host restore is unqualified | Emulable, with old nodes on their own hosts presenting original authority to a restored copy. The current installed binding still needs the native stale-fence probe executable, and activation is unsupported, so this was not lifted here. |
+| R32-P22 | NOT_RUN | Backend unreachable. Limitations exclude remote/TLS, shared-host failover, whole-server crash and general network partition | A general partition is emulable (`partition()`). Remote TLS and failover require a real TLS endpoint and a second database server or managed failover, which this harness does not provide. |
+| R32-A, R32-J, R32-WP13, R32-S14 | mixed | Shared installed object passing with PostgreSQL and reachable versioned S3. Workers cannot read the producer's private files | Host isolation is emulable, but the cases also require a versioned S3/object provider and shared storage. Real external S3 or provider credentials are outside this harness. A local MinIO on the declared network would be the emulable subset. |

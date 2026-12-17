@@ -552,6 +552,7 @@ JOURNEYS = (
                 ),
             ),
             journey("ordinary_postgres_preprovision", "--pairs", "1"),
+            journey("ordinary_postgres_independent_hosts", name="postgres-independent-hosts"),
             journey(
                 "ordinary_postgres_orders_merge", "--restart-held",
                 name="postgres-ordered-hold-restart",
