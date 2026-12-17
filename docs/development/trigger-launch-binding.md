@@ -55,6 +55,34 @@ It grants no authority to retry or requeue. A different registered schedule
 with the same cut is a distinct run and does not substitute for a pinned
 predecessor unless the owner explicitly approved it as repair.
 
+### Admission refusal codes
+
+When `wake-once` selects an occurrence but native admission does not admit
+it, the error code says whether the outcome is known. A definitive refusal
+is returned from inside the admission transaction before commit, so this
+call admitted nothing. Evaluation acceptance is a separate, earlier write;
+the refused wake may still have retained its evaluation and selection.
+
+| Code | Meaning |
+| --- | --- |
+| `DAILY_OPERATOR_ADMISSION_STALE` | The registration, retained evaluation or the occurrence's pinned predecessor checkpoint no longer matches the store, for example a later request that names an already-closed source window after the checkpoint advanced past it. |
+| `DAILY_OPERATOR_ADMISSION_CONFLICT` | The occurrence is already admitted or consumed, the cut is reserved for another root kind, or the request/root differs from the retained one. A replayed capture admission never grants a launch. |
+| `DAILY_OPERATOR_ADMISSION_INVALID` | The occurrence, keys or typed operands are malformed for this cut. |
+| `DAILY_OPERATOR_ADMISSION_INACTIVE` | The deployment incarnation is not active. |
+| `DAILY_OPERATOR_ADMISSION_SCHEDULE_MISMATCH` | The retained evaluation does not verify against the supplied schedule. |
+| `DAILY_OPERATOR_ADMISSION_UNCONFIRMED` | A storage, filesystem or store-integrity failure. The admission may have committed. |
+
+A definitive refusal does not authorize a different request, window or
+retry under a new identity; correct the profile or let the owner decide.
+`CONFLICT` can follow an earlier admission whose reply was lost, so use
+`flow schedule resolve` to read what the original call admitted.
+`UNCONFIRMED` is not proof that nothing committed: stop and resolve only the
+retained command with `flow schedule resolve`; never resubmit. Earlier
+input and binding refusals (`SCHEDULE_PIN_MISMATCH`,
+`DAILY_WAKE_BINDING_MISMATCH`, `DAILY_OPERATOR_STALE_CURSOR`) are unchanged
+and happen before any native write. The separate private batch provisioner
+keeps its own `SCHEDULED_BATCH_ADMISSION_UNCONFIRMED` contract.
+
 ## Catch up and drain queued days
 
 Provision the schedule once with its full civil range. Each `wake-once` step
@@ -383,7 +411,7 @@ not an ordinary cut that merely resembles a batch. The fixture binds the
 deployment incarnation and original run/task to a genuine sealed one-row
 observation, its initial source checkpoint, whole-asset output contract and
 exact verified CAS object. The installed timer durably retains the evaluation
-and exact selected occurrence, then returns `DAILY_OPERATOR_ADMISSION_UNCONFIRMED`.
+and exact selected occurrence, then returns `DAILY_OPERATOR_ADMISSION_CONFLICT`.
 The ordinary native admission entry refuses this same occurrence with
 `Conflict`; standalone batch submission refuses the reserved run ID. After
 source and CAS removal, fresh installed resolution still reports retained

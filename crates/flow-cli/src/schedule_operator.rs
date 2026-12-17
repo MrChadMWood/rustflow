@@ -12,7 +12,7 @@ use flow_model::native_trigger::CatalogTaskCut;
 use flow_model::{
     Error,
     identity::blob_digest,
-    native_task::{InvocationId, TaskCommands, valid_key},
+    native_task::{InvocationId, Rejection, TaskCommands, valid_key},
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
@@ -693,12 +693,66 @@ fn resolution(result: Option<Value>) -> Value {
     json!({"status": status, "result": result})
 }
 
-fn wake_error<E>(error: WakeError<E>) -> Error {
+fn wake_error(error: WakeError<CommandError>) -> Error {
     match error {
         WakeError::Input(error) | WakeError::Retention(error) => error,
         WakeError::Acceptance(_) => Error("DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED"),
-        WakeError::Admission(_) => Error("DAILY_OPERATOR_ADMISSION_UNCONFIRMED"),
+        WakeError::Admission(error) => admission_error(&error),
         WakeError::Discovery(_) => Error("DAILY_OPERATOR_DISCOVERY_FAILED"),
         WakeError::Lookup(_) => Error("DAILY_OPERATOR_RESOLUTION_FAILED"),
+    }
+}
+
+/// A domain rejection or schedule verification failure is returned from
+/// inside the admission transaction before commit, so this call admitted
+/// nothing. Storage, filesystem and integrity failures can follow or mask a
+/// commit and stay unconfirmed: resolve the retained occurrence, never retry.
+fn admission_error(error: &CommandError) -> Error {
+    match error {
+        CommandError::Rejected(Rejection::Stale) => Error("DAILY_OPERATOR_ADMISSION_STALE"),
+        CommandError::Rejected(Rejection::Conflict) => Error("DAILY_OPERATOR_ADMISSION_CONFLICT"),
+        CommandError::Rejected(Rejection::Invalid) => Error("DAILY_OPERATOR_ADMISSION_INVALID"),
+        CommandError::Rejected(Rejection::Inactive) => Error("DAILY_OPERATOR_ADMISSION_INACTIVE"),
+        CommandError::Schedule(_) => Error("DAILY_OPERATOR_ADMISSION_SCHEDULE_MISMATCH"),
+        _ => Error("DAILY_OPERATOR_ADMISSION_UNCONFIRMED"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_refusals_are_precise_and_uncertainty_stays_unconfirmed() {
+        let code = |error| wake_error(WakeError::Admission(error)).0;
+        for (rejection, expected) in [
+            (Rejection::Stale, "DAILY_OPERATOR_ADMISSION_STALE"),
+            (Rejection::Conflict, "DAILY_OPERATOR_ADMISSION_CONFLICT"),
+            (Rejection::Invalid, "DAILY_OPERATOR_ADMISSION_INVALID"),
+            (Rejection::Inactive, "DAILY_OPERATOR_ADMISSION_INACTIVE"),
+        ] {
+            assert_eq!(code(CommandError::Rejected(rejection)), expected);
+        }
+        assert_eq!(
+            code(CommandError::Schedule(Error("SCHEDULE_PIN_MISMATCH"))),
+            "DAILY_OPERATOR_ADMISSION_SCHEDULE_MISMATCH"
+        );
+        // A failed SQLite commit (not constructible here), I/O or integrity
+        // fault may follow or mask a commit.
+        for uncertain in [
+            CommandError::Io(std::io::Error::other("lost reply")),
+            CommandError::Format,
+            CommandError::Artifact(Error("x")),
+            CommandError::Selection(Error("x")),
+        ] {
+            assert_eq!(code(uncertain), "DAILY_OPERATOR_ADMISSION_UNCONFIRMED");
+        }
+        assert_eq!(
+            wake_error(WakeError::Acceptance(CommandError::Rejected(
+                Rejection::Stale
+            )))
+            .0,
+            "DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED"
+        );
     }
 }

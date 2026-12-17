@@ -239,7 +239,7 @@ fn journey(flow: &Path, group: &str) {
         schedule("wake-once", &crossed, false)
             .as_str()
             .unwrap()
-            .ends_with("DAILY_OPERATOR_ADMISSION_UNCONFIRMED")
+            .ends_with("DAILY_OPERATOR_ADMISSION_STALE")
     );
     let refused = schedule("resolve", &crossed, true);
     assert_eq!(refused["admission"], inconclusive["admission"]);

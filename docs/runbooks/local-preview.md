@@ -1734,8 +1734,18 @@ directory, `request_key`, sealed snapshot and window, and set
 `expected_revision` and `after` to the previous poll's successor checkpoint.
 Until that request runs, its `resolve` is inconclusive. `wake-once` refuses
 to admit a later request that names the earlier window, after the checkpoint
-has advanced past it. Provisioning, waking or resolving the earlier request
-with a later window is refused. Neither returns the original receipt.
+has advanced past it, with `DAILY_OPERATOR_ADMISSION_STALE`. Provisioning,
+waking or resolving the earlier request with a later window is refused.
+Neither returns the original receipt.
+
+A refused admission names its reason: `DAILY_OPERATOR_ADMISSION_STALE`,
+`_CONFLICT`, `_INVALID`, `_INACTIVE` or `_SCHEDULE_MISMATCH` mean this call
+admitted nothing. Do not work around them by retrying under another request;
+`_CONFLICT` can mean an earlier call already admitted the occurrence, so
+resolve it. Only `DAILY_OPERATOR_ADMISSION_UNCONFIRMED` (a storage or
+integrity failure) leaves the outcome unknown: stop and run `flow schedule
+resolve` on the original profile, never `wake-once` again. See the
+repository's `docs/development/trigger-launch-binding.md` for the full list.
 
 #### Schedule one nonempty orders batch
 

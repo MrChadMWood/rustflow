@@ -264,10 +264,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let deployment = config.deployment();
     let directory = config.native_db.parent().ok_or(CONFIG)?;
     if deployment.namespace != NAMESPACE
-        || config
-            .wake
-            .as_ref()
-            .is_some_and(|wake| !wake.is_valid() || wake.observed_utc != DAY)
+        || config.wake.as_ref().is_some_and(|wake| {
+            wake.page_periods(config.cadence()).is_err() || wake.observed_utc != DAY
+        })
         || !std::fs::symlink_metadata(directory).is_ok_and(|meta| meta.mode() & 0o777 == 0o700)
     {
         return Err(CONFIG);
