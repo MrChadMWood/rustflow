@@ -79,6 +79,16 @@ schema, row counts, exact member order and typed outcome identities before
 the CLI applies a run filter. It does not use the publisher's recovery or
 sync paths. The manifest cannot attest to its own acknowledgement.
 
+With `--inactive-db`, the same installed reader also checks a quiescent
+SQLite snapshot. It requires an inactive deployment under the batch's original
+namespace and incarnation, then uses the existing exact batch lookup in the
+same read-only transaction. The original ACK pin and all accepted outcome rows
+must agree with the independently pinned manifest and Parquet. This is a
+selected positive batch check, separate from copy custody, managed scope
+handoff, or shared-storage protocol. An original directory retained at the
+same path and an independent copy of the two archive objects are both
+eligible; new pack files do not substitute for an original batch.
+
 ## Exact references for a retirement proposal
 
 `HistoryArchive::read_batch_references` consumes an exact retained
@@ -542,6 +552,24 @@ refuses a missing original manifest or Parquet file even beside a newer pack
 containing the same rows. `inspect-pack` then reads the detached packs by
 their own exact pins and rejects crossed, missing and damaged input. The
 journey uses append-only retention and does not exercise reader retirement.
+
+To extend that journey, supply the newer reader console:
+
+```sh
+python3.14 -B tools/tests/packed_history.py "$INSTALLED_FLOW" \
+  --inactive-reader "$FLOW_WITH_INACTIVE_ACK_INSPECTION"
+```
+
+This leaves the original archive and successor catalog in place, takes a
+fresh inactive SQLite metadata copy, and then moves the original native
+database, control directory and task source offline. Both batches of the
+old reader agree with the copy's original ACKs and exact typed rows, from the
+original archive path and separately retained objects. The old sealed root,
+original archive bytes and successor head stay intact. An active database,
+a missing SQL ACK, a changed outcome digest and a missing original Parquet
+file beside a newer pack all refuse. This is same-host filesystem evidence;
+independently provisioned hosts and versioned-object archive access are
+unqualified.
 
 The restart fixture kills a subprocess immediately before or after the layout
 link and retries two- and four-batch packs with the installed CLI. It checks
