@@ -74,6 +74,8 @@ GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
     flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
     flow_native_v1.declared_write TO recovery_reader;
 SQL
+# Deliberate-repeat history revalidates that neither pinned consumption scope
+# is bound to strict ordered capture, so the reader needs that table as well.
 admin repeat_history <<'SQL'
 REVOKE ALL ON DATABASE repeat_history FROM PUBLIC;
 GRANT CONNECT ON DATABASE repeat_history TO recovery_reader;
@@ -82,7 +84,7 @@ GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.write_reservation,
     flow_native_v1.invocation, flow_native_v1.attempt, flow_native_v1.acceptance,
     flow_native_v1.declared_write, flow_native_v1.deliberate_repeat,
     flow_native_v1.deliberate_repeat_use, flow_native_v1.worker, flow_native_v1.non_start_use,
-     flow_native_v1.protected_key TO recovery_reader;
+    flow_native_v1.protected_key, flow_native_v1.ordered_capture_scope TO recovery_reader;
 SQL
 admin held_history <<'SQL'
 REVOKE ALL ON DATABASE held_history FROM PUBLIC;
@@ -149,6 +151,13 @@ repeat_read deliberate-repeat repeat-still-held-replacement >"$scratch/repeat-re
 repeat_read hold repeat-still-held >"$scratch/repeat-hold-after.json"
 admin repeat_history -c "$deactivate"
 repeat_read deliberate-repeat repeat-still-held >"$scratch/repeat-inactive.json"
+# Without the ordered-scope read the audit cannot be validated: a read failure,
+# never a successful miss or an unvalidated record.
+admin repeat_history -c 'REVOKE SELECT ON flow_native_v1.ordered_capture_scope FROM recovery_reader'
+if repeat_read deliberate-repeat repeat-still-held >"$scratch/repeat-read-failed.json"; then
+    echo 'deliberate-repeat unexpectedly succeeded without ordered-scope SELECT access' >&2
+    exit 1
+fi
 
 # Read the committed audit pair by original invocation, not the replacement.
 # The original remains held, and deactivation must not hide the audit history.
@@ -288,6 +297,9 @@ assert repeat == {
 }, repeat
 
 assert response("repeat-unaudited-hold")["data"]["found"] is True
+error = response("repeat-read-failed")
+assert error["error"]["code"] == "READ_FAILED", error
+assert error.get("data") is None and str(scratch) not in json.dumps(error), error
 for case, run in (
     ("repeat-missing", "repeat-never-authorized"),
     ("repeat-replacement", "repeat-still-held-replacement"),

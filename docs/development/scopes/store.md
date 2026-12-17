@@ -3383,6 +3383,9 @@ separate trusted deliberate-repeat route uses this reservation port.
 Use `flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
 read the decision by the original invocation. For PostgreSQL on Unix, use the
 same trusted `--postgres-socket` read-only connection as other recovery reads.
+The read revalidates both pinned consumption scopes against strict ordered
+capture, so the reader role also needs `SELECT` on `ordered_capture_scope`;
+without it the command reports `READ_FAILED`, never a miss.
 The response includes the original hold and scopes, recording authority, actor,
 reason, named replacement, and `possible_overlap_and_duplicate_effects` risk.
 `found` reports whether the audit exists, not whether any work can claim.
