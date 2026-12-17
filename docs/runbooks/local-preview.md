@@ -412,7 +412,8 @@ modules; they do not use bytecode caches. A worker-side pin mismatch produces
 no task result and follows the existing uncertain-attempt handling.
 Use a standalone module or regular packages from a trusted installation.
 The pin covers wheel-owned Python source; other distributions, interpreter
-startup, and non-Python resources are part of the trusted environment.
+startup, and non-Python resources are part of the trusted environment. The
+verified codec loader does not serve package data through `pkgutil.get_data`.
 A decoder error fails only the consumer of that slot before its task body
 or resources run.
 
