@@ -39,7 +39,9 @@ IMAGE = "postgres:16.4"
 IMAGE_ID = "sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412"
 TRACE_DIR = "trace"
 TIMEOUT = 90
-TAKEOVER_AFTER_HOT_BODIES = 4
+# Takeover and crash trigger after this many hot bodies end, per shape; the
+# fan-out source and one consumer leave seven of its ten hot tasks.
+TAKEOVER_AFTER_HOT_BODIES = {"diamond": 4, "fanout": 2, "chain": 4}
 # The crash treatment waits this long after the trigger so the next claims
 # land and attempts are in flight when the engine dies.
 CRASH_DELAY_S = 0.1
@@ -497,14 +499,25 @@ def timeline(spans, assignments, launch_ns, end_ns, tasks_shape=TASKS, mode="sha
     }
 
 
-def takeover_metrics(tasks, spans, original, trigger_ns, end_ns):
-    """Summarize the replacement boundary from recorded incarnations and spans."""
+def takeover_metrics(tasks, spans, original, trigger_ns, end_ns, *, require_replacement_work=True):
+    """Summarize the replacement boundary from recorded incarnations and spans.
+
+    A live shared replacement races the original cohort, which keeps claiming
+    until the replacement activates. If the original finished every task
+    first, the sample is recorded as not effective (no boundary to measure)
+    unless `require_replacement_work` is set.
+    """
     before = [name for name, row in tasks.items() if row["worker_incarnation"] in original]
     after = [name for name in tasks if name not in before]
-    require(before and after, "takeover must leave work on both sides of the boundary")
+    require(before, "takeover must follow work by the original cohort")
+    if not after:
+        require(not require_replacement_work, "takeover must leave work on both sides of the boundary")
+        return {"effective": False, "tasks_by_original_incarnations": len(before),
+                "tasks_by_replacement_incarnations": 0, "trigger_to_end_ns": end_ns - trigger_ns}
     last_original = max(spans[name]["end_ns"] for name in before)
     first_replacement = min(spans[name]["start_ns"] for name in after)
     return {
+        "effective": True,
         "tasks_by_original_incarnations": len(before),
         "tasks_by_replacement_incarnations": len(after),
         "trigger_to_first_replacement_body_ns": first_replacement - trigger_ns,
@@ -890,7 +903,7 @@ def sample(journey, index, round_, name, workload, source, values, shape="diamon
         if event is None:
             output = finish(run, f"{name} run")
         elif event == "crash":
-            wait_hot_bodies(trace, run, TAKEOVER_AFTER_HOT_BODIES)
+            wait_hot_bodies(trace, run, TAKEOVER_AFTER_HOT_BODIES[shape])
             # Let the next claims land so attempts are in flight at the crash.
             sleep(CRASH_DELAY_S)
             original = {row[0] for row in store.rows(f"SELECT incarnation FROM {store.schema}worker")}
@@ -906,7 +919,7 @@ def sample(journey, index, round_, name, workload, source, values, shape="diamon
             operations["recovery_resume"] = perf_counter_ns() - t0
             revision = json.loads(output)["placement_revision"]
         else:
-            wait_hot_bodies(trace, run, TAKEOVER_AFTER_HOT_BODIES)
+            wait_hot_bodies(trace, run, TAKEOVER_AFTER_HOT_BODIES[shape])
             trigger = time_ns()
             original = {row[0] for row in store.rows(
                 f"SELECT incarnation FROM {store.schema}worker")}
@@ -963,7 +976,8 @@ def sample(journey, index, round_, name, workload, source, values, shape="diamon
     metrics = timeline(spans, assignments, launch, end, tasks_shape, mode)
     check_placement(mode, takeover, metrics["tasks"], original)
     if takeover:
-        metrics["takeover"] = {**takeover_metrics(metrics["tasks"], spans, original, trigger, end),
+        metrics["takeover"] = {**takeover_metrics(metrics["tasks"], spans, original, trigger, end,
+                                                  require_replacement_work=mode == "owned"),
                                "operations_ns": operations, "replacement_cut_refusals": cut_refusals}
     if crash is not None:
         metrics["crash"] = {**crash_metrics(metrics["tasks"], spans, original, crash, end),
@@ -1052,11 +1066,13 @@ def summarize(samples):
                 for key in ("bytes_written", "bytes_read_by_inputs")
             }
         if rows[0]["takeover"]:
+            effective = [r for r in rows if r["takeover"]["effective"]]
+            entry["takeover_effective_samples"] = len(effective)
             entry["takeover_medians_ns"] = {
-                key: med(rows, lambda r: r["takeover"][key])
+                key: med(effective, lambda r: r["takeover"][key])
                 for key in ("trigger_to_first_replacement_body_ns",
                             "last_original_body_end_to_first_replacement_body_ns", "trigger_to_end_ns")
-            }
+            } if effective else None
         if rows[0]["event"] == "crash":
             retried = [r for r in rows if r["crash"]["crash_to_first_retried_body_ns"] is not None]
             entry["crash"] = {

@@ -240,8 +240,23 @@ class PlacementMeasurementTests(unittest.TestCase):
         self.assertEqual(result["tasks_by_replacement_incarnations"], 11)
         self.assertEqual(result["original_bodies_started_after_trigger"], 1)
         self.assertEqual(result["last_original_body_end_to_first_replacement_body_ns"], 10 * MS)
+        self.assertTrue(result["effective"])
         with self.assertRaisesRegex(AssertionError, "both sides"):
             measure.takeover_metrics(rows, spans, {"old", "new"}, trigger, spans[order[-1]]["end_ns"])
+        # A live shared replacement that found no work left is recorded, not measured.
+        late = measure.takeover_metrics(rows, spans, {"old", "new"}, trigger, spans[order[-1]]["end_ns"],
+                                        require_replacement_work=False)
+        self.assertEqual((late["effective"], late["tasks_by_replacement_incarnations"]), (False, 0))
+        self.assertNotIn("trigger_to_first_replacement_body_ns", late)
+        with self.assertRaisesRegex(AssertionError, "original cohort"):
+            measure.takeover_metrics(rows, spans, set(), trigger, spans[order[-1]]["end_ns"],
+                                     require_replacement_work=False)
+
+    def test_triggers_leave_hot_work_after_the_boundary_in_every_shape(self):
+        self.assertEqual(measure.TAKEOVER_AFTER_HOT_BODIES.keys(), measure.SHAPES.keys())
+        for shape, tasks in measure.SHAPES.items():
+            hot = sum(group == "hot" for group, _, _ in tasks.values())
+            self.assertGreaterEqual(hot - measure.TAKEOVER_AFTER_HOT_BODIES[shape], 4, shape)
 
 
     def test_every_shape_is_skewed_closed_and_runs_with_exact_values(self):
