@@ -1214,6 +1214,38 @@ empty capture does not clear the previous backlog. An existing exact inbox
 can confirm a selected landing in its own scope. `run-linked` continues
 to accept only the stock orders capture contract.
 
+#### Capture a correction for an older logical window
+
+For a sealed JSON source, the feed position and the business window can
+advance independently. For example, the source owner can issue plans for
+inventory data from November 1 and November 2, then issue a correction for
+November 1 against the current feed checkpoint. Put the logical day in the
+declared rows, such as a `business_day` string column. Reuse its owner
+`window` digest in the correction plan and supply the current predecessor
+revision and cursor, a new cursor, and the corrected file's exact digest
+and length. The native receipt's `window` pins the whole issued plan, so
+it differs even when the owner window is the same.
+
+Each successful poll has its own commit and materialization. Read the
+correction at the new cut with `capture pending`; a continuation past the
+second accepted revision can find it even though its business day is
+earlier. `capture fetch` verifies its exact revision, commit and
+materialization together. The old source cut and receipts still resolve to
+their original inputs. Changing the plan at an already accepted position
+is refused; replaying the exact plan reopens the original receipt.
+
+This route accepts and selects the historical input. It provides no
+installed destination policy for deciding how that correction affects a
+settled target. The stock previous-nonempty policy orders by accepted
+capture revision, not business day, and the stock orders merge compares
+row contents without a monotonic source-version guard. That merge takes
+stock typed orders inputs; the typed reader projects only the forward
+interval from the current checkpoint.
+Applying corrections to sealed JSON business windows needs a destination
+route bound to an explicit logical-order or source-version policy that
+can consume the new identity while preserving settled receipts. Capture
+acceptance, selection, and replay grant no repeat or reset authority.
+
 #### Schedule one sealed JSON capture
 
 In a fresh stock Linux SQLite workspace, add `scheduled_day` to the
