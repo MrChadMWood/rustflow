@@ -93,11 +93,16 @@ update.
 
 Use `sensor evaluate` with a version 3 profile, the single-target fields
 from version 1, and `mapped_condition`: the absolute path of an owner-private
-[version 2 mapped explanation profile](../development/mapped-claim-contract.md#inspect-a-mapped-condition-at-an-exact-workspace-cut).
+version 2 profile also accepted by `flow mapped explain`. It contains
+`workspace` (absolute path), `workspace_id`, the workspace `incarnation`,
+`workflow_id` (the original workflow command ID), consumer `task` and `input`,
+the registered `asset_binding` for the assigned producer slice, and optional
+`materialization` to require an exact materialization ID.
+
 Use `ordinary-sensor-v1:mapped-condition-v1:<name>` for `trigger`. The native
 store's namespace must match the selected workspace ID; each store has its own
-incarnation. The `at` and `since` values select exact committed workspace cuts
-for the original workflow and binding. They are both required. The workspace
+incarnation. Set the required decimal strings `at` and `since` to exact
+committed workspace cuts for the original workflow and binding. The workspace
 reader authenticates both cuts, including the baseline; a missing cut or a
 sequence inside a commit is refused. The evaluator's cursor does not set the
 baseline, and the profile accepts neither a report nor a proposed catalog cut.
