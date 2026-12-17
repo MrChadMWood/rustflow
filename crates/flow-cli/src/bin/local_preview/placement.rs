@@ -723,6 +723,45 @@ impl Config {
             by_group: compiled.snapshot.group_routes.iter().cloned().collect(),
             require_explicit: compiled.snapshot.require_explicit_routes,
         };
+        // Owned mode partitions the graph: every task resolves to exactly one
+        // domain. Explain an unassigned or doubly assigned task before the
+        // store refuses the same configuration without detail.
+        let mut assigned = compiled
+            .snapshot
+            .tasks
+            .iter()
+            .map(|task| (task.as_str(), Vec::new()))
+            .collect::<BTreeMap<_, Vec<&str>>>();
+        for (name, spec) in domains {
+            let groups = TaskGroups::new(
+                compiled.snapshot.tasks.clone(),
+                compiled.snapshot.groups.clone(),
+            )
+            .map_err(|_| Error::PlacementConfig)?;
+            let members = groups
+                .expand(&spec.members)
+                .map_err(|_| Error::PlacementConfig)?;
+            for task in &members {
+                assigned
+                    .get_mut(task.as_str())
+                    .ok_or(Error::PlacementConfig)?
+                    .push(name);
+            }
+        }
+        let partition = assigned
+            .iter()
+            .filter_map(|(task, domains)| match domains.as_slice() {
+                [] => Some(format!("task {task} is in no domain")),
+                [_] => None,
+                _ => Some(format!("task {task} is in domains {}", domains.join(", "))),
+            })
+            .collect::<Vec<_>>();
+        if !partition.is_empty() {
+            return Err(Error::PlacementRoutes(format!(
+                "owned domains must assign every task to exactly one domain: {}; owned mode has no shared tasks, so add each task to one domain or omit domains for shared mode",
+                partition.join("; ")
+            )));
+        }
         for (name, spec) in domains {
             let groups = TaskGroups::new(
                 compiled.snapshot.tasks.clone(),
@@ -1681,6 +1720,51 @@ mod tests {
         let queued = routes_error_free(&domain("both", common), &["a", "b"]);
         assert_eq!(queued.offline_only, BTreeSet::from(["b".into()]));
         assert!(queued.snapshot.offline_profiles.contains_key("both"));
+    }
+
+    #[test]
+    fn owned_domains_must_partition_the_graph_and_say_which_task_does_not() {
+        let config = |domains: serde_json::Value| {
+            json!({
+                "groups": {"ingestion": {"tasks": ["extract", "load"]},
+                           "loading": {"tasks": ["load"]}},
+                "profiles": {"local": {}},
+                "domains": domains,
+            })
+        };
+        let owned = |group: &str| {
+            json!({"members": {"groups": [{"name": group, "scope": "direct"}]},
+                   "owner_slot": "local"})
+        };
+        // The shared ingestion task of a mixed shared/owned plan is named.
+        assert_eq!(
+            routes_error(
+                &config(json!({"load_tasks": owned("loading")})),
+                &["extract", "load", "report"]
+            ),
+            "owned domains must assign every task to exactly one domain: \
+             task extract is in no domain; task report is in no domain; \
+             owned mode has no shared tasks, so add each task to one domain \
+             or omit domains for shared mode"
+        );
+        // A task selected by two domains names both instead of either.
+        assert_eq!(
+            routes_error(
+                &config(json!({"ingest": owned("ingestion"), "load_tasks": owned("loading")})),
+                &["extract", "load"]
+            ),
+            "owned domains must assign every task to exactly one domain: \
+             task load is in domains ingest, load_tasks; owned mode has no shared \
+             tasks, so add each task to one domain or omit domains for shared mode"
+        );
+        // An exact partition passes this check.
+        routes_error_free(
+            &config(
+                json!({"ingest": {"members": {"tasks": ["extract"]}, "owner_slot": "local"},
+                           "load_tasks": owned("loading")}),
+            ),
+            &["extract", "load"],
+        );
     }
 
     #[test]

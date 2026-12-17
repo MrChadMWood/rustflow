@@ -749,3 +749,22 @@ Run the SQLite retry composition with
 `python3 -B tests/installed/ordinary_placed_json_retry.py /absolute/path/to/preview.whl`.
 Run the PostgreSQL retry composition with
 `python3 -B tests/installed/ordinary_postgres_placed_json_retry.py /absolute/path/to/preview.whl`.
+
+### Check the whole configurable-worker story (R32-K)
+
+`python3 -B tests/installed/ordinary_configurable_workers.py /absolute/path/to/preview.whl`
+(add `--postgres` for the private Unix-socket PostgreSQL 16 lane) runs one
+ordinary run through four placement revisions. Workers with distinct group
+profiles run `extract` and `load`. Without any profile edit, `extract_more`
+is then added to `ingestion`. During admitted claims, one local worker that
+selects both groups replaces them, and `loaders` loses its capability. Finally
+the logical `local` slot restarts. Admitted tasks complete on their original
+fences and stale runners admit nothing. Accepted predecessors are consumed
+exactly, and an explicit revocation hold blocks its successor. Nothing reruns.
+The check also places one two-asset producer as a single invocation. On
+PostgreSQL it refuses a shared task beside an owned domain with its explanation,
+then hands the owned `load_tasks` domain to a restarted `loaders` slot while
+`load` is still admitted. Workers are local slots on one host.
+Shared/owned throughput is compared separately by
+`tools/ordinary_placement_measurement.py`
+([placement modes](../../benchmarks/ordinary-placement-modes.md)).

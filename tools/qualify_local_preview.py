@@ -595,6 +595,8 @@ JOURNEYS = (
             journey("ordinary_shared_join"),
             journey("ordinary_route_claim_race"),
             postgres("ordinary_route_claim_race"),
+            journey("ordinary_configurable_workers"),
+            postgres("ordinary_configurable_workers"),
             postgres("ordinary_shared_join"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
