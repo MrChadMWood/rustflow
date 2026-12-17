@@ -634,6 +634,19 @@ pub(super) fn expire_native_phase_for_test(connection: &Connection) {
     }
 }
 
+/// Deterministic elapsed deadline for an already active operation: change only
+/// this allowance's clock sample to its opening-anchored deadline. The ordinary
+/// next check must still discover and latch `ARTIFACT_DEADLINE`.
+#[cfg(test)]
+pub(in crate::workspace) fn advance_clock_to_deadline_for_test(connection: &Connection) {
+    let state = active(connection).expect("test owns a native read operation");
+    assert!(state.allowance.failure().is_none());
+    state
+        .allowance
+        .advance_clock_to_deadline
+        .store(true, Ordering::Relaxed);
+}
+
 #[cfg(test)]
 pub(in crate::workspace) fn remaining_work(connection: &Connection) -> usize {
     active(connection)

@@ -845,7 +845,7 @@ fn mapped_passive_operation_controls(
     );
     assert_eq!(inspect_depth(0).unwrap(), expected_dependencies);
 
-    // A real elapsed deadline, after warming the complete proof in the same
+    // An elapsed deadline, after warming the complete proof in the same
     // operation, must refuse cached data without refreshing reader/operation.
     let reader = Snapshot::open(path, p).unwrap();
     let operation = match diagnostic_budget {
@@ -886,11 +886,9 @@ fn mapped_passive_operation_controls(
             })
         );
     }
-    let lifetime = std::time::Duration::from_millis(p.limit("reader_lifetime_ms").unwrap() as u64);
-    let expiry = reader.opened_at.checked_add(lifetime).unwrap();
-    std::thread::sleep(
-        expiry.saturating_duration_since(Instant::now()) + std::time::Duration::from_millis(1),
-    );
+    // Reach this operation's opening-anchored deadline deterministically rather
+    // than sleeping a loaded host past it: only the allowance clock sample moves.
+    read_operation::advance_clock_to_deadline_for_test(&reader.connection);
     assert_eq!(
         reader.materialization_dependencies(materialization),
         Err(Error("ARTIFACT_DEADLINE"))
@@ -982,9 +980,9 @@ fn mapped_passive_operation_controls(
         Some(expected_source)
     );
     eprintln!(
-        "mapped_passive_source_work={work} source_reply_bytes={reply_bytes} query_rows_adjacent_pass={passing_rows} inherited_completion_frames_adjacent_pass={inherited_frames} document_depth={} elapsed_deadline_ms={} fresh_retry=true",
+        "mapped_passive_source_work={work} source_reply_bytes={reply_bytes} query_rows_adjacent_pass={passing_rows} inherited_completion_frames_adjacent_pass={inherited_frames} document_depth={} reader_lifetime_ms={} deadline=CLOCK_ADVANCED fresh_retry=true",
         p.limits.depth,
-        lifetime.as_millis()
+        p.limit("reader_lifetime_ms").unwrap()
     );
 }
 
@@ -1109,12 +1107,7 @@ fn diagnostic_operation(
     budget: usize,
     started: Instant,
 ) -> read_operation::Operation {
-    let mut meter = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap();
-    assert_eq!(meter.profile_id, original.profile_id);
+    let mut meter = original.clone();
     // Internal test-only outer work injection, not a valid successor profile.
     // In particular, the original document/node bounds are NOT increased.
     meter.payload["limits"]["parser_work"] = budget.to_string().into();
@@ -1689,8 +1682,15 @@ fn genuine_fixture_with_lineage(
     } = settings;
     // Complete positive impact/reuse/mapping workloads use the explicit task
     // candidate. Retained injected diagnostics still describe the original
-    // profile; exact/short/zero controls below keep their original assertions.
+    // profile's work and space limits; exact/short/zero controls below keep
+    // their original assertions.
     assert!(!task_candidate || diagnostic_budget.is_none());
+    // These composed debug fixtures assert work, bytes, rows, identity and
+    // rollback, not wall-clock time. Bind the fresh workspace to the private
+    // fixture profile that raises only the reader/owner wall-clock lifetimes,
+    // so host load cannot expire a long-lived reader or writer before an oracle
+    // is reached. Deadline oracles below use explicit expiry anchors.
+    let profile_bytes = &crate::test_profiles::fixture_profile_bytes(profile_bytes)[..];
     let p = flow_model::profile::parse(profile_bytes, true).unwrap();
     let mut cleanup_short = flow_model::profile::parse(profile_bytes, true).unwrap();
     cleanup_short.payload["limits"]["transaction_batch_events"] = "1".into();

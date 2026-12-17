@@ -1,0 +1,62 @@
+//! Private operational profiles for long native debug fixtures.
+//!
+//! Candidate profiles bound a reader at `reader_lifetime_ms` (1024 ms) and an
+//! owner at `invocation_deadline_ms`, both measured on the wall clock from the
+//! Snapshot/Store opening. A composed debug fixture keeps one reader or writer
+//! open across many unoptimized proof phases, so on a loaded host the wall
+//! clock alone could expire it before the oracle under test was reached. That
+//! is a false failure: those fixtures assert work, bytes, rows, identity and
+//! rollback, not elapsed time.
+//!
+//! Such fixtures bind a fresh workspace to a private finite profile that only
+//! raises these two wall-clock lifetimes and is re-identified, so the workspace
+//! header and every reader use that profile's own identity. Work, byte, row,
+//! node, depth and other limits are unchanged. Deadline oracles inside the
+//! fixtures stay deterministic: they back-date a reader's opening anchor
+//! (`opened_at - lifetime`) or advance an active operation's clock sample to its
+//! deadline, so the ordinary deadline check still discovers and latches the
+//! refusal. Real elapsed-time expiry remains covered by the short-lifetime
+//! read-operation, launch and source tests that sleep past an explicit bound.
+use flow_model::{identity, profile, profile::OperationalProfile};
+
+/// Finite reader lifetime for composed debug fixtures (5 minutes).
+pub(crate) const FIXTURE_READER_LIFETIME_MS: &str = "300000";
+/// Finite owner invocation deadline for composed debug fixtures (15 minutes).
+pub(crate) const FIXTURE_INVOCATION_DEADLINE_MS: &str = "900000";
+
+/// The candidate document with only the wall-clock lifetimes raised and a
+/// recomputed `profile_id`. Parsing the returned bytes revalidates it.
+pub(crate) fn fixture_profile_bytes(candidate: &[u8]) -> Vec<u8> {
+    let parsed = profile::parse(candidate, true).unwrap();
+    let mut document = parsed.payload;
+    document["limits"]["reader_lifetime_ms"] = FIXTURE_READER_LIFETIME_MS.into();
+    document["limits"]["invocation_deadline_ms"] = FIXTURE_INVOCATION_DEADLINE_MS.into();
+    // The identity covers the document without its own `profile_id` field.
+    let id = identity::content_id("profile", &document, parsed.limits).unwrap();
+    document["profile_id"] = id.into();
+    serde_json::to_vec(&document).unwrap()
+}
+
+pub(crate) fn fixture_profile(candidate: &[u8]) -> OperationalProfile {
+    profile::parse(&fixture_profile_bytes(candidate), true).unwrap()
+}
+
+#[test]
+fn fixture_profile_raises_only_wall_clock_lifetimes_under_its_own_identity() {
+    let candidate: &[u8] = include_bytes!("../../../profiles/candidates/builder-linux.json");
+    let original = profile::parse(candidate, true).unwrap();
+    let fixture = fixture_profile(candidate);
+    assert_ne!(fixture.profile_id, original.profile_id);
+    assert_eq!(fixture.limit("reader_lifetime_ms").unwrap(), 300_000);
+    assert_eq!(fixture.limit("invocation_deadline_ms").unwrap(), 900_000);
+    let mut expected = original.payload.clone();
+    expected["limits"]["reader_lifetime_ms"] = FIXTURE_READER_LIFETIME_MS.into();
+    expected["limits"]["invocation_deadline_ms"] = FIXTURE_INVOCATION_DEADLINE_MS.into();
+    assert_eq!(fixture.payload, expected);
+    assert_eq!(
+        format!("{:?}", fixture.limits),
+        format!("{:?}", original.limits)
+    );
+    assert_eq!(fixture.query_rows, original.query_rows);
+    assert_eq!(fixture.query_bytes, original.query_bytes);
+}

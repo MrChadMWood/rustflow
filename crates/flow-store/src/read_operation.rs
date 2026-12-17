@@ -27,9 +27,9 @@ pub(super) use operation::{
 };
 #[cfg(test)]
 pub(super) use operation::{
-    expire_after_native_phase, latch_artifact_deadline_for_test, observation_composition_usage,
-    observation_memory_remaining, remaining_work, scratch_remaining_probe,
-    take_observation_cohort_join, work_available,
+    advance_clock_to_deadline_for_test, expire_after_native_phase,
+    latch_artifact_deadline_for_test, observation_composition_usage, observation_memory_remaining,
+    remaining_work, scratch_remaining_probe, take_observation_cohort_join, work_available,
 };
 #[cfg(test)]
 use operation::{
