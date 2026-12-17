@@ -128,6 +128,18 @@ run_case native_once_discovery once_recovery_postgres gated_once_discovery_pages
 docker exec "$cid" createdb -U postgres native_stable_partition_once
 run_case native_stable_partition_once stable_partition_once_postgres stable_partition_once_guard_survives_membership_successor
 
+# R32 once-only cases P29-P32/W19/W20; the held lease-loss scope must survive a hard restart.
+docker exec "$cid" createdb -U postgres native_once_cases_lease
+run_case native_once_cases_lease once_only_cases_postgres lease_loss_keeps_admission_and_hold_and_new_runs_cannot_bypass_it
+docker exec "$cid" createdb -U postgres native_once_cases_completed
+run_case native_once_cases_completed once_only_cases_postgres completed_once_scope_is_not_repeated_but_new_logical_operations_follow_policy
+docker exec "$cid" createdb -U postgres native_once_cases_release
+run_case native_once_cases_release once_only_cases_postgres exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate
+docker kill --signal=KILL "$cid" >/dev/null
+docker start "$cid" >/dev/null
+ready
+run_case native_once_cases_lease once_only_cases_postgres lease_loss_held_scope_survives_server_restart
+
 docker exec "$cid" createdb -U postgres native_protected_source
 run_case native_protected_source protected_postgres admission_race_regrouping_loss_and_rollback
 docker exec "$cid" createdb -U postgres native_protected_resource_loss

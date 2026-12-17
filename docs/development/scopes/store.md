@@ -1392,6 +1392,37 @@ and retains the decision and original seal as history. Chaining a replacement
 and public replacement reservation are not supported. PostgreSQL rechecks guard
 ownership and exclusion after acquiring ordered write anchors.
 
+#### Once-only failure-matrix checks
+
+`flow-runtime/tests/once_only_cases_sqlite.rs` and
+`flow-store-postgres/tests/once_only_cases_postgres.rs` cover the ungated and
+authorized gated routes through the trusted `run_gated_once` and
+`run_once_replacement` worker seams. Bodies of refused dispatches must not run.
+
+- Lease loss (R32-P29): `recover_expired` returns `Held` and retains the
+  original attempt, epoch 1, reason and full write set. The lost fence cannot
+  renew or obtain another grant. No route claims the original again after
+  reopen, a peer connection, or a hard PostgreSQL restart. Cancellation keeps
+  the hold.
+- New run or backfill on a held scope (R32-P30): fresh once-only, gated, whole-asset,
+  ordinary scoped, and new operation-key runs over the scope stay blocked,
+  including runs with edited definitions. A sibling partition and a task
+  without writes complete.
+- Completed scope requested again (R32-P31/W19): non-empty and empty successful
+  outcomes release exclusion but keep guards. The same repeat routes stay
+  refused. On a recurring target with operation-scoped admission, the same
+  operation key is refused and a new operation key is admitted.
+- Exclusion release without repeat (R32-P32/W20): queued gated replacements and
+  queued reruns do not start after release, and release records no repeat
+  decision. A risk-labelled deliberate repeat is separate history. It runs
+  only through an explicit `run_once_replacement`, which runs once.
+
+The SQLite check uses `release_without_repeat`. PostgreSQL has only
+`release_stopped_and_assessed`, which refuses a gated original with
+`Conflict` and leaves the hold unchanged. A gated PostgreSQL hold stays held
+until once recovery or held resolution handles it. `ready_gated_once` is a hint and can list a guard-blocked
+candidate. Reservation refuses it.
+
 ### Protected required materializations
 
 SQLite trusted planners can pin a non-subsettable materialization contract and

@@ -1299,8 +1299,13 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "A completed once-only partition cannot be repeated by any new run or route on SQLite or PostgreSQL. Under operation-scoped admission, a recurring target refuses the completed operation key from a new run with an edited definition, admits a distinct new operation key, and keeps both receipts. A once-per-partition scope admits only a new partition identity.",
+        "limitations": "Native store and runtime worker seams with fixture bodies, not an installed Python journey or real external effects. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped."
+      }
     },
     {
       "acceptance_id": "R32-W20",
@@ -1316,8 +1321,13 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "Hold release records no once-recovery decision and starts no queued repeat on either store. On both stores and both routes, a separate deliberate repeat records actor, reason, original hold, named replacement, and AcceptPossibleOverlapAndDuplicateEffects. Recording does not release exclusion or dispatch. Only an explicit run_once_replacement runs the replacement, exactly once; a later invocation does not run its body.",
+        "limitations": "Native store and runtime worker seams with fixture bodies, not an installed Python journey or real external effects. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped. PostgreSQL has no exclusion-only release for a gated original; see R32-P32."
+      }
     },
     {
       "acceptance_id": "R32-W21",
@@ -2440,8 +2450,13 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "On SQLite and PostgreSQL 16.4, an ungated once-only claim and an authorized gated once-only attempt each lose their lease. recover_expired returns Held, keeping the original attempt, epoch 1, PriorDispatchUnresolved, and the full write set, and the hold is listed. The lost fence cannot renew or obtain a new grant. The original cannot be claimed or reserved again, and the trusted run_gated_once body does not run. This holds after reopen or a peer connection. On PostgreSQL it also holds after a SIGKILL server restart. Cancellation keeps the same held attempt.",
+        "limitations": "Native store and runtime worker seams with fixture bodies, not an installed Python journey or real external effects. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped."
+      }
     },
     {
       "acceptance_id": "R32-P30",
@@ -2457,8 +2472,13 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "While a once-only scope is held after lease loss, these new runs stay blocked on both stores: a once-only rerun with an edited definition, revision, and task; a gated rerun through run_gated_once; a whole-asset backfill; an ordinary scoped partition backfill; a new operation-key run; and a run that writes only the ancillary resource. The block holds across reopen, peers, and a PostgreSQL restart. A sibling partition backfill and a task without writes complete.",
+        "limitations": "Native store and runtime worker seams with fixture bodies, not an installed Python journey or real external effects. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped. Backfills are fixture invocations over declared write scopes, not the public backfill planner."
+      }
     },
     {
       "acceptance_id": "R32-P31",
@@ -2474,8 +2494,13 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "A gated once-only original completes with both a non-empty and an empty successful outcome through run_gated_once. Exclusion is released, and the original is NotExpired and AlreadyAccepted. On both stores, after reopen or a peer connection, these requests are refused and no body runs: the same invocation, a requested-again gated run, a new run of the same partition, a whole-asset backfill, an ordinary overwrite, and a new operation key on the once scope. The original receipt is unchanged.",
+        "limitations": "Native store and runtime worker seams with fixture bodies, not an installed Python journey or real external effects. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped."
+      }
     },
     {
       "acceptance_id": "R32-P32",
@@ -2491,8 +2516,13 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
+        "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
+        "covers": "After an authorized original loses its lease, a queued exact gated replacement and a queued fresh once-only rerun are submitted, then the operator releases exclusion. On SQLite, release_without_repeat covers ungated and gated originals. On PostgreSQL, the assessed release covers ungated originals. Neither queued repeat starts, and neither does the original. The trusted worker bodies do not run, ordinary discovery does not offer them, and asset guards still refuse ordinary writers. recover_expired reports ExclusionReleased, and independent work on the released resource proceeds.",
+        "limitations": "Native store and runtime worker seams with fixture bodies, not an installed Python journey or real external effects. One PostgreSQL deployment on one host. Leases lapse by short renewal deadlines, not network partitions. Native fencing does not prove that the old process stopped. PostgreSQL has no exclusion-only release for a gated original. Its assessed release refuses with Conflict, the hold stays unchanged, and queued repeats still do not start. Gated discovery is a hint and can list a guard-blocked candidate that reservation refuses."
+      }
     },
     {
       "acceptance_id": "R32-P33",
