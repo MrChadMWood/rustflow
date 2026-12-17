@@ -55,6 +55,8 @@ pub(crate) mod mapped;
 mod mapped_window;
 #[path = "materialize.rs"]
 mod materialize;
+#[path = "monthly_materialization.rs"]
+pub(crate) mod monthly_materialization;
 #[path = "named.rs"]
 mod named;
 #[path = "object_io.rs"]

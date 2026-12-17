@@ -349,57 +349,58 @@ file it also includes the exact local artifact reference and verifies the
 bytes. A changed Definition or binding pin, missing output, or unavailable or
 damaged artifact refuses. Inline JSON v1 and local file v1 are supported.
 
-`test_stock_binds_original_yaml_month_receipts_and_artifact` uses the same
-fixture setup above. After preparing and executing authored YAML on the
-development console, it checks a month with one inline and one file input on
-the stock console. It compares the original binding after removing the
-authoring inputs and registering a new relation, then exercises wrong pins
-and missing or corrupted bytes, including a missing retained YAML capture
-with the prepared bundle still intact. Binding creates no task admission
-or file descriptor; `mapped explain` does not require the separately retained
-capture or verify input artifact bytes.
+#### Materialize the unselected monthly consumer
 
-Stock execution of that Definition remains unsupported. `flow materialize
---yaml` checks the full manifest and refuses the mapped shape before opening
-the project or a writer. `flow mapped run-window` admits the stock
-profile's named scalar roots and optional publication, rather than a prepared
-Definition with independently registered inputs. `flow mapped project`
-consumes one owner-approved origin with a fixed scalar projection.
+Prepare the authored YAML with source locations and run only its two
+predecessors in the original workspace (`--select-task hour_a --select-task
+hour_b` in the fixture). Use that workflow and Definition in the binding
+profile. The binding report must have a null `consumer_command_id`: selecting
+the consumer in the original workflow gives its driver execution authority
+and the stock monthly route refuses it.
 
-#### Native monthly submission and claim
+```sh
+flow mapped run-monthly /absolute/private/monthly-binding.json --binding-pin "$binding_pin"
+```
 
 `Snapshot::stage_monthly_materialization` authenticates the captured YAML
-construction with the expected binding pin. This stock SQLite slice stages one
+construction with the expected binding pin. The stock SQLite route stages one
 inline JSON v1 predecessor and one local file v1 predecessor (up to 1 MiB), and
 requires a single declared, partitioned, managed JSON v1 asset output. File
-bytes are copied and verified in the same read, so the stage owns the verified
-bytes independently of the original path. The binder JSON does not construct
-the stage.
+bytes are copied and verified in the same read, then passed to the prepared
+callable through a sealed descriptor. The callable receives the pinned
+partition key and a read-only managed input file. The binder JSON grants
+no execution authority.
 
-The trusted local runner can submit the stage with
-`SqliteTaskStore::submit_monthly_materialization` in a dedicated native
-deployment. The existing scoped-output submission transaction stores one
-versioned plan containing the retained callable and source identities,
-partition key and asset coordinate, declared codec, and original receipt map.
-Exact submission replay retains the original invocation. At the normal native
-attempt-insert boundary, `claim_monthly_materialization` compares this complete
-plan before inserting the first attempt and slice reservation. It returns the
-matched executable and staged inputs to the runner. Ordinary discovery,
-claim, and completion refuse that reserved route.
+The route keeps one native submission in `monthly-native.sqlite` inside the
+original workspace. The existing scoped-output submission and claim retain
+and check the exact callable, captured source, original receipts, declared
+codec and coordinate before reserving the slice. The runner uses the reviewed
+fixed Python runtime and sealed prepared closure. It publishes up to 2 KiB of
+JSON v1 in the local CAS and accepts the partitioned output through the
+ordinary fenced transaction. An unconfirmed effect leaves the attempt and
+reservation held; repeating the command cannot dispatch it again.
 
-To exercise this boundary, set `RF_MONTHLY_NATIVE_FIXTURE` to the fresh
-`monthly-*` directory from `test_stock_binds_original_yaml_month_receipts_and_artifact`
-above, and run:
+The response contains the accepted receipt and exact bundle. Invoking the
+same command again with the same pin returns the original response even when
+the captured source and CAS bytes are offline. Crossed selectors and pins
+refuse. `flow materialize --yaml` still refuses this mapped shape through
+the unpartitioned bytes route.
+
+`test_stock_binds_original_yaml_month_receipts_and_artifact` exercises stock
+execution after removing the authoring files, crossed pins, missing or
+corrupted original bytes, and exact offline replay. The stopped fixture
+exercises refusal for a consumer already owned by the development workflow.
+`test_stock_monthly_unconfirmed_effect_keeps_the_original_hold` checks that a
+callable that effects a change before failing is neither accepted nor repeated.
+
+To exercise the native boundary separately, set `RF_MONTHLY_NATIVE_FIXTURE`
+to the retained fixture directory for
+`test_stock_binds_original_yaml_month_receipts_and_artifact` and run:
 
 ```sh
 cargo test --offline --locked -p flow-store --lib \
   authored_month_plan_is_consumed_by_one_native_claim -- --ignored
 ```
 
-This verifies submission and a native claim only. The remaining
-[stock YAML runner](../../crates/flow-cli/src/bin/local_preview/materialize.rs)
-work is dispatching the prepared callable with those staged inputs, publishing
-under the declared codec, and returning the original settled receipt on
-re-entry. Activation also needs to identify a consumer awaiting execution in
-its original workspace; the retained verification fixture has already executed
-its consumer through the development driver.
+The native test checks that crossed receipt pins cannot claim and that ordinary
+discovery, claim, and completion refuse the reserved monthly route.

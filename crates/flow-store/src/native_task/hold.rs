@@ -323,8 +323,9 @@ fn match_release(
         return Err(Rejection::Conflict.into());
     }
     #[cfg(target_os = "linux")]
-    if wanted.summary.invocation.run == super::preview_materialization::RUN
-        && super::preview_materialization::closed(conn)?
+    if wanted.summary.invocation.run == super::preview_materialization::monthly::RUN
+        || (wanted.summary.invocation.run == super::preview_materialization::RUN
+            && super::preview_materialization::closed(conn)?)
     {
         return Err(Rejection::Conflict.into());
     }

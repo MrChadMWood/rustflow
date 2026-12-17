@@ -450,8 +450,11 @@ impl Snapshot<'_> {
                 .ok_or(Error("MONTHLY_WINDOW_NOT_FOUND"))?;
             let consumer = consumer.ok_or(Error("CORRUPT_STORE"))?;
             let consumer_command = &initial["task_commands"][task_path];
-            if binding.is_some() && consumer_command.is_null() {
-                return Err(Error("MONTHLY_MAPPING_CONSUMER_NOT_SELECTED"));
+            // A new native publication can consume an original roots-only
+            // workflow. A child selected by that workflow still belongs to
+            // its driver, even if no completion is visible in this snapshot.
+            if staging && !consumer_command.is_null() {
+                return Err(Error("MONTHLY_MATERIALIZATION_CONSUMER_SELECTED"));
             }
             let names = consumer["input_windows"][window]["input_names"]
                 .as_array()
@@ -600,7 +603,18 @@ impl Snapshot<'_> {
                     if staging {
                         read_operation::native_owned_memory(c, artifact.byte_count() as usize)?;
                         let bytes = self.stage_local_artifact(artifact, MAX_STAGED_INPUT_BYTES)?;
-                        staged_inputs.insert((*name).to_owned(), MonthlyInput::File(bytes));
+                        let result_id = reply["required_inputs"]
+                            .as_array()
+                            .and_then(|inputs| inputs.iter().find(|input| input["input"] == *name))
+                            .and_then(|input| input["output"]["result_id"].as_str())
+                            .ok_or(Error("CORRUPT_STORE"))?;
+                        staged_inputs.insert(
+                            (*name).to_owned(),
+                            MonthlyInput::File {
+                                bytes,
+                                result_id: result_id.into(),
+                            },
+                        );
                     } else {
                         self.verify_local_artifact(artifact)?;
                     }
@@ -657,7 +671,7 @@ impl Snapshot<'_> {
         if inputs.len() != 2
             || inputs
                 .values()
-                .filter(|value| matches!(value, MonthlyInput::File(_)))
+                .filter(|value| matches!(value, MonthlyInput::File { .. }))
                 .count()
                 != 1
             || task["bindings"]
@@ -681,6 +695,13 @@ impl Snapshot<'_> {
             || task["implementation"]["kind"] != "python"
             || task["implementation"]["environment_id"]
                 != construction["bindings"]["environment_id"]
+            || task["effect_contract"]["kind"] != "OPAQUE"
+            || task["resources"]["external"] != object!({})
+            || task["required_validator_ids"] != object!([])
+            || !task["continuation_contract_id"].is_null()
+            || !task["branch_contract_id"].is_null()
+            || !construction["command"]["arguments"]["secret_grants"].is_null()
+            || !construction["command"]["arguments"]["driver_resources"].is_null()
         {
             return Err(unsupported);
         }
@@ -709,10 +730,52 @@ impl Snapshot<'_> {
             scope: declaration.scope.clone(),
             partition: Some(partition.into_coordinate()),
         };
+        let construction_owner = OwnerStamp {
+            incarnation: construction["incarnation"]
+                .as_str()
+                .ok_or(unsupported)?
+                .into(),
+            generation: construction["owner_generation"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(unsupported)?,
+        };
+        let environment = context_records::read(
+            &self.connection,
+            self.profile,
+            &construction_owner,
+            construction["committed_sequence"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(unsupported)?,
+            implementation["environment_id"]
+                .as_str()
+                .ok_or(unsupported)?,
+            context_records::Kind::Environment,
+        )?;
+        let dependencies = environment["payload"]["dependency_files"]
+            .as_array()
+            .ok_or(unsupported)?;
+        let dependency_digest = |path: &str| {
+            dependencies
+                .iter()
+                .find(|file| file["path"] == path)
+                .and_then(|file| file["digest"].as_str())
+                .ok_or(unsupported)
+        };
+        let arguments = &construction["command"]["arguments"];
         StagedMonthlyMaterialization::from_verified(
             report,
             source.root,
-            object!({"definition": implementation, "prepared": descriptor, "yaml_source": yaml_id}),
+            object!({
+                "definition": implementation, "prepared": descriptor, "yaml_source": yaml_id,
+                "configuration": task["configuration"],
+                "interpreter": arguments["interpreter"], "cwd": arguments["cwd"],
+                "interpreter_digest": environment["payload"]["interpreter_digest"],
+                "abi": environment["payload"]["abi"],
+                "sdk_digest": dependency_digest("builtin:flow_sdk/bundle-v1")?,
+                "executor_digest": dependency_digest("builtin:rustflow_worker/task.py")?,
+            }),
             declaration,
             coordinate,
             partition_key,

@@ -3,6 +3,7 @@
 use super::*;
 use flow_model::{
     asset::AssetDeclaration,
+    identity::canonical,
     protected_admission::{StableKey, WriteSet},
     result_bundle::{AssetWriteScope, ScopedOutputSlot},
     source::CapturedSource,
@@ -23,7 +24,7 @@ pub(in crate::native_task) fn exists(tx: &Connection) -> Result<bool> {
 /// producer's workspace. Inline values use the original Result encoding.
 pub enum MonthlyInput {
     Inline(Value),
-    File(Vec<u8>),
+    File { bytes: Vec<u8>, result_id: String },
 }
 
 /// Built only by the authenticated workspace snapshot, through the same
@@ -36,6 +37,7 @@ pub struct StagedMonthlyMaterialization {
     coordinate: AssetCoordinate,
     partition_key: Value,
     output: Value,
+    slot: ScopedOutputSlot,
     inputs: BTreeMap<String, MonthlyInput>,
     writes: WriteSet,
 }
@@ -56,15 +58,13 @@ impl StagedMonthlyMaterialization {
         let invalid = flow_model::Error("MONTHLY_MATERIALIZATION_UNSUPPORTED");
         let field = |key| report[key].as_str().ok_or(invalid);
         let definition = field("definition_id")?;
-        let revision = blob_digest(&flow_model::identity::canonical(
-            &json!([
-                RUN,
-                field("workspace_id")?,
-                field("workflow_id")?,
-                field("consumer_command_id")?
-            ]),
+        let id = invocation_id(
+            field("workspace_id")?,
+            field("workflow_id")?,
+            field("task")?,
+            field("window")?,
             limits,
-        )?);
+        )?;
         let coordinate_id = coordinate.id(limits)?;
         let partition = coordinate.partition.as_ref().ok_or(invalid)?;
         // Write exclusion identifies the data slice, independently of the
@@ -78,7 +78,7 @@ impl StagedMonthlyMaterialization {
             }),
             limits,
         )?;
-        let contract = MaterializedOutputContract::new_scoped(vec![ScopedOutputSlot {
+        let slot = ScopedOutputSlot {
             coordinate: coordinate_id,
             binding,
             scope: AssetWriteScope {
@@ -87,12 +87,13 @@ impl StagedMonthlyMaterialization {
                     &flow_model::identity::canonical(&json!(partition), limits)?,
                 ))?),
             },
-        }])?;
+        };
+        let contract = MaterializedOutputContract::new_scoped(vec![slot.clone()])?;
         let inline_inputs: BTreeMap<_, _> = inputs
             .iter()
             .filter_map(|(name, input)| match input {
                 MonthlyInput::Inline(value) => Some((name, value)),
-                MonthlyInput::File(_) => None,
+                MonthlyInput::File { .. } => None,
             })
             .collect();
         let canonical = flow_model::identity::canonical(
@@ -114,11 +115,7 @@ impl StagedMonthlyMaterialization {
         }
         let canonical = String::from_utf8(canonical).map_err(|_| invalid)?;
         let invocation = Invocation {
-            id: InvocationId {
-                run: RUN.into(),
-                revision,
-                task: field("task")?.into(),
-            },
+            id,
             definition: definition
                 .strip_prefix("definition:")
                 .ok_or(invalid)?
@@ -136,6 +133,7 @@ impl StagedMonthlyMaterialization {
             coordinate,
             partition_key,
             output,
+            slot,
             inputs,
             writes,
         })
@@ -143,6 +141,22 @@ impl StagedMonthlyMaterialization {
 
     pub fn invocation(&self) -> &Invocation {
         &self.invocation
+    }
+
+    pub fn source(&self) -> &CapturedSource {
+        &self.source
+    }
+
+    pub fn implementation(&self) -> &Value {
+        &self.implementation
+    }
+
+    pub fn partition_key(&self) -> &Value {
+        &self.partition_key
+    }
+
+    pub fn inputs(&self) -> &BTreeMap<String, MonthlyInput> {
+        &self.inputs
     }
 
     fn matches_retained(&self, tx: &Connection) -> Result<bool> {
@@ -186,6 +200,23 @@ impl StagedMonthlyMaterialization {
         }
         Ok(())
     }
+}
+
+fn invocation_id(
+    workspace: &str,
+    workflow: &str,
+    task: &str,
+    window: &str,
+    limits: Limits,
+) -> std::result::Result<InvocationId, flow_model::Error> {
+    Ok(InvocationId {
+        run: RUN.into(),
+        revision: blob_digest(&canonical(
+            &json!([RUN, workspace, workflow, task, window]),
+            limits,
+        )?),
+        task: task.into(),
+    })
 }
 
 /// Resolve the fixed coverage projection from the origin-bound plan. This
@@ -249,6 +280,30 @@ impl MonthlyMaterializationAttempt<'_> {
     pub fn inputs(&self) -> &BTreeMap<String, MonthlyInput> {
         &self.staged.inputs
     }
+
+    pub(in crate::native_task) fn validate_completion(
+        &self,
+        tx: &Connection,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<()> {
+        self.staged
+            .check_first_claim(tx, &completion.fence.invocation)?;
+        require(
+            self.admission.fence == completion.fence
+                && completion.commit == format!("local:{}", self.admission.fence.attempt)
+                && completion.status == OutcomeStatus::Succeeded
+                && completion.outcome == bundle.outcome_digest()
+                && bundle.workspace() == self.admission.fence.deployment.namespace,
+        )?;
+        let [output] = bundle.materialized_outputs().ok_or(Rejection::Invalid)? else {
+            return Err(Rejection::Invalid.into());
+        };
+        require(
+            output.coordinate == self.staged.slot.coordinate
+                && output.binding == self.staged.slot.binding,
+        )
+    }
 }
 
 impl SqliteTaskStore {
@@ -305,6 +360,136 @@ impl SqliteTaskStore {
         .map(|admission| {
             admission.map(|admission| MonthlyMaterializationAttempt { admission, staged })
         })
+    }
+
+    pub fn complete_monthly_materialization(
+        &mut self,
+        attempt: &MonthlyMaterializationAttempt<'_>,
+        bytes: &[u8],
+        artifacts: &crate::native_artifacts::LocalArtifacts,
+        deadline: std::time::Instant,
+    ) -> Result<Receipt> {
+        require(
+            bytes.len() as u64 <= MAX_ARTIFACT_BYTES
+                && serde_json::from_slice::<Value>(bytes).is_ok(),
+        )?;
+        let fence = &attempt.admission.fence;
+        executable_origin::require_deployment(&self.deployment, &fence.deployment)?;
+        active_deadline(&self.conn, &self.deployment, fence, now(&self.conn)?)?;
+        let reference = artifacts
+            .install(bytes, MAX_ARTIFACT_BYTES, deadline)
+            .map_err(CommandError::Artifact)?;
+        let slot = &attempt.staged.slot;
+        let bundle = ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs: vec![OutputEvidence {
+                    binding: slot.binding.clone(),
+                    coordinate: slot.coordinate.clone(),
+                    coverage: Coverage::Materialized(reference),
+                }],
+                checks: vec![],
+            },
+        )
+        .map_err(CommandError::Artifact)?;
+        materialization::verify_local_outputs(&bundle, artifacts, MAX_ARTIFACT_BYTES, deadline)?;
+        let completion = Completion {
+            fence: fence.clone(),
+            commit: format!("local:{}", fence.attempt),
+            outcome: bundle.outcome_digest(),
+            status: OutcomeStatus::Succeeded,
+        };
+        self.complete_with(&completion, Some(&bundle), None, None, attempt, None, None)
+    }
+
+    pub fn hold_monthly_materialization(
+        &mut self,
+        attempt: &MonthlyMaterializationAttempt<'_>,
+    ) -> Result<()> {
+        let fence = &attempt.admission.fence;
+        self.write(|tx, deployment| {
+            attempt.staged.check_first_claim(tx, &fence.invocation)?;
+            active_deadline(tx, deployment, fence, now(tx)?)?;
+            retire_lost_attempt(tx, &fence.invocation, fence.epoch, LossPolicy::Hold)?;
+            Ok(())
+        })
+    }
+
+    /// Historical read: require the original selector and binding pin before
+    /// returning the stored receipt and bundle. No workspace or CAS reads.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replay_monthly_materialization(
+        &self,
+        workspace: &str,
+        workflow: &str,
+        task: &str,
+        window: &str,
+        definition: &str,
+        binding_pin: &str,
+        limits: Limits,
+    ) -> Result<Option<(Receipt, ResultBundle, AssetCoordinate)>> {
+        require(
+            matches!(self.schema, NativeSchema::Configured)
+                && self.deployment.namespace == NAMESPACE,
+        )?;
+        let id = invocation_id(workspace, workflow, task, window, limits)
+            .map_err(CommandError::Artifact)?;
+        let tx = self.conn.unchecked_transaction()?;
+        if !exists(&tx)? {
+            return Ok(None);
+        }
+        let stored = read_invocation(&tx, &id)?.ok_or(Rejection::Conflict)?;
+        let raw = coverage::read_contract(&tx, &id)?.ok_or(CommandError::Format)?;
+        if blob_digest(raw.as_bytes()) != stored.invocation.inputs {
+            return Err(CommandError::Format);
+        }
+        let mut plan: Value = serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+        let origin = &mut plan["origin"];
+        require(
+            origin["workspace_id"] == workspace
+                && origin["workflow_id"] == workflow
+                && origin["task"] == task
+                && origin["window"] == window
+                && origin["definition_id"] == definition
+                && origin["binding_pin"] == binding_pin
+                && origin["consumer_command_id"].is_null()
+                && definition.strip_prefix("definition:") == Some(&stored.invocation.definition),
+        )?;
+        origin
+            .as_object_mut()
+            .ok_or(CommandError::Format)?
+            .remove("binding_pin");
+        require(
+            blob_digest(&canonical(origin, limits).map_err(CommandError::Artifact)?) == binding_pin,
+        )?;
+        if stored.state != "accepted" {
+            return Ok(None);
+        }
+        let commit: String = tx.query_row(
+            "SELECT commit_id FROM accepted WHERE (run, revision, task, epoch) = (?1, ?2, ?3, 1)",
+            params![id.run, id.revision, id.task],
+            |row| row.get(0),
+        )?;
+        let receipt = lookup(&tx, NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
+        let bundle = self
+            .read_bundle(&tx, &commit)?
+            .ok_or(CommandError::Format)?;
+        let fence = &receipt.completion.fence;
+        require(
+            fence.invocation == id
+                && fence.epoch == 1
+                && receipt.completion.commit == format!("local:{}", fence.attempt)
+                && receipt.completion.outcome == bundle.outcome_digest(),
+        )?;
+        coverage::validate_completion(&tx, &receipt.completion, Some(&bundle), NAMESPACE)?;
+        let coordinate: AssetCoordinate =
+            serde_json::from_value(plan["coordinate"].take()).map_err(|_| CommandError::Format)?;
+        require(bundle.materialized_outputs().is_some_and(|outputs| {
+            matches!(outputs, [output] if coordinate.id(limits).ok().as_ref() == Some(&output.coordinate))
+        }))?;
+        tx.commit()?;
+        Ok(Some((receipt, bundle, coordinate)))
     }
 }
 
@@ -446,17 +631,18 @@ mod tests {
         assert_eq!(original, b"9");
         fs::write(&blob, b"8").unwrap();
         let changed = prepare(binding_pin);
+        let counts_before_claim = counts();
+        // The exact stage already owns its verified bytes. Claim must not
+        // reopen the producer artifact now that its path contains other bytes.
+        let attempt = store.claim_monthly_materialization(&deployment, &staged, &worker, 30_000);
         fs::write(&blob, &original).unwrap();
         assert!(matches!(
             changed,
             Err(flow_model::Error("ARTIFACT_DIGEST_MISMATCH"))
         ));
-        assert_eq!(counts(), (1, 0, 0, 0));
+        assert_eq!(counts_before_claim, (1, 0, 0, 0));
 
-        let attempt = store
-            .claim_monthly_materialization(&deployment, &staged, &worker, 30_000)
-            .unwrap()
-            .unwrap();
+        let attempt = attempt.unwrap().unwrap();
         assert_eq!(&attempt.admission().invocation, &invocation);
         assert_eq!(attempt.admission().fence.epoch, 1);
         assert_eq!(blob_digest(attempt.source()), source_digest);
@@ -480,7 +666,9 @@ mod tests {
             matches!(&attempt.inputs()["first"], MonthlyInput::Inline(value)
             if value == &json!({"tag":"int","decimal":"7"}))
         );
-        assert!(matches!(&attempt.inputs()["second"], MonthlyInput::File(bytes) if bytes == b"9"));
+        assert!(
+            matches!(&attempt.inputs()["second"], MonthlyInput::File { bytes, .. } if bytes == b"9")
+        );
         assert_eq!(counts(), (1, 1, 1, 0));
         assert!(
             store
