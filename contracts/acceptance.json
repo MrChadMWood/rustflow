@@ -2248,7 +2248,12 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store-postgres --features unix-control --test local_preview_postgres --no-run && python3 -EBs tests/installed/ordinary_postgres_owned_domains.py \"$wheel\" --image postgres:16.4 --stale-fence-probe \"$LOCAL_PREVIEW_POSTGRES_TEST\"",
+        "inputs": "Linux, locked Cargo inputs, the local_preview_postgres test executable from the selected source, an exact stock preview wheel and a cached disposable PostgreSQL 16.4 image.",
+        "covers": "Stock restore assigns a fresh inactive incarnation and preserves settled worker, attempt, grant and receipt evidence. The native probe takes the original worker identity, fence and grant from the source. Old attachment, claim and late acceptance refuse, and stock activation refuses both supplied incarnations. Source and copy histories remain unchanged.",
+        "limitations": "Same-host private PostgreSQL with settled owned-scalar history and a native stale-authority probe. Restore with live attempts or independently running hosts and subsequent activation are unqualified."
+      }
     },
     {
       "acceptance_id": "R32-P22",
