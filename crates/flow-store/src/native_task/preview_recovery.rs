@@ -238,6 +238,9 @@ enum PreviewEvidence {
 }
 
 fn validate_preview_schema(conn: &Connection) -> Result<()> {
+    if super::keyed_children::present(conn)? {
+        return Err(Rejection::Conflict.into());
+    }
     let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {

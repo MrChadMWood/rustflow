@@ -498,6 +498,11 @@ fn check_stock_condition(
         assert!(!invoke(&request).status.success());
     }
 
+    // Start the fixture's follow-up writes with a fresh finite owner budget.
+    // The subprocess probes can outlive the original budget while the fixture
+    // still needs the same owner generation and original workspace cuts.
+    store.owner_started = std::time::Instant::now();
+
     // Register a second original for the same child, plus a later valid
     // materialization of the same output and coordinate under another binding.
     let owner = store.stamp();

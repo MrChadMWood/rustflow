@@ -18,11 +18,13 @@ compatibility or frozen-golden requirement overrides the adopted semantics.
 between native producer acceptance and mapped child submission. It consumes an
 ordinary managed JSON v1 return containing an array of existing `KeyedRowContract`
 rows. For example, a template declaring input `value` can consume
-`[{"key":"east","inputs":{"value":{"tag":"int","decimal":"20"}}}]`.
-The existing row contract checks exact input names and tagged literals. It
-projects keys to NFC without rewriting literals or the original key spelling in
-the canonical row. The complete projection is sorted by canonical key bytes and
-refuses any duplicate key, including equivalent spellings.
+`[{"key":"east","inputs":{"value":20}}]`.
+The stock projection checks exact input names and bounded structural JSON
+values. The separate Definition-declared expansion route retains tagged
+literal validation. Keys are normalized to NFC for identity; the canonical
+row preserves values and the original key spelling. The complete projection
+is sorted by canonical key bytes and refuses duplicate keys, including
+equivalent spellings.
 
 The trusted caller supplies the template declaration digest, including its
 producer and row contract, and selects the exact native invocation, original

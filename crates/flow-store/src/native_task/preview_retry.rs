@@ -302,6 +302,7 @@ impl SqliteTaskStore {
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
+        super::keyed_children::attachment(&tx)?;
         verify_pins(&tx, invocation, &keys, retry, None)?;
         tx.commit()?;
         Ok(())

@@ -9,12 +9,14 @@ use flow_model::{
     preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
     PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
     TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
+};
+use flow_store::{
+    native_artifacts::LocalArtifacts, native_task::keyed_children::KeyedChildInspection,
 };
 use flow_store_postgres::PostgresTasks;
 use serde::Serialize;
@@ -43,6 +45,8 @@ mod child;
 mod db_host_registration;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
+#[path = "keyed.rs"]
+mod keyed;
 #[path = "lease.rs"]
 mod lease;
 #[path = "port_origin/mapped.rs"]
@@ -104,6 +108,7 @@ pub(crate) enum Error {
     RetainedLaunch(flow_model::Error),
     AllMapping(flow_model::Error),
     Contract,
+    KeyedExpansion(flow_model::Error),
     ResumeMismatch,
     LinkedResumeMismatch,
     RerunMismatch,
@@ -161,6 +166,7 @@ impl Error {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
+            Self::KeyedExpansion(error) => return format!("keyed child expansion refused: {error}").into(),
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
@@ -1118,7 +1124,12 @@ fn command() -> Result<u8> {
         },
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
-            report(view.tasks, view.link.as_ref(), view.placement_revision)?;
+            report_with_keyed(
+                view.tasks,
+                view.link.as_ref(),
+                view.placement_revision,
+                view.keyed,
+            )?;
             Ok(0)
         }
         Args::InspectPlacement {
@@ -1448,7 +1459,9 @@ fn command() -> Result<u8> {
             if plan.has_deadlines() && artifact_root.is_some() {
                 return Err(Error::Contract);
             }
-            if environment.is_some() && (plan.placement.is_some() || plan.has_named()) {
+            if environment.is_some()
+                && (plan.placement.is_some() || plan.has_named() || plan.keyed_child.is_some())
+            {
                 return Err(Error::Usage);
             }
             if plan.repair_source.is_some() {
@@ -1511,6 +1524,26 @@ fn command() -> Result<u8> {
                     }
                     let cas =
                         artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
+                    if let Some(template) = &plan.keyed_child {
+                        let mut store = match mode {
+                            Mode::Run => initialize_sqlite(&db)?,
+                            Mode::Resume => {
+                                let reader = store::open_sqlite_read_only(&db)?;
+                                store::open_sqlite_worker(&db, reader.deployment())?
+                            }
+                            Mode::LinkedResume => return Err(Error::Contract),
+                        };
+                        graph.keyed = Some(keyed::Work::bind(&mut store, mode, &graph, template)?);
+                        return run_workers(
+                            &store,
+                            &python,
+                            Workers::Unconfigured(workers),
+                            &graph,
+                            None,
+                            (cas.as_ref(), None),
+                            |deployment| store::open_sqlite_worker(&db, deployment),
+                        );
+                    }
                     run(
                         match mode {
                             Mode::Run => initialize_sqlite(&db)?,
@@ -2404,6 +2437,18 @@ where
     if let Some(pin) = &graph.mapped_sink {
         return mapped_window::report(store.sqlite()?, pin);
     }
+    if graph.keyed.is_some() {
+        let (tasks, keyed) = store
+            .sqlite()?
+            .inspect_local_keyed_children()?
+            .ok_or(Error::Native)?;
+        return Ok(u8::from(!report_with_keyed(
+            tasks,
+            None,
+            None,
+            Some(keyed),
+        )?));
+    }
     let all_succeeded = report_run(store, link)?;
     if let Some(cause) = worker_error {
         return Err(cause);
@@ -2594,6 +2639,7 @@ struct Graph<'a> {
     artifacts: bool,
     objects: Option<ObjectPlan>,
     named: Option<named::Graph>,
+    keyed: Option<keyed::Work>,
     mapped_sink: Option<mapped::ordinary_window::PublicationPin>,
     stop_after_attempt: bool,
     entries: Vec<Entry<'a>>,
@@ -2659,6 +2705,7 @@ impl<'a> Graph<'a> {
             artifacts: plan.artifacts,
             objects,
             named,
+            keyed: None,
             mapped_sink: None,
             stop_after_attempt: false,
             entries,
@@ -2807,6 +2854,7 @@ impl<'a> Graph<'a> {
             artifacts: self.artifacts,
             objects: link.objects.clone(),
             named: None,
+            keyed: None,
             mapped_sink: None,
             stop_after_attempt: false,
             entries,
@@ -3191,6 +3239,7 @@ where
         || named_acceptance.is_some()
         || deferral.is_some();
     let mut exchange_error = None;
+    let mut seal = None;
     loop {
         if store.retired()
             || named_acceptance.as_ref().is_some_and(|owned| owned.retired)
@@ -3220,13 +3269,37 @@ where
                 _ => store.ready()?,
             },
         };
+        if let (Some(keyed), None) = (&graph.keyed, &seal) {
+            let WorkerDb::Standard(store) = &mut store else {
+                return Err(Error::Contract);
+            };
+            seal = keyed.expand(store.sqlite_mut()?, cas.ok_or(Error::Artifact)?)?;
+            if seal.as_ref().is_some_and(|seal| !seal.children.is_empty()) {
+                // The batch may just have become visible after the ready read.
+                continue;
+            }
+        }
         let mut ran = false;
         for id in ready.into_iter().chain(continuation.cloned()) {
             if stop_on_error && stop.load(Ordering::Relaxed) {
                 return Ok(exchange_error);
             }
-            let &index = graph.by_name.get(id.task.as_str()).ok_or(Error::Native)?;
-            let entry = &graph.entries[index];
+            let bound_entry;
+            let mut keyed_binding = None;
+            let (index, entry) = if let Some(&index) = graph.by_name.get(id.task.as_str()) {
+                (index, &graph.entries[index])
+            } else {
+                let keyed = graph.keyed.as_ref().ok_or(Error::Native)?;
+                let seal = seal.as_ref().ok_or(Error::Native)?;
+                let child = seal
+                    .children
+                    .iter()
+                    .find(|child| child.invocation == id)
+                    .ok_or(Error::Native)?;
+                bound_entry = keyed.entry(&graph.entries[0], child);
+                keyed_binding = Some((seal, child.row.as_str()));
+                (0, &bound_entry)
+            };
             if id != entry.invocation.id {
                 return Err(Error::Native);
             }
@@ -3317,6 +3390,9 @@ where
                     .transpose()?;
                 ran = true;
                 let prepare = |timing: Preparation<'_>| {
+                    if let Some((seal, row)) = keyed_binding {
+                        return keyed::execute(python, entry, &claim, seal, row, timing);
+                    }
                     let launch = match (&phase, &graph.objects) {
                         (Some(phase), None) => {
                             return authored_deferral::execute(
@@ -4129,6 +4205,8 @@ struct Report {
     rerun: Option<RerunReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     placement_revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keyed_children: Option<KeyedChildInspection>,
 }
 
 #[derive(Serialize)]
@@ -4305,13 +4383,27 @@ fn report(
     link: Option<&PreviewRerun>,
     placement_revision: Option<i64>,
 ) -> Result<bool> {
+    report_with_keyed(snapshot, link, placement_revision, None)
+}
+
+fn report_with_keyed(
+    snapshot: Vec<TaskSnapshot>,
+    link: Option<&PreviewRerun>,
+    placement_revision: Option<i64>,
+    keyed_children: Option<KeyedChildInspection>,
+) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     let mut follow_ups = TerminalRules::new();
     // Project the one native read snapshot. Blocked work has no fabricated claim
     // or failed receipt: it has an impossible required-success predecessor.
     for row in snapshot {
-        if !wire::identifier(&row.name) {
+        if !wire::identifier(&row.name)
+            && !keyed_children
+                .as_ref()
+                .and_then(|keyed| keyed.children.as_ref())
+                .is_some_and(|children| children.values().any(|id| id == &row.name))
+        {
             return Err(Error::Native);
         }
         if let Some(rule) = row.terminal_rule.filter(|rule| rule.is_hook()) {
@@ -4429,20 +4521,24 @@ fn report(
             break;
         }
     }
-    let all_succeeded = tasks.iter().all(|(name, outcome)| {
-        matches!(outcome, Outcome::Succeeded { .. })
-            || (follow_ups.contains_key(name)
-                && matches!(
-                    outcome,
-                    Outcome::Failed { .. } | Outcome::NotApplicable | Outcome::Blocked
-                ))
-    });
+    let all_succeeded = keyed_children
+        .as_ref()
+        .is_none_or(|keyed| keyed.children.is_some())
+        && tasks.iter().all(|(name, outcome)| {
+            matches!(outcome, Outcome::Succeeded { .. })
+                || (follow_ups.contains_key(name)
+                    && matches!(
+                        outcome,
+                        Outcome::Failed { .. } | Outcome::NotApplicable | Outcome::Blocked
+                    ))
+        });
     write_response(&Report {
         version: 1,
         tasks,
         follow_ups,
         rerun: link.map(RerunReport::new).transpose()?,
         placement_revision,
+        keyed_children,
     })?;
     Ok(all_succeeded)
 }

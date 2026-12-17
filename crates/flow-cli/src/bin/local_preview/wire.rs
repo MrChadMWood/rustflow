@@ -7,7 +7,10 @@ use flow_model::{
     release::decode_hex,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store::native_task::local_preview::{MAX_TASKS, valid_preview_asset_key};
+use flow_store::native_task::{
+    keyed_children::{KeyedChildTemplate, MAX_KEYED_CHILD_BYTES},
+    local_preview::{MAX_TASKS, valid_preview_asset_key},
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -55,7 +58,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
     pub name: String,
@@ -312,6 +315,12 @@ pub struct Plan {
     pub(super) codec_origins: Vec<(String, String)>,
     #[serde(
         default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_keyed_child"
+    )]
+    pub(super) keyed_child: Option<KeyedChildTemplate>,
+    #[serde(
+        default,
         deserialize_with = "present_string",
         skip_serializing_if = "Option::is_none"
     )]
@@ -330,6 +339,12 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub empty_asset: Option<String>,
+}
+
+fn present_keyed_child<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<KeyedChildTemplate>, D::Error> {
+    Object::<KeyedChildTemplate>::deserialize(d).map(|Object(template)| Some(template))
 }
 
 /// The mapped selection is parsed by the shared wire; only the SQLite
@@ -643,6 +658,32 @@ impl Plan {
             return Err(Error::Contract);
         }
         plan.validate_deferral(ordinary_execution)?;
+        if let Some(template) = &plan.keyed_child {
+            let [producer] = plan.tasks.as_slice() else {
+                return Err(Error::Contract);
+            };
+            if !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
+                || !identifier(template.task())
+                || template.task() == producer.name
+                || !template.inputs().iter().all(|name| identifier(name))
+                || template.inputs().len() > MAX_PREDECESSORS
+                || !template.inputs().windows(2).all(|pair| pair[0] < pair[1])
+                || !plan.artifacts
+                || plan.placement.is_some()
+                || plan.monthly_window.is_some()
+                || plan.all_mapping.is_some()
+                || plan.repair_source.is_some()
+                || !producer.inputs.is_empty()
+                || !producer.resources.is_empty()
+                || !producer.after.is_empty()
+                || producer.retry.is_some()
+                || producer.output_codec.as_ref().is_none_or(|codec| {
+                    codec.id != CodecId::Json || codec.max_bytes > MAX_KEYED_CHILD_BYTES as u64
+                })
+            {
+                return Err(Error::Contract);
+            }
+        }
         if plan.has_named() {
             if (ordinary_execution.is_none() && !allow_linked_named)
                 || !plan.artifacts

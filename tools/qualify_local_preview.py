@@ -420,6 +420,7 @@ JOURNEYS = (
                     "incremental_capture",
                     "manual_orders_capture_recovery",
                     "asset_yaml_fragments",
+                    "ordinary_keyed_children",
                     "ordinary_named_outputs",
                     "ordinary_named_custom",
                     "ordinary_named_fanout",

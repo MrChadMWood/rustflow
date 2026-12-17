@@ -137,7 +137,7 @@ fn row_contract() -> KeyedRowContract {
 }
 
 fn row(key: &str, value: &str) -> Value {
-    json!({"key":key,"inputs":{"value":{"tag":"text","value":value}}})
+    json!({"key":key,"inputs":{"value":value}})
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn refuses_normalized_duplicates_wrong_input_and_non_row_returns() {
             "DUPLICATE_EXPANSION_KEY",
         ),
         (
-            json!([{"key":"a","inputs":{"other":{"tag":"null"}}}]),
+            json!([{"key":"a","inputs":{"other":null}}]),
             "INVALID_EXPANSION_INPUTS",
         ),
         (json!(false), "INVALID_KEYED_ROWS"),

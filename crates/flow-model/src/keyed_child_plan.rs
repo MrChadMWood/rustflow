@@ -132,7 +132,7 @@ impl KeyedChildPlan {
         let mut children = Vec::with_capacity(batch.len());
         let mut remaining = limits.bytes;
         for value in batch {
-            let row = rows.prepare(&value, &mut |_| Ok(()))?;
+            let row = rows.prepare_json(&value)?;
             remaining = remaining
                 .checked_sub(row.canonical_row().len())
                 .and_then(|left| left.checked_sub(row.canonical_key().len()))

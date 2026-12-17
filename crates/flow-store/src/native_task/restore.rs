@@ -299,6 +299,10 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
         // The earlier pin-only shape has no claim or acceptance authority.
         fresh.execute_batch(super::mapped_window_sink::CLAIM_SCHEMA)?;
     }
+    #[cfg(target_os = "linux")]
+    if matches!(schema, NativeSchema::Configured) && super::keyed_children::present(conn)? {
+        fresh.execute_batch(super::keyed_children::SCHEMA)?;
+    }
     let mut reference = fresh.prepare(CATALOG)?;
     let mut stored = conn.prepare(CATALOG)?;
     let mut expected = reference.query([])?;
@@ -426,6 +430,10 @@ fn validate_history_at(
     #[cfg(target_os = "linux")]
     if !matches!(passive, Some(PassivePreview::ManualOrders)) {
         super::manual_orders_capture::refuse(conn)?;
+    }
+    #[cfg(target_os = "linux")]
+    if super::keyed_children::present(conn)? {
+        return Err(Rejection::Conflict.into());
     }
     if (ordered.is_none() && super::ordered_consumption::present(conn)?)
         || super::executable_origin::present(conn)?

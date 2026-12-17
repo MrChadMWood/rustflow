@@ -517,6 +517,7 @@ pub(super) struct PreviewInspection {
     pub tasks: Vec<TaskSnapshot>,
     pub link: Option<PreviewRerun>,
     pub placement_revision: Option<i64>,
+    pub keyed: Option<flow_store::native_task::keyed_children::KeyedChildInspection>,
 }
 
 impl Backend {
@@ -595,10 +596,19 @@ impl Backend {
         match self {
             Self::Sqlite(db) => {
                 let store = open_sqlite_read_only(db)?;
+                if let Some((tasks, keyed)) = store.inspect_local_keyed_children()? {
+                    return Ok(PreviewInspection {
+                        tasks,
+                        link: None,
+                        placement_revision: None,
+                        keyed: Some(keyed),
+                    });
+                }
                 Ok(PreviewInspection {
                     tasks: store.snapshot()?,
                     link: store.local_preview_rerun_link()?,
                     placement_revision: store.local_preview_placement_revision()?,
+                    keyed: None,
                 })
             }
             Self::Postgres => {
@@ -622,6 +632,7 @@ impl Backend {
                     tasks: view.tasks,
                     link: view.link,
                     placement_revision: view.placement_revision,
+                    keyed: None,
                 })
             }
         }

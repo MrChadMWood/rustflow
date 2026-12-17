@@ -86,6 +86,9 @@ impl SqliteTaskStore {
             .unchecked_transaction()
             .map_err(CommandError::from)?;
         require_active(&tx, &self.deployment)?;
+        if super::keyed_children::present(&tx)? {
+            return Err(PreviewRerunError::Mismatch);
+        }
         if read_link(&tx)?.is_some() {
             return Err(PreviewRerunError::LinkedSource);
         }

@@ -216,6 +216,12 @@ impl SqliteTaskStore {
                 return Ok(None);
             }
             #[cfg(target_os = "linux")]
+            let keyed_predecessor = if stock {
+                super::keyed_children::claim_predecessor(tx, deployment, id)?
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
             let mapped_sink = match &route {
                 ClaimRoute::MappedWindowSink(expected) => {
                     require(stock && stored.epoch == 0 && protected.is_none() && expected_consumption.is_none())?;
@@ -523,6 +529,10 @@ impl SqliteTaskStore {
             let Some(predecessors) = evidence else {
                 return Ok(None);
             };
+            #[cfg(target_os = "linux")]
+            if keyed_predecessor.is_some_and(|expected| predecessors.as_slice() != [expected]) {
+                return Err(CommandError::Format);
+            }
             let placement_revision = placement::check_claim(
                 tx,
                 &invocation,
