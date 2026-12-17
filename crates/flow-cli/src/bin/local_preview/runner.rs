@@ -3050,10 +3050,16 @@ where
         }
     }
 
-    fn ready(&mut self) -> Result<Vec<InvocationId>> {
+    fn ready(
+        &mut self,
+        after: Option<&InvocationId>,
+    ) -> Result<(Vec<InvocationId>, Option<InvocationId>)> {
         match self {
-            Self::Standard(store) => Ok(store.ready(None, MAX_TASKS)?.ready),
-            Self::Postgres(worker) => worker.ready(),
+            Self::Standard(store) => Ok((store.ready(None, MAX_TASKS)?.ready, None)),
+            Self::Postgres(worker) => {
+                let page = worker.ready(after)?;
+                Ok((page.ready, page.next))
+            }
         }
     }
 
@@ -3240,6 +3246,7 @@ where
         || deferral.is_some();
     let mut exchange_error = None;
     let mut seal = None;
+    let mut ready_after = None;
     loop {
         if store.retired()
             || named_acceptance.as_ref().is_some_and(|owned| owned.retired)
@@ -3257,16 +3264,17 @@ where
             .filter(|cut| cut.continuation_due)
             .and(deferral);
         let deferred_graph_has_work = cut.as_ref().map(|cut| cut.has_work);
-        let ready = match cut {
-            Some(cut) => cut.ordinary,
-            None => match (named_revision, &store) {
-                (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => {
+        let (ready, next_ready) = match cut {
+            Some(cut) => (cut.ordinary, None),
+            None => match (named_revision, &mut store) {
+                (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => (
                     store
                         .sqlite()?
                         .local_named_ready(revision, MAX_TASKS)?
-                        .ready
-                }
-                _ => store.ready()?,
+                        .ready,
+                    None,
+                ),
+                (_, store) => store.ready(ready_after.as_ref())?,
             },
         };
         if let (Some(keyed), None) = (&graph.keyed, &seal) {
@@ -3520,7 +3528,16 @@ where
             }
             break; // consult native readiness again after every attempt
         }
-        if !ran {
+        if ran {
+            // An attempt may have changed readiness behind the cursor.
+            ready_after = None;
+        } else {
+            ready_after = next_ready;
+            if ready_after.is_some() {
+                // An empty or filtered page may still have a scanned frontier.
+                // Exhaust the sweep before asking whether the cohort can drain.
+                continue;
+            }
             let has_work = if let Some(pin) = &graph.mapped_sink {
                 let WorkerDb::Standard(store) = &store else {
                     return Err(Error::Contract);

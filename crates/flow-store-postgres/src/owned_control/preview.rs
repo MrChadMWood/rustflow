@@ -9,6 +9,9 @@ use flow_store::native_task::local_preview::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+// Bound predecessor checks per worker exchange independently of plan size.
+const READY_CANDIDATES_PER_PAGE: u32 = 32;
+
 pub struct PreviewSchedule<'a> {
     pub deadlines: &'a BTreeMap<String, i64>,
     pub checkpoint_root: Option<&'a InvocationId>,
@@ -190,10 +193,20 @@ impl Control {
         })
     }
 
-    pub fn preview_ready(&mut self, until: Instant) -> Result<Vec<InvocationId>, Error> {
+    pub fn preview_ready(
+        &mut self,
+        after: Option<&InvocationId>,
+        until: Instant,
+    ) -> Result<ReadyPage, Error> {
+        validate(after.is_none_or(InvocationId::is_valid))?;
         self.snapshot(until, |tx, _| {
             require_active_snapshot(tx)?;
-            ready_page(tx, include_str!("../ready.sql"), None, MAX_TASKS).map(|page| page.ready)
+            ready_page(
+                tx,
+                include_str!("../ready.sql"),
+                after,
+                READY_CANDIDATES_PER_PAGE,
+            )
         })
     }
 

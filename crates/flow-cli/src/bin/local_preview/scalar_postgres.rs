@@ -14,7 +14,8 @@ use super::{
 };
 use flow_model::{
     native_task::{
-        Admission, Completion, Deployment, Fence, InvocationId, LossPolicy, Receipt, Rejection,
+        Admission, Completion, Deployment, Fence, InvocationId, LossPolicy, ReadyPage, Receipt,
+        Rejection,
     },
     result_bundle::{NamedReturnBundle, ResultBundle},
 };
@@ -438,8 +439,8 @@ impl Worker {
             .register_preview_worker(worker, deadline())?)
     }
 
-    pub(super) fn ready(&mut self) -> Result<Vec<InvocationId>> {
-        Ok(self.commands.get_mut().preview_ready(deadline())?)
+    pub(super) fn ready(&mut self, after: Option<&InvocationId>) -> Result<ReadyPage> {
+        Ok(self.commands.get_mut().preview_ready(after, deadline())?)
     }
 
     pub(super) fn deferral_work(&mut self, root: &InvocationId) -> Result<DeferralWork> {

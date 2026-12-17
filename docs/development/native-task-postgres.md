@@ -853,9 +853,27 @@ ordinary acceptance. This is native command coverage, not an installed
 worker's polling/reconnect or timed retry path. These fixtures do not
 measure scheduling latency or cross-workload fairness, and do not cover
 delivery of actual wake notifications, trigger-rule variants, mapped data
-selection, admission of dynamic graphs, or cross-run input selection. The
-installed PostgreSQL preview polls and recovers leases for a verified retained
-plan of up to 64 tasks; it does not use this multi-page general queue path.
+selection, admission of dynamic graphs, or cross-run input selection.
+
+The installed PostgreSQL scalar worker uses the same candidate paging for its
+verified retained plan of up to 64 tasks. Each readiness exchange checks at
+most 32 candidates. If a page yields no claim but has a continuation, polling
+advances from the last scanned key, including across an entirely blocked page.
+After a short page the worker checks whether the plan can drain; if work
+remains, the next poll begins at the head. The worker also starts from the head
+after an attempt. The cursor is local to that worker and is never used as claim
+authority or retained across restarts.
+
+Run `python3 -EBs tests/installed/ordinary_postgres_retry_safe_loss.py "$wheel"
+--ready-sweep` (and again with `--yaml`) against a disposable same-host server.
+The 64-task retained plan keeps an entire page blocked behind the original
+live lease while a later independent task accepts. After expiry, the same
+worker finds the earlier retry-safe work and its dependents on fresh scans.
+The Hold variant preserves the original attempt and never dispatches its
+dependents. The fixture checks the cursor transitions in PostgreSQL's
+statement log and the original attempts and receipts in retained state.
+This covers one retained plan, with no general installed multi-run discovery
+or independent-host claim.
 
 The installed `ordinary_postgres_retry_safe_loss` fixture stops the runner and
 crash-restarts its private PostgreSQL server while the original retry-safe lease

@@ -2,9 +2,13 @@
 
 import argparse
 import json
+import re
 import shutil
+import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import sleep
 
 from local_preview import NO_VALUE, ROOT, check_report, require
 from ordinary_recovery import copy_postgres
@@ -12,6 +16,51 @@ from ordinary_renewal import loss_authoring, now_ms
 from ordinary_resume import lose_runner
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
+
+
+def expand_plan(source, authored, changed, *, yaml):
+    # Fill the stock retained plan to 64 tasks, with blocked candidates between
+    # the original consumer and the independent tail.
+    waiting = [f"waiting_{index:02d}" for index in range(60)]
+    if yaml:
+        entries = "".join(
+            f"  {name}:\n"
+            f"    callable: tasks.{name}\n"
+            "    inputs:\n"
+            "      value: {task: producer, output: result}\n"
+            for name in waiting
+        )
+    else:
+        entries = ""
+    bodies = "".join(
+        ("\n\n" if yaml else '\n\n@task(inputs={"value": "producer"})\n')
+        + f"def {name}(value):\n    return value\n"
+        for name in waiting
+    )
+    if yaml:
+        with source.open("a", encoding="utf-8") as stream:
+            stream.write(bodies)
+    else:
+        entries = bodies
+    return authored + entries, changed + entries, waiting
+
+
+def ready_scans(pg):
+    # Observe the ordinary authoritative SQL at the disposable server. This
+    # distinguishes actual worker paging from the old one-read-per-plan path.
+    logs = subprocess.run(
+        [*pg.docker, "logs", pg.name], capture_output=True, text=True, timeout=10, check=True,
+    ).stderr
+    return [
+        (task, int(limit))
+        for task, limit in re.findall(
+            r"LOG:  execute [^\n]*: -- Bound queued candidates before checking their predecessor evidence\.\n"
+            r"(?:\t[^\n]*\n)*"
+            r"[^\n]*DETAIL:  parameters: \$1 = '[^']*', \$2 = '[^']*', \$3 = '([^']*)', \$4 = '(\d+)'",
+            logs,
+        )
+    ]
+
 
 def snapshot(pg, db):
     return json.loads(pg.sql(db, """
@@ -31,13 +80,46 @@ def snapshot(pg, db):
     """))
 
 
-def loss_journey(pg, *, opted_in, yaml):
+def resume_across_pages(pg, db, resume, original_attempt):
+    previous_scans = len(ready_scans(pg))
+    pg.sql("postgres", f"ALTER DATABASE {db} SET log_statement = 'all'")
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = executor.submit(resume)
+            while True:
+                if result.done():
+                    result.result()
+                    raise AssertionError("runner drained before settling the original attempt")
+                observed = snapshot(pg, db)
+                assert now_ms() < original_attempt[-2], (
+                    "independent receipt must become visible while the original attempt is live"
+                )
+                assert observed["attempts"]["producer"] == [original_attempt]
+                if "z_independent" in observed["receipts"]:
+                    break
+                sleep(0.05)
+            output = result.result()
+    finally:
+        pg.sql("postgres", f"ALTER DATABASE {db} RESET log_statement")
+    scans = ready_scans(pg)[previous_scans:]
+    assert scans[:3] == [("", 32), ("waiting_30", 32), ("", 32)], (
+        "installed runner did not traverse the all-blocked page and start a fresh sweep",
+        scans[:3],
+    )
+    return output
+
+
+def loss_journey(pg, *, opted_in, yaml, ready_sweep):
     db = "retry_safe_loss" if opted_in else "default_hold"
     pg.sql("postgres", f"CREATE DATABASE {db}")
     cwd = pg.root / db
     cwd.mkdir()
     source = cwd / "tasks.py"
     authoring_file, authored, changed, options = loss_authoring(source, opted_in=opted_in, yaml=yaml)
+    waiting = []
+    if ready_sweep:
+        authored, changed, waiting = expand_plan(source, authored, changed, yaml=yaml)
+        authoring_file.write_text(authored, encoding="utf-8")
     env = pg.flow_env(db)
     args = [source, "--postgres", "--workers", "1", *options]
 
@@ -71,6 +153,7 @@ def loss_journey(pg, *, opted_in, yaml):
     seed = ("succeeded", False)
     check_report(call("inspect", "--postgres"), {
         "a_seed": seed, "producer": pending, "consumer": pending, "z_independent": pending,
+        **dict.fromkeys(waiting, pending),
     })
     # Flip only the immutable loss declaration, under both initial policies.
     authoring_file.write_text(changed, encoding="utf-8")
@@ -86,8 +169,14 @@ def loss_journey(pg, *, opted_in, yaml):
         "consumer": ("succeeded", 99) if opted_in else ("blocked", NO_VALUE),
         "z_independent": ("succeeded", 42),
     }
+    expected.update(dict.fromkeys(waiting, expected["consumer"]))
     code = 0 if opted_in else 1
-    report = check_report(call("resume", *args, code=code), expected)
+
+    def resume():
+        return call("resume", *args, code=code)
+
+    output = resume_across_pages(pg, db, resume, first) if ready_sweep else resume()
+    report = check_report(output, expected)
     settled = snapshot(pg, db)
     attempts = settled["attempts"]
     receipts = settled["receipts"]
@@ -106,8 +195,13 @@ def loss_journey(pg, *, opted_in, yaml):
         assert receipts["producer"]["attempt"] == replacement[0]
         assert receipts["producer"]["revision"] == lost["pins"]["producer"][1]
         assert set(receipts) == set(expected)
+        for task in ["consumer", *waiting]:
+            [child] = attempts[task]
+            assert child[1:3] == [1, first[2]] and child[-1] == "complete"
+            assert receipts[task]["attempt"] == child[0]
     else:
-        assert len(attempts["producer"]) == 1 and "consumer" not in attempts
+        assert len(attempts["producer"]) == 1
+        assert not attempts.keys() & {"consumer", *waiting}
         assert set(receipts) == {"a_seed", "z_independent"}
 
     assert check_report(call("inspect", "--postgres"), expected) == report
@@ -153,6 +247,7 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     parser.add_argument("--yaml", action="store_true", help="declare the same policy in YAML")
+    parser.add_argument("--ready-sweep", action="store_true", help="exercise a full 64-task retained plan")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
@@ -163,7 +258,7 @@ def main():
         pg.install(wheel)
         with pg.server(args.image, persistent=True) as version:
             for opted_in in (True, False):
-                loss_journey(pg, opted_in=opted_in, yaml=args.yaml)
+                loss_journey(pg, opted_in=opted_in, yaml=args.yaml, ready_sweep=args.ready_sweep)
     print(f"PASS installed PostgreSQL {version} {'YAML' if args.yaml else 'Python'} runner loss: {wheel}")
 
 
