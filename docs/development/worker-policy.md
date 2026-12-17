@@ -41,14 +41,16 @@ from the installed CLI/SDK.
   means hard-compatible, not live or ready. Rank or fall back only within the
   hard-compatible set.
 
-Plain tasks without assets, checks, sensor/schedule evaluations, and executable
-reconciliation/control tasks use shared mode by default, subject to their own
-pinned definitions and capabilities. Deployments can explicitly route any of
-those tasks. An indivisible MultiAsset function is one task, routed once; there
-are no selectors for its outputs. Consumers take their own route regardless of
-which worker produced their inputs. Routing recovery work never authorizes
-repeating the protected business operation. Non-execution control commands and
-task readiness/recovery remain separate from these predicates.
+In the policy model, executable tasks use shared mode by default, subject to
+their pinned definitions and capabilities. These rules also apply to checks,
+evaluators and reconciliation tasks when an execution route exposes placement.
+An indivisible MultiAsset function is one task, routed once; there are no
+selectors for its outputs. Consumers take their own route regardless of which
+worker produced their inputs. Routing recovery work never authorizes repeating
+the protected business operation. Non-execution control commands and task
+readiness/recovery remain separate from these predicates. See the
+[installed task and control defaults](../runbooks/ordinary-placement.md#run-ordinary-tasks-and-control-operations-without-asset-ownership)
+for the supported local commands and their separate authority requirements.
 
 ### Read-only coverage for one proposed owned domain (WP07)
 

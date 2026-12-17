@@ -79,6 +79,153 @@ root; mixed named codecs, shared workers, and versioned S3 are outside this rout
   This is a check against the proposed local cohort, not a persistent heartbeat
   or distributed liveness service.
 
+## Run ordinary tasks and control operations without asset ownership
+
+Use the stock Linux preview wheel in a private virtual environment. Run these
+routes in their own workspaces with the original plans and pins. Ordinary
+placement selects executable **tasks**. An asset version used by a check or a
+delivery identifies the evidence to verify; it never selects a worker.
+
+### Run a DAG with no asset declarations
+
+From the repository root, copy the installed check's rendezvous DAG into a fresh
+private directory (`$workspace`) with the wheel's venv active. The first two
+tasks need two compatible local workers; the third receives their ordinary
+results by task name:
+
+```sh
+cp tests/installed/fixtures/overlap.py "$workspace/dag.py"
+(
+  cd "$workspace"
+  flow run dag.py --db run.sqlite --workers 2
+  flow inspect --db run.sqlite
+)
+```
+
+Expect `flag = false`, `empty = null`, and `combine = 42`, all succeeded.
+Omit `--placement` for this shared default. If you configure placement for an
+ordinary DAG, a slot still needs the task's exact executable support and every
+required capability, even when the task has no hard route.
+
+### Evaluate a check against an exact accepted version
+
+Use an owner-approved UTF-8 text check on one accepted
+[scheduled orders landing](local-preview.md#schedule-one-nonempty-orders-batch)
+in a source-only Linux SQLite workspace. Keep the original producer commit,
+materialization ID, and a stable evaluation commit. Read the prospective
+subject using the exact selectors:
+
+```sh
+flow catalog check-sqlite "$db" "$subject_commit" "$materialization_id" "$evaluation_commit"
+```
+
+Provision the single owner-private `.check/reference.json` beside the wheel's
+bundled `flow_sdk/_bin/flow-local` (directory mode `0700`, file mode `0600`).
+Use `version: 1`, the selected `name`, your `owner_uid`, absolute `native_db`
+and `artifact_root`, and the independent `evaluation_commit`. Copy the point
+read's `stock_capture.asset` and `stock_capture.producer` into `asset` and
+`producer`, and its exact `subject` into `subject`. Supply the owner's text
+predicate in `definition` and a distinct diagnostic output declaration in
+`report_output`. The complete reference is in
+`crates/flow-cli/tests/schedule_operator/installed_public_batch_capture.rs`
+under the installed named-check fixture. Set the expected text independently
+of the captured bytes.
+
+```sh
+flow check evaluate "$name"
+flow catalog check-sqlite "$db" "$subject_commit" "$materialization_id" "$evaluation_commit"
+```
+
+The stock native evaluator verifies the pinned CAS bytes before taking one
+hold-only claim on the approved evaluation. Read the version's verdict
+separately from its evaluation receipt: `PASS` and `FAIL` are verdicts; a
+missing subject artifact yields no new verdict. Replay of the accepted
+evaluation returns its original receipt without reading the CAS. The command
+does not accept an ad hoc subject or verdict override. A verdict for the
+original version does not apply to a correction.
+
+### Evaluate a sensor or schedule explicitly
+
+- For a [local Python sensor](local-sensor-evaluation.md), use the wheel's
+  bundled `flow-local` and its matching venv Python. Run `flow-local sensor
+  evaluate EVALUATION_PROFILE --python VENV_PYTHON` against the owner-prepared
+  SQLite store. Its native claim is for the selected evaluator; acceptance
+  advances the cursor and retains request keys and exact target cuts. Then use
+  `flow-local sensor dispatch DISPATCH_PROFILE --python VENV_PYTHON` for the
+  original key and prepared scalar callable. Evaluation alone does not run
+  the target. A crossed target is refused; exact dispatch replay returns the
+  original ordinary task result.
+- For [one ordinary daily task](local-preview.md#run-an-ordinary-daily-task),
+  install the approved scalar root with `flow schedule provision-task PROFILE`.
+  To evaluate without admitting a task, pin the provisioned `definition`,
+  `inputs`, and `output_contract`, and run `flow schedule wake-once PROFILE
+  --evaluate-only` with a fresh private handoff directory. Use `flow schedule
+  resolve PROFILE` on that same profile after a lost wake reply. The evaluation
+  can be retained while no target invocation exists and even while the plan
+  and inputs are offline. With the original files available, use the
+  [exact retained-day selection and launch](local-preview.md#backfill-exact-retained-daily-occurrences).
+  The compatible ordinary Python worker runs the single selected root; the
+  calendar evaluation itself is a native control command.
+
+### Reconcile an original held delivery
+
+For a supported [ordered PostgreSQL delivery to a local SQLite inbox](postgres-preview.md#deliver-a-stock-landing-to-the-fixed-local-inbox),
+retain the delivery's plan, cut, target incarnation, and predecessor plan
+when applicable. Use `flow capture ordered-status` or `ordered-recover` with
+those same pins to identify the original held `fence.attempt` and
+`hold_generation`. The authorized local operator runs `flow capture
+ordered-reconcile` with both selectors and the original destination. RustFlow
+checks the inbox's durable original confirmation before accepting
+consumption under the original fence. Missing or crossed evidence leaves
+the hold intact; exact accepted replay needs neither inbox nor CAS.
+
+Reconciliation is an operator transition, with no new business-task claim
+and no authority to repeat the effect. For an ordinary scheduled task's
+unconfirmed launch, use `flow schedule resolve-task PROFILE EVALUATION_ID
+REQUEST_KEY` on the exact original invocation. An inconclusive lookup or a
+retained hold does not authorize relaunch.
+
+### Check these installed routes (WP13)
+
+From the product checkout use the wheel's matching Python ABI, an independently
+verified wheel outside the checkout, a fresh venv, and a private already-created
+scratch directory outside the checkout. The Rust fixtures below provision
+private inputs and assert native readback; **the wheel's commands** execute the
+workflow, check, and schedule. Use the cached PostgreSQL 16.4 Docker image for
+the last phase; the fixture starts a disposable socket-only cluster.
+
+```sh
+# Set python, wheel and scratch to absolute paths; verify the wheel digest first.
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS=2
+"$python" -I -m venv "$scratch/venv"
+"$scratch/venv/bin/python" -I -m pip --isolated --disable-pip-version-check \
+  install --no-index --no-deps --no-cache-dir "$wheel"
+export RF_M405_INSTALLED_FLOW="$scratch/venv/bin/flow"
+
+"$python" -E -s -B tests/installed/local_preview.py "$wheel"
+cargo test --offline --locked -j 2 -p flow-cli --test schedule_operator \
+  installed_public_batch_capture::wheel_installed_scheduled_capture_named_check \
+  -- --exact --ignored
+"$python" -E -s -B tests/installed/ordinary_sensor_atomic.py "$wheel" --dispatch
+cargo test --offline --locked -j 2 -p flow-cli --test schedule_operator \
+  ordinary_catchup::wheel_installed_ordinary_daily_evaluation_only_replays_and_launches \
+  -- --exact --ignored
+"$python" -E -s -B tests/installed/ordinary_postgres_ordered_inbox.py \
+  "$wheel" --image postgres:16.4 --reconcile
+```
+
+Expect a passing result for each phase, including exactly one test in each
+direct Cargo invocation. The WP13 package covers stock local no-asset tasks,
+one owner-pinned SQLite check, one explicit SQLite sensor target, one daily
+SQLite evaluation and scalar launch, and exact held PostgreSQL inbox
+reconciliation. General Python or multi-subject checks, arbitrary operator or
+protected reconciliation, autonomous/shared trigger execution, and cross-host
+worker/control placement are unqualified by these checks. These control routes
+use their own prepared profiles or operator authority; they do not take the
+ordinary DAG's `--placement` file.
+
+## Configure preferences and manage workers
+
 ### Prefer an eligible local slot
 
 Add a task-to-slot map such as `"prefer": {"extract": "reader"}` at the top
