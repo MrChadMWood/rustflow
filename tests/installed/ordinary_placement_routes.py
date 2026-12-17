@@ -191,6 +191,7 @@ def explained_rows(case, direction, name):
 
 
 def check_prospective_queries(case):
+    case.set_policy(resolved())
     plan, by_load = explained_rows(case, "task", "load")
     require(by_load == [
         ("load", "extractor", False, ["outside_allow_list", "slot_mismatch", "missing_capability"]),
