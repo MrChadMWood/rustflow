@@ -329,8 +329,9 @@ def check_once_policy(root, flow, env):
 
     # Deliberate exclusion-only release is audited and authorizes no repeat.
     authority = recovery(flow, cwd, env, "authority", db)["data"]
-    # The ordinary route submits no replacement invocation, so the public
-    # deliberate-repeat route refuses before any record or dispatch.
+    # The ordinary route accepts only its derived replacement
+    # (local-preview-repeat-v1); any other replacement is refused before any
+    # record or dispatch.
     for replacement in ("other_day", "protected-replacement"):
         refused = recovery(
             flow, cwd, env, "repeat-once", db, authority["namespace"], authority["incarnation"],
