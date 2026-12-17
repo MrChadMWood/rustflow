@@ -587,6 +587,10 @@ JOURNEYS = (
             journey("ordinary_postgres_ordered_reassignment", name="postgres-ordered-reassignment"),
             journey("ordinary_ordered_reassignment"),
             postgres("ordinary_ordered_reassignment"),
+            journey("ordered_pending_postgres", "--case", "empty-predicate", name="postgres-ordered-empty-predicate"),
+            journey("ordered_pending_postgres", "--case", "load-failure", name="postgres-ordered-load-failure"),
+            journey("ordered_pending_postgres", "--case", "correction", name="postgres-ordered-correction"),
+            journey("load_failure_pending"),
             journey("ordinary_shared_join"),
             postgres("ordinary_shared_join"),
             journey(
