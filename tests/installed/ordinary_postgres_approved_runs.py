@@ -32,11 +32,8 @@ from time import monotonic, sleep
 
 from flow_sdk.local import task
 
-RUN = {run!r}
-
-
 def record(name):
-    with Path(f"{{RUN}}.{{name}}.effect").open("ab") as f:
+    with Path({run!r} + "." + name + ".effect").open("ab") as f:
         f.write(b"once\\n")
 
 

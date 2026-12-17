@@ -61,10 +61,16 @@ impl Control {
         else {
             return Ok(None);
         };
+        // A missing or revoked approval is decided before any write and is a
+        // definitive refusal of that run only: the exchange commits and this
+        // worker authority stays usable for the other supplied runs.
         self.command(until, |tx, deployment| {
             local_preview::require_preview(tx, deployment)?;
-            request.decide_with_submission(tx, deployment, Some(expected))
-        })
+            match request.decide_with_submission(tx, deployment, Some(expected)) {
+                Err(Error::NotApproved) => Ok(Err(Error::NotApproved)),
+                decided => decided.map(Ok),
+            }
+        })?
     }
 
     pub fn recover_approved_expired(
