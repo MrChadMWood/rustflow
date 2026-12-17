@@ -2492,6 +2492,47 @@ it does not stop an already authorized process or erase its evidence.
 Stock scheduled catch-up and retained-occurrence selection remain available
 for their original schedule-owned decisions; they are not campaign paging.
 
+##### Declare what a failed or empty prior day means
+
+By default a failed day blocks every later day until it is repaired, and a
+completed-empty day lets the next day apply. To choose another response,
+add a `predecessor` object to `campaign` before `provision`:
+
+```json
+"predecessor": {"satisfied_by": "materialization", "on_unsatisfied": "skip"}
+```
+
+`satisfied_by` names what the previous selected day must have produced:
+
+- `task_success`: its stage succeeded and the day settled. A completed-empty
+  day counts.
+- `materialization`: its stage produced rows and their apply was confirmed.
+  A completed-empty day does not count.
+
+`on_unsatisfied` names what happens to the next day when the previous day
+failed, was skipped or failed before execution, or (for `materialization`)
+completed empty:
+
+- `wait_for_repair`: the day waits. `apply` returns `"status":"waiting"`
+  with a `predecessor` object naming the previous day and its evidence.
+- `skip`: `apply` records `"status":"skipped"` and settles the day.
+- `fail_before_execution`: `apply` records
+  `"status":"failed_before_execution"` and settles the day.
+
+A skipped or failed day is not a successful predecessor, so the following
+days receive the same decision. Neither outcome runs the day's apply or
+changes the destination. Under `skip` or `fail_before_execution`, a day
+whose own stage failed settles with `"status":"stage_failed"` when it
+reaches `apply`; that settled failure can no longer be repaired. A day
+whose predecessor is still unsettled, running or held always waits. The
+first selected day starts the scope and has no predecessor.
+
+`apply` from any process or installation sharing the workspace returns the
+one retained decision. `inspect` shows it as each member's `disposition`.
+The policy is part of the pinned declaration: a profile with another
+policy is refused. A campaign with a recorded disposition is outside the
+inactive restore copy.
+
 ##### Admit a campaign from registered sparse UTC days
 
 Register a dynamic integer axis named `utc_day` using the same

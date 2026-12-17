@@ -1,6 +1,7 @@
 //! Compact selection and native request preparation for UTC daily campaigns.
 //! A prepared page is neither accepted work nor permission to claim a task.
 
+use crate::capture_order::UnsatisfiedAction;
 use flow_model::{
     Error,
     asset::content_ref,
@@ -66,6 +67,33 @@ pub struct DailyCampaignSpec {
     pub admission: AdmissionPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_selection: Option<RegisteredDaySelection>,
+    /// Explicit condition on the previous member before a day may apply.
+    /// Absent keeps the historical behavior: a confirmed application or
+    /// exact completed-empty coverage satisfies it, and a failed stage blocks
+    /// every later day until an authorized repair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predecessor: Option<PredecessorPolicy>,
+}
+
+/// The declared prior-member condition and its definitively unsatisfied
+/// response. The first selected member is the scope origin and has none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PredecessorPolicy {
+    pub satisfied_by: PredecessorCondition,
+    pub on_unsatisfied: UnsatisfiedAction,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PredecessorCondition {
+    /// The previous member's stage task succeeded and its day settled; an
+    /// accepted completed-empty stage satisfies it.
+    TaskSuccess,
+    /// The previous member's stage accepted a materialization of its day
+    /// slot that settled through a confirmed application. Completed empty,
+    /// a failed stage, a skip or a failure before execution do not.
+    Materialization,
 }
 
 /// Native registry identity and the canonical selection admitted from it.

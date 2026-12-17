@@ -184,7 +184,31 @@ Replay of the same authorization is exact. Another authorization, a
 crossed commit or day, a successful stage, or cancellation refuses before
 any write. A repaired campaign is outside the inactive copy boundary below.
 
-Partial, failed, repaired, unresolved or mixed execution histories are outside this
+A campaign can declare a prior-day `predecessor` policy (format 100
+`daily_campaign_disposition`): `satisfied_by` is `task_success` (the previous
+member's stage succeeded and its day settled, including completed empty) or
+`materialization` (its stage accepted a materialization of the day slot that
+settled through a confirmed apply). `on_unsatisfied` is `wait_for_repair`,
+`skip` or `fail_before_execution`; the decision is the shared single-day
+`partition::predecessor::condition::decide` over the settled predecessor.
+The first selected member is the scope origin. Because a day reaches the
+frontier only after its predecessor settles, a running, held or unaccepted
+predecessor always waits. `gate_daily_campaign_day` decides the frontier day
+in one write: wait-for-repair reports the exact unsatisfied evidence and
+leaves the prefix; skip or failure before execution inserts the disposition
+and advances the prefix without preparing, reserving or dispatching an apply.
+Without wait-for-repair, a day whose own stage failed definitively (and has no
+issued repair) settles as `stage_failed`, so later days see a failed
+predecessor; a settled failure can no longer be repaired. A skip or failure
+before execution is not success, so it leaves the next day unsatisfied too.
+Apply preparation, claim and dispatch gating, and settlement recompute the
+same decision; a completed-empty day cannot settle past an unsatisfied
+materialization condition. Each retained disposition is recomputed from the
+immutable predecessor evidence on read; a crossed outcome or reason is a
+format error. Concurrent writers in separate processes return the one retained
+decision. An absent policy keeps the original declaration bytes and behavior.
+
+Partial, failed, repaired, disposed, unresolved or mixed execution histories are outside this
 passive boundary. Both the original's deactivation and the new identity fence
 native writes; neither establishes physical stop. Activation remains refused
 until there is supported old-side fencing and an exact destination handoff.
@@ -195,6 +219,7 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --la
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-repair
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --prior-day-policy
 ```
 
 #### Held work against retry, rerun and new backfills (R32-W15)

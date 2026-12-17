@@ -467,6 +467,226 @@ def repair_journey(flow, env, root):
     require(call("inspect")["position"]["cancel_reason"] == "work-finished", "campaign became unusable")
     print("installed stage repair: later days waited, exact repair resumed in order, failure retained")
 
+def predecessor_journey(wheel, flow, env, root):
+    """R32-W21/W22, P27/P28: a declared prior-day condition decides later days
+    as configured, from separate installed processes and installations."""
+    # A second installation of the same wheel acts as another node's client.
+    other_root = root / "other-node"
+    other_root.mkdir(mode=0o700)
+    other_flow, other_env = install_sqlite_venv(other_root, wheel)
+    pinned_invalid = b'{"not":"the pinned row array"}'
+    rows = [("order:0", 1), ("order:1", 1)]
+
+    def campaign(label, daily_rows, policy):
+        base = root / label
+        base.mkdir(mode=0o700)
+        first = 20_000
+        snapshot = write_source(base / "source", range(first, first + len(daily_rows)), daily_rows)
+
+        def run(*args, refused=False, node=None):
+            binary, environment = (other_flow, other_env) if node == "other" else (flow, env)
+            result = subprocess.run(
+                [binary, *map(str, args)], cwd=base, env=environment, capture_output=True,
+                check=False,
+            )
+            if refused:
+                require(result.returncode != 0 and not result.stdout
+                        and b"usage:" not in result.stderr, (args, result.stdout, result.stderr))
+                return None
+            require(result.returncode == 0, result.stderr.decode())
+            return json.loads(result.stdout)
+
+        space = run("capture", "init", base / "campaign")
+        destination = base / "target.sqlite"
+        identity = run("backfill", "init-target", destination)["identity"]
+        options = {
+            "workspace": str(base / "campaign"), "source": str(base / "source"),
+            "target_path": str(destination), "destination_identity": identity,
+            "target_scope": {
+                "namespace": space["namespace"], "consumer": "daily-merge", "target": "orders-table",
+                "target_incarnation": "original", "generation": 1,
+            },
+            "campaign": {
+                "version": 1, "name": f"orders-{label}", "first_day": first,
+                "last_day": first + len(daily_rows) - 1,
+                "source_snapshot": snapshot, "reprocessing": "all_selected",
+                "ordering": "previous_day_from_scope_origin",
+                "admission": {
+                    "request_page_days": 17, "max_active_fetches": 2,
+                    "max_unsettled_stage_days": 3, "max_stage_bytes_per_day": 1024 * 1024,
+                    "max_unsettled_stage_bytes": 3 * 1024 * 1024,
+                },
+                **({"predecessor": policy} if policy is not None else {}),
+            },
+        }
+        profile = base / "profile.json"
+        private(profile, json.dumps(options).encode())
+
+        def call(operation, *args, node=None):
+            return run("backfill", operation, profile, *args, node=node)
+
+        require(call("provision")["requested"] == len(daily_rows), label)
+        require(call("queue")["queued_through"] == len(daily_rows), label)
+
+        def inspect():
+            report = call("inspect")
+            members = report["members"]
+            while report["next"] is not None:
+                report = call("inspect", report["next"])
+                members.extend(report["members"])
+            return report["position"], members
+
+        def receipts():
+            with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as target:
+                return [day - first for (day,) in
+                        target.execute("SELECT day FROM target_receipt ORDER BY day")]
+
+        return base, options, run, call, inspect, receipts
+
+    def race(base, operation, index, expected):
+        """Fresh processes from both installations decide the same day."""
+        racers = [
+            subprocess.Popen([binary, "backfill", operation, base / "profile.json", str(index)],
+                             cwd=base, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            for binary, environment in ((flow, env), (other_flow, other_env), (flow, env))
+        ]
+        for racer in racers:
+            out, err = racer.communicate(timeout=60)
+            require(racer.returncode == 0 and json.loads(out) == expected,
+                    f"racing {operation} {index}: {out!r} {err!r}")
+
+    def policy(satisfied_by, on_unsatisfied):
+        return {"satisfied_by": satisfied_by, "on_unsatisfied": on_unsatisfied}
+
+    def no_apply(base, index):
+        with closing(sqlite3.connect(f"{(base / 'campaign' / 'native.sqlite').as_uri()}?mode=ro",
+                                     uri=True)) as native:
+            return native.execute("SELECT count(*) FROM daily_campaign_apply WHERE member_index = ?",
+                                  (index,)).fetchone() == (0,)
+
+    # An unknown action, condition or field is refused before any native write.
+    base, options, run, _, _, _ = campaign("refused", [rows], None)
+    for bad in (policy("task_success", "retry"), policy("data", "skip"),
+                {**policy("task_success", "skip"), "seed": True}):
+        edited = base / "bad.json"
+        edited.unlink(missing_ok=True)
+        private(edited, json.dumps({**options, "campaign": {
+            **options["campaign"], "name": "orders-bad", "predecessor": bad}}).encode())
+        run("backfill", "provision", edited, refused=True)
+
+    # Failed prior day (W21/P27): wait, skip or fail before execution.
+    failing = [rows, pinned_invalid, [("order:0", 3)], [], [("order:1", 4)]]
+    for action in ("wait_for_repair", "skip", "fail_before_execution"):
+        declared = policy("task_success", action)
+        base, options, run, call, inspect, receipts = campaign(f"failed-{action}", failing, declared)
+        staged = [call("stage", 0), call("stage", 1), call("stage", 2)]
+        require(staged[1]["status"] == "failed", staged[1])
+        failed_commit = staged[1]["receipt"]["completion"]["commit"]
+        # A later day cannot be decided before its predecessor settles.
+        require(call("apply", 2, node="other") == {"status": "waiting",
+                "stage_receipt": staged[2]["receipt"]}, f"{action}: day 2 bypassed the order")
+        require(call("apply", 0)["status"] == "settled", action)
+        if action == "wait_for_repair":
+            for index in (1, 2, 3):
+                require(call("apply", index, node="other")["status"] == "waiting",
+                        f"wait: day {index} did not wait")
+            position, members = inspect()
+            require(position["settled_through"] == 1
+                    and all("disposition" not in m for m in members), members)
+            require(receipts() == [0] and no_apply(base, 1) and no_apply(base, 2), "wait applied")
+            continue
+        outcome = "skipped" if action == "skip" else "failed_before_execution"
+        stage_failed = {"outcome": "stage_failed", "stage_commit": failed_commit}
+        require(call("apply", 1) == {"status": "stage_failed", "disposition": stage_failed},
+                f"{action}: the failed day did not settle as failed")
+        # The settled failure is no longer repairable into another history.
+        authorization = base / "authorization.json"
+        replacement = base / "day-1-corrected.json"
+        private(replacement, b"[]")
+        private(authorization, json.dumps({
+            "failed_stage_commit": failed_commit, "replacement": digest(b"[]"),
+            "actor": "local-owner", "reason": "late-repair"}).encode())
+        call_refused = run("backfill", "repair", base / "profile.json", 1, authorization,
+                           replacement, refused=True)
+        require(call_refused is None, "late repair accepted")
+        predecessor = {"index": 1, "day": 20_001, "satisfied_by": "task_success",
+                       "evidence": {"basis": "stage_failed", "stage_commit": failed_commit}}
+        expected2 = {"status": outcome, "disposition": {"outcome": outcome, "predecessor": predecessor}}
+        race(base, "apply", 2, expected2)
+        for index in (3, 4):
+            cascaded = {"index": index - 1, "day": 20_000 + index - 1, "satisfied_by": "task_success",
+                        "evidence": {"basis": outcome}}
+            require(call("apply", index, node="other" if index == 3 else None) ==
+                    {"status": outcome, "disposition": {"outcome": outcome, "predecessor": cascaded}},
+                    f"{action}: day {index} did not cascade")
+        require(call("apply", 2) == expected2, f"{action}: replay changed the decision")
+        position, members = inspect()
+        require(position["settled_through"] == 5, position)
+        require([m.get("disposition", {}).get("outcome") for m in members] ==
+                [None, "stage_failed", outcome, outcome, outcome], members)
+        require(members[2]["stage_succeeded"] is True and members[2]["apply_state"] is None
+                and members[4]["stage_state"] is None, members)
+        require(receipts() == [0] and all(no_apply(base, i) for i in (1, 2, 3, 4)),
+                f"{action}: user code ran for a later day")
+        # The retained declaration pins the policy; a different one is refused.
+        edited = base / "edited.json"
+        other_action = "skip" if action == "fail_before_execution" else "fail_before_execution"
+        private(edited, json.dumps({**options, "campaign": {
+            **options["campaign"], "predecessor": policy("task_success", other_action)}}).encode())
+        run("backfill", "apply", edited, 2, refused=True)
+        run("backfill", "inspect", edited, refused=True)
+
+    # Empty prior day (W22/P28): execution versus materialization conditions.
+    empty_first = [[], [], [("order:0", 5)], [("order:1", 6)]]
+    for satisfied_by, action in (("task_success", "fail_before_execution"),
+                                 ("materialization", "wait_for_repair"),
+                                 ("materialization", "skip"),
+                                 ("materialization", "fail_before_execution")):
+        base, options, run, call, inspect, receipts = campaign(
+            f"empty-{satisfied_by}-{action}", empty_first, policy(satisfied_by, action))
+        staged = [call("stage", index) for index in range(3)]
+        require([s["status"] for s in staged] == ["completed_empty", "completed_empty", "staged"],
+                staged)
+        require(call("apply", 0) == {"status": "settled", "stage_receipt": staged[0]["receipt"]},
+                "origin day did not settle")
+        empty0 = {"index": 0, "day": 20_000, "satisfied_by": satisfied_by,
+                  "evidence": {"basis": "completed_empty",
+                               "stage_commit": staged[0]["receipt"]["completion"]["commit"]}}
+        if satisfied_by == "task_success":
+            require(call("apply", 1, node="other") ==
+                    {"status": "settled", "stage_receipt": staged[1]["receipt"]}, "empty day 1")
+            applied = call("apply", 2)
+            require(applied["status"] == "settled" and applied["confirmation"]["changed_rows"] == 1,
+                    applied)
+            require(call("stage", 3)["status"] == "staged"
+                    and call("apply", 3, node="other")["status"] == "settled", "day 3")
+            require(receipts() == [2, 3] and inspect()[0]["settled_through"] == 4,
+                    "task success did not apply after the empty day")
+        elif action == "wait_for_repair":
+            for node in (None, "other"):
+                require(call("apply", 1, node=node) == {"status": "waiting", "predecessor": empty0},
+                        "materialization did not wait on the empty day")
+            require(call("apply", 2)["status"] == "waiting", "day 2 bypassed day 1")
+            position, members = inspect()
+            require(position["settled_through"] == 1
+                    and all("disposition" not in m for m in members), members)
+            require(receipts() == [] and no_apply(base, 2), "wait applied")
+        else:
+            outcome = "skipped" if action == "skip" else "failed_before_execution"
+            require(call("apply", 1) == {"status": outcome, "disposition": {
+                "outcome": outcome, "predecessor": empty0}}, f"{action}: empty day 1")
+            cascaded = {"index": 1, "day": 20_001, "satisfied_by": satisfied_by,
+                        "evidence": {"basis": outcome}}
+            race(base, "apply", 2, {"status": outcome, "disposition": {
+                "outcome": outcome, "predecessor": cascaded}})
+            position, members = inspect()
+            require(position["settled_through"] == 3
+                    and [m.get("disposition", {}).get("outcome") for m in members] ==
+                    [None, outcome, outcome, None], members)
+            require(receipts() == [] and no_apply(base, 2), f"{action}: day 2 applied")
+    print("installed prior-day policy: failed and empty predecessors waited, skipped or failed "
+          "before execution as declared across processes and installations")
+
 
 def held_state(db_path, destination):
     """Every native admission and destination fact a bypass could change."""
@@ -651,6 +871,8 @@ def main():
                            help="rerun and provision new backfills over the held apply")
     treatment.add_argument("--stage-repair", action="store_true",
                            help="block later days on a failed stage, then repair it explicitly")
+    treatment.add_argument("--prior-day-policy", action="store_true",
+                           help="decide later days by a declared failed or empty predecessor policy")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-daily-campaign-") as directory:
@@ -658,6 +880,9 @@ def main():
         flow, env = install_sqlite_venv(root, wheel)
         if args.stage_repair:
             repair_journey(flow, env, root)
+            return
+        if args.prior_day_policy:
+            predecessor_journey(wheel, flow, env, root)
             return
         installed_journey(flow, env, root, 1_000 if args.large else 5,
                           stage_restart=args.stage_restart, restore=args.restore,
