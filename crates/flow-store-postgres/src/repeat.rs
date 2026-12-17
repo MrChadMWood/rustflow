@@ -84,7 +84,7 @@ impl PostgresTasks {
             if candidate.epoch != 0 || candidate.state != "ready"
                 || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
             { return Ok(None); }
-            if let Some(revision) = policy { placement::check_claim(tx, revision, &candidate, worker, &slot)?; }
+            placement::check_claim(tx, policy, &candidate, worker, &slot)?;
             match write_scope::check_claim(tx, id, Some(hold.generation))? {
                 Some(true) => (), None => return Ok(None), Some(false) => return Err(Error::Invariant),
             }

@@ -217,6 +217,7 @@ fn resource(name: &str) -> WriteSet {
 
 fn placement(inv: &Invocation) -> TaskPlacement {
     TaskPlacement {
+        runtime: None,
         task: inv.id.task.clone(),
         capabilities: [CAPABILITY.into()].into(),
     }

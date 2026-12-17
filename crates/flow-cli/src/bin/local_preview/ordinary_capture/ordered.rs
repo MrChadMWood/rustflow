@@ -9,13 +9,16 @@ use flow_model::{
 };
 use flow_runtime::{
     capture_inbox::{InboxBinding, dispatch_ordered_local_inbox, orders_inbox_reader},
-    protected_consumption::{Dispatch, DispatchResult},
+    protected_consumption::{Dispatch, DispatchError, DispatchResult},
 };
 use flow_store::{
     destination_inbox::{Inbox, orders},
     native_task::{
         OrderedCaptureBoundary, OrderedCaptureLoad,
-        capture_order::{CaptureOrderSuffix, atomic_group_operation},
+        capture_order::{
+            CaptureOrderSuffix, CompletedEmptyOrder, EmptyPredecessorCondition,
+            atomic_group_operation,
+        },
     },
 };
 use flow_store_postgres::{
@@ -25,6 +28,7 @@ use flow_store_postgres::{
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 const LEASE_MS: u32 = 10_000;
+const PLAIN_READER: &[u8] = b"rustflow/local-orders-inbox-identity-reader/v1";
 
 #[path = "ordered_placement.rs"]
 mod ordered_placement;
@@ -98,6 +102,39 @@ impl Landing {
     }
 }
 
+/// An exact accepted completed-empty orders poll rooting a strict scope.
+struct EmptyOrigin {
+    receipt: Receipt,
+    revision: i64,
+}
+
+impl EmptyOrigin {
+    fn read(store: &PostgresTasks, issued: &Issued) -> Result<Self> {
+        if &issued.plan.deployment != store.deployment() {
+            return Err(Error::CaptureConfig);
+        }
+        let state = store.read_local_owned_orders_capture(
+            &issued.invocation,
+            &issued.predecessor,
+            &issued.capture,
+        )?;
+        let Some((receipt, [])) = state.accepted() else {
+            return Err(Error::CaptureConfig);
+        };
+        Ok(Self {
+            receipt: receipt.clone(),
+            revision: issued.capture.revision().ok_or(Error::CaptureConfig)?,
+        })
+    }
+
+    fn boundary(&self) -> InitialBoundary<'_> {
+        InitialBoundary {
+            revision: self.revision,
+            commit: &self.receipt.completion.commit,
+        }
+    }
+}
+
 pub(super) fn execute(
     operation: &str,
     root: &Path,
@@ -147,6 +184,23 @@ pub(super) fn execute(
         _ => (None, args),
     };
     let grouped = group.is_some();
+    // A strict plain-inbox scope rooted at an explicitly empty poll:
+    // `after-empty EMPTY SUCCESSOR PREDICATE`. The predicate over that poll
+    // (`task-success` or `materialization`) is part of the scope policy.
+    let (empty_origin, args) = match args {
+        [mode, empty, successor, predicate, rest @ ..] if mode == "after-empty" => {
+            if target.is_some() || sensor.is_some() || grouped {
+                return Err(Error::InboxConfig);
+            }
+            let condition = match predicate.as_str() {
+                "task-success" => EmptyPredecessorCondition::TaskSuccess,
+                "materialization" => EmptyPredecessorCondition::Materialization,
+                _ => return Err(Error::Usage),
+            };
+            (Some((empty, successor, condition)), rest)
+        }
+        _ => (None, args),
+    };
     let (plan, rest) = args.split_first().ok_or(Error::Usage)?;
     let issued = load(plan.as_ref(), uid)?;
     if operation == "ordered-placement" {
@@ -158,6 +212,22 @@ pub(super) fn execute(
     let deployment = &issued.plan.deployment;
     let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
     let landing = Landing::read(&reader, &issued)?;
+    let empty_origin = match empty_origin {
+        Some((empty, successor, condition)) => {
+            let empty = load(empty.as_ref(), uid)?;
+            let successor = load(successor.as_ref(), uid)?;
+            if &empty.plan.deployment != deployment || &successor.plan.deployment != deployment {
+                return Err(Error::CaptureConfig);
+            }
+            let order = CompletedEmptyOrder {
+                prior_window: empty.capture.window.clone(),
+                next_window: successor.capture.window.clone(),
+                condition,
+            };
+            Some((EmptyOrigin::read(&reader, &empty)?, order))
+        }
+        None => None,
+    };
     let mut members = vec![];
     for member in group.unwrap_or_default() {
         let member = load(member.as_ref(), uid)?;
@@ -171,7 +241,10 @@ pub(super) fn execute(
     } else {
         LOCAL_ORDERS_INBOX
     };
-    let policy = target_policy(target);
+    let policy = match &empty_origin {
+        Some((_, order)) => order.policy_digest().ok_or(Error::InboxConfig)?,
+        None => target_policy(target),
+    };
     let writes = WriteSet::new(
         StableKey::new(&deployment.namespace).map_err(|_| Error::InboxConfig)?,
         &[WriteScope::Resource(
@@ -211,7 +284,15 @@ pub(super) fn execute(
         let incarnation = hex(&nonce);
         let scope = scope(&incarnation)?;
         let mut writer = PostgresTasks::attach(endpoint.connect(false)?, deployment.clone())?;
-        if grouped {
+        if let Some((origin, order)) = &empty_origin {
+            writer.bind_ordered_scope_after_completed_empty(
+                deployment,
+                &scope,
+                orders_snapshot::STREAM,
+                origin.boundary(),
+                order,
+            )?;
+        } else if grouped {
             writer.bind_grouped_ordered_capture_scope(
                 deployment,
                 &scope,
@@ -233,11 +314,27 @@ pub(super) fn execute(
             None => Inbox::initialize(inbox, &scope.digest(), &writes),
         }
         .map_err(|_| Error::InboxConfig)?;
-        write_response(&json!({
+        let mut bound = json!({
             "version": 1, "status": "bound", "target_incarnation": incarnation,
             "acceptance": if grouped { "atomic-group-in-source-order" } else { "strict-per-batch" },
+            "order": "previous-nonempty-source-acceptance",
             "capture_receipt": landing.receipt,
-        }))?;
+            // Pins for `capture pending --postgres` in this target's scope.
+            "consumer": kind, "target": kind, "policy": policy,
+        });
+        if target.is_none() {
+            bound["reader"] = json!(blob_digest(PLAIN_READER));
+        }
+        if let Some((origin, order)) = &empty_origin {
+            bound["empty_origin"] = json!({
+                "receipt": origin.receipt,
+                "predicate": match order.condition {
+                    EmptyPredecessorCondition::TaskSuccess => "task-success",
+                    EmptyPredecessorCondition::Materialization => "materialization",
+                },
+            });
+        }
+        write_response(&bound)?;
         return Ok(0);
     }
 
@@ -288,15 +385,15 @@ pub(super) fn execute(
         Some(Landing::read(&reader, &load(prior.as_ref(), uid)?)?)
     };
     let first = landing.boundary();
-    let boundary = || {
-        prior
-            .as_ref()
-            .map_or(OrderedCaptureBoundary::Initial, |prior| {
-                OrderedCaptureBoundary::After(CaptureOrderSuffix {
-                    prior: prior.boundary(),
-                    first,
-                })
-            })
+    let boundary = || match (&prior, &empty_origin) {
+        (Some(prior), _) => OrderedCaptureBoundary::After(CaptureOrderSuffix {
+            prior: prior.boundary(),
+            first,
+        }),
+        (None, Some((_, order))) => {
+            OrderedCaptureBoundary::AfterCompletedEmpty { order, next: first }
+        }
+        (None, None) => OrderedCaptureBoundary::Initial,
     };
     let scope = scope(incarnation)?;
     let reader_pin = if target.is_some() {
@@ -306,7 +403,7 @@ pub(super) fn execute(
         }
         digest
     } else {
-        blob_digest(b"rustflow/local-orders-inbox-identity-reader/v1")
+        blob_digest(PLAIN_READER)
     };
     let reader_pins = target.map(|_| orders::ReaderPins {
         source_schema: landing.schema.clone(),
@@ -375,16 +472,20 @@ pub(super) fn execute(
         reader.require_local_merge_sensor(&pins(), evaluation)?;
         true
     } else {
-        reader.matches_ordered_gated_consumption(
-            deployment,
-            &id,
-            &definition,
-            &scope,
-            &exact,
-            boundary(),
-            first,
-            &writes,
-        )?
+        // A retained declaration with another edge, origin or predicate is a
+        // definite refusal of this one, not an uncertain store failure.
+        reader
+            .matches_ordered_gated_consumption(
+                deployment,
+                &id,
+                &definition,
+                &scope,
+                &exact,
+                boundary(),
+                first,
+                &writes,
+            )
+            .map_err(refused)?
     };
     if let ("ordered-reconcile", [path, attempt, generation]) = (operation, operands) {
         if !submitted {
@@ -492,7 +593,15 @@ pub(super) fn execute(
             }
         },
     )
-    .map_err(|_| Error::InboxUnconfirmed)?;
+    .map_err(|error| match error {
+        // The native declaration or reservation refused before any dispatch
+        // grant: its transaction rolled back and the destination is untouched.
+        DispatchError::Preflight(flow_store_postgres::Error::Rejected(_))
+        | DispatchError::Claim(flow_store_postgres::Error::Rejected(_)) => {
+            Error::OrderedDeclarationRefused
+        }
+        _ => Error::InboxUnconfirmed,
+    })?;
     if let Some(reason) = denial {
         write_response(&json!({
             "version": 1, "status": "not_admitted", "capture_receipt": landing.receipt,
@@ -508,6 +617,13 @@ pub(super) fn execute(
         ),
         DispatchResult::NotAdmitted => report(&landing.receipt, status()?, "not_admitted"),
         DispatchResult::Uncertain => report(&landing.receipt, status()?, "unconfirmed"),
+    }
+}
+
+fn refused(error: flow_store_postgres::Error) -> Error {
+    match error {
+        flow_store_postgres::Error::Rejected(_) => Error::OrderedDeclarationRefused,
+        other => other.into(),
     }
 }
 

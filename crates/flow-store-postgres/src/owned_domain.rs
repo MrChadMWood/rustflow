@@ -584,7 +584,8 @@ impl PostgresTasks {
                 }
                 facts
             };
-            let replacement = register_worker_in(tx, &self.deployment, slot)?;
+            // A domain handoff has no launcher measurement for the replacement.
+            let replacement = register_worker_in(tx, &self.deployment, slot, None)?;
             policy.workers.insert(replacement.clone(), facts);
             let bytes = policy.encode_for_activation()?;
             let revision = placement::publish_locked(

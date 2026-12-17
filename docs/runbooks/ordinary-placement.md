@@ -333,6 +333,38 @@ online consumer and `retain_offline` enabled, the consumer remains pending at
 epoch zero. An exact replacement can then deliver the original selected slot
 without rerunning the producer or changing the sibling's receipt.
 
+### Pin a task runtime
+
+Give a slot its own interpreter with an absolute `python` path (for example a
+virtual environment's `bin/python` with this wheel installed); other online
+slots use the runner's interpreter. Pin a task's runtime with a top-level
+`runtime` entry, using any of `implementation`, `python` (`MAJOR.MINOR` or an
+exact release) and `sdk`:
+
+```json
+{
+  "runtime": {"load": {"python": "3.14"}},
+  "profiles": {
+    "py313": {"python": "/srv/flow/py313/bin/python"},
+    "py314": {}
+  }
+}
+```
+
+Before registering the cohort, the runner runs each online slot's interpreter
+once and retains its reported implementation, Python release, system, machine
+and RustFlow SDK version with that fresh worker incarnation. `load` is then
+eligible only for `py314`, and a claim by an incarnation whose retained runtime
+does not match (or that has none) is refused before admission. `flow explain`,
+`flow discover-placement` (both directions) and `flow inspect-placement` report
+`interpreter_mismatch`, `implementation_mismatch`, `sdk_mismatch` or
+`runtime_unobserved` with the required and observed values. When no measured
+online slot satisfies a pin, the task is left to an eligible offline profile
+(with `retain_offline`) or the run is refused before the store is written. An interpreter that cannot import this SDK refuses
+the launch. The measurement is local and trusted, not attestation: replacing
+an environment in place is not detected, so restart the run after changing one.
+Owned domains and grouped materialization do not accept `runtime` or `python`.
+
 ### Retain work for offline profiles
 
 For a fresh ordinary Python or YAML DAG with scalar outputs or supported
@@ -528,7 +560,9 @@ Discovery and inspection need no task source, placement JSON, artifacts, or
 running worker. Each opens its own read-only snapshot, so a later current-policy
 inspection can see a newer replacement. The retained deployment must be active
 in the store; these reads do not activate it. Inspection reports recorded
-policy, with `runtime` still `unknown`. Neither command grants dispatch authority.
+policy and, separately, `runtime` (`not_required`, `match` or `mismatch` with
+`required` and `reasons`) plus the incarnation's retained `observed_runtime`.
+Neither command grants dispatch authority.
 
 The equivalent Python SDK calls are `flow_sdk.local.discover_placement()` and
 `flow_sdk.local.inspect_placement()`. For example, to explain a selected
@@ -561,6 +595,16 @@ use the new membership; old incarnations stop admitting new work. Already
 admitted attempts keep their existing fences, and accepted outcomes and holds
 are not reset. If activation is not confirmed, inspect the store before
 choosing whether to try again.
+
+A claim racing an activation is ordered by the store: each claim validates
+against exactly one revision, the one active when its transaction acquires
+the placement authority, and records it on the attempt. If the activation
+committed first, the claim uses the new routes and roster, so a worker the new
+revision excludes is never admitted afterwards. If the claim committed first,
+the later activation does not revoke it; the attempt completes under its
+recorded revision on its own fence. See
+[worker policy](../development/worker-policy.md#excluded-capabilities-and-route-changes-during-a-claim-p35-p36)
+for the full order and the installed race check.
 
 To restart a configured slot on the same local store, reuse its profile name
 in the complete `flow resume --placement` configuration with the current
@@ -680,6 +724,11 @@ cross-route dependency and two concurrent replacements racing on one revision
 while a task is admitted, run
 `python3 -B tests/installed/ordinary_placement_routes.py /absolute/path/to/preview.whl`
 and again with `--postgres` (which adds the owned-domain refusal).
+For repeated route moves racing real claims (one recorded revision per
+claim, no double claim, no claim by a worker a committed activation excludes),
+run `python3 -B tests/installed/ordinary_route_claim_race.py
+/absolute/path/to/preview.whl` and again with `--postgres`, which also queues
+an excluded worker's claim behind an activation.
 For same-slot replacement, duplicate-launch refusal, and restart of a stopped
 cohort, run `python3 -B tests/installed/ordinary_worker_registration.py
 /absolute/path/to/preview.whl` with the wheel's matching CPython. Run again with

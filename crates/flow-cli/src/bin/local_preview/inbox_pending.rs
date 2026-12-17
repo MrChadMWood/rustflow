@@ -2,7 +2,7 @@
 //! an exact delivery request and never opens the destination or artifact store.
 use super::{Error, Result, read_private_json, validate_file, write_response};
 use flow_model::{
-    native_selection::CaptureSelectionRequest,
+    native_selection::{CaptureSelectionRequest, PendingCaptureSelection},
     native_task::{Deployment, TaskCommands},
 };
 use flow_store::native_task::SqliteTaskStore;
@@ -78,7 +78,14 @@ pub(super) fn inspect(path: &Path, uid: u32) -> Result<u8> {
 }
 
 pub(super) fn report(store: &SqliteTaskStore, request: &CaptureSelectionRequest<'_>) -> Result<u8> {
-    let selection = store.plan_pending_capture_inputs(request)?;
+    report_selection(&store.plan_pending_capture_inputs(request)?, request)
+}
+
+/// Report one pending page read from either native store.
+pub(super) fn report_selection(
+    selection: &PendingCaptureSelection,
+    request: &CaptureSelectionRequest<'_>,
+) -> Result<u8> {
     let batches: Vec<_> = selection
         .batches()
         .iter()

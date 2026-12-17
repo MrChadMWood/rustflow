@@ -405,7 +405,7 @@ fn read(
             // Replacement cannot rebase the writer or the continuation.
             placement::check_claim(
                 tx,
-                policy,
+                Some(policy),
                 invocation,
                 attempt.try_get(3)?,
                 attempt.try_get(9)?,

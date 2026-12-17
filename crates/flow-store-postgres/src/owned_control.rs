@@ -1,8 +1,9 @@
 //! Transport-owning native command sessions.
 
 use super::*;
-use postgres::{Statement, ToStatement};
+use postgres::Statement;
 use std::{
+    collections::HashMap,
     future::{Future, poll_fn},
     pin::pin,
     task::{Context, Poll},
@@ -51,7 +52,49 @@ struct Session {
     client: tokio_postgres::Client,
     drive: Box<Driver>,
     runtime: Runtime,
+    // Statements prepared on this connection, keyed by their fixed SQL text.
+    // Each is prepared inside a transaction under the pg_catalog-only path.
+    statements: HashMap<String, Statement>,
+    catalog: Option<Statement>,
+    // Format facts verified on this connection, valid only while every new
+    // transaction observes the same catalog fingerprint.
+    verified: Option<(Vec<u8>, u8)>,
+    round_trips: u64,
 }
+
+/// Bound for distinct cached statements; later texts are prepared per use.
+const STATEMENT_CACHE: usize = 256;
+
+const SNAPSHOT_START: &str = "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+const COMMAND_START: &str = "START TRANSACTION ISOLATION LEVEL READ COMMITTED";
+
+/// A digest of every catalog row that the strict format checks read, in the
+/// native schema: the schema itself, its relations, columns, indexes,
+/// constraints, triggers and functions, plus the trigger-firing role. Any
+/// DDL that changes one of these rows writes a new row version (new `xmin`)
+/// or a new OID, so a changed or replaced format changes the digest. It is a
+/// change signal for a format already verified on this connection, never a
+/// format proof by itself. No row (no native schema) never matches.
+const CATALOG_FINGERPRINT: &str = "SELECT pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.concat_ws('|',
+    n.oid::text || '.' || n.xmin::text,
+    pg_catalog.current_setting('session_replication_role'),
+    (SELECT pg_catalog.string_agg(c.oid::text || '.' || c.xmin::text, ',' ORDER BY c.oid)
+       FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid),
+    (SELECT pg_catalog.string_agg(a.attrelid::text || '.' || a.attnum::text || '.' || a.xmin::text, ','
+              ORDER BY a.attrelid, a.attnum)
+       FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+       WHERE c.relnamespace = n.oid AND a.attnum > 0),
+    (SELECT pg_catalog.string_agg(i.indexrelid::text || '.' || i.xmin::text, ',' ORDER BY i.indexrelid)
+       FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+       WHERE c.relnamespace = n.oid),
+    (SELECT pg_catalog.string_agg(o.oid::text || '.' || o.xmin::text, ',' ORDER BY o.oid)
+       FROM pg_catalog.pg_constraint o WHERE o.connamespace = n.oid),
+    (SELECT pg_catalog.string_agg(t.oid::text || '.' || t.xmin::text, ',' ORDER BY t.oid)
+       FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+       WHERE c.relnamespace = n.oid),
+    (SELECT pg_catalog.string_agg(f.oid::text || '.' || f.xmin::text, ',' ORDER BY f.oid)
+       FROM pg_catalog.pg_proc f WHERE f.pronamespace = n.oid)), 'UTF8'))
+  FROM pg_catalog.pg_namespace n WHERE n.nspname = 'flow_native_v1'";
 
 /// One non-renewable physical start, provisioned by a trusted launcher after
 /// its own accounting decision. Not a database slot, a retry token, or an
@@ -133,19 +176,14 @@ impl Control {
         until: Instant,
     ) -> Result<Self, Error> {
         let mut session = Session::connect_peer(PeerStartup::legacy_fixture(path, config), until)?;
-        session.transaction(
-            until,
-            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-            READ_SETTINGS,
-            |tx| {
-                inspect_deployment(tx, &deployment)?;
-                check_format(tx)?;
-                if !preview_materialization::has_marker(tx)? {
-                    return Err(Error::UnsupportedFormat);
-                }
-                Ok(())
-            },
-        )?;
+        session.transaction(until, SNAPSHOT_START, READ_SETTINGS, |tx| {
+            inspect_deployment(tx, &deployment)?;
+            check_format(tx)?;
+            if !preview_materialization::has_marker(tx)? {
+                return Err(Error::UnsupportedFormat);
+            }
+            Ok(())
+        })?;
         Ok(Self {
             deployment,
             session: Some(session),
@@ -164,6 +202,13 @@ impl Control {
             deployment,
             session: Some(session),
         })
+    }
+
+    /// Request/response waits issued by this owner's connection so far, or
+    /// `None` once it is retired. Diagnostics and regression tests only.
+    #[doc(hidden)]
+    pub fn round_trips(&self) -> Option<u64> {
+        self.session.as_ref().map(|session| session.round_trips)
     }
 
     pub fn renew(&mut self, fence: &Fence, lease_ms: u32, until: Instant) -> Result<i64, Error> {
@@ -216,14 +261,13 @@ impl Control {
         until: Instant,
         decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        // The exact deployment check is the transaction's first statement.
         self.exchange(
             until,
-            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            SNAPSHOT_START,
             READ_SETTINGS,
-            |tx, deployment| {
-                inspect_deployment(tx, deployment)?;
-                decide(tx, deployment)
-            },
+            INSPECT_DEPLOYMENT,
+            decide,
         )
     }
 
@@ -232,14 +276,13 @@ impl Control {
         until: Instant,
         decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        // The active deployment row is share-locked by the first statement.
         self.exchange(
             until,
-            "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            COMMAND_START,
             WRITE_SETTINGS,
-            |tx, deployment| {
-                lock_active_deployment(tx, deployment)?;
-                decide(tx, deployment)
-            },
+            LOCK_ACTIVE_DEPLOYMENT,
+            decide,
         )
     }
 
@@ -248,12 +291,21 @@ impl Control {
         until: Instant,
         start: &str,
         settings: &str,
+        deployment_check: &str,
         decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
     ) -> Result<T, Error> {
         // Take first: a timed-out, disconnected, or unwinding exchange cannot
         // leave a client or driver available for a later call.
         let mut session = self.session.take().ok_or(Error::ControlUnacknowledged)?;
-        let result = session.transaction(until, start, settings, |tx| decide(tx, &self.deployment));
+        let deployment = &self.deployment;
+        let lead = Lead {
+            sql: deployment_check,
+            params: &[&deployment.namespace, &deployment.incarnation],
+        };
+        let result = session.transaction_led(until, start, settings, lead, |tx, row| {
+            row.ok_or(Rejection::Inactive)?;
+            decide(tx, deployment)
+        });
         // A definitive rejection is distinct from losing the command/rollback
         // response, but neither permits continuing with this authority.
         if result.is_ok() {
@@ -410,8 +462,8 @@ pub fn fixture_transaction<T, E: From<Error>>(
     decide: impl FnOnce(&mut dyn FixtureSql) -> Result<T, E>,
 ) -> Result<T, E> {
     let start = match mode {
-        FixtureMode::Publish => "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        FixtureMode::Discover => "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+        FixtureMode::Publish => COMMAND_START,
+        FixtureMode::Discover => SNAPSHOT_START,
     };
     // The SQL authorities here deliberately do not need the native attach
     // grants. Authenticate first, then execute their scoped side-table SQL.
@@ -443,11 +495,7 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
     let fence = &admission.fence;
     validate(valid_fence(fence) && admission.invocation.id == fence.invocation)?;
     let mut session = Session::attach_peer(peer, &fence.deployment, until)?;
-    let mut tx = session.begin(
-        until,
-        "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        WRITE_SETTINGS,
-    )?;
+    let mut tx = session.begin(until, COMMAND_START, WRITE_SETTINGS)?;
     lock_active_deployment(&mut tx, &fence.deployment)?;
     let invocation = lock_invocation(&mut tx, &fence.invocation)?;
     let live = invocation
@@ -496,15 +544,10 @@ impl Session {
     }
 
     fn verify_attachment(&mut self, deployment: &Deployment, until: Instant) -> Result<(), Error> {
-        self.transaction(
-            until,
-            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-            READ_SETTINGS,
-            |tx| {
-                inspect_deployment(tx, deployment)?;
-                verify_attach_format(tx)
-            },
-        )
+        self.transaction(until, SNAPSHOT_START, READ_SETTINGS, |tx| {
+            inspect_deployment(tx, deployment)?;
+            verify_attach_format(tx)
+        })
     }
 
     #[cfg(any(test, feature = "unix-control"))]
@@ -555,6 +598,10 @@ impl Session {
             client,
             drive: Box::new(move |cx| connection.poll_message(cx)),
             runtime,
+            statements: HashMap::new(),
+            catalog: None,
+            verified: None,
+            round_trips: 0,
         }
     }
 
@@ -564,15 +611,91 @@ impl Session {
         start: &str,
         settings: &str,
     ) -> Result<Exchange<'_>, Error> {
+        Ok(self.begin_led(until, start, settings, None)?.0)
+    }
+
+    /// Open a transaction and run `lead` as its first statement. With its
+    /// statements cached, opening, the catalog fingerprint and `lead` are
+    /// pipelined in one round trip; they execute in that order.
+    fn begin_led(
+        &mut self,
+        until: Instant,
+        start: &str,
+        settings: &str,
+        lead: Option<Lead<'_>>,
+    ) -> Result<(Exchange<'_>, Option<Row>), Error> {
         // Stock async Transaction drops by queuing a rollback. Use explicit
         // isolation/settings instead, with no drop exchange.
         let mut exchange = Exchange {
             session: self,
             until,
+            catalog: None,
+            snapshot: start == SNAPSHOT_START,
+            local: 0,
+            pending: 0,
         };
-        exchange.batch(start)?;
-        exchange.batch(settings)?;
-        Ok(exchange)
+        // One simple query opens the transaction and sets its path. With
+        // their statements cached, the catalog fingerprint and the lead are
+        // pipelined behind it in the same round trip.
+        let open = format!("{start}; {settings}");
+        let fingerprint = exchange.session.catalog.clone();
+        let lead_statement = lead
+            .as_ref()
+            .map(|lead| exchange.session.statements.get(lead.sql).cloned());
+        let row = match (fingerprint, lead_statement, &lead) {
+            (Some(fingerprint), None, _) => {
+                exchange.catalog = exchange.open_with(&open, &fingerprint)?;
+                None
+            }
+            (Some(fingerprint), Some(Some(statement)), Some(lead)) => {
+                let (catalog, row) =
+                    exchange.open_led(&open, &fingerprint, &statement, lead.params)?;
+                exchange.catalog = catalog;
+                row
+            }
+            (fingerprint, _, lead) => {
+                // First use on this connection: prepare under the
+                // pg_catalog-only path set by `open`, then execute.
+                exchange.batch(&open)?;
+                let fingerprint = match fingerprint {
+                    Some(fingerprint) => fingerprint,
+                    None => {
+                        let prepared = exchange
+                            .drive(async |client: &tokio_postgres::Client| {
+                                client.prepare(CATALOG_FINGERPRINT).await
+                            })
+                            .map_err(|_| Error::ControlUnacknowledged)?;
+                        exchange.session.catalog = Some(prepared.clone());
+                        prepared
+                    }
+                };
+                exchange.catalog = exchange
+                    .drive(async |client: &tokio_postgres::Client| {
+                        client.query_opt(&fingerprint, &[]).await
+                    })
+                    .and_then(|row| catalog_digest(row.as_ref()))
+                    .map_err(|_| Error::ControlUnacknowledged)?;
+                match lead {
+                    Some(lead) => TransactionSql::query_opt(&mut exchange, lead.sql, lead.params)?,
+                    None => None,
+                }
+            }
+        };
+        Ok((exchange, row))
+    }
+
+    /// Like `transaction`, with `lead` as the first statement; `decide`
+    /// receives its row.
+    fn transaction_led<T>(
+        &mut self,
+        until: Instant,
+        start: &str,
+        settings: &str,
+        lead: Lead<'_>,
+        decide: impl FnOnce(&mut Exchange<'_>, Option<Row>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let (exchange, row) = self.begin_led(until, start, settings, Some(lead))?;
+        exchange.finish(|tx| decide(tx, row))
     }
 
     fn transaction<T>(
@@ -582,32 +705,146 @@ impl Session {
         settings: &str,
         decide: impl FnOnce(&mut Exchange<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let mut exchange = self.begin(until, start, settings)?;
-        match decide(&mut exchange) {
-            Ok(value) => {
-                exchange.commit()?;
-                Ok(value)
-            }
-            Err(
-                error @ (Error::Rejected(_) | Error::PlacementDenied(_) | Error::UnsupportedFormat),
-            ) => {
-                exchange.batch("ROLLBACK")?;
-                Err(error)
-            }
-            Err(_) => Err(Error::ControlUnacknowledged),
-        }
+        self.begin(until, start, settings)?.finish(decide)
     }
+}
+
+/// A fixed first statement for a transaction, pipelined with its opening.
+struct Lead<'a> {
+    sql: &'a str,
+    params: &'a [&'a (dyn ToSql + Sync)],
 }
 
 struct Exchange<'a> {
     session: &'a mut Session,
     until: Instant,
+    // Catalog fingerprint observed by this transaction's first statement.
+    catalog: Option<Vec<u8>>,
+    // Only a read-only snapshot transaction may record verified facts: its
+    // fingerprint and its catalog reads come from one MVCC snapshot.
+    snapshot: bool,
+    // Facts verified earlier in this transaction, and those of them that an
+    // acknowledged snapshot commit may keep for the session.
+    local: u8,
+    pending: u8,
+}
+
+fn catalog_digest(row: Option<&Row>) -> Result<Option<Vec<u8>>, Error> {
+    row.map(|row| row.try_get::<_, Vec<u8>>(0))
+        .transpose()
+        .map_err(Error::from)
+}
+
+/// Poll both requests from the first poll, in order, so both are sent before
+/// either response is awaited. This pipelines two requests in one round trip.
+async fn both<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, B) {
+    let (mut first, mut second) = (pin!(first), pin!(second));
+    let (mut a, mut b) = (None, None);
+    poll_fn(|cx| {
+        if a.is_none()
+            && let Poll::Ready(value) = first.as_mut().poll(cx)
+        {
+            a = Some(value);
+        }
+        if b.is_none()
+            && let Poll::Ready(value) = second.as_mut().poll(cx)
+        {
+            b = Some(value);
+        }
+        if a.is_some() && b.is_some() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    (a.expect("first request"), b.expect("second request"))
 }
 
 impl Exchange<'_> {
+    fn finish<T>(mut self, decide: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        match decide(&mut self) {
+            Ok(value) => {
+                self.commit()?;
+                Ok(value)
+            }
+            Err(
+                error @ (Error::Rejected(_) | Error::PlacementDenied(_) | Error::UnsupportedFormat),
+            ) => {
+                self.batch("ROLLBACK")?;
+                Err(error)
+            }
+            Err(_) => Err(Error::ControlUnacknowledged),
+        }
+    }
+
     fn commit(&mut self) -> Result<(), Error> {
         // Stock batch_execute waits through the COMMIT's ReadyForQuery.
-        self.batch("COMMIT")
+        self.batch("COMMIT")?;
+        // Only an acknowledged read-only snapshot makes its checks reusable.
+        if let (true, Some(catalog)) = (self.pending != 0, self.catalog.take()) {
+            match &mut self.session.verified {
+                Some((seen, facts)) if *seen == catalog => *facts |= self.pending,
+                verified => *verified = Some((catalog, self.pending)),
+            }
+        }
+        Ok(())
+    }
+
+    fn open_with(&mut self, open: &str, fingerprint: &Statement) -> Result<Option<Vec<u8>>, Error> {
+        let row = self
+            .drive(async |client: &tokio_postgres::Client| {
+                let (opened, row) = both(
+                    client.batch_execute(open),
+                    client.query_opt(fingerprint, &[]),
+                )
+                .await;
+                opened.and(row)
+            })
+            .map_err(|_| Error::ControlUnacknowledged)?;
+        catalog_digest(row.as_ref()).map_err(|_| Error::ControlUnacknowledged)
+    }
+
+    fn open_led(
+        &mut self,
+        open: &str,
+        fingerprint: &Statement,
+        lead: &Statement,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<(Option<Vec<u8>>, Option<Row>), Error> {
+        let (catalog, row) = self
+            .drive(async |client: &tokio_postgres::Client| {
+                let (opened, (catalog, row)) = both(
+                    client.batch_execute(open),
+                    both(
+                        client.query_opt(fingerprint, &[]),
+                        client.query_opt(lead, params),
+                    ),
+                )
+                .await;
+                opened?;
+                Ok((catalog?, row?))
+            })
+            .map_err(|_| Error::ControlUnacknowledged)?;
+        Ok((
+            catalog_digest(catalog.as_ref()).map_err(|_| Error::ControlUnacknowledged)?,
+            row,
+        ))
+    }
+
+    /// The cached statement for fixed SQL text, prepared on first use.
+    fn statement(&mut self, sql: &str) -> Result<Statement, Error> {
+        if let Some(statement) = self.session.statements.get(sql) {
+            return Ok(statement.clone());
+        }
+        let statement =
+            self.drive(async |client: &tokio_postgres::Client| client.prepare(sql).await)?;
+        if self.session.statements.len() < STATEMENT_CACHE {
+            self.session
+                .statements
+                .insert(sql.to_owned(), statement.clone());
+        }
+        Ok(statement)
     }
 
     fn drive<T>(
@@ -618,7 +855,11 @@ impl Exchange<'_> {
             runtime,
             client,
             drive,
+            round_trips,
+            ..
         } = &mut self.session;
+        // Each driven request waits for its responses: one network round trip.
+        *round_trips += 1;
         let mut request = pin!(request(client));
         within(
             runtime,
@@ -647,31 +888,75 @@ impl Exchange<'_> {
 }
 
 impl TransactionSql for Exchange<'_> {
+    // A query without parameters runs as one typed round trip (parse, bind,
+    // execute) on the unnamed statement; others reuse a prepared statement.
     fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error> {
-        self.drive(async |client: &tokio_postgres::Client| client.query(sql, params).await)
+        if params.is_empty() {
+            return self
+                .drive(async |client: &tokio_postgres::Client| client.query_typed(sql, &[]).await);
+        }
+        let statement = self.statement(sql)?;
+        self.drive(async |client: &tokio_postgres::Client| client.query(&statement, params).await)
     }
     fn query_opt(
         &mut self,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, Error> {
-        self.drive(async |client: &tokio_postgres::Client| client.query_opt(sql, params).await)
+        if params.is_empty() {
+            return self.drive(async |client: &tokio_postgres::Client| {
+                client.query_typed_opt(sql, &[]).await
+            });
+        }
+        let statement = self.statement(sql)?;
+        self.drive(async |client: &tokio_postgres::Client| {
+            client.query_opt(&statement, params).await
+        })
     }
     fn query_one(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Row, Error> {
-        self.drive(async |client: &tokio_postgres::Client| client.query_one(sql, params).await)
+        if params.is_empty() {
+            return self.drive(async |client: &tokio_postgres::Client| {
+                client.query_typed_one(sql, &[]).await
+            });
+        }
+        let statement = self.statement(sql)?;
+        self.drive(async |client: &tokio_postgres::Client| {
+            client.query_one(&statement, params).await
+        })
     }
     fn prepare(&mut self, sql: &str) -> Result<Statement, Error> {
-        self.drive(async |client: &tokio_postgres::Client| client.prepare(sql).await)
+        self.statement(sql)
     }
-    fn execute(
+    fn execute(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Error> {
+        let statement = self.statement(sql)?;
+        self.execute_prepared(&statement, params)
+    }
+    fn execute_prepared(
         &mut self,
-        sql: &(impl ToStatement + ?Sized),
+        statement: &Statement,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, Error> {
-        self.drive(async |client: &tokio_postgres::Client| client.execute(sql, params).await)
+        self.drive(async |client: &tokio_postgres::Client| client.execute(statement, params).await)
     }
     fn batch_execute(&mut self, sql: &str) -> Result<(), Error> {
         self.batch(sql)
+    }
+
+    fn verified(&mut self, fact: Verified) -> bool {
+        let bit = fact as u8;
+        self.local & bit == bit
+            || matches!(
+                (&self.catalog, &self.session.verified),
+                (Some(now), Some((seen, facts))) if now == seen && facts & bit == bit
+            )
+    }
+
+    fn record_verified(&mut self, fact: Verified) {
+        // A later check in the same transaction need not repeat this one.
+        self.local |= fact as u8;
+        if self.snapshot && self.catalog.is_some() {
+            self.pending |= fact as u8;
+        }
     }
 }
 

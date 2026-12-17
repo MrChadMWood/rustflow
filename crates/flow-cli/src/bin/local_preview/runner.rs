@@ -162,6 +162,7 @@ pub(crate) enum Error {
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
+    OrderedDeclarationRefused,
     CaptureConfig,
     CaptureSnapshot,
     NotApproved,
@@ -231,6 +232,7 @@ impl Error {
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: the delivery does not follow the target's bound order (its previous accepted nonempty batch, empty origin and predicate); nothing was dispatched",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()
@@ -1596,7 +1598,8 @@ fn command() -> Result<u8> {
                     } else {
                         placement::ObjectRoute::Placed
                     };
-                    config.prepare(&graph, mode, objects)
+                    let probed = config.probe(&python)?;
+                    config.prepare_observed(&graph, mode, objects, probed)
                 })
                 .transpose()?;
             match backend {
@@ -1795,7 +1798,8 @@ fn explain(mut args: impl Iterator<Item = OsString>, input: impl Read) -> Result
     let config = plan.placement.as_ref().ok_or(Error::PlacementConfig)?;
     child::verify_declarations(&python, &plan)?;
     let graph = Graph::new(&plan)?;
-    let matches = config.explain(&graph, task.as_deref(), worker.as_deref())?;
+    let probed = config.probe(&python)?;
+    let matches = config.explain_observed(&graph, task.as_deref(), worker.as_deref(), &probed)?;
     #[derive(Serialize)]
     struct Explanation {
         version: u8,
@@ -2303,6 +2307,7 @@ where
                 .map(|(slot, id)| CohortMember {
                     id,
                     eligible: placement.eligible.remove(&slot).expect("checked slot"),
+                    python: placement.pythons.remove(&slot),
                 })
                 .collect();
             Workers::Configured(
@@ -2459,6 +2464,18 @@ impl Workers {
 struct CohortMember {
     id: String,
     eligible: BTreeSet<String>,
+    /// The slot's measured interpreter; `None` uses the runner's interpreter.
+    python: Option<PathBuf>,
+}
+
+impl Worker<'_> {
+    /// The interpreter this worker launches task code with.
+    fn python<'p>(&'p self, default: &'p Path) -> &'p Path {
+        match self {
+            Self::Configured(_, member, ..) => member.python.as_deref().unwrap_or(default),
+            Self::Unconfigured(_) => default,
+        }
+    }
 }
 
 enum Worker<'a> {
@@ -2510,10 +2527,11 @@ where
             let named = named_endpoint
                 .map(|endpoint| scalar_postgres::NamedAcceptance::attach(endpoint, deployment))
                 .transpose()?;
+            let python = worker.python(python).to_owned();
             work(
                 WorkerDb::Standard(store),
                 (control, named),
-                python,
+                &python,
                 graph,
                 worker,
                 cas,
@@ -2644,10 +2662,11 @@ fn run_postgres_workers(
     if let Some(error) = run_worker_cohort(
         owned_workers,
         |(owner, worker), stop| {
+            let python = worker.python(python).to_owned();
             work::<PostgresTasks>(
                 WorkerDb::Postgres(Box::new(owner)),
                 (None, None),
-                python,
+                &python,
                 graph,
                 worker,
                 cas,

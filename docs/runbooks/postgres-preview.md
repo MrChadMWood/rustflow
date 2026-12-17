@@ -187,6 +187,23 @@ successive attempts; these workers do not reconnect after a timed-out command.
 Closing the local connection does not prove that PostgreSQL rolled back or
 exited.
 
+Each control exchange (connection startup, an idle poll, a claim, a renewal or
+one completion transaction) must finish within one seventh of the lease: 5
+seconds for the 35-second lease. Renewals and completions are also limited to
+the remaining acknowledged lease, and PostgreSQL refuses a completion outside
+its live fence and lease, however slow the link. A session prepares its
+statements once, verifies the native schema format in full on first use, and
+checks a catalog fingerprint in every later transaction. It verifies the format
+in full again when the fingerprint changes and refuses a changed format before
+deciding anything. The opening of each transaction, the fingerprint and the
+deployment check share one network round trip. A steady idle poll takes 14
+round trips, a claim 16, a renewal 6 and an inline completion 33 over two
+transactions; creating or verifying the plan at launch takes 31 to 34. Exchange
+time scales with the round-trip time to the server.
+The [independent-host journey](../development/independent-host-emulation.md)
+passes with 25, 50 and 100 ms of added round-trip time. Slower links are
+unqualified, and a timed-out exchange still stops that worker.
+
 After any required artifact verification, the runner commits the exact
 completion envelope on the live original attempt before sending the final
 acceptance transaction. The envelope includes its fence, stable commit key,
@@ -710,6 +727,83 @@ Missing or mismatched evidence leaves the hold in place. A stale deployment
 or inactive copy cannot reconcile. Exact replay returns the recorded receipt
 without opening the inbox. Reconciliation does not read the landing bytes,
 apply the operation again, or attest that a process physically stopped.
+
+#### Read source progress and pending landings
+
+`ordered-init` reports the target's ordering contract (`acceptance`, and
+`order: previous-nonempty-source-acceptance`) and the pins for reading its
+pending inputs: `consumer`, `target`, `policy` and, for the plain inbox,
+`reader`. Name the deployment with any issued plan of the workspace:
+
+```sh
+flow capture checkpoint ./orders-capture sample-orders-v1 --postgres --plan first.json
+flow capture pending ./orders-capture sample-orders-v1 --postgres --plan first.json \
+  --cut 3 --consumer "$consumer" --target "$target" \
+  --target-incarnation "$target_incarnation" --policy "$policy" \
+  --reader "$schema=$reader"
+```
+
+Both are read-only. `checkpoint` reports source progress: the latest accepted
+revision and cursor. `pending` returns, at the fixed accepted `--cut`, the
+exact nonempty landings whose materializations this target has not confirmed,
+in source order and with their schemas and reader pins (the same page format
+as on SQLite). Neither reads the inbox or landing bytes, nor grants delivery.
+Use `ordinary-receipt --landing-schema --commit ... --materialization ...` to
+verify one retained landing's bytes.
+
+Source and target progress are separate. If a load fails, for example
+because the inbox cannot commit, `ordered-deliver` reports `unconfirmed`; no
+destination row or consumption is recorded. Later polls still advance the
+checkpoint, and the batch stays pending, with its bytes retained. The
+authorized attempt keeps its write reservation and, after its lease expires,
+`ordered-recover` retains it as the original hold. A failed load is not
+permission to apply again, and its successors report `not_admitted`.
+
+#### Late and corrected batches
+
+A strict target applies landings in source acceptance order: each batch
+follows its previous accepted nonempty batch. A late or corrected batch is a
+new accepted landing with its own revision and materialization, even when it
+restates an older order or business period. `pending` discovers it by
+identity at any later cut, including after empty polls. It is delivered with
+the batch accepted immediately before it as `--prior-plan`. It is not
+inserted before, or in place of, batches already applied. A declaration that
+names another predecessor, or none, is refused, and so is a later batch that
+skips it. Already confirmed versions are never reprocessed: repeating a
+delivery returns its original receipt without a destination write. This route
+offers no reprocessing generation. The plain inbox records each exact version
+once; how a correction changes business rows is the destination policy (see
+the normalized and merge targets below).
+
+#### Root a target at an explicitly empty poll
+
+To begin a strict plain-inbox target at an accepted explicitly empty poll,
+declare what that poll must satisfy before its first nonempty successor:
+
+```sh
+flow capture ordered-init ./orders-capture --plan tuesday.json \
+  --after-empty monday.json --predicate task-success \
+  --destination ./destination/orders.sqlite
+flow capture ordered-deliver ./orders-capture --plan tuesday.json --cut 3 \
+  --after-empty monday.json --predicate task-success \
+  --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
+flow capture ordered-deliver ./orders-capture --plan wednesday.json --cut 3 \
+  --prior-plan tuesday.json --successor-plan tuesday.json \
+  --after-empty monday.json --predicate task-success \
+  --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
+```
+
+`--after-empty` names the accepted empty poll and `--successor-plan` (default
+`--plan`) the first nonempty poll after it; their source windows and the
+predicate form the target's immutable policy. `task-success` is satisfied by
+the empty poll's successful receipt. `materialization` requires a landing,
+which an empty poll never has, so the successor stays `not_admitted` with no
+attempt. The predicate is fixed when the target is provisioned; a declaration
+with a different predicate is refused. Keep the same three options for every
+delivery, status, recovery and reconciliation of this target. A nonempty poll
+cannot be named as the empty origin. Empty-origin targets are strict plain
+inbox targets only. They cannot be grouped, normalized, merged or used with
+the sensor handoff.
 
 #### Deliver an explicitly declared ordered group
 

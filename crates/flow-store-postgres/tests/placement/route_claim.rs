@@ -74,6 +74,7 @@ fn route_change_and_capability_exclusion_at_claim() {
     // R32-P35: the selected revision and known object requirements are hard
     // eligibility facts. Denials consume nothing; other work stays eligible.
     let python = TaskPlacement {
+        runtime: None,
         task: TASK.into(),
         capabilities: labels(["executor:python"]),
     };
@@ -83,6 +84,7 @@ fn route_change_and_capability_exclusion_at_claim() {
         .submit_placed(
             &objects,
             &TaskPlacement {
+                runtime: None,
                 task: TASK.into(),
                 capabilities: object_requirements.clone(),
             },

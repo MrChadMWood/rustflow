@@ -459,6 +459,14 @@ add the same `"calendar":{"windows":[...]}` to the `initial` and every
 calendar's digest. A dense successor returns `not_admitted` until each
 calendar slot between it and its prior batch has an exact completed-empty
 capture (see `capture` below).
+To root a strict scope at an accepted completed-empty poll instead, `bind`
+and submit the first nonempty successor with
+`"order":{"kind":"after_completed_empty","empty":PIN,"first":PIN,"prior_window":DIGEST,"next_window":DIGEST,"condition":"task_success"|"materialization"}`.
+The selection `policy` must be the digest of that
+[completed-empty order](store.md#postgresql-completed-empty-ordered-boundary-r32-p28--w22),
+so the predicate is fixed for the scope. Under `task_success` the exact empty
+receipt satisfies the boundary. Under `materialization` the successor stays
+`not_admitted` (R32-W02). Later units use ordinary `after` orders.
 An ordered run lacking predecessor confirmation returns `not_admitted`
 without spending a native attempt or application key. The ordered reservation
 does not grant dispatch; the common dispatch gate still must acknowledge a

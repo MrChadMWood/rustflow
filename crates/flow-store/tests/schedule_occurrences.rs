@@ -2313,6 +2313,7 @@ fn native_sqlite_is_the_only_progress_boundary_and_replay_keeps_exact_intents() 
     ));
     let invocation = target.invocation(&run.id).unwrap();
     let placement = TaskPlacement {
+        runtime: None,
         task: target.task,
         capabilities: Default::default(),
     };

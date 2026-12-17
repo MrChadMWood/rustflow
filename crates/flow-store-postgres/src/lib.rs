@@ -11,7 +11,7 @@ use flow_model::native_task::{
 use flow_model::ordinary_retry::RetryPolicy;
 use flow_model::preview_submission::PreviewSubmission;
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
-use transaction_sql::TransactionSql;
+use transaction_sql::{TransactionSql, Verified};
 
 mod bundle;
 #[cfg(target_os = "linux")]
@@ -185,19 +185,24 @@ impl PostgresTasks {
         tx: &mut impl TransactionSql,
         deployment: &Deployment,
     ) -> Result<(), Error> {
-        tx.batch_execute(include_str!("task_v1.sql"))?;
-        tx.batch_execute(include_str!("ordinary_object.sql"))?;
-        tx.batch_execute(include_str!("outbox.sql"))?;
-        tx.batch_execute(include_str!("trigger.sql"))?;
-        tx.batch_execute(include_str!("trigger_delivery.sql"))?;
-        tx.batch_execute(include_str!("catalog_task.sql"))?;
-        tx.batch_execute(include_str!("checkpoint.sql"))?;
-        tx.batch_execute(include_str!("ordered_consumption.sql"))?;
-        tx.batch_execute(include_str!("write_scope.sql"))?;
-        tx.batch_execute(include_str!("reconciliation.sql"))?;
-        tx.batch_execute(include_str!("protected.sql"))?;
-        tx.batch_execute(include_str!("worker_checkpoint.sql"))?;
-        tx.batch_execute(include_str!("ordinary_deferral.sql"))?;
+        // One simple query, in this order, inside the caller's transaction:
+        // a failed statement still aborts the whole schema creation.
+        const SCHEMA: [&str; 13] = [
+            include_str!("task_v1.sql"),
+            include_str!("ordinary_object.sql"),
+            include_str!("outbox.sql"),
+            include_str!("trigger.sql"),
+            include_str!("trigger_delivery.sql"),
+            include_str!("catalog_task.sql"),
+            include_str!("checkpoint.sql"),
+            include_str!("ordered_consumption.sql"),
+            include_str!("write_scope.sql"),
+            include_str!("reconciliation.sql"),
+            include_str!("protected.sql"),
+            include_str!("worker_checkpoint.sql"),
+            include_str!("ordinary_deferral.sql"),
+        ];
+        tx.batch_execute(&SCHEMA.join("\n"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
             &[&deployment.incarnation],
@@ -307,10 +312,14 @@ fn expired_in(tx: &mut impl TransactionSql, limit: u32) -> Result<Vec<Invocation
     invocation_ids(rows)
 }
 
+const INSPECT_DEPLOYMENT: &str = "SELECT 1 FROM flow_native_v1.deployment
+         WHERE singleton AND namespace = $1 AND incarnation = $2";
+const LOCK_ACTIVE_DEPLOYMENT: &str = "SELECT 1 FROM flow_native_v1.deployment
+         WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE";
+
 fn inspect_deployment(tx: &mut impl TransactionSql, deployment: &Deployment) -> Result<(), Error> {
     tx.query_opt(
-        "SELECT 1 FROM flow_native_v1.deployment
-         WHERE singleton AND namespace = $1 AND incarnation = $2",
+        INSPECT_DEPLOYMENT,
         &[&deployment.namespace, &deployment.incarnation],
     )?
     .ok_or(Rejection::Inactive)?;
@@ -322,8 +331,7 @@ fn lock_active_deployment(
     deployment: &Deployment,
 ) -> Result<(), Error> {
     tx.query_opt(
-        "SELECT 1 FROM flow_native_v1.deployment
-         WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE",
+        LOCK_ACTIVE_DEPLOYMENT,
         &[&deployment.namespace, &deployment.incarnation],
     )?
     .ok_or(Rejection::Inactive)?;
@@ -355,7 +363,12 @@ fn require_active_snapshot(tx: &mut impl TransactionSql) -> Result<(), Error> {
     Ok(())
 }
 
+/// Strict format verification. An owned control session runs it in full once
+/// and again whenever its per-transaction catalog fingerprint changes.
 fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
+    if tx.verified(Verified::Format) {
+        return Ok(());
+    }
     let current: bool = tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.deployment_incarnation') IS NOT NULL
@@ -381,6 +394,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                   WHERE attrelid = to_regclass('flow_native_v1.placement_head')
                     AND attname = 'owned_domains' AND NOT attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.worker')
+                   AND conname = 'worker_runtime_v1' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.scheduling_domain') IS NOT NULL
                AND to_regclass('flow_native_v1.scheduling_domain_member') IS NOT NULL
                AND to_regclass('flow_native_v1.scheduling_domain_generation') IS NOT NULL
@@ -479,32 +495,37 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if !current {
         return Err(Error::UnsupportedFormat);
     }
-    check_format_triggers(tx)
+    check_format_triggers(tx)?;
+    tx.record_verified(Verified::Format);
+    Ok(())
 }
 
 /// Strict catalog identity for the format marker and receipt triggers.
 /// Both callers set the same pg_catalog-only search path for deparsing. Compare
 /// the bodies to the setup DDL, not to catalog names or function OIDs alone.
 fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
-    const CHECK: &str = "SELECT EXISTS (
+    // One statement checks every required trigger: one row per array index.
+    const CHECK: &str = "SELECT count(*) = $7 AND coalesce(bool_and(EXISTS (
         SELECT 1 FROM pg_catalog.pg_trigger t
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-        WHERE t.tgrelid = to_regclass($6) AND t.tgname = $1
-          AND t.tgfoid = to_regprocedure($2) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR ($1 NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_terminal_rule','keep_preview_completion','protect_plan_approval','protect_plan_revocation')
+        WHERE t.tgrelid = to_regclass(r.relation) AND t.tgname = r.name
+          AND t.tgfoid = to_regprocedure(r.procedure) AND NOT t.tgisinternal
+          AND (t.tgenabled = 'A' OR (r.name NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_terminal_rule','keep_preview_completion','protect_plan_approval','protect_plan_revocation')
               AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
-          AND t.tgtype = $3 AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
+          AND t.tgtype = r.events AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
           AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
           AND p.prokind = 'f' AND p.pronargs = 0 AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND NOT p.prosecdef AND NOT p.proisstrict AND NOT p.proretset AND p.provolatile = 'v'
           AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
           AND p.proconfig = ARRAY['search_path=pg_catalog']
-          AND CASE WHEN octet_length(p.prosrc) = octet_length($4::text)
-              THEN p.prosrc COLLATE \"C\" = $4 ELSE false END
+          AND CASE WHEN octet_length(p.prosrc) = octet_length(r.body)
+              THEN p.prosrc COLLATE \"C\" = r.body ELSE false END
           AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
-              THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
-    )";
+              THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = r.definition ELSE false END
+    )), false)
+    FROM unnest($1::text[], $2::text[], $3::int2[], $4::text[], $5::text[], $6::text[])
+        AS r(name, procedure, events, body, definition, relation)";
     const REQUIRED: [(&str, &str, i16, &str, &str, &str); 12] = [
         (
             "protect_plan_approval",
@@ -603,6 +624,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
             "flow_native_v1.invocation",
         ),
     ];
+    let mut columns = (vec![], vec![], vec![], vec![], vec![], vec![]);
     for (name, procedure, events, definition, ddl, relation) in REQUIRED {
         let body = ddl
             .split_once(procedure)
@@ -610,15 +632,31 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
             .and_then(|(_, tail)| tail.split_once("$$;"))
             .map(|(body, _)| body)
             .ok_or(Error::Invariant)?;
-        if !tx
-            .query_one(
-                CHECK,
-                &[&name, &procedure, &events, &body, &definition, &relation],
-            )?
-            .try_get::<_, bool>(0)?
-        {
-            return Err(Error::UnsupportedFormat);
-        }
+        columns.0.push(name);
+        columns.1.push(procedure);
+        columns.2.push(events);
+        columns.3.push(body);
+        columns.4.push(definition);
+        columns.5.push(relation);
+    }
+    let required = i64::try_from(REQUIRED.len()).map_err(|_| Error::Invariant)?;
+    let (names, procedures, events, bodies, definitions, relations) = columns;
+    if !tx
+        .query_one(
+            CHECK,
+            &[
+                &names,
+                &procedures,
+                &events,
+                &bodies,
+                &definitions,
+                &relations,
+                &required,
+            ],
+        )?
+        .try_get::<_, bool>(0)?
+    {
+        return Err(Error::UnsupportedFormat);
     }
     Ok(())
 }
@@ -908,14 +946,18 @@ fn receipt(row: Row, namespace: &str) -> Receipt {
     }
 }
 
+/// Allocate a fresh incarnation. A launcher-measured runtime observation is
+/// bound to it in the same insert and can never be added or replaced later.
 fn register_worker_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     worker: &str,
+    runtime: Option<&flow_core::worker_policy::RuntimeObservation>,
 ) -> Result<String, Error> {
+    let runtime = runtime.map(|observed| observed.encode()).transpose()?;
     Ok(tx.query_one(
-        "INSERT INTO flow_native_v1.worker (deployment, logical_id) VALUES ($1, $2) RETURNING incarnation",
-        &[&deployment.incarnation, &worker],
+        "INSERT INTO flow_native_v1.worker (deployment, logical_id, runtime) VALUES ($1, $2, $3) RETURNING incarnation",
+        &[&deployment.incarnation, &worker, &runtime],
     )?.try_get(0)?)
 }
 
@@ -928,7 +970,7 @@ impl TaskCommands for PostgresTasks {
 
     fn register_worker(&mut self, worker: &str) -> Result<String, Error> {
         validate(valid_key(worker))?;
-        self.command(|tx| register_worker_in(tx, &self.deployment, worker))
+        self.command(|tx| register_worker_in(tx, &self.deployment, worker, None))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {

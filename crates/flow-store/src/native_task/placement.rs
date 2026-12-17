@@ -44,9 +44,10 @@ pub(super) enum CompletionPin<'a> {
     },
 }
 use flow_core::worker_policy::prebound::{
-    PlacementCheckError, RetainedTaskCompatibility, check_accepted,
+    PlacementCheckError, RetainedTaskCompatibility, check_accepted, check_claim_accepted,
 };
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
+pub use flow_core::worker_policy::{RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
 use serde::Serialize;
 
 /// Selectors for a task in a configured ordinary graph at one retained read cut.
@@ -90,7 +91,11 @@ pub struct RetainedPlacementExplanation {
     pub worker_slot: String,
     pub placement_revision: Option<i64>,
     pub policy: RetainedPlacementStatus,
+    /// The binding's runtime requirement against the incarnation's retained
+    /// observation, kept separate from the declared policy result.
     pub runtime: RuntimeCompatibility,
+    /// The incarnation's launcher-measured runtime, if one was retained.
+    pub observed_runtime: Option<RuntimeObservation>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,8 +109,39 @@ pub enum RetainedPlacementStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeCompatibility {
-    /// No independent required and observed runtime pins are retained here.
-    Unknown,
+    /// The retained binding has no runtime requirement.
+    NotRequired,
+    /// Every required pin matches the incarnation's retained observation.
+    Match(RuntimeRequirement),
+    /// Unmet pins, including a missing observation. A claim refuses this pair.
+    Mismatch(RuntimeRequirement, Vec<RuntimeMismatch>),
+}
+
+impl RuntimeCompatibility {
+    /// Compare a retained binding with a retained observation from the same
+    /// read snapshot. Malformed retained data is a format error, not a mismatch.
+    pub fn evaluate(
+        placement: Option<&[u8]>,
+        observed: Option<&str>,
+    ) -> std::result::Result<(Self, Option<RuntimeObservation>), PlacementCheckError> {
+        use PlacementCheckError::InvalidStoredFacts;
+        let observed = observed
+            .map(RuntimeObservation::decode_retained)
+            .transpose()
+            .map_err(|_| InvalidStoredFacts)?;
+        let required = placement
+            .map(TaskPlacement::decode_retained)
+            .transpose()?
+            .and_then(|binding| binding.runtime);
+        let result = match required {
+            None => Self::NotRequired,
+            Some(required) => match required.reasons(observed.as_ref()) {
+                reasons if reasons.is_empty() => Self::Match(required),
+                reasons => Self::Mismatch(required, reasons),
+            },
+        };
+        Ok((result, observed))
+    }
 }
 
 impl SqliteTaskStore {
@@ -152,6 +188,12 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
+        let mut observed = std::collections::BTreeMap::new();
+        for worker_incarnation in snapshot.workers.keys() {
+            if let Some(runtime) = registered_runtime(&tx, worker_incarnation)? {
+                observed.insert(worker_incarnation.clone(), runtime);
+            }
+        }
         let current_workers = || {
             snapshot
                 .workers
@@ -181,6 +223,7 @@ impl SqliteTaskStore {
                     task,
                     &stored.invocation.definition,
                     stored.placement.as_deref(),
+                    &observed,
                 )
                 .map_err(|_| CommandError::Format)?;
             let attempts = {
@@ -318,6 +361,15 @@ impl SqliteTaskStore {
             if epoch.is_some() && policy != RetainedPlacementStatus::Compatible {
                 return Err(CommandError::Format);
             }
+            let (runtime, observed_runtime) = RuntimeCompatibility::evaluate(
+                stored.placement.as_deref(),
+                registered_runtime_bytes(&tx, worker_incarnation)?.as_deref(),
+            )
+            .map_err(|_| CommandError::Format)?;
+            // An admitted attempt passed the same runtime check at its claim.
+            if epoch.is_some() && matches!(runtime, RuntimeCompatibility::Mismatch(..)) {
+                return Err(CommandError::Format);
+            }
             Some(RetainedPlacementExplanation {
                 deployment: self.deployment.clone(),
                 invocation: stored.invocation.id,
@@ -326,7 +378,8 @@ impl SqliteTaskStore {
                 worker_slot,
                 placement_revision,
                 policy,
-                runtime: RuntimeCompatibility::Unknown,
+                runtime,
+                observed_runtime,
             })
         } else {
             None
@@ -346,7 +399,8 @@ impl SqliteTaskStore {
     ) -> Result<i64> {
         require(
             expected_revision.is_none_or(|revision| revision > 0)
-                && snapshot.offline_profiles.is_empty(),
+                && snapshot.offline_profiles.is_empty()
+                && snapshot.registration_runtimes.is_empty(),
         )?;
         self.write(|tx, deployment| {
             #[cfg(target_os = "linux")]
@@ -909,6 +963,9 @@ pub(super) fn registered_slot(
     Ok(slot)
 }
 
+/// Claim-time placement: the current accepted declarations and the binding's
+/// runtime requirement against the claimant's retained observation, both read
+/// in the caller's claim transaction before any admission mutation.
 pub(super) fn check_claim(
     tx: &Connection,
     invocation: &Invocation,
@@ -916,27 +973,49 @@ pub(super) fn check_claim(
     incarnation: &str,
     slot: &str,
 ) -> Result<Option<i64>> {
-    match inspect_policy(tx, invocation, placement, incarnation, slot)? {
-        (_, RetainedPlacementStatus::Denied(reason)) => Err(CommandError::PlacementDenied(reason)),
-        (revision, _) => Ok(revision),
+    let observed = registered_runtime_bytes(tx, incarnation)?;
+    let Some((revision, bytes)) = current_policy(tx)? else {
+        // Unconfigured mode has no declarations, but a bound requirement still holds.
+        let reasons =
+            flow_core::worker_policy::prebound::check_runtime(placement, observed.as_deref())
+                .map_err(|_| CommandError::Format)?;
+        if !reasons.is_empty() {
+            return Err(CommandError::PlacementDenied(
+                PlacementDenial::Incompatible(reasons),
+            ));
+        }
+        return Ok(None);
+    };
+    match check_claim_accepted(
+        &bytes,
+        placement,
+        &invocation.definition,
+        incarnation,
+        slot,
+        observed.as_deref(),
+    ) {
+        Ok(()) => Ok(Some(revision)),
+        Err(PlacementCheckError::Denied(reason)) => Err(CommandError::PlacementDenied(reason)),
+        Err(PlacementCheckError::InvalidStoredFacts) => Err(CommandError::Format),
     }
 }
 
-/// Evaluate declarations inside the caller's transaction, without admission.
-fn inspect_policy(
-    tx: &Connection,
-    invocation: &Invocation,
-    placement: Option<&[u8]>,
-    incarnation: &str,
-    slot: &str,
-) -> Result<(Option<i64>, RetainedPlacementStatus)> {
-    evaluate_policy(
-        current_policy(tx)?,
-        invocation,
-        placement,
-        incarnation,
-        slot,
-    )
+/// The retained runtime observation bytes of one registered incarnation.
+fn registered_runtime_bytes(tx: &Connection, incarnation: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT runtime FROM worker WHERE incarnation = ?1",
+            [incarnation],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+fn registered_runtime(tx: &Connection, incarnation: &str) -> Result<Option<RuntimeObservation>> {
+    registered_runtime_bytes(tx, incarnation)?
+        .map(|bytes| RuntimeObservation::decode_retained(&bytes).map_err(|_| CommandError::Format))
+        .transpose()
 }
 
 fn current_policy(tx: &Connection) -> Result<Option<(i64, Vec<u8>)>> {

@@ -93,7 +93,7 @@ pub(super) fn declare(
     let insert =
         tx.prepare("INSERT INTO flow_native_v1.declared_write VALUES ($1,$2,$3,$4,$5,$6)")?;
     for (kind, name, slice) in keys(writes) {
-        tx.execute(&insert, &[run, rev, task, &kind, &name, &slice])?;
+        tx.execute_prepared(&insert, &[run, rev, task, &kind, &name, &slice])?;
     }
     Ok(())
 }

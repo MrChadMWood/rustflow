@@ -191,6 +191,7 @@ fn same_slot_replacement_preserves_exact_native_authority() {
     let admitted = invocation("admitted", 'd');
     let queued = invocation("queued", 'e');
     let binding = TaskPlacement {
+        runtime: None,
         task: TASK.into(),
         capabilities: labels(["executor:python"]),
     };
@@ -394,7 +395,7 @@ fn accepted_placement_and_policy_edit_races() {
     let initial = explain(&unconfigured.id, &worker);
     assert_eq!(initial.placement_revision, None);
     assert_eq!(initial.policy, RetainedPlacementStatus::Unconfigured);
-    assert_eq!(initial.runtime, RuntimeCompatibility::Unknown);
+    assert_eq!(initial.runtime, RuntimeCompatibility::NotRequired);
     assert_ready_without_attempt(&mut observer, &unconfigured);
     let grant = claimer
         .claim(&unconfigured.id, &worker, 60_000)
@@ -403,6 +404,7 @@ fn accepted_placement_and_policy_edit_races() {
     assert_eq!(recorded_revision(&mut observer, &grant.fence.attempt), None);
 
     let binding = TaskPlacement {
+        runtime: None,
         task: TASK.into(),
         capabilities: labels(["executor:python"]),
     };
@@ -459,7 +461,7 @@ fn accepted_placement_and_policy_edit_races() {
         report.policy,
         RetainedPlacementStatus::Denied(reasons.clone())
     );
-    assert_eq!(report.runtime, RuntimeCompatibility::Unknown);
+    assert_eq!(report.runtime, RuntimeCompatibility::NotRequired);
     assert_eq!(
         explain(&hot.id, &unapproved).policy,
         RetainedPlacementStatus::Denied(PlacementDenial::WorkerNotAccepted)
@@ -505,7 +507,7 @@ fn accepted_placement_and_policy_edit_races() {
     assert_eq!(compatible.worker_slot, "loader");
     assert_eq!(compatible.placement_revision, Some(v2));
     assert_eq!(compatible.policy, RetainedPlacementStatus::Compatible);
-    assert_eq!(compatible.runtime, RuntimeCompatibility::Unknown);
+    assert_eq!(compatible.runtime, RuntimeCompatibility::NotRequired);
     assert_ready_without_attempt(&mut observer, &hot);
 
     // Claim wins: pin the hot invocation, wait for the real claim to take the
