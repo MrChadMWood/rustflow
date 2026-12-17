@@ -27,10 +27,7 @@ enum Connection<'a> {
     Sqlite(&'a Path),
     #[cfg(unix)]
     Postgres(
-        &'a Path,
-        u16,
-        &'a str,
-        &'a str,
+        protected_resolution::PostgresSocket<'a>,
         flow_model::native_task::Deployment,
     ),
 }
@@ -42,12 +39,7 @@ enum Reader {
 }
 
 #[cfg(unix)]
-fn pg_error(error: flow_store_postgres::Error) -> Error {
-    match error {
-        flow_store_postgres::Error::Invariant => Error("CORRUPT_STORE"),
-        _ => Error("READ_FAILED"),
-    }
-}
+use protected_resolution::pg_error;
 
 impl Connection<'_> {
     fn open(self) -> Result<Reader, Error> {
@@ -56,23 +48,9 @@ impl Connection<'_> {
                 .map(Reader::Sqlite)
                 .map_err(read_error),
             #[cfg(unix)]
-            Self::Postgres(dir, port, database, role, deployment) => {
-                use postgres::{Config, NoTls, config::SslMode};
-                use std::time::Duration;
-                let client = Config::new()
-                    .host_path(dir)
-                    .port(port)
-                    .dbname(database)
-                    .user(role)
-                    .ssl_mode(SslMode::Disable)
-                    .connect_timeout(Duration::from_secs(5))
-                    .options("-c default_transaction_read_only=on -c statement_timeout=5000")
-                    .connect(NoTls)
-                    .map_err(|_| Error("READ_FAILED"))?;
-                flow_store_postgres::PostgresTasks::attach(client, deployment)
-                    .map(|store| Reader::Postgres(Box::new(store)))
-                    .map_err(pg_error)
-            }
+            Self::Postgres(socket, deployment) => socket
+                .reader(deployment)
+                .map(|store| Reader::Postgres(Box::new(store))),
         }
     }
 }
@@ -93,6 +71,7 @@ reader_methods! {
     fn list_holds(after: Option<i64>, limit: u32) -> HoldPage;
     fn inspect_hold(id: &InvocationId) -> Option<HoldDetails>;
     fn lookup_hold_release(id: &InvocationId) -> Option<HoldReleaseRecord>;
+    fn lookup_exclusion_release(id: &InvocationId) -> Option<flow_model::native_hold::ExclusionReleaseRecord>;
     fn lookup_dispatch_gate_seal(id: &InvocationId) -> Option<flow_model::native_dispatch_gate::DispatchGateSealRecord>;
     fn lookup_non_start_eligibility(id: &InvocationId) -> Option<flow_model::native_non_start::NonStartEligibilityRequest>;
     fn lookup_deliberate_repeat(id: &InvocationId) -> Option<flow_model::native_repeat::DeliberateRepeatRequest>;
@@ -113,21 +92,12 @@ fn connection(args: &[OsString]) -> Result<(Connection<'_>, &[OsString]), Error>
             let [dir, port, database, role, namespace, incarnation, tail @ ..] = rest else {
                 return Err(INVALID);
             };
-            let dir = Path::new(dir);
-            let port: u16 = number(port)?;
-            if !dir.is_absolute() || port == 0 {
-                return Err(INVALID);
-            }
-            let database = stable(database)?;
-            let role = stable(role)?;
+            let socket = protected_resolution::PostgresSocket::parse(dir, port, database, role)?;
             let deployment = flow_model::native_task::Deployment {
                 namespace: stable(namespace)?.into(),
                 incarnation: stable(incarnation)?.into(),
             };
-            return Ok((
-                Connection::Postgres(dir, port, database, role, deployment),
-                tail,
-            ));
+            return Ok((Connection::Postgres(socket, deployment), tail));
         }
     }
     Ok((Connection::Sqlite(Path::new(first)), rest))
@@ -226,14 +196,6 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             if action == "combined-reconciliation" {
                 return combined_history(connection, id);
             }
-            if action == "exclusion-release" {
-                let path = match connection {
-                    Connection::Sqlite(path) => path,
-                    #[cfg(unix)]
-                    Connection::Postgres(..) => return Err(Error("UNSUPPORTED_EXCLUSION_RELEASE")),
-                };
-                return protected_resolution::exclusion_history(path, &id).map(output);
-            }
             let store = connection.open()?;
             if action == "held-resolutions" {
                 let records: Vec<_> = store.lookup_held_resolutions(&id)?.into_iter().map(|(audit, generation)| {
@@ -248,6 +210,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             }
             let record = match action {
                 "hold" => store.inspect_hold(&id)?.map(|record| details(&record)),
+                "exclusion-release" => store
+                    .lookup_exclusion_release(&id)?
+                    .map(|record| protected_resolution::exclusion_record(&record)),
                 "seal" => store.lookup_dispatch_gate_seal(&id)?.map(|record| json!({
                     "authority":record.authority,"original":details(&record.original),"actor":record.actor.as_str(),
                     "reason":record.reason.as_str(),"decision":"sealed_without_authorization",

@@ -68,8 +68,9 @@ commands refuse opted-in graphs, including activation of an inactive dump/load.
 
 ## Release protected exclusion without permission to repeat
 
-On Linux with local SQLite, the deployment owner can release the original
-protected hold without authorizing another attempt. Use this only if it is
+On Linux with local SQLite or a dedicated local PostgreSQL 16 deployment, the
+deployment owner can release the original protected hold without authorizing
+another attempt. Use this only if it is
 safe for other admitted operations to use the released scopes even if the
 old process or a delayed request could still act. This action does not stop a
 process, assess its effects, prove non-start, accept an outcome, or establish
@@ -90,8 +91,31 @@ flow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
 flow recovery exclusion-release "$DB" "$RUN" "$REVISION" "$TASK" --json
 ```
 
+For PostgreSQL, read `NAMESPACE` and `INCARNATION` with
+`flow recovery-status --postgres`, then replace `"$DB"` with an explicit
+Unix-socket endpoint. Reads also name the expected deployment:
+
+```sh
+flow recovery hold --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
+  "$NAMESPACE" "$INCARNATION" "$RUN" "$REVISION" "$TASK" --json
+flow recovery release-without-repeat --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
+  "$NAMESPACE" "$INCARNATION" "$RUN" "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" \
+  "$ACTOR" "$REASON" --json
+flow recovery exclusion-release --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
+  "$NAMESPACE" "$INCARNATION" "$RUN" "$REVISION" "$TASK" --json
+```
+
+The release needs a socket directory owned by the operator's effective Unix
+user with mode 0700, a socket created with `unix_socket_permissions=0700`, and
+passwordless local (peer) authentication for a role allowed to write the
+native schema. Otherwise it is denied before connecting. No DSN, password,
+libpq environment or TCP connection is used.
+
 The SDK exports `inspect_recovery_hold`, `release_without_repeat`, and
-`exclusion_release_history` through `flow_sdk`. It calls `flow` on `PATH` by
+`exclusion_release_history` through `flow_sdk`. For PostgreSQL pass
+`PostgresRecoverySocket(socket_dir, port, database, role)` in place of the
+database path; the two read functions then also take `namespace=` and
+`incarnation=`. The SDK calls `flow` on `PATH` by
 default; use the installed console script or pass its path as `native_executable`.
 The release records the full
 original hold and scopes, deployment identity, actor, reason and the native
@@ -106,7 +130,7 @@ allows it. This route supports original operation-keyed ungated and write-once
 holds with durable guards for possible dispatch. It refuses mere reservations,
 sealed non-start, and holds without independent admission guards. Dedicated
 destination-reconciliation recipes, assessed inbox stop, deliberate repeat
-authorization, PostgreSQL mutation and shared operation are separate.
+authorization and shared operation are separate.
 
 ## SQLite
 
