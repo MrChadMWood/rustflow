@@ -1102,3 +1102,26 @@ effective UID); otherwise it answers `EXCLUSION_RELEASE_DENIED` before
 connecting. An unknown or inactive deployment identity is also denied. The role's server-side privileges remain the access boundary.
 `flow recovery authority` stays SQLite-only; read the PostgreSQL identity with
 `flow recovery-status --postgres`.
+
+## Grouped ordered capture scopes
+
+`ordered_capture_scope.acceptance` retains each ordered scope's immutable
+contract: `strict-per-batch` or `atomic-group-in-source-order`. The schema
+marker is constraint `ordered_capture_scope_acceptance_v1`. Attach refuses a
+database without it with `UnsupportedFormat`; initialize a fresh dedicated
+database. There is no migration and stored strict scopes are not
+reinterpreted. `bind_grouped_ordered_capture_scope`,
+`bind_grouped_ordered_scope_after_completed_empty` and
+`submit_grouped_ordered_gated_consumption` match the SQLite grouped contract:
+one contiguous source-order group per invocation, checked only against its
+external predecessor; members keep per-input application keys; a strict scope
+refuses a group, a grouped scope refuses a strict declaration and a held or
+unexecuted group is not a predecessor until its exact original confirmation or
+reconciliation. The retained ordered recipe adds `atomic_group` only for
+grouped loads, so strict recipe bytes are unchanged. The stock merge scope
+refuses the grouped contract.
+`submit_placed_grouped_ordered_gated_consumption` declares the group with the
+plain inbox kind's fixed placement binding; the group is one invocation, so
+its claim validates the active placement revision once and a denial rolls back
+every member. Native coverage:
+`crates/flow-store-postgres/tests/grouped_order_postgres.rs`.
