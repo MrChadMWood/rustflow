@@ -1717,6 +1717,15 @@ wake, use `flow schedule resolve "$workspace/daily-empty.json"`. It can return
 the original receipt after the snapshot file is gone. An admission without a
 receipt does not grant permission to run the poll again.
 
+An accepted empty poll covers only its own request and exact source window.
+For the next day, write a new profile with its own trigger, handoff
+directory, `request_key`, sealed snapshot and window, and set
+`expected_revision` and `after` to the previous poll's successor checkpoint.
+Until that request runs, its `resolve` is inconclusive. `wake-once` refuses
+to admit a later request that names the earlier window, after the checkpoint
+has advanced past it. Provisioning, waking or resolving the earlier request
+with a later window is refused. Neither returns the original receipt.
+
 #### Schedule one nonempty orders batch
 
 Use the same owner-private profile and a workspace created by
