@@ -492,6 +492,7 @@ impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {
         match error {
             CommandError::PlacementDenied(reason) => Self::PlacementDenied(reason),
+            CommandError::OrderRefused(refusal) => Self::OrderRefused(refusal),
             CommandError::Rejected(Rejection::Stale) => Self::CompletionStale,
             CommandError::Artifact(_) => Self::Artifact,
             _ => Self::Native,
@@ -504,6 +505,7 @@ impl From<flow_store_postgres::Error> for Error {
         match error {
             flow_store_postgres::Error::PreviewSelection(reason) => reason.into(),
             flow_store_postgres::Error::PlacementDenied(reason) => Self::PlacementDenied(reason),
+            flow_store_postgres::Error::OrderRefused(refusal) => Self::OrderRefused(refusal),
             _ => Self::Postgres,
         }
     }

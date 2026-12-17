@@ -1036,6 +1036,29 @@ or conflicting evidence on a retained row refuses. A waiting, accepted, or
 held declaration can match: the read neither grants authority nor verifies
 destination finality.
 
+Both backends classify a definite order refusal as
+`OrderRefused(OrderRefusal)` (`flow_core::capture_order`) instead of a generic
+conflict. The edge is checked first from the request alone
+(`BatchOutOfOrder`), then the scope contract (`ContractMismatch`), then the
+verified order window and plan (`ScopeAlreadyInitial` for an initial request on
+a later batch, `PredecessorMissing` for a prior that is not the adjacent
+nonempty batch, `SelectionMismatch` for a group that skips a batch). Each
+check runs in the read-only matcher or inside the declaring transaction before
+any write, so that transaction rolls back. A claim-time recheck of a retained
+recipe keeps the generic conflict. The stock routes report the stable
+`ORDERED_*` codes (flow-model category CONFLICT, exit 7). The PostgreSQL route
+reports any other conflicting or invalid rejection from its read-only
+preflight, matcher, declaration or reservation, before a dispatch grant, as
+`ORDERED_DECLARATION_REFUSED` (also exit 7). A claim refused for a stale
+worker registration or inactive deployment reports the existing definite
+`worker registration or deployment is stale or absent`; the read-only matcher
+keeps the store failure for an inactive copy. A preflight selection error is
+`ORDERED_SELECTION_MISMATCH`. Every later failure, and every storage or
+transport failure, stays unconfirmed.
+`ordered_declaration_refusals_are_classified_before_any_write` covers SQLite
+(`flow-store` lib) and PostgreSQL 16.4 (`grouped_order_postgres`, run by
+`tools/test-grouped-order-cases.sh`).
+
 `PostgresTasks::resolve_ordered_s3_status` uses that same matcher and passive
 confirmation/hold readers in one snapshot, rather than combining results of
 separate `PostgresTasks` calls. A consumed input is not a replay unless the

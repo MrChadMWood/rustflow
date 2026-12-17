@@ -163,7 +163,14 @@ pub(crate) enum Error {
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
+    /// A definite ordered-declaration refusal decided before any write.
+    OrderRefused(flow_core::capture_order::OrderRefusal),
+    /// Another definite PostgreSQL ordered declaration or reservation
+    /// refusal (read-only, or rolled back before any dispatch grant).
     OrderedDeclarationRefused,
+    /// A selected landing is already consumed by another invocation of this
+    /// inbox consumer; read from immutable accepted consumption.
+    MemberConsumed,
     CaptureConfig,
     CaptureSnapshot,
     NotApproved,
@@ -171,6 +178,18 @@ pub(crate) enum Error {
 }
 
 impl Error {
+    /// Definite ordered refusals use their flow-model command category;
+    /// every other local preview failure keeps the usage/refusal status 2.
+    fn exit_code(&self) -> u8 {
+        let code = match self {
+            Self::OrderRefused(refusal) => refusal.code(),
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED",
+            Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED",
+            _ => return 2,
+        };
+        flow_model::command::category(flow_model::Error(code)).1
+    }
+
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
@@ -234,7 +253,19 @@ impl Error {
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
-            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: the delivery does not follow the target's bound order (its previous accepted nonempty batch, empty origin and predicate); nothing was dispatched",
+            Self::OrderRefused(refusal) => {
+                use flow_core::capture_order::OrderRefusal;
+                let reason = match refusal {
+                    OrderRefusal::ScopeAlreadyInitial => "the bound scope already has another initial batch; name the exact accepted predecessor",
+                    OrderRefusal::PredecessorMissing => "the named prior is not this batch's immediate predecessor in the bound scope",
+                    OrderRefusal::BatchOutOfOrder => "the named prior does not precede this batch in source order",
+                    OrderRefusal::ContractMismatch => "the request's strict or grouped contract differs from the bound scope's contract",
+                    OrderRefusal::SelectionMismatch => "the named landings are not the adjacent nonempty landings in source order up to the cut (for example, a group that skips a landing)",
+                };
+                return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
+            }
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the native store refused the declaration or claim, for example pins other than the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin, predicate or placement binding) or an unregistered worker",
+            Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write; nothing was declared, reserved or delivered: a group member is already consumed by another delivery to this target",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()
@@ -767,6 +798,43 @@ fn absolute_path(value: OsString) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
+mod refusal_code_tests {
+    use super::Error;
+    use flow_core::capture_order::OrderRefusal;
+
+    #[test]
+    fn definite_refusals_use_their_category_and_unconfirmed_stays_two() {
+        for refusal in [
+            OrderRefusal::ScopeAlreadyInitial,
+            OrderRefusal::PredecessorMissing,
+            OrderRefusal::BatchOutOfOrder,
+            OrderRefusal::ContractMismatch,
+            OrderRefusal::SelectionMismatch,
+        ] {
+            let error = Error::OrderRefused(refusal);
+            assert_eq!(error.exit_code(), 7);
+            assert!(error.message().starts_with(&format!(
+                "{}: ordered delivery refused before any write; nothing was declared",
+                refusal.code()
+            )));
+        }
+        for (error, code) in [
+            (
+                Error::OrderedDeclarationRefused,
+                "ORDERED_DECLARATION_REFUSED",
+            ),
+            (Error::MemberConsumed, "INBOX_MEMBER_ALREADY_CONSUMED"),
+        ] {
+            assert_eq!(error.exit_code(), 7);
+            assert!(error.message().starts_with(code));
+        }
+        assert_eq!(Error::InboxUnconfirmed.exit_code(), 2);
+        assert!(Error::InboxUnconfirmed.message().contains("not confirmed"));
+        assert_eq!(Error::Postgres.exit_code(), 2);
+    }
+}
+
+#[cfg(test)]
 mod selection_args_tests {
     use super::*;
 
@@ -1085,7 +1153,7 @@ pub fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("flow-local: {}", error.message());
-            ExitCode::from(2)
+            ExitCode::from(error.exit_code())
         }
     }
 }

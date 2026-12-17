@@ -209,7 +209,16 @@ pub(super) fn record(
         exact_inputs: Some(&inputs),
     };
     let exact = ExactCaptureRequest::from_request(&request).map_err(|_| Error::InboxConfig)?;
-    let selection = reader.plan_capture_inputs(&request)?;
+    // A read: named members that are not the adjacent nonempty landings in
+    // source order are a definite refusal.
+    let selection = reader
+        .plan_capture_inputs(&request)
+        .map_err(|error| match error {
+            flow_store::native_task::CommandError::Selection(_) => {
+                Error::OrderRefused(flow_core::capture_order::OrderRefusal::SelectionMismatch)
+            }
+            other => other.into(),
+        })?;
     let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
         .map_err(|_| Error::InboxConfig)?;
     let prior = prior_batch(&reader, &first.capture.source, first.revision)?;
@@ -255,6 +264,9 @@ pub(super) fn record(
         super::super::write_response(&response)?;
         Ok(true)
     };
+    if consumed_elsewhere(&reader, &scope, &inputs, &id)? {
+        return Err(Error::MemberConsumed);
+    }
     if report(&reader, "")? {
         return Ok(0);
     }
@@ -280,7 +292,14 @@ pub(super) fn record(
         &exact,
         boundary(),
     )
-    .map_err(|_| Error::InboxUnconfirmed)?;
+    // Only an ordered refusal is definite (decided before the declaration's
+    // write); any other declaration failure stays unconfirmed.
+    .map_err(|error| match error {
+        flow_store::native_task::CommandError::OrderRefused(refusal) => {
+            Error::OrderRefused(refusal)
+        }
+        _ => Error::InboxUnconfirmed,
+    })?;
     let worker = writer.register_worker(GROUP_RUN)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     match delivery.run(
@@ -295,6 +314,24 @@ pub(super) fn record(
         Ok(DispatchResult::NotAdmitted) if report(&writer, "not_admitted")? => Ok(0),
         _ => Err(Error::InboxUnconfirmed),
     }
+}
+
+/// Before any declaration: whether another invocation already consumed a
+/// member. Accepted consumption is immutable, so this refusal is definite.
+fn consumed_elsewhere(
+    store: &SqliteTaskStore,
+    scope: &ConsumptionScope,
+    inputs: &[String],
+    id: &InvocationId,
+) -> Result<bool> {
+    for input in inputs {
+        if let Some((receipt, _)) = store.read_consumed_input_confirmation(scope, input)?
+            && receipt.completion.fence.invocation != *id
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// One native confirmation of exactly this group's original invocation, or
