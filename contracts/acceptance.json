@@ -2005,8 +2005,13 @@
         "R32-M1-02",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store --lib native_task::trigger::tests::competing_connections_advance_one_revision_once -- --exact && cargo test --offline --locked -p flow-store --lib native_task::trigger::journey::atomic::atomic_sensor_concurrent_occurrences_have_one_cursor_winner -- --exact && cargo test --offline --locked -p flow-store --lib native_task::trigger::journey::stock_sensor::race::stock_sensor_evaluations_of_one_cursor_revision_have_one_winner -- --exact && RUSTFLOW_TEST_POSTGRES=\"${P09_FRESH_GATED:?fresh PostgreSQL database}\" cargo test --offline --locked -p flow-store-postgres --test trigger_postgres trigger_races_discovery_and_rollback -- --ignored --exact && RUSTFLOW_TEST_POSTGRES=\"${P09_FRESH_CONTENDERS:?another fresh PostgreSQL database}\" cargo test --offline --locked -p flow-store-postgres --test trigger_postgres trigger_contenders_of_one_revision_advance_it_once -- --ignored --exact",
+        "covers": "Two SQLite connections and two fixture-format fenced evaluators that read one revision race acceptance; one advances it and the other is stale. In the stock format, two fenced ordinary evaluators per round complete on separate connections while a third connection holds the write lock until both have verified their results. Across three rounds one winner commits cursor, catalog cut, intent, sensor binding, receipt and outbox event together and plans one logical run; the loser's cut, evaluation, receipt and differing payload for the shared request key are absent and its retry stays stale. On PostgreSQL a gated winner holds the trigger head while the contender waits and is stale; four ungated sessions per round on a new and an established head admit exactly one acceptance with no loser evaluation, link or intent.",
+        "limitations": "Native store commands with in-process evaluator results. The PostgreSQL races use generic trigger acceptance, not the stock local evaluator attachment, on one server. No installed wheel, independent-host coordinator, crash during the race or power-loss claim.",
+        "inputs": "Linux, locked Cargo dependencies, fresh private SQLite and artifact storage, and two fresh databases on one private PostgreSQL 16.4 server (fsync, full_page_writes and synchronous_commit on); tools/test-native-postgres.sh shows the provisioning order."
+      }
     },
     {
       "acceptance_id": "R32-P10",
@@ -2069,8 +2074,13 @@
         "R32-M1-02",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store --lib native_task::trigger::catalog::tests::accepted_request_waits_for_exact_catalog_projection_across_reopen -- --exact && cargo test --offline --locked -p flow-store --lib native_task::trigger::catalog::tests::lagging_projection_catch_up_races_planners_of_the_original_run -- --exact && RUSTFLOW_TEST_POSTGRES=\"${P12_FRESH_POSTGRES:?fresh PostgreSQL database}\" cargo test --offline --locked -p flow-store-postgres --test catalog_task_postgres exact_catalog_task_waits_then_replays_under_intent_lock -- --ignored --exact",
+        "covers": "An accepted catalog request whose exact cut is not yet projected keeps its original intent and run across reopen; planning returns a wait, acknowledgement is stale and no root is runnable, while unrelated work can be claimed. A newer evaluation or a newer same-task cut cannot discharge or substitute for it. Trusted catch-up checks the retained evaluation's request link and exact digest. Two SQLite dispatchers planning the original run race that catch-up on separate connections and observe only waits followed by the exact root, with one task for the run. PostgreSQL waits across reconnection, refuses substituted cuts, and plans the exact cut under the per-intent lock while an independent intent progresses.",
+        "limitations": "Native store commands. PostgreSQL has publication but no catch-up command from a retained evaluation. Stock sensors stage their owner-selected cut in the acceptance transaction and so do not lag. No installed wheel, projection rebuild, dynamic catalog mutation or shared-host claim.",
+        "inputs": "Linux, locked Cargo dependencies, fresh private SQLite and artifact storage, and one fresh database on one private PostgreSQL 16.4 server (fsync, full_page_writes and synchronous_commit on); tools/test-native-postgres.sh shows the provisioning order."
+      }
     },
     {
       "acceptance_id": "R32-P13",
