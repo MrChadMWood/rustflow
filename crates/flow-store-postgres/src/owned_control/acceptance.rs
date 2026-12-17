@@ -5,7 +5,7 @@ use flow_model::result_bundle::ResultBundle;
 use flow_store::artifact_verification::S3VersionReader;
 
 /// A distinct owned connection; do not use a renewal or worker slot for acceptance.
-pub struct Acceptance(Control);
+pub struct Acceptance(pub(super) Control);
 
 pub struct CompletionDeadlines {
     pub preflight: Instant,

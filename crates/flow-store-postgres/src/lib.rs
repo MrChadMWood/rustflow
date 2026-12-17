@@ -59,6 +59,8 @@ pub use owned_domain::{
 #[doc(hidden)]
 pub mod owned_control;
 mod placement;
+mod plan_approval;
+pub use plan_approval::{ApprovalRecord, ApprovalState, ApprovedTask, MAX_APPROVAL_RECORDS};
 mod predecessors;
 mod preview_completion;
 mod preview_materialization;
@@ -99,6 +101,9 @@ pub enum Error {
     Selection(flow_model::Error),
     Schedule(flow_model::Error),
     PreviewSelection(flow_store::native_task::local_preview::PreviewRerunError),
+    /// An approved-route run has no current, unrevoked approval for the
+    /// exact namespace, run and revision. No attempt was created.
+    NotApproved,
     /// A database invariant was violated; not a domain rejection.
     Invariant,
 }
@@ -143,6 +148,7 @@ impl fmt::Display for Error {
             Self::Artifact(reason) => {
                 write!(f, "native task artifact verification failed: {reason}")
             }
+            Self::NotApproved => f.write_str("native run has no current plan approval"),
             Self::Invariant => f.write_str("PostgreSQL native task invariant violated"),
         }
     }
@@ -453,7 +459,13 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                    AND conname = 'attempt_state_v3' AND contype = 'c' AND convalidated)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.attempt')
-                   AND conname = 'attempt_preview_completion_v1' AND contype = 'c' AND convalidated)
+                   AND conname = 'attempt_preview_completion_v2' AND contype = 'c' AND convalidated)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.plan_approval')
+                   AND conname = 'plan_approval_v1' AND contype = 'p')
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.plan_revocation')
+                   AND conname = 'plan_revocation_v1' AND contype = 'p')
                AND 14 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
@@ -478,7 +490,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         WHERE t.tgrelid = to_regclass($6) AND t.tgname = $1
           AND t.tgfoid = to_regprocedure($2) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR ($1 NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_terminal_rule','keep_preview_completion')
+          AND (t.tgenabled = 'A' OR ($1 NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_terminal_rule','keep_preview_completion','protect_plan_approval','protect_plan_revocation')
               AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
           AND t.tgtype = $3 AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
@@ -492,7 +504,23 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
           AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
               THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
     )";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 10] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 12] = [
+        (
+            "protect_plan_approval",
+            "flow_native_v1.protect_plan_approval()",
+            58,
+            "CREATE TRIGGER protect_plan_approval BEFORE DELETE OR UPDATE OR TRUNCATE ON flow_native_v1.plan_approval FOR EACH STATEMENT EXECUTE FUNCTION flow_native_v1.protect_plan_approval()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.plan_approval",
+        ),
+        (
+            "protect_plan_revocation",
+            "flow_native_v1.protect_plan_approval()",
+            58,
+            "CREATE TRIGGER protect_plan_revocation BEFORE DELETE OR UPDATE OR TRUNCATE ON flow_native_v1.plan_revocation FOR EACH STATEMENT EXECUTE FUNCTION flow_native_v1.protect_plan_approval()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.plan_revocation",
+        ),
         (
             "keep_preview_completion",
             "flow_native_v1.keep_preview_completion()",

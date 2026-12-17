@@ -1294,15 +1294,78 @@ the inbox or CAS, and never dispatches. Repeating it returns the same hold.
 `flow recovery hold` (with `revision` from the reported invocation) and
 `flow recovery list DIRECTORY/native.sqlite --limit N --json` show the hold.
 The hold keeps the scope blocked; records for that landing and other
-landings into the inbox stay refused. The installed wheel has no command that
-releases it. The `flow recovery release-without-repeat` route refuses this
-dedicated destination-confirmation route. A source-built operator can use
-the [inbox reconciliation and seal commands](../development/scopes/runtime.md#non-start-seal-authorization).
-If the inbox applied the original operation, reconciliation accepts it, and
-`append-inbox-record` then replays that original receipt. A seal records
-non-start only when the attempt was never authorized. Use one authoritative
-file for the incarnation, and never replace or roll it back under that
-identity. This route does not expose reprocessing generations.
+landings into the inbox stay refused. `flow recovery release-without-repeat`
+refuses this dedicated destination-confirmation route, and the assessed
+inbox stop refuses it with `INBOX_RELEASE_ROUTE_REFUSED` before writing
+anything. Use one authoritative file for the incarnation, and never replace
+or roll it back under that identity. This route does not expose
+reprocessing generations.
+
+#### Settle a held inbox delivery
+
+The installed `flow` console and `flow_sdk` settle the hold through a
+one-connection Linux service that holds the operator grant. Write the grant
+as an owner-only (`0600`) JSON file. Put the socket in an owner-only (`0700`)
+directory that you own; every parent directory must be owned by you or root
+and not writable by others. The native database and inbox must be owner-only
+files in owner-private directories. The grant names the deployment
+(`flow recovery authority`), the invocation reported by `append-inbox-recover`,
+the inbox's single write scope `{"kind":"resource","name":TARGET_INCARNATION}`,
+your UID as `peer_uid`, and a stable actor and reason code:
+
+```json
+{"version":1,"socket":"/private/operator/recovery.sock",
+ "native_db":"/private/DIRECTORY/native.sqlite","inbox_db":"/private/INBOX.sqlite",
+ "peer_uid":1000,"actor":"inbox-operator","reason":"inbox-applied-original",
+ "namespace":"NAMESPACE","incarnation":"INCARNATION",
+ "run":"sealed-json-append-inbox-v1","revision":"REVISION","task":"record",
+ "destination_scope":"DESTINATION_SCOPE",
+ "writes":[{"kind":"resource","name":"TARGET_INCARNATION"}]}
+```
+
+`DESTINATION_SCOPE` is reported by `append-inbox-init` and by a `held`
+`append-inbox-recover`. If the inbox applied the original operation,
+reconcile it:
+
+```sh
+flow recovery serve-inbox-once GRANT.json --json &
+flow recovery reconcile-inbox SOCKET "$(id -u)" NAMESPACE INCARNATION \
+  sealed-json-append-inbox-v1 REVISION record ATTEMPT HOLD_GENERATION --json
+flow recovery reconciliation DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION record --json
+```
+
+The service verifies the inbox's own record of the original operation and
+settles the hold with the original attempt's receipt.
+`append-inbox-record` then replays that receipt without appending again, and
+other landings can be recorded into the inbox. The reconciled landing stays
+once-only, including through a new target incarnation. If the inbox has no
+delivery, the request is refused with `UNRESOLVED_DESTINATION` and the hold
+stays.
+
+If the attempt was reserved but its dispatch was never authorized, record
+non-start instead. Use a separate grant without `inbox_db` and
+`destination_scope`, adding `"seal":{"attempt":"ATTEMPT","hold_generation":N,
+"epoch":1,"hold_reason":"prior_dispatch_unresolved"}`:
+
+```sh
+flow recovery serve-seal-once SEAL-GRANT.json --json &
+flow recovery seal-non-start SOCKET "$(id -u)" NAMESPACE INCARNATION \
+  sealed-json-append-inbox-v1 REVISION record ATTEMPT HOLD_GENERATION --json
+flow recovery seal DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION record --json
+```
+
+A seal records that the original never started. It keeps the hold and the
+inbox's write scope, and it does not authorize another attempt. The service
+reports any native refusal, such as for an authorized attempt, as
+`DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY`; then `flow recovery seal` shows
+whether a seal exists. Each listener
+serves one connection and removes its socket. After a lost reply or an
+`..._UNKNOWN_CHECK_HISTORY` code, read the passive history instead of
+retrying. In Python use `reconcile_inbox`, `seal_non_start`,
+`inbox_reconciliation_history` and `dispatch_seal_history` with an
+`InboxHoldSelector`; pass the installed console as `native_executable` when
+it is not on `PATH`. An authorized delivery that never reached the inbox has
+no installed resolution: it stays held.
 
 Updating a mutable business row from these historical windows still needs an
 explicit logical-order or source-version policy. The stock previous-nonempty
@@ -2335,6 +2398,47 @@ acceptance, `stage` reopens the original receipt with the source and CAS
 offline. Authenticated bytes that fail row validation instead record an
 immutable failed stage, release the active fetch slot, and block apply at
 that day.
+
+##### Repair one failed day
+
+A failed day blocks apply for itself and every later selected day; a new
+campaign over the same destination scope, including one that selects only
+later days, is refused. To repair the day, the owner writes a mode-0600
+authorization naming the exact failed stage and the corrected bytes:
+
+```json
+{
+  "failed_stage_commit": "<receipt.completion.commit from the failed stage>",
+  "replacement": "sha256:<digest of the corrected day file>",
+  "actor": "local-owner",
+  "reason": "corrected-vendor-export"
+}
+```
+
+```sh
+flow backfill repair "$profile" 1 "$authorization" "$corrected_day_json"
+```
+
+The corrected file is a private row array in the same format. An empty
+repair is exactly `[]`. A crossed commit, another day, a digest mismatch,
+invalid rows or an unknown field is refused before any native write. The
+repair runs one fenced, retry-safe fetch under the campaign's active-fetch
+limit and accepts only the authorized bytes. The original failed stage,
+its attempt and receipt are kept. `inspect` still shows the failed
+`stage_commit` with `stage_succeeded: false`, plus a `repair` object with
+the authorization, state and repair commit. `stage` then returns the
+repair receipt. An exact replay of `repair` returns the original result
+using only the authorization. A different authorization for the same day
+is refused.
+
+Resume with the usual `apply` commands. The repaired day is still the first
+unsettled day, so later days wait until it settles. Accepted unaffected
+days keep their original stage receipts and are not fetched again.
+Each day has at most one repair, and only a stage that failed definitively
+can be repaired. The pinned `source_snapshot` stays unchanged. The repair
+is recorded beside it. A repaired campaign is outside the supported
+inactive restore copy, so `recovery-status` and `recovery-deactivate`
+refuse it.
 
 The active limit counts reserved fetch days, including a day waiting to
 recover, and allows one live fence per reserved day. The staged budget

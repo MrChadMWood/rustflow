@@ -203,6 +203,8 @@ pub enum PreviewRerunError {
     Uncertain(String),
     MissingSuccess(String),
     LinkedSource,
+    /// The selection would execute a declared once-only task again.
+    OnceOnly(String),
 }
 
 impl From<CommandError> for PreviewRerunError {

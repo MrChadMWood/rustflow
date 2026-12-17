@@ -510,6 +510,26 @@ policy to keep the default hold. Do not combine the policy with `retry` or
 `deadline_at_ms` on that producer, or with `all_done` anywhere in the graph.
 This option does not apply to configured placement or linked reruns.
 
+### Require manual recovery for a once-only scope
+
+On unconfigured scalar SQLite `run`, `resume` and `rerun`, declare the asset
+or partition a producer's effect covers:
+
+```yaml
+  load_orders:
+    callable: tasks.load_orders
+    retry: {delay_ms: 250}
+    once: {asset: "warehouse:orders", partition: "2026-11-29"}
+```
+
+Use one mapping or a list of up to eight non-overlapping mappings; omit
+`partition` for the whole asset. This uses the same
+[once-only recovery](ordinary-recovery.md#require-manual-recovery-for-a-once-only-scope)
+as Python authoring: a lost attempt stays held for `flow recovery`, and
+`retry`, resume and rerun never start the producer again. Do not combine
+`once` with `loss_policy`, `deadline_at_ms`, `output_codec`, `deferral` or
+`all_done` in the DAG.
+
 ### Set an absolute task deadline
 
 For unconfigured scalar SQLite or dedicated PostgreSQL `run` and exact

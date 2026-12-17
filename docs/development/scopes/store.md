@@ -138,7 +138,23 @@ completed-empty stage has its original receipt and no apply binding. Stopped
 inspection exposes this evidence in bounded pages without requiring the
 source, destination, CAS or running workers.
 
-Partial, failed, unresolved or mixed execution histories are outside this
+An explicit owner repair can replace one definitively failed stage
+(`issue_daily_campaign_stage_repair`, format 96 `daily_campaign_stage_repair`).
+The authorization names the exact accepted failed commit, the replacement
+digest, actor and reason; its digest is the repair invocation's run, revision
+and inputs. The repair is a separate retry-safe fetch, claimed only on the
+campaign stage route, counted against the active-fetch limit, and accepted
+only with the authorized bytes (exactly `[]` for empty). The failed stage
+row, attempt and receipt are unchanged. The day's effective stage is the
+repair receipt only through this record. Ordered apply, its protected
+selection and settlement then use that receipt from the unchanged settled
+prefix. Later days wait until the repaired day settles, and unaffected
+accepted days keep their receipts. A day can have at most one repair.
+Replay of the same authorization is exact. Another authorization, a
+crossed commit or day, a successful stage, or cancellation refuses before
+any write. A repaired campaign is outside the inactive copy boundary below.
+
+Partial, failed, repaired, unresolved or mixed execution histories are outside this
 passive boundary. Both the original's deactivation and the new identity fence
 native writes; neither establishes physical stop. Activation remains refused
 until there is supported old-side fencing and an exact destination handoff.
@@ -148,6 +164,7 @@ cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-repair
 ```
 
 #### Held work against retry, rerun and new backfills (R32-W15)
@@ -172,11 +189,12 @@ destination receipt then settles the day, and later days apply in order.
 
 On this route a backfill is refused by campaign ownership of the target scope
 (one campaign per scope and one bound destination scope), not by the hold.
-Retry policies remain limited to ordinary routes without declared writes;
-protected and scoped routes refuse them, so no RetryPolicy can attach to a held
-write scope. Fresh ordinary `flow run` stores are separate deployments. Native
-once-only new-run and backfill exclusion over a held scope is R32-P30. This
-journey covers neither independent hosts nor physical stop of a lost process.
+The ordinary part of this journey uses a declared once-only scope with an
+authored RetryPolicy (see [declared once-only scopes](#declared-once-only-scopes-on-the-ordinary-sqlite-route)):
+the policy never repeats the held task. Fresh ordinary `flow run` stores are
+separate deployments. Native once-only new-run and backfill exclusion over a
+held scope is R32-P30. This journey covers neither independent hosts nor
+physical stop of a lost process.
 
 ### Stock named-slot selection (R32-M3-02)
 
@@ -765,7 +783,7 @@ rejected operator reconciliation advances native progress. Only audited
 reconciliation against the exact original terminal inbox record enables
 Thursday's first admission. A read-only reopen finds both native receipts
 and their exact consumed-input links. This is a native capture-order check,
-not a dense-calendar gate, repair of a terminal `AcceptedFailure`, or
+not the [dense-calendar gate](#native-dense-calendar-gate-r32-w23), repair of a terminal `AcceptedFailure`, or
 installed operator qualification. Run:
 
 ```sh
@@ -848,11 +866,57 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   native_task::capture_order::tests::sparse_order_omits_empty_day_while_dense_day_needs_explicit_coverage -- --exact
 ```
 
-The dense half is a read-side decision: the trusted caller supplies the cut
-and attests membership and closed absence, as for the daily predicate.
-Native admission checks completed-empty evidence only at the explicit
-source-origin boundary above. There is no native dense-calendar gate, and a
-dense edge after a nonempty batch is not enforced at reservation.
+That dense half is a read-side decision: the trusted caller supplies the cut
+and attests membership and closed absence, as for the daily predicate. The
+native dense-calendar gate below enforces the same explicit coverage at
+reservation.
+
+#### Native dense-calendar gate (R32-W23)
+
+`bind_dense_ordered_capture_scope` provisions a fresh strict scope with a
+trusted `DenseCalendarOrder`: the exact source window of each consecutive
+civil slot (2 to 256 distinct digests), from schedule preparation. The
+scope's origin batch must be in the first slot. The selection policy is the
+calendar's `rustflow/dense-calendar-order/v1` digest and is stored with a
+`dense1:` tag of the same width, so a plain `Initial` or `After` declaration,
+a calendar that omits a slot, a grouped load, or a dense recipe in a sparse
+scope is refused with no invocation. Declare every unit with
+`OrderedCaptureBoundary::Dense { calendar, edge }`; the edge is the ordinary
+strict sparse edge to the previous nonempty batch.
+
+Every submission, recovery match and claim rechecks that edge and
+the predecessor's scoped confirmation, then checks that the prior batch and the
+selected batch are in calendar order. It requires
+explicit coverage of each slot strictly between them: an accepted
+completed-empty capture of exactly that slot's window, after the prior batch
+and within 4,096 source revisions, with no nonempty capture of that window in
+the same range. Missing, other-window, or contradicted coverage leaves the
+unit waiting with no attempt, application key or write scope consumed. The
+accepted source prefix is immutable, so a later completed-empty repair poll
+for the missing slot satisfies the same retained declaration. Sparse scopes
+over the same history are unchanged: they never require a placeholder file
+for an absent or empty poll.
+
+`dense_calendar_gate_needs_explicit_coverage_after_nonempty_batch` uses
+Monday and Wednesday batches with no Tuesday poll. The sparse scope delivers
+Wednesday after Monday's confirmation. The dense scope waits, still waits after
+a completed-empty Saturday poll, and reserves Wednesday at epoch one after a
+reopen once Tuesday's late empty poll is accepted. A Friday batch follows two
+empty polls. Sparse Friday proceeds, while dense Friday waits for Thursday.
+A landed Thursday batch, even when followed by an empty Thursday poll, is not
+coverage. The test also checks exact recovery matching and the bypass
+refusals above.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::capture_order::tests::dense_calendar_gate_needs_explicit_coverage_after_nonempty_batch -- --exact
+```
+
+The installed `flow-local operator-inbox-delivery` route accepts the same
+calendar in its `order` descriptor ([runtime](runtime.md#sqlite-materialization-inbox-destination)).
+The gate is SQLite-only: PostgreSQL refuses a dense boundary rather than
+retaining it as a sparse recipe. The sensor, grouped, checked-PASS and
+completed-empty-origin routes do not accept a dense calendar.
 
 #### PostgreSQL ordered capture native reservation
 
@@ -1500,6 +1564,36 @@ trusted submitter to bind the complete stable write set. It does not infer
 once-only history from earlier ordinary work, and adds no public planner,
 worker discovery, or override route.
 
+#### Declared once-only scopes on the ordinary SQLite route
+
+The public `once` task declaration (Python `@task(once=...)`, YAML `once:`)
+binds that same model to the unconfigured ordinary scalar SQLite route.
+`submit_local_preview_once_plan` inserts the fresh plan with each declared
+task's complete write set, `once_only = 1` and no retained RetryPolicy, in one
+transaction. `verify_local_preview_once_plan` and
+`prepare_local_preview_once_selection` compare every declaration exactly; a
+removed or edited declaration is a resume or rerun mismatch, never an
+ordinary task. One plan may not declare overlapping scopes. The ordinary
+`claim` admits a declared task only at epoch zero, through the common
+reservation and guard transaction (`once::retain`), so lease expiry leaves the
+normal `PriorDispatchUnresolved` hold with an unreleased reservation and a
+retained guard. Success releases exclusion and keeps the guard. A classified
+`RetryTask` is not retried (`record_preview_retry` returns false), so the
+failure is terminal and keeps the reservation (`AcceptedFailure` hold).
+Ordinary readiness adds first-admission once candidates from a separate scan
+(`preview_once::ready`) because the stored ordinary index excludes once rows.
+A rerun whose executed selection, including any expansion, names a declared
+task is refused before a target exists (`PreviewRerunError::OnceOnly`).
+
+The admission namespace is the database. A fresh `flow run` database is a
+separate deployment and shares no guards; within a database the single
+ordinary run is never resubmitted. Configured placement, managed objects,
+artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
+deferral, `loss_policy`, assets and extended retry budgets are refused with
+`once`. PostgreSQL, inactive recovery copy (`preview_recovery.sql` refuses
+once rows), backfill campaigns and deliberate-repeat recording are not part
+of this route.
+
 SQLite and PostgreSQL also provide trusted `submit_gated_once` and `reserve_gated_once`.
 The reservation persists guards and the reserved gate together; only a fresh,
 acknowledged authorization allows dispatch. Completion before authorization
@@ -1718,13 +1812,36 @@ epoch 1. `seal-non-start` seals an attempt that was reserved but never
 authorized; the hold and scope remain. `release-without-repeat` refuses this
 route, which is a dedicated destination-confirmation recipe
 (`can_release_without_repeat`). `release_stopped_and_assessed` refuses
-gated originals, so `stop-and-release-inbox` cannot release them. Its service
-writes the inbox stop record before the native refusal. It then reports
-`INBOX_RELEASE_UNKNOWN_CHECK_HISTORY`. Therefore an authorized, undelivered,
-lost append delivery stays held. Only the separate held-resolution and
-deliberate-repeat decisions address it. The installed wheel exposes hold
-inspection, listing and exclusion-only release, but not the socket operator
-services.
+gated originals, so `stop-and-release-inbox` cannot release them. The stop
+adapter asks `assessed_release_route_refused` before it writes the inbox stop
+record and reports the definite `INBOX_RELEASE_ROUTE_REFUSED`, leaving no stop
+record, release audit or changed hold
+(`assessed_inbox_stop_refuses_a_gated_original_before_any_write` in
+`flow-runtime/tests/protected_consumption_sqlite.rs` and the same CLI test).
+An authorized, undelivered, lost append delivery therefore stays held; only
+the separate held-resolution and deliberate-repeat decisions address it.
+
+The installed wheel's `flow recovery` console exposes the reconciliation and
+seal services and reads unchanged, and `flow_sdk` ships the matching calls
+(see [settling a held inbox delivery](../../runbooks/local-preview.md#settle-a-held-inbox-delivery)).
+`append-inbox-init` and a `held` `append-inbox-recover` report include the
+`destination_scope` that a grant pins. `tests/installed/protected_once_inbox.py`
+kills a second delivery after its inbox append commits but before native
+completion (it holds the native write lock while the delivery waits on the
+inbox). After lease expiry and recovery, a stale selector is refused and the
+SDK reconciles the hold. `flow recovery reconciliation` reads the same audit;
+the record command replays the original attempt's receipt (epoch 1, one
+append). A distinct landing is then admitted once on that inbox, and the
+reconciled landing through a fresh target incarnation is refused. On the
+authorized, undelivered B3 hold, the installed `seal-non-start` (console and
+SDK) reports `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` (the seal service reports
+every native refusal as unconfirmed) and `flow recovery seal` then shows no
+seal; `reconcile-inbox` reports `UNRESOLVED_DESTINATION`. Neither writes a
+record. The reserved but never
+authorized variant cannot be produced through public commands, so the seal
+success path is checked by the source-built CLI test only (through the
+installed `flow-local` console). A seal keeps the hold and its write scope;
+it does not admit other work on that scope.
 
 The public routes cannot express edited-definition reruns, whole-asset or
 scoped backfills, or caller-chosen operation keys. These remain native checks.

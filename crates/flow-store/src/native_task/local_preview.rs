@@ -265,7 +265,11 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         Self::read_local_preview(&tx)?;
-        let page = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, private_revision)?;
+        let mut page =
+            ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, private_revision)?;
+        if private_revision.is_none() {
+            page.ready.extend(super::preview_once::ready(&tx)?);
+        }
         let active =
             page.ready.iter().any(|id| !uncovered.contains(&id.task)) || has_dispatch(&tx)?;
         tx.commit()?;
@@ -403,6 +407,19 @@ impl SqliteTaskStore {
             None
         };
         let loss_recovery = loss_recovery_graph(tx)?;
+        if super::preview_once::graph(tx)?
+            && (authored_deferral
+                || control
+                || deadlines
+                || loss_recovery
+                || configured.is_some()
+                || objects.is_some()
+                || named_graph
+                || super::preview_rerun_target::read_link(tx)?.is_some()
+                || !super::preview_retry::unconfigured_route(tx)?)
+        {
+            return Err(CommandError::Format);
+        }
         if loss_recovery
             && (authored_deferral
                 || control
@@ -452,21 +469,22 @@ impl SqliteTaskStore {
                         t.deadline, a.commit_id,
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
                         i.definition = i.revision AND (i.output_contract IN (?2, ?3) OR i.named_only = 1) AND
-                        i.scope_count = 0 AND
+                        (i.once_only = 1 OR (i.scope_count = 0 AND
+                        NOT EXISTS (SELECT 1 FROM declared_write d
+                            WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) AND
+                        NOT EXISTS (SELECT 1 FROM write_reservation w
+                            WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)))) AND
                         (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
                         t.dispatch_gate IS NULL AND
                         NOT EXISTS (SELECT 1 FROM attempt x WHERE
                             (x.run, x.revision, x.task) = (i.run, i.revision, i.task)
-                            AND (x.placement_revision IS NOT NULL) != ?4) AND
-                        NOT EXISTS (SELECT 1 FROM declared_write d
-                            WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) AND
-                        NOT EXISTS (SELECT 1 FROM write_reservation w
-                            WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)),
+                            AND (x.placement_revision IS NOT NULL) != ?4),
                         i.epoch, i.retry_delay_ms, i.retry_max, i.retry_exponential, f.eligible_at_ms, i.inputs,
                         i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
                             WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
                         i.output_contract = ?3, i.placement, j.rule,
-                        i.once_only = 0 AND i.required_outputs IS NULL AND i.capture_contract IS NULL
+                        (i.once_only = 0 OR (i.scope_count > 0 AND i.retry_delay_ms IS NULL))
+                            AND i.required_outputs IS NULL AND i.capture_contract IS NULL
                             AND i.consumption_contract IS NULL AND i.protected_binding IS NULL
                             AND i.protected_consumption IS NULL AND i.gated_recipe IS NULL
                             AND i.combined_plan IS NULL,

@@ -444,6 +444,14 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             let gated = gated || matches!(route, ClaimRoute::CampaignApply);
             let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
+            // A declared ordinary once scope uses the regular preview claim,
+            // with the same guards, reservation and hold as the once route.
+            #[cfg(target_os = "linux")]
+            let write_once = write_once
+                || (matches!(route, ClaimRoute::Regular)
+                    && deployment.namespace == local_preview::NAMESPACE
+                    && epoch == 0
+                    && super::preview_once::is_preview_once(tx, id)?);
             if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {
                 return Ok(None);
             }

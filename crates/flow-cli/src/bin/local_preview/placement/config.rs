@@ -23,6 +23,13 @@ pub(in crate::runner) struct Config {
     pub(super) groups: BTreeMap<String, Group>,
     #[serde(default, deserialize_with = "unique_map")]
     pub(super) group_routes: BTreeMap<String, BTreeSet<String>>,
+    /// Explicit per-task routes. They take precedence over every inherited
+    /// group route, which is how overlapping group routes are resolved.
+    #[serde(default, deserialize_with = "unique_map")]
+    pub(super) task_routes: BTreeMap<String, BTreeSet<String>>,
+    /// Require every executable task to have a task or group route.
+    #[serde(default)]
+    pub(super) strict_routes: bool,
     #[serde(default, deserialize_with = "unique_map")]
     pub(super) requires: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, deserialize_with = "unique_map")]

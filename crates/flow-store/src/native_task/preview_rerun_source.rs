@@ -6,7 +6,7 @@ use super::{
         PreviewRerunTask, PreviewRetained, TaskSnapshot, TaskState, artifact_output_contract,
     },
     preview_rerun_target::read_link,
-    preview_retry::{validate_request, verify_pins},
+    preview_retry::{validate_request, verify_pins_once},
     *,
 };
 use flow_model::{
@@ -67,6 +67,49 @@ impl SqliteTaskStore {
         include_upstream: bool,
         objects: Option<&ObjectPlan>,
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
+        self.selection_inner(
+            source,
+            selected,
+            include_downstream,
+            include_upstream,
+            objects,
+            None,
+        )
+    }
+
+    /// Plan a rerun from an ordinary graph with declared once-only scopes. A
+    /// selection, including any expansion, that would execute a once-only task
+    /// again is refused before a target exists: its admission is retained in
+    /// the source and a fresh target cannot bypass it. Other tasks may rerun
+    /// and read the once task's accepted value.
+    pub fn prepare_local_preview_once_selection(
+        &self,
+        source: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
+        once: &super::preview_once::PreviewOnceScopes,
+    ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
+        super::preview_once::validate(&self.deployment, source, once)?;
+        self.selection_inner(
+            source,
+            selected,
+            include_downstream,
+            include_upstream,
+            None,
+            Some(once),
+        )
+    }
+
+    fn selection_inner(
+        &self,
+        source: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
+        objects: Option<&ObjectPlan>,
+        once: Option<&super::preview_once::PreviewOnceScopes>,
+    ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
         if let Some(objects) = objects {
             if !objects.uses_builtin_codecs() || source.iter().any(|task| task.retry.is_some()) {
@@ -110,14 +153,20 @@ impl SqliteTaskStore {
             return Err(PreviewRerunError::Mismatch);
         }
         for task in source {
-            verify_pins(&tx, task.invocation, task.predecessors, task.retry, None).map_err(
-                |error| match error {
-                    CommandError::Rejected(Rejection::Stale | Rejection::Conflict) => {
-                        PreviewRerunError::Mismatch
-                    }
-                    error => error.into(),
-                },
-            )?;
+            verify_pins_once(
+                &tx,
+                task.invocation,
+                task.predecessors,
+                task.retry,
+                None,
+                once,
+            )
+            .map_err(|error| match error {
+                CommandError::Rejected(Rejection::Stale | Rejection::Conflict) => {
+                    PreviewRerunError::Mismatch
+                }
+                error => error.into(),
+            })?;
         }
         let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
         let parent_revision = read.revision.ok_or(CommandError::Format)?;
@@ -143,6 +192,19 @@ impl SqliteTaskStore {
             )?;
         } else if objects.is_some_and(|plan| !plan.is_builtin_json()) {
             return Err(PreviewRerunError::Mismatch);
+        }
+        if let Some(task) = plan.tasks.iter().find(|task| {
+            super::preview_once::is_preview_once(
+                &tx,
+                &InvocationId {
+                    run: super::local_preview::RUN.into(),
+                    revision: parent_revision.clone(),
+                    task: task.name.clone(),
+                },
+            )
+            .unwrap_or(true)
+        }) {
+            return Err(PreviewRerunError::OnceOnly(task.name.clone()));
         }
         plan.validate()?;
         tx.commit().map_err(CommandError::from)?;

@@ -115,22 +115,35 @@ impl SqliteTaskStore {
         &self,
         task: &str,
     ) -> Result<Option<RetainedPlacementDiscovery>> {
+        require(valid_key(task))?;
+        Ok(self.discover_local_preview_placements(Some(task))?.pop())
+    }
+
+    /// Discover every task of the installed ordinary graph (or only `task`)
+    /// from one read snapshot, in task-name order. An absent selected task
+    /// returns an empty list. Callers can answer which tasks a registered
+    /// worker may execute without mixing policy heads.
+    pub fn discover_local_preview_placements(
+        &self,
+        task: Option<&str>,
+    ) -> Result<Vec<RetainedPlacementDiscovery>> {
         use super::local_preview::{NAMESPACE, RUN};
 
-        require(self.deployment.namespace == NAMESPACE && valid_key(task))?;
+        require(self.deployment.namespace == NAMESPACE && task.is_none_or(valid_key))?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let (installed, head) = super::preview_placement::mode(&tx)?.ok_or(Rejection::Conflict)?;
         let (_, tasks, _) = Self::read_preview(&tx, Some((&self.deployment, None)), now(&tx)?)?;
-        if !tasks.iter().any(|row| row.name == task) {
-            return Ok(None);
+        let mut selected = tasks
+            .iter()
+            .map(|row| row.name.as_str())
+            .filter(|name| task.is_none_or(|task| task == *name))
+            .collect::<Vec<_>>();
+        selected.sort_unstable();
+        selected.dedup();
+        if selected.is_empty() {
+            return Ok(Vec::new());
         }
-        let id = InvocationId {
-            run: RUN.into(),
-            revision: installed.graph_revision,
-            task: task.into(),
-        };
-        let stored = read_invocation(&tx, &id)?.ok_or(CommandError::Format)?;
         let (revision, bytes) = current_policy(&tx)?.ok_or(CommandError::Format)?;
         let snapshot = PolicySnapshot::decode_retained(&bytes).map_err(|_| CommandError::Format)?;
         if revision != head
@@ -139,87 +152,100 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
-        let compatibility = snapshot
-            .discover_task(
-                task,
-                &stored.invocation.definition,
-                stored.placement.as_deref(),
-            )
-            .map_err(|_| CommandError::Format)?;
-        let current_workers = snapshot
-            .workers
-            .into_iter()
-            .map(|(worker_incarnation, facts)| {
-                let worker_slot = registered_slot(&tx, &self.deployment, &worker_incarnation)?;
-                if worker_slot != facts.slot {
-                    return Err(CommandError::Format);
-                }
-                Ok(PlacementWorkerSelector {
-                    worker_incarnation,
-                    worker_slot,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let attempts = {
-            let mut stmt = tx.prepare(
-                "SELECT a.id, a.epoch, a.worker, a.deployment, p.revision, p.snapshot FROM attempt a
-                 LEFT JOIN placement_policy p ON p.revision = a.placement_revision
-                 WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) ORDER BY a.epoch LIMIT ?4",
-            )?;
-            // The graph reader bounded the current epoch by the retry/deferral contract.
-            let mut rows = stmt.query(params![id.run, id.revision, id.task, stored.epoch + 1])?;
-            let mut attempts = Vec::new();
-            while let Some(row) = rows.next()? {
-                let attempt: String = row.get(0)?;
-                let attempt_epoch: i64 = row.get(1)?;
-                let worker_incarnation: String = row.get(2)?;
-                let deployment: String = row.get(3)?;
-                let revision: i64 = row.get(4)?;
-                if !valid_key(&attempt)
-                    || !valid_key(&worker_incarnation)
-                    || deployment != self.deployment.incarnation
-                    || attempt_epoch != attempts.len() as i64 + 1
-                    || attempt_epoch > stored.epoch
-                    || !(1..=head).contains(&revision)
-                {
-                    return Err(CommandError::Format);
-                }
-                let worker_slot = registered_slot(&tx, &self.deployment, &worker_incarnation)?;
-                let (_, policy) = evaluate_policy(
-                    Some((revision, row.get(5)?)),
-                    &stored.invocation,
-                    stored.placement.as_deref(),
-                    &worker_incarnation,
-                    &worker_slot,
-                )?;
-                if policy != RetainedPlacementStatus::Compatible {
-                    return Err(CommandError::Format);
-                }
-                attempts.push(AdmittedPlacementSelector {
-                    attempt,
-                    attempt_epoch,
-                    placement_revision: revision,
-                    worker: PlacementWorkerSelector {
-                        worker_incarnation,
+        let current_workers = || {
+            snapshot
+                .workers
+                .iter()
+                .map(|(worker_incarnation, facts)| {
+                    let worker_slot = registered_slot(&tx, &self.deployment, worker_incarnation)?;
+                    if worker_slot != facts.slot {
+                        return Err(CommandError::Format);
+                    }
+                    Ok(PlacementWorkerSelector {
+                        worker_incarnation: worker_incarnation.clone(),
                         worker_slot,
-                    },
-                });
-            }
-            attempts
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
         };
-        if attempts.len() as i64 != stored.epoch {
-            return Err(CommandError::Format);
+        let mut reports = Vec::with_capacity(selected.len());
+        for task in selected {
+            let id = InvocationId {
+                run: RUN.into(),
+                revision: installed.graph_revision.clone(),
+                task: task.into(),
+            };
+            let stored = read_invocation(&tx, &id)?.ok_or(CommandError::Format)?;
+            let compatibility = snapshot
+                .discover_task(
+                    task,
+                    &stored.invocation.definition,
+                    stored.placement.as_deref(),
+                )
+                .map_err(|_| CommandError::Format)?;
+            let attempts = {
+                let mut stmt = tx.prepare(
+                    "SELECT a.id, a.epoch, a.worker, a.deployment, p.revision, p.snapshot FROM attempt a
+                     LEFT JOIN placement_policy p ON p.revision = a.placement_revision
+                     WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) ORDER BY a.epoch LIMIT ?4",
+                )?;
+                // The graph reader bounded the current epoch by the retry/deferral contract.
+                let mut rows =
+                    stmt.query(params![id.run, id.revision, id.task, stored.epoch + 1])?;
+                let mut attempts = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let attempt: String = row.get(0)?;
+                    let attempt_epoch: i64 = row.get(1)?;
+                    let worker_incarnation: String = row.get(2)?;
+                    let deployment: String = row.get(3)?;
+                    let revision: i64 = row.get(4)?;
+                    if !valid_key(&attempt)
+                        || !valid_key(&worker_incarnation)
+                        || deployment != self.deployment.incarnation
+                        || attempt_epoch != attempts.len() as i64 + 1
+                        || attempt_epoch > stored.epoch
+                        || !(1..=head).contains(&revision)
+                    {
+                        return Err(CommandError::Format);
+                    }
+                    let worker_slot = registered_slot(&tx, &self.deployment, &worker_incarnation)?;
+                    let (_, policy) = evaluate_policy(
+                        Some((revision, row.get(5)?)),
+                        &stored.invocation,
+                        stored.placement.as_deref(),
+                        &worker_incarnation,
+                        &worker_slot,
+                    )?;
+                    if policy != RetainedPlacementStatus::Compatible {
+                        return Err(CommandError::Format);
+                    }
+                    attempts.push(AdmittedPlacementSelector {
+                        attempt,
+                        attempt_epoch,
+                        placement_revision: revision,
+                        worker: PlacementWorkerSelector {
+                            worker_incarnation,
+                            worker_slot,
+                        },
+                    });
+                }
+                attempts
+            };
+            if attempts.len() as i64 != stored.epoch {
+                return Err(CommandError::Format);
+            }
+            reports.push(RetainedPlacementDiscovery {
+                deployment: self.deployment.clone(),
+                invocation: id,
+                definition: stored.invocation.definition,
+                placement_revision: head,
+                current_workers: current_workers()?,
+                compatibility,
+                attempts,
+            });
         }
         tx.commit()?;
-        Ok(Some(RetainedPlacementDiscovery {
-            deployment: self.deployment.clone(),
-            invocation: id,
-            definition: stored.invocation.definition,
-            placement_revision: head,
-            current_workers,
-            compatibility,
-            attempts,
-        }))
+        Ok(reports)
     }
 
     /// Inspect the current policy for one exact invocation and worker incarnation
@@ -394,6 +420,7 @@ impl SqliteTaskStore {
             pin,
             false,
             false,
+            false,
         )
     }
 
@@ -416,6 +443,7 @@ impl SqliteTaskStore {
             Some(pin),
             true,
             false,
+            false,
         )
     }
 
@@ -434,6 +462,7 @@ impl SqliteTaskStore {
             None,
             true,
             false,
+            false,
         )
     }
 
@@ -441,7 +470,15 @@ impl SqliteTaskStore {
     pub(super) fn prepare_campaign_stage_submission(
         invocation: &Invocation,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {
-        Self::prepare_submission(invocation, None, &[], None, None, None, true, false)
+        Self::prepare_submission(invocation, None, &[], None, None, None, true, false, false)
+    }
+
+    /// One owner-authorized replacement fetch for a definitively failed day.
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare_campaign_repair_submission(
+        invocation: &Invocation,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {
+        Self::prepare_submission(invocation, None, &[], None, None, None, false, false, true)
     }
 
     #[cfg(target_os = "linux")]
@@ -467,6 +504,7 @@ impl SqliteTaskStore {
             Some(pin),
             false,
             true,
+            false,
         )
     }
 
@@ -496,6 +534,7 @@ impl SqliteTaskStore {
             Some(pin),
             true,
             false,
+            false,
         )
     }
 
@@ -509,6 +548,7 @@ impl SqliteTaskStore {
         pin: Option<CompletionPin<'a>>,
         sensor_root: bool,
         campaign_apply: bool,
+        campaign_repair: bool,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
         require(
             invocation.is_valid()
@@ -539,8 +579,16 @@ impl SqliteTaskStore {
                 .starts_with(super::backfill_campaign::APPLY_RUN_PREFIX)
                 == campaign_apply,
         )?;
+        #[cfg(target_os = "linux")]
+        require(
+            invocation
+                .id
+                .run
+                .starts_with(super::backfill_campaign::REPAIR_RUN_PREFIX)
+                == campaign_repair,
+        )?;
         #[cfg(not(target_os = "linux"))]
-        require(!campaign_apply)?;
+        require(!campaign_apply && !campaign_repair)?;
         #[cfg(not(target_os = "linux"))]
         let origin_required = false;
         #[cfg(target_os = "linux")]

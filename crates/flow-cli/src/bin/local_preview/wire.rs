@@ -134,6 +134,42 @@ pub struct Task {
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub subsettable: bool,
+    /// Declared once-only (manual recovery) write scopes. Present only when
+    /// declared; canonical sorted order without duplicates.
+    #[serde(
+        default,
+        deserialize_with = "present_once",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub once: Option<Vec<OnceScope>>,
+}
+
+/// One asset or asset partition the task's effect covers.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnceScope {
+    pub asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition: Option<String>,
+}
+
+pub const MAX_ONCE_SCOPES: usize = 8;
+
+fn present_once<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Vec<OnceScope>>, D::Error> {
+    let scopes = Vec::<OnceScope>::deserialize(d)?;
+    let valid = |key: &str| flow_model::native_task::valid_key(key);
+    if scopes.is_empty()
+        || scopes.len() > MAX_ONCE_SCOPES
+        || !scopes.windows(2).all(|pair| pair[0] < pair[1])
+        || !scopes
+            .iter()
+            .all(|scope| valid(&scope.asset) && scope.partition.as_deref().is_none_or(valid))
+    {
+        return Err(de::Error::custom("invalid once-only scopes"));
+    }
+    Ok(Some(scopes))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -658,6 +694,7 @@ impl Plan {
             return Err(Error::Contract);
         }
         plan.validate_deferral(ordinary_execution)?;
+        plan.validate_once(ordinary_execution, allow_object_repair)?;
         if let Some(template) = &plan.keyed_child {
             let [producer] = plan.tasks.as_slice() else {
                 return Err(Error::Contract);
@@ -978,6 +1015,63 @@ impl Plan {
 
     pub fn has_deadlines(&self) -> bool {
         self.tasks.iter().any(|task| task.deadline_at_ms.is_some())
+    }
+
+    pub fn has_once(&self) -> bool {
+        self.tasks.iter().any(|task| task.once.is_some())
+    }
+
+    /// Once-only plans use the unconfigured scalar route only. Overlapping
+    /// declarations in one plan could never both be admitted.
+    fn validate_once(&self, ordinary: Option<OrdinaryExecution>, linked: bool) -> Result<()> {
+        if !self.has_once() {
+            return Ok(());
+        }
+        let route = matches!(ordinary, Some(OrdinaryExecution::Sqlite)) || linked;
+        let mut seen: Vec<&OnceScope> = Vec::new();
+        for scope in self
+            .tasks
+            .iter()
+            .filter_map(|task| task.once.as_ref())
+            .flatten()
+        {
+            if seen.iter().any(|other| {
+                other.asset == scope.asset
+                    && (other.partition.is_none()
+                        || scope.partition.is_none()
+                        || other.partition == scope.partition)
+            }) {
+                return Err(Error::Contract);
+            }
+            seen.push(scope);
+        }
+        if !route
+            || self.artifacts
+            || self.placement.is_some()
+            || self.repair_source.is_some()
+            || self.keyed_child.is_some()
+            || self.monthly_window.is_some()
+            || self.all_mapping.is_some()
+            || self.has_all_done()
+            || self.has_objects()
+            || self.has_named()
+            || self.has_deadlines()
+            || self.has_deferral()
+            || self.has_extended_retry()
+            || self.requested_asset.is_some()
+            || self.requested_assets.is_some()
+            || self.completed_empty
+            || self.empty_asset.is_some()
+            || self.tasks.iter().any(|task| {
+                task.loss_policy.is_some()
+                    || !task.assets.is_empty()
+                    || task.subsettable
+                    || task.semantic_yield.is_some()
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(())
     }
 
     pub fn has_extended_retry(&self) -> bool {
@@ -2051,6 +2145,65 @@ mod tests {
             let invalid = raw.replace(r#""loss_policy":"#, &format!(r#"{field}"loss_policy":"#));
             assert!(Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err());
             assert!(Plan::read_ordinary_postgres(invalid.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn once_scopes_are_exact_plan_pins_on_the_unconfigured_sqlite_route() {
+        let raw = r#"{"version":1,"source":"...","tasks":[{"name":"root","inputs":{},"retry":{"delay_ms":5},"once":[{"asset":"wh:audit"},{"asset":"wh:orders","partition":"d1"}]}]}"#;
+        let plan = Plan::read_ordinary_sqlite(raw.as_bytes()).unwrap();
+        assert_eq!(plan.tasks[0].once.as_ref().unwrap().len(), 2);
+        assert_eq!(
+            Plan::read_linked(raw.as_bytes()).unwrap().digest().unwrap(),
+            plan.digest().unwrap()
+        );
+        let edited = raw.replace(r#""d1""#, r#""d2""#);
+        assert_ne!(
+            Plan::read_ordinary_sqlite(edited.as_bytes())
+                .unwrap()
+                .digest()
+                .unwrap(),
+            plan.digest().unwrap()
+        );
+        for reader in [
+            Plan::read,
+            Plan::read_ordinary_postgres,
+            Plan::read_materialization,
+        ] {
+            assert!(reader(raw.as_bytes()).is_err());
+        }
+        for invalid in [
+            // Unsorted, duplicate, overlapping, empty, malformed or unknown fields.
+            r#""once":[{"asset":"wh:orders","partition":"d1"},{"asset":"wh:audit"}]"#,
+            r#""once":[{"asset":"a"},{"asset":"a"}]"#,
+            r#""once":[]"#,
+            r#""once":[{"asset":"a b"}]"#,
+            r#""once":[{"asset":"a","slice":"p"}]"#,
+            r#""once":{"asset":"a"}"#,
+        ] {
+            let raw = format!(
+                r#"{{"version":1,"source":"...","tasks":[{{"name":"root","inputs":{{}},{invalid}}}]}}"#
+            );
+            assert!(
+                Plan::read_ordinary_sqlite(raw.as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+        let overlap = r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{},"once":[{"asset":"wh"}]},{"name":"b","inputs":{},"once":[{"asset":"wh","partition":"p"}]}]}"#;
+        assert!(Plan::read_ordinary_sqlite(overlap.as_bytes()).is_err());
+        for field in [
+            r#""loss_policy":"retry_safe","#,
+            r#""deadline_at_ms":1,"#,
+            r#""assets":["catalog:root"],"#,
+            r#""retry":{"delay_ms":5,"max_retries":2},"#,
+        ] {
+            let invalid = raw
+                .replace(r#""retry":{"delay_ms":5},"#, "")
+                .replace(r#""once":"#, &format!(r#"{field}"once":"#));
+            assert!(
+                Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err(),
+                "{field}"
+            );
         }
     }
 

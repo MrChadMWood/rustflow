@@ -324,6 +324,15 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
     let socket = root.0.join("operator.sock");
     let config = root.0.join("operator.json");
     let incarnation = init["incarnation"].as_str().unwrap();
+    // Reconciliation and seal run through the installed console (`flow-local`);
+    // the assessed stop service exists only in the source-built `flow`.
+    let binary = |action: &str| {
+        if action.contains("stop") {
+            operator
+        } else {
+            engine
+        }
+    };
     let serve = |lost: &Lost, action: &str, extra: Option<(&str, Value)>, inbox: bool| {
         let mut document = json!({"version":1,"socket":socket,"native_db":db,"peer_uid":uid,
             "actor":"operator","reason":"reviewed","namespace":namespace,"incarnation":incarnation,
@@ -346,7 +355,7 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
             .write_all(&serde_json::to_vec(&document).unwrap())
             .unwrap();
         let server = Service(
-            Command::new(operator)
+            Command::new(binary(action))
                 .arg("recovery")
                 .arg(action)
                 .arg(&config)
@@ -364,8 +373,8 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
         }
         server
     };
-    let client = |lost: &Lost, action: &str, generation: i64| {
-        let output = Command::new(operator)
+    let client_result = |lost: &Lost, action: &str, generation: i64| {
+        let output = Command::new(binary(action))
             .arg("recovery")
             .arg(action)
             .arg(&socket)
@@ -382,12 +391,15 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
             ])
             .output()
             .unwrap();
-        assert!(
+        (
             output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"].clone()
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        )
+    };
+    let client = |lost: &Lost, action: &str, generation: i64| {
+        let (success, envelope) = client_result(lost, action, generation);
+        assert!(success, "{envelope}");
+        envelope["data"].clone()
     };
 
     // Reconcile: the destination committed the original operation but the
@@ -416,6 +428,22 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
     assert_eq!(recover(original), replay);
     assert_eq!(attempts(original).0, None);
     assert_eq!(inbox.effect_count().unwrap(), 1);
+    let audit = recovery(
+        &[
+            &"reconciliation",
+            &db,
+            &original.id.run,
+            &original.id.revision,
+            &original.id.task,
+        ],
+        0,
+    );
+    assert_eq!(audit["data"]["found"], true, "{audit}");
+    assert_eq!(
+        audit["data"]["record"]["original"]["summary"]["attempt"],
+        json!(original.attempt)
+    );
+    assert_eq!(audit["data"]["record"]["actor"], "operator");
 
     // Non-start: the gate was reserved but authorization never committed.
     // The operator seal records non-start for the exact hold. It keeps the
@@ -445,16 +473,8 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
             &sealed.id.revision,
             &sealed.id.task,
         ],
-        2,
+        0,
     );
-    assert_eq!(seal["error"]["code"], "INVALID_ARGUMENTS"); // Not an installed verb.
-    let mut cmd = Command::new(operator);
-    cmd.arg("recovery")
-        .arg("seal")
-        .arg(&db)
-        .args([&sealed.id.run, &sealed.id.revision, &sealed.id.task])
-        .arg("--json");
-    let seal = run(cmd, None, 0);
     assert_eq!(
         seal["data"]["record"]["decision"],
         "sealed_without_authorization"
@@ -476,6 +496,38 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
     // operator lifecycle. The hold, its scope and the refusal all persist.
     let authorized = &lost[2];
     let held = recover(authorized);
+
+    // Regression: the assessed stop refuses a gated original before writing
+    // anything. It reports a definite route refusal, not an unknown outcome,
+    // and leaves no inbox stop record, release audit or changed hold.
+    let mut server = serve(
+        authorized,
+        "serve-inbox-stop-once",
+        Some((
+            "stop",
+            json!({"attempt":authorized.attempt,"hold_generation":holds[2]}),
+        )),
+        true,
+    );
+    let (success, refused) = client_result(authorized, "stop-and-release-inbox", holds[2]);
+    assert!(!success);
+    assert_eq!(
+        refused["error"]["code"], "INBOX_RELEASE_ROUTE_REFUSED",
+        "{refused}"
+    );
+    assert!(server.0.wait().unwrap().success());
+    let reader =
+        Inbox::open_reader(&authorized.inbox, &authorized.scope, &authorized.writes).unwrap();
+    assert_eq!(reader.terminal(&authorized.intent).unwrap(), None);
+    assert_eq!(reader.effect_count().unwrap(), 0);
+    assert_eq!(
+        SqliteTaskStore::open_read_only(&db)
+            .unwrap()
+            .lookup_hold_release(&authorized.id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(recover(authorized), held);
     let refused = recovery(
         &[
             &"release-without-repeat",

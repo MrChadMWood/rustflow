@@ -169,6 +169,40 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    runs = commands.add_parser(
+        "runs",
+        help="operator-approved ordinary runs in one local PostgreSQL database",
+        description=(
+            "Submit, approve, revoke and work operator-approved ordinary runs. One deployment "
+            "operator owns approval for the database; claims require a current approval."
+        ),
+        allow_abbrev=False,
+    )
+    runs_commands = runs.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("submit", "submit one exact plan as a run without approving it"),
+        ("approve", "submit if needed and approve one exact plan for a run"),
+    ):
+        operation = runs_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+        operation.add_argument("--run", required=True, metavar="NAME")
+        _add_yaml(operation)
+        operation.add_argument("--postgres", action="store_true", required=True)
+    revoke = runs_commands.add_parser("revoke", help="revoke one run approval", allow_abbrev=False)
+    revoke.add_argument("--run", required=True, metavar="NAME")
+    revoke.add_argument("--revision", required=True, metavar="SHA256")
+    revoke.add_argument("--postgres", action="store_true", required=True)
+    status = runs_commands.add_parser("status", help="read approval records", allow_abbrev=False)
+    status.add_argument("--postgres", action="store_true", required=True)
+    work = runs_commands.add_parser(
+        "work", help="claim ready work across the supplied approved runs", allow_abbrev=False,
+    )
+    work.add_argument(
+        "--plan", nargs=2, action="append", required=True, metavar=("NAME", "SOURCE"),
+        help="one run and its exact original source (repeat, at most 8)",
+    )
+    work.add_argument("--postgres", action="store_true", required=True)
+    work.add_argument("--workers", type=int, choices=(1, 2), default=1)
     asset_yaml = commands.add_parser(
         "validate-asset-yaml", help="validate an AssetWorkflow YAML file without running it",
         allow_abbrev=False,
@@ -698,7 +732,12 @@ def main(argv=None):
         "discover-placement", help="find retained placement selectors for a configured ordinary task",
         allow_abbrev=False,
     )
-    discover_placement.add_argument("task", metavar="TASK", help="exact retained task key")
+    discovery_selector = discover_placement.add_mutually_exclusive_group(required=True)
+    discovery_selector.add_argument("task", metavar="TASK", nargs="?", help="exact retained task key")
+    discovery_selector.add_argument(
+        "--worker", metavar="WORKER_INCARNATION",
+        help="list every retained task's policy result for one registered worker incarnation",
+    )
     _add_backend(discover_placement, db_help="existing SQLite database")
     inspect_placement = commands.add_parser(
         "inspect-placement", help="read current or originally admitted policy for an exact retained pair",
@@ -1011,7 +1050,8 @@ def main(argv=None):
         "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
     )
     backfill_commands = backfill.add_subparsers(dest="operation", required=True)
-    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "cancel"):
+    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "repair",
+                 "cancel"):
         operation = backfill_commands.add_parser(verb, allow_abbrev=False)
         operation.add_argument("profile", metavar="TARGET" if verb == "init-target" else "PROFILE")
         if verb in ("stage", "apply", "hold", "recover"):
@@ -1020,6 +1060,10 @@ def main(argv=None):
             operation.add_argument("index", nargs="?", type=int)
         elif verb == "cancel":
             operation.add_argument("reason")
+        elif verb == "repair":
+            operation.add_argument("index", type=int)
+            operation.add_argument("authorization", metavar="AUTHORIZATION")
+            operation.add_argument("replacement", metavar="REPLACEMENT")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -1080,6 +1124,31 @@ def main(argv=None):
             ).returncode
         except local.LocalCommandError as exc:
             print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        return status if status >= 0 else 128 - status
+    if options.command == "runs":
+        try:
+            if options.operation == "work":
+                names = [name for name, _ in options.plan]
+                if len(set(names)) != len(names):
+                    raise ValueError("each --plan run name must be distinct")
+                request = local._approved_request(
+                    "work", plans=dict(options.plan), workers=options.workers,
+                )
+            else:
+                request = local._approved_request(
+                    options.operation,
+                    source=getattr(options, "source", None),
+                    run=getattr(options, "run", None),
+                    revision=getattr(options, "revision", None),
+                    yaml=getattr(options, "yaml", None),
+                )
+            status = local._native(request, capture=False).returncode
+        except (ValueError, local.LocalCommandError) as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        except OSError:
+            print("flow: cannot read local source", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
     if options.command == "run":
@@ -1439,9 +1508,14 @@ def main(argv=None):
             else:
                 inspect.error("specify exactly one retained name")
         elif options.command == "discover-placement":
-            request = local._discover_placement_request(
-                options.task, options.db, postgres=options.postgres,
-            )
+            if options.worker is not None:
+                request = local._discover_worker_placement_request(
+                    options.worker, options.db, postgres=options.postgres,
+                )
+            else:
+                request = local._discover_placement_request(
+                    options.task, options.db, postgres=options.postgres,
+                )
         elif options.command == "inspect-placement":
             request = local._inspect_placement_request(
                 options.run, options.revision, options.task, options.worker_incarnation, options.db,
@@ -1464,6 +1538,8 @@ def main(argv=None):
                 args.append(str(options.index))
             elif options.operation == "cancel":
                 args.append(options.reason)
+            elif options.operation == "repair":
+                args.extend((str(options.index), options.authorization, options.replacement))
             request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]

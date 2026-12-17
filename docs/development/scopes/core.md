@@ -1152,6 +1152,8 @@ dense calendar coverage.
 [One native SQLite history](store.md#sparse-versus-dense-order-over-one-history-r32-w23-w02)
 contrasts the two orders: the sparse edge skips a completed-empty day, whereas
 the dense day requires that day's exact empty receipt.
+The SQLite [dense-calendar gate](store.md#native-dense-calendar-gate-r32-w23)
+enforces that explicit coverage at reservation after a nonempty batch.
 
 The caller independently supplies an authorized consumption scope, source,
 policy and fixed cut, plus a verified complete read of nonempty history

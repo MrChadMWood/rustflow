@@ -189,6 +189,35 @@ impl SqliteTaskStore {
         })
     }
 
+    /// Decide, without writing, whether `release_stopped_and_assessed` would
+    /// definitively refuse this exact hold because of its route (for example a
+    /// gated original, which keeps its own reconciliation and non-start
+    /// lifecycle). Adapters call this before any external stop is recorded, so
+    /// a refusal leaves no destination stop record behind. The route of an
+    /// invocation is fixed at submission, so the answer cannot change later.
+    /// `Ok(false)` is not authorization; the release still rechecks everything.
+    pub fn assessed_release_route_refused(&self, hold: &HoldDetails) -> Result<bool> {
+        if self.preview_check_refused(hold) {
+            return Ok(true);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let refused = route_refused(&tx, &hold.summary.invocation)?;
+        tx.commit()?;
+        Ok(refused)
+    }
+
+    fn preview_check_refused(&self, hold: &HoldDetails) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.deployment.namespace != local_preview::NAMESPACE
+            && hold.summary.invocation.run == materialization::local_text_check::PREVIEW_CHECK_RUN
+        {
+            return true;
+        }
+        let _ = hold;
+        false
+    }
+
     /// Release all pinned scopes without accepting an outcome or allowing a
     /// repeat. Only a trusted operator adapter may call this; it authenticates
     /// the actor and verifies the bound assessment. It runs outside SQL.
@@ -198,11 +227,7 @@ impl SqliteTaskStore {
         authorize: impl FnOnce(&StoppedAndAssessed) -> bool,
     ) -> Result<HoldReleaseReceipt> {
         require(request.is_valid())?;
-        #[cfg(target_os = "linux")]
-        if self.deployment.namespace != local_preview::NAMESPACE
-            && request.hold.summary.invocation.run
-                == materialization::local_text_check::PREVIEW_CHECK_RUN
-        {
+        if self.preview_check_refused(&request.hold) {
             return Err(Rejection::Conflict.into());
         }
         if request.deployment != self.deployment {
@@ -313,20 +338,7 @@ fn match_release(
     request: &StoppedAndAssessed,
 ) -> Result<Option<HoldReleaseReceipt>> {
     let wanted = &request.hold;
-    #[cfg(target_os = "linux")]
-    if wanted
-        .summary
-        .invocation
-        .run
-        .starts_with(super::mapped_admission::RUN_PREFIX)
-    {
-        return Err(Rejection::Conflict.into());
-    }
-    #[cfg(target_os = "linux")]
-    if wanted.summary.invocation.run == super::preview_materialization::monthly::RUN
-        || (wanted.summary.invocation.run == super::preview_materialization::RUN
-            && super::preview_materialization::closed(conn)?)
-    {
+    if route_refused_before_hold(conn, &wanted.summary.invocation)? {
         return Err(Rejection::Conflict.into());
     }
     if read_details(
@@ -373,6 +385,25 @@ fn match_release(
         }
         Some(_) => Err(Rejection::Conflict.into()),
     }
+}
+
+/// Routes that never take an assessed release, checked before the exact hold.
+fn route_refused_before_hold(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    if id.run.starts_with(super::mapped_admission::RUN_PREFIX)
+        || id.run == super::preview_materialization::monthly::RUN
+        || (id.run == super::preview_materialization::RUN
+            && super::preview_materialization::closed(conn)?)
+    {
+        return Ok(true);
+    }
+    let _ = (conn, id);
+    Ok(false)
+}
+
+/// Every route refusal `match_release` applies; a gated original is refused.
+fn route_refused(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(route_refused_before_hold(conn, id)? || super::protected::gated_route(conn, id)?)
 }
 
 #[cfg(target_os = "linux")]

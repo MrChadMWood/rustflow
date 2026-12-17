@@ -31,9 +31,12 @@ __all__ = [
     "LocalCommandError",
     "LocalRunIncomplete",
     "RetryTask",
+    "approve_run",
+    "approved_runs",
     "cancel",
     "defer",
     "discover_placement",
+    "discover_worker_placement",
     "drain_placement_domain",
     "environment",
     "explain",
@@ -56,8 +59,11 @@ __all__ = [
     "resume_linked",
     "restore_artifact",
     "restore_materialization_artifact",
+    "revoke_run",
     "run",
+    "submit_run",
     "task",
+    "work_approved_runs",
 ]
 
 _SOURCE_LIMIT = 64 * 1024
@@ -96,6 +102,16 @@ _HOOK_RULES = ("on_success", "on_failure")
 _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
+_ONCE_SCOPE_ERROR = (
+    "once requires an unconfigured scalar SQLite run, resume or rerun without assets, "
+    "loss_policy, deadlines, control rules, checkpoints or managed outputs"
+)
+_ONCE_VALUE_ERROR = (
+    'once requires a {"asset": KEY, "partition": KEY} mapping (partition optional) or a list '
+    "of one to eight such distinct, non-overlapping mappings; keys use 1-128 letters, digits, "
+    "'_', '-', '.' or ':'"
+)
+_ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
@@ -297,6 +313,7 @@ def task(
     output_codec=_OBJECT_OMITTED,
     outputs=None,
     semantic_yield=None,
+    once=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
@@ -322,6 +339,16 @@ def task(
     or is still running. The default is to hold the lost attempt. This option
     requires an unconfigured scalar Python SQLite or PostgreSQL run or resume and cannot
     share a task with ``retry`` or ``deadline_at_ms``.
+
+    Set ``once={"asset": "warehouse:orders", "partition": "2026-11-29"}`` (or a
+    list of up to eight such scopes; omit ``partition`` for the whole asset) to
+    declare the write scope this task's effect covers and require manual
+    recovery for it. RustFlow admits that scope at most once: the admission is
+    retained after success or failure, a lost attempt is held until an operator
+    resolves it with ``flow recovery``, and resume, ``retry``, rerun or a
+    changed definition never start the task again. Independent scopes and tasks
+    continue. This option requires an unconfigured scalar SQLite run, resume or
+    rerun. A ``retry`` declared on the same task never repeats it.
 
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
@@ -380,6 +407,10 @@ def task(
     """
     if infer_inputs is not None and type(infer_inputs) is not bool:
         raise ValueError("infer_inputs must be Boolean")
+    if once is not None:
+        _once_scopes(once)
+        if loss_policy is not None or deadline_at_ms is not _DEADLINE_OMITTED:
+            raise ValueError("once cannot be combined with loss_policy or deadline_at_ms")
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
     if loss_policy is not None and retry is not None:
@@ -417,6 +448,54 @@ def task(
 
 def _identifier(value):
     return type(value) is str and _IDENTIFIER.fullmatch(value) is not None
+
+
+def _once_scopes(value):
+    """Canonical sorted once-only scopes from literal mappings, or ValueError."""
+    items = value if type(value) is list else [value]
+    if not 1 <= len(items) <= 8:
+        raise ValueError(_ONCE_VALUE_ERROR)
+    scopes = []
+    for item in items:
+        if (
+            type(item) is not dict or "asset" not in item or item.keys() - {"asset", "partition"}
+            or not all(type(key) is str and _ONCE_KEY.fullmatch(key) for key in item.values())
+        ):
+            raise ValueError(_ONCE_VALUE_ERROR)
+        scopes.append({key: item[key] for key in ("asset", "partition") if key in item})
+    scopes.sort(key=lambda scope: (scope["asset"], scope.get("partition", "")))
+    for index, scope in enumerate(scopes):
+        for other in scopes[:index]:
+            if other["asset"] == scope["asset"] and (
+                "partition" not in other or "partition" not in scope
+                or other["partition"] == scope["partition"]
+            ):
+                raise ValueError(_ONCE_VALUE_ERROR)
+    return scopes
+
+
+def _task_once(node):
+    def literal(item):
+        if not isinstance(item, ast.Dict) or not all(
+            isinstance(key, ast.Constant) and isinstance(value, ast.Constant)
+            for key, value in zip(item.keys, item.values)
+        ):
+            raise _declaration_error(node, _ONCE_VALUE_ERROR)
+        mapping = {}
+        for key, value in zip(item.keys, item.values):
+            if key.value in mapping:
+                raise _declaration_error(node, _ONCE_VALUE_ERROR)
+            mapping[key.value] = value.value
+        return mapping
+
+    if isinstance(node, ast.List):
+        value = [literal(item) for item in node.elts]
+    else:
+        value = literal(node)
+    try:
+        return _once_scopes(value)
+    except ValueError as exc:
+        raise _declaration_error(node, str(exc)) from None
 
 
 def _asset_key(value):
@@ -472,18 +551,22 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
         if (
             option not in (
                 "inputs", "resources", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
-                "assets", "subsettable", "output_codec", "outputs", "infer_inputs",
+                "assets", "subsettable", "output_codec", "outputs", "infer_inputs", "once",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
                 "@task accepts only inputs, resources, retry, loss_policy, deadline_at_ms, after, "
-                "trigger_rule, assets, subsettable, output_codec, outputs and infer_inputs, each at most once",
+                "trigger_rule, assets, subsettable, output_codec, outputs, infer_inputs and once, "
+                "each at most once",
             )
         seen.add(option)
         if option == "infer_inputs":
             options[option] = _literal_inference(value)
+            continue
+        if option == "once":
+            options[option] = _task_once(value)
             continue
         if option == "loss_policy":
             if not isinstance(value, ast.Constant) or value.value != "retry_safe":
@@ -543,6 +626,10 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             options["retry"] = _task_retry(value)
     if {"loss_policy", "retry"} <= seen:
         raise _declaration_error(node, "loss_policy and retry cannot be declared on the same task")
+    if "once" in seen and not seen.isdisjoint(
+        ("loss_policy", "deadline_at_ms", "trigger_rule", "assets", "subsettable", "output_codec", "outputs")
+    ):
+        raise _declaration_error(node, _ONCE_SCOPE_ERROR)
     if {"loss_policy", "deadline_at_ms"} <= seen:
         raise _declaration_error(
             node, "loss_policy and deadline_at_ms cannot be declared on the same task"
@@ -1020,6 +1107,8 @@ def _plan(
         )
     ):
         raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
+    if any("once" in options for options in tasks.values()):
+        _check_once_plan(tasks.values(), has_asset_declaration)
     deferring = [options for options in tasks.values() if "deferral" in options]
     if deferring:
         root = deferring[0]
@@ -1221,7 +1310,7 @@ def _yaml_projection(report, raw, digest):
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
-                "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs",
+                "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
             }
         ):
             raise invalid
@@ -1269,6 +1358,14 @@ def _yaml_projection(report, raw, digest):
             if entry["loss_policy"] != "retry_safe" or "retry" in entry or "deadline_at_ms" in entry:
                 raise invalid
             tasks[name]["loss_policy"] = entry["loss_policy"]
+        if "once" in entry:
+            try:
+                scopes = _once_scopes(entry["once"])
+            except ValueError:
+                raise invalid from None
+            if scopes != entry["once"]:
+                raise invalid
+            tasks[name]["once"] = scopes
         if "deadline_at_ms" in entry:
             deadline = entry["deadline_at_ms"]
             if not _positive_i64(deadline):
@@ -1499,6 +1596,8 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
                 arguments.append(f"retry={options['retry']!r}")
             if "loss_policy" in options:
                 arguments.append(f"loss_policy={options['loss_policy']!r}")
+            if "once" in options:
+                arguments.append(f"once={options['once']!r}")
             if "deadline_at_ms" in options:
                 arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
             if "output_codec" in options:
@@ -1609,12 +1708,14 @@ def _check_placement(placement, command):
         raise ValueError("materialize placement does not support retain_offline or domains")
     if not fields(
         placement,
-        {"expected_revision", "groups", "group_routes", "requires", "prefer", "profiles",
-         "retain_offline", "domains"},
+        {"expected_revision", "groups", "group_routes", "task_routes", "strict_routes",
+         "requires", "prefer", "profiles", "retain_offline", "domains"},
     ):
         raise ValueError("placement must be an object with only supported fields")
     if type(placement.get("retain_offline", False)) is not bool:
         raise ValueError("placement retain_offline must be a boolean")
+    if type(placement.get("strict_routes", False)) is not bool:
+        raise ValueError("placement strict_routes must be a boolean")
     if command == "resume":
         if not _positive_i64(placement.get("expected_revision")):
             raise ValueError(
@@ -1637,6 +1738,13 @@ def _check_placement(placement, command):
         lambda value: names(value, _PLACEMENT_PROFILE_LIMIT),
     ):
         raise ValueError("invalid placement group_routes")
+    if not mapping(
+        placement.get("task_routes", {}),
+        _TASK_LIMIT,
+        _identifier,
+        lambda value: names(value, _PLACEMENT_PROFILE_LIMIT),
+    ):
+        raise ValueError("invalid placement task_routes")
     if not mapping(
         placement.get("requires", {}),
         _TASK_LIMIT,
@@ -1720,6 +1828,30 @@ def _reject_extended_retry(tasks):
             "extended retry requires unconfigured scalar SQLite run or resume, "
             "or supported SQLite object execution"
         )
+
+
+def _check_once_plan(tasks, has_asset_declaration=False):
+    """One plan cannot admit overlapping once scopes, or mix routes without once support."""
+    tasks = list(tasks)
+    declared = [scope for options in tasks for scope in options.get("once", ())]
+    try:
+        _once_scopes(declared)
+    except ValueError:
+        raise ValueError("once scopes of different tasks in one plan must not overlap") from None
+    if has_asset_declaration or any(
+        not options.keys().isdisjoint((
+            "deferral", "semantic_yield", "trigger_rule", "output_codec", "named_outputs",
+            "input_slots", "subsettable", "loss_policy", "deadline_at_ms", "assets",
+        ))
+        or len(options.get("retry", {})) > 1
+        for options in tasks
+    ):
+        raise ValueError(_ONCE_SCOPE_ERROR)
+
+
+def _reject_once(tasks):
+    if any("once" in entry for entry in tasks):
+        raise ValueError(_ONCE_SCOPE_ERROR)
 
 
 def _reject_loss_policy(tasks):
@@ -2131,6 +2263,12 @@ def _execution_request(
         attempt_args = ["--max-attempts", "1"]
     if not (unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)):
         _reject_loss_policy(plan["tasks"])
+    if not (
+        unconfigured_scalar_sqlite
+        or (command == "rerun" and not postgres and artifact_root is None
+            and repair_source is None and placement is None)
+    ):
+        _reject_once(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
             plan["tasks"], extended_retry=placed_objects and not object_postgres,
@@ -2414,6 +2552,12 @@ def _discover_placement_request(task, db, *, postgres=False):
     return ["discover-placement", task, *_backend_args(db, postgres)], None
 
 
+def _discover_worker_placement_request(worker_incarnation, db, *, postgres=False):
+    if not _native_key(worker_incarnation):
+        raise ValueError("expected an exact registered worker incarnation")
+    return ["discover-placement", "--worker", worker_incarnation, *_backend_args(db, postgres)], None
+
+
 def _placement_domain_request(operation, domain, token=None, worker_incarnation=None, *,
                               worker_slot=None, retain_active=False):
     if not _native_key(domain):
@@ -2593,6 +2737,7 @@ def explain(source, *, placement, task=None, worker=None, yaml=None):
     plan = _execution_plan(source, yaml=yaml, allow_assets=False)
     _reject_objects(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
+    _reject_once(plan["tasks"])
     _check_restricted_execution_tasks(plan["tasks"])
     profiles = placement["profiles"]
     names = [entry["name"] for entry in plan["tasks"]]
@@ -2612,7 +2757,13 @@ def explain(source, *, placement, task=None, worker=None, yaml=None):
         for slot, profile in profiles.items()
     }
     plan["placement"] = placement
-    result = _native((["explain", *_python_args(), *selector], _encode(plan)), capture=True)
+    result = _native(
+        (["explain", *_python_args(), *selector], _encode(plan)), capture=True, diagnostic=True,
+    )
+    # Expose only an exact bundled placement diagnostic, never child or OS details.
+    refusal = _placement_refusal(result)
+    if refusal is not None:
+        raise LocalCommandError(refusal)
     return _explain_report(result, expected)
 
 
@@ -3154,6 +3305,34 @@ def discover_placement(task, db=None, *, postgres=False):
     )
 
 
+def discover_worker_placement(worker_incarnation, db=None, *, postgres=False):
+    """List which retained tasks one registered worker incarnation can execute.
+
+    From one read-only snapshot, each ``tasks`` row has the exact
+    ``invocation``, ``definition`` and this worker's admitted ``attempts``.
+    When the current policy accepts the incarnation (``accepted``), rows also
+    carry ``compatible`` and the hard-policy ``reasons``. A replaced
+    incarnation reports ``accepted: False`` and only its own attempts. The
+    report requires no source or placement file and does not assess liveness.
+    """
+    result = _native(
+        _discover_worker_placement_request(worker_incarnation, db, postgres=postgres),
+        capture=True,
+    )
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; no usable placement report"
+        )
+    try:
+        report = _decode(result.stdout)
+        if (not _version_one(report) or report.get("worker_incarnation") != worker_incarnation
+                or type(report.get("accepted")) is not bool or type(report.get("tasks")) is not list):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid placement report") from None
+    return report
+
+
 def inspect_placement(run, revision, task, worker_incarnation, db=None, *,
                       postgres=False, attempt_epoch=None):
     """Explain the current or originally admitted policy for an exact retained pair."""
@@ -3594,6 +3773,11 @@ _PLACEMENT_CAPACITY = (
     "impossible configuration: no compatible profile for ",
     "offline capacity: no online compatible profile for ",
 )
+_PLACEMENT_EXPLAINED = (
+    "invalid ordinary placement configuration: ",
+    "impossible configuration: owned domain ",
+)
+_PLACEMENT_EXPLANATION_LIMIT = 1 << 16
 
 
 def _placement_refusal(result):
@@ -3610,6 +3794,14 @@ def _placement_refusal(result):
     if message in _PLACEMENT_REFUSALS or any(
         message.startswith(start) and _identifier(message[len(start):])
         for start in _PLACEMENT_CAPACITY
+    ):
+        return message
+    # Route, coverage and owned-domain explanations name only validated
+    # configuration keys and reason codes on one printable ASCII line.
+    if (
+        message.startswith(_PLACEMENT_EXPLAINED)
+        and len(message) <= _PLACEMENT_EXPLANATION_LIMIT
+        and all(" " <= character <= "~" for character in message)
     ):
         return message
     return None
@@ -3808,6 +4000,7 @@ def preview_materialization(source, *, asset=None, assets=None):
     if any("semantic_yield" in entry for entry in entries):
         _semantic_yield_producer(entries)
     _reject_loss_policy(entries)
+    _reject_once(entries)
     _reject_objects(entries)
     _reject_deadlines(entries)
     _reject_all_done(entries)
@@ -3978,6 +4171,7 @@ def materialize(
             raise ValueError("semantic_yield requires all-required materialization")
         _semantic_yield_producer(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
+    _reject_once(plan["tasks"])
     _reject_objects(plan["tasks"])
     _reject_deadlines(plan["tasks"])
     _reject_all_done(plan["tasks"])
@@ -4606,4 +4800,120 @@ def rerun(
         allow_artifacts=artifact_root is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
+    )
+
+
+# Operator-approved ordinary runs in one local PostgreSQL database.
+_APPROVED_RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
+_APPROVED_PLAN_LIMIT = 8
+_APPROVED_SCOPE_ERROR = (
+    "approved runs support ordinary inline scalar Python or YAML tasks with Hold or "
+    "retry_safe loss policy; no retry, deadline, checkpoint, hook, asset, object or placement"
+)
+
+
+def _approved_name(run):
+    if type(run) is not str or _APPROVED_RUN.fullmatch(run) is None:
+        raise ValueError("run must be 1-63 lowercase letters, digits, '_' or '-'")
+    return run
+
+
+def _approved_plan(source, yaml=None):
+    plan = _execution_plan(source, yaml=yaml)
+    tasks = plan["tasks"]
+    if any(
+        key in entry
+        for entry in tasks
+        for key in (
+            "retry", "deadline_at_ms", "deferral", "trigger_rule", "assets", "subsettable",
+            "output_codec", "named_outputs", "input_slots", "resources", "semantic_yield",
+        )
+    ):
+        raise ValueError(_APPROVED_SCOPE_ERROR)
+    return plan
+
+
+def _approved_request(operation, *, source=None, run=None, revision=None, yaml=None,
+                      plans=None, workers=1):
+    args = ["approved-runs", operation, "--postgres"]
+    frame = None
+    if operation in ("submit", "approve"):
+        args.extend(("--run", _approved_name(run)))
+        frame = _encode(_approved_plan(source, yaml))
+    elif operation == "revoke":
+        if not _digest(revision):
+            raise ValueError("revision must be the exact retained sha256 plan revision")
+        args.extend(("--run", _approved_name(run), "--revision", revision))
+    elif operation == "work":
+        if type(workers) is not int or workers not in (1, 2):
+            raise ValueError("workers must be 1 or 2")
+        if type(plans) is not dict or not 0 < len(plans) <= _APPROVED_PLAN_LIMIT:
+            raise ValueError(f"supply 1 to {_APPROVED_PLAN_LIMIT} run plans")
+        entries = []
+        for name, plan_source in plans.items():
+            plan_yaml = None
+            if isinstance(plan_source, tuple):
+                plan_source, plan_yaml = plan_source
+            entries.append({"run": _approved_name(name), "plan": _approved_plan(plan_source, plan_yaml)})
+        frame = json.dumps(
+            {"version": 1, "plans": entries}, ensure_ascii=False, separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        args.extend((*_python_args(), "--workers", str(workers)))
+    elif operation != "status":
+        raise ValueError("unknown approved-run operation")
+    return args, frame
+
+
+def _approved_call(request, *, incomplete_ok=False):
+    result = _native(request, capture=True, diagnostic=True)
+    if result.returncode == 0 or (incomplete_ok and result.returncode == 1):
+        try:
+            return json.loads(result.stdout)
+        except ValueError:
+            raise LocalCommandError("unreadable approved-run response") from None
+    message = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+    raise LocalCommandError(message or "approved-run command failed")
+
+
+def submit_run(source, run, *, yaml=None):
+    """Submit one exact plan as approved-route run ``run`` without approving it.
+
+    The database is selected by RUSTFLOW_POSTGRES_DSN (local Unix socket). A
+    fresh database is initialized for approved runs; such a database holds no
+    stock single-plan run. Resubmitting identical bytes is a no-op.
+    """
+    return _approved_call(_approved_request("submit", source=source, run=run, yaml=yaml))
+
+
+def approve_run(source, run, *, yaml=None):
+    """Deployment operator: submit if needed and approve the exact plan.
+
+    The approval is an immutable PostgreSQL record keyed by namespace, run and
+    revision that pins the exact invocation set. Workers claim the run's tasks
+    only while it is approved and unrevoked, checked in each claim transaction.
+    """
+    return _approved_call(_approved_request("approve", source=source, run=run, yaml=yaml))
+
+
+def revoke_run(run, revision):
+    """Deployment operator: revoke an approval. Later claims refuse without
+    creating an attempt; already admitted attempts keep their fence."""
+    return _approved_call(_approved_request("revoke", run=run, revision=revision))
+
+
+def approved_runs():
+    """Read retained approval and revocation records."""
+    return _approved_call(_approved_request("status"))
+
+
+def work_approved_runs(plans, *, workers=1):
+    """Run ready work across several approved runs with one worker cohort.
+
+    ``plans`` maps each run name to its exact source path (or a
+    ``(source, yaml)`` pair). Returns the report; a run that is not approved
+    is refused at claim with no attempt and reported with ``refused``.
+    """
+    return _approved_call(
+        _approved_request("work", plans=plans, workers=workers), incomplete_ok=True,
     )

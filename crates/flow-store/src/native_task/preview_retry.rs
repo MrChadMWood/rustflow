@@ -73,7 +73,23 @@ impl SqliteTaskStore {
         deadlines: &BTreeMap<String, i64>,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<()> {
-        self.verify_projected_plan(tasks, rules, deadlines, None, inputs)
+        self.verify_projected_plan(tasks, rules, deadlines, None, inputs, None)
+    }
+
+    pub(super) fn verify_projected_once_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        inputs: Option<&OrdinaryInputBindings>,
+        once: Option<&super::preview_once::PreviewOnceScopes>,
+    ) -> Result<()> {
+        self.verify_projected_plan(
+            tasks,
+            &TerminalRules::new(),
+            &BTreeMap::new(),
+            None,
+            inputs,
+            once,
+        )
     }
 
     #[doc(hidden)]
@@ -94,6 +110,7 @@ impl SqliteTaskStore {
             deadlines,
             Some((&self.deployment, Some(expected))),
             None,
+            None,
         )
     }
 
@@ -104,6 +121,7 @@ impl SqliteTaskStore {
         deadlines: &BTreeMap<String, i64>,
         deferral_scope: DeferralScope<'_>,
         inputs: Option<&OrdinaryInputBindings>,
+        once: Option<&super::preview_once::PreviewOnceScopes>,
     ) -> Result<()> {
         validate_control_plan(&self.deployment, tasks, rules, deferral_scope.is_none())?;
         validate_deadline_plan(tasks, rules, deadlines)?;
@@ -136,6 +154,9 @@ impl SqliteTaskStore {
                 rules.contains_key(&task.invocation.id.task),
                 deadlines.get(&task.invocation.id.task).copied(),
             )?;
+            if !super::preview_once::matches(&tx, &task.invocation.id, once)? {
+                return Err(Rejection::Conflict.into());
+            }
         }
         tx.commit()?;
         Ok(())
@@ -217,10 +238,24 @@ impl SqliteTaskStore {
         deadlines: &BTreeMap<String, i64>,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<()> {
+        self.submit_preview_plan_inner(tasks, environment, rules, deadlines, inputs, None)
+    }
+
+    pub(super) fn submit_preview_plan_inner(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+        inputs: Option<&OrdinaryInputBindings>,
+        once: Option<&super::preview_once::PreviewOnceScopes>,
+    ) -> Result<()> {
         validate_control_plan(&self.deployment, tasks, rules, true)?;
         validate_deadline_plan(tasks, rules, deadlines)?;
+        require(once.is_none() || (rules.is_empty() && deadlines.is_empty()))?;
         self.write(|tx, deployment| {
-            if environment.is_some()
+            if once.is_some()
+                || environment.is_some()
                 || !rules.is_empty()
                 || !deadlines.is_empty()
                 || tasks.iter().any(|task| {
@@ -240,14 +275,25 @@ impl SqliteTaskStore {
                 }
             }
             for task in tasks {
+                let writes = once.and_then(|scopes| scopes.get(&task.invocation.id.task));
                 Self::prepare_bound_submission(
                     task.invocation,
                     None,
                     task.predecessors,
-                    None,
+                    writes,
                     None,
                     Some(placement::CompletionPin::FreshPreview(task.retry)),
                 )?(tx, deployment)?;
+                if writes.is_some() {
+                    let id = &task.invocation.id;
+                    if tx.execute(
+                        "UPDATE invocation SET once_only = 1 WHERE (run, revision, task) = (?1, ?2, ?3)",
+                        params![id.run, id.revision, id.task],
+                    )? != 1
+                    {
+                        return Err(CommandError::Format);
+                    }
+                }
             }
             for (task, rule) in rules {
                 tx.execute(
@@ -325,6 +371,12 @@ impl SqliteTaskStore {
             }
             if !ordinary_route(tx, id)? {
                 return Err(Rejection::Conflict.into());
+            }
+            if super::preview_once::is_preview_once(tx, id)? {
+                // Once-only admission forbids any automatic repeat after
+                // dispatch; the caller accepts the classified failure.
+                require(stored.retry.is_none())?;
+                return Ok(false);
             }
             let installed = super::preview_placement::installed(tx)?.is_some();
             if stored.placement.is_some() != installed {
@@ -456,7 +508,23 @@ pub(super) fn verify_pins(
     retry: Option<RetryPolicy>,
     placement: Option<&[u8]>,
 ) -> Result<()> {
-    verify_pins_inner(tx, invocation, predecessors, retry, placement, false, None)
+    verify_pins_once(tx, invocation, predecessors, retry, placement, None)
+}
+
+/// Like `verify_pins`, also matching any declared once-only scope exactly.
+pub(super) fn verify_pins_once(
+    tx: &Connection,
+    invocation: &Invocation,
+    predecessors: &[String],
+    retry: Option<RetryPolicy>,
+    placement: Option<&[u8]>,
+    once: Option<&super::preview_once::PreviewOnceScopes>,
+) -> Result<()> {
+    verify_pins_inner(tx, invocation, predecessors, retry, placement, false, None)?;
+    if !super::preview_once::matches(tx, &invocation.id, once)? {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 fn verify_pins_inner(
@@ -527,7 +595,9 @@ fn validate_ordinary_request(
 
 pub(super) fn ordinary_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(tx.query_row(
-        "SELECT scope_count = 0 AND gated_dispatch = 0 AND once_only = 0
+        "SELECT ((scope_count = 0 AND once_only = 0)
+                    OR (once_only = 1 AND scope_count > 0 AND run = 'local-preview-v1'))
+                AND gated_dispatch = 0
                 AND required_outputs IS NULL AND capture_contract IS NULL
                 AND consumption_contract IS NULL AND protected_binding IS NULL
                 AND protected_consumption IS NULL AND gated_recipe IS NULL AND combined_plan IS NULL

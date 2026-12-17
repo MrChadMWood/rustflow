@@ -23,6 +23,7 @@ from tools import build_local_preview as preview
 SOURCE = Path(__file__).resolve().parents[2]
 PROJECT = SOURCE / "packaging/local-preview"
 PROTECTED_CLIENT = SOURCE / "python/flow_sdk/_protected_recovery.py"
+INBOX_CLIENT = SOURCE / "python/flow_sdk/_inbox_resolution.py"
 
 
 class LocalPreviewPackage(unittest.TestCase):
@@ -118,6 +119,7 @@ class LocalPreviewPackage(unittest.TestCase):
     def test_stock_payload_imports_only_protected_recovery_and_uses_literal_cli(self):
         payload = preview.preview_payload(SOURCE, b"not an executable")
         self.assertEqual(payload["flow_sdk/_protected_recovery.py"], PROTECTED_CLIENT.read_bytes())
+        self.assertEqual(payload["flow_sdk/_inbox_resolution.py"], INBOX_CLIENT.read_bytes())
         self.assertNotIn("flow_sdk/client.py", payload)
         self.assertNotIn("flow_sdk/authoring.py", payload)
         for name, data in payload.items():
@@ -161,6 +163,9 @@ assert Path(flow_sdk.__file__).is_relative_to(sys.argv[1])
 assert set(flow_sdk.__all__) == {
     "ExclusionReleaseUnknown", "NativeCommandError", "PostgresRecoverySocket",
     "exclusion_release_history", "inspect_recovery_hold", "release_without_repeat",
+    "DispatchSealUnknown", "InboxHoldSelector", "ReconciliationUnknown",
+    "dispatch_seal_history", "inbox_reconciliation_history", "reconcile_inbox",
+    "seal_non_start",
 }
 assert importlib.util.find_spec("flow_sdk.client") is None
 assert not hasattr(flow_sdk, "record_once_recovery")
@@ -213,6 +218,7 @@ else:
             "python/flow_sdk/schedule_timer.py": "fixture = 'schedule timer'\n",
             "python/flow_sdk/capture.py": "fixture = 'ordinary capture declaration'\n",
             "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
+            "python/flow_sdk/_inbox_resolution.py": INBOX_CLIENT.read_text(),
             "python/flow_sdk/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
@@ -337,7 +343,7 @@ else:
             "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
             "_local_repair.py", "_local_object.py", "_local_keyed.py", "_local_deferral_worker.py",
             "observations.py",
-            "schedule_timer.py", "capture.py", "_protected_recovery.py",
+            "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
         )
         native = "flow_sdk/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
@@ -346,6 +352,7 @@ else:
             **{f"python/flow_sdk/{name}": f"# fixture {name}\n" for name in (*normal, "client.py")},
             preview.PREVIEW_INIT: (SOURCE / preview.PREVIEW_INIT).read_text(),
             "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
+            "python/flow_sdk/_inbox_resolution.py": INBOX_CLIENT.read_text(),
             **{name: "fixture license\n" for name in preview.REPO_NOTICES},
             "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": manifest,
         }.items():

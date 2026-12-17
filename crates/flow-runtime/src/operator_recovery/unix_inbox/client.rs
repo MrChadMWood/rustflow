@@ -1,6 +1,6 @@
 use super::{
     DELIVERY_WON, HELD_RESOLUTION, HELD_RESOLUTION_RECORDED, IO_TIMEOUT, MAX_REQUEST, RECONCILE,
-    RELEASED, SEAL, SEALED, STOP, Selection, remaining,
+    RELEASE_REFUSED, RELEASED, SEAL, SEALED, STOP, Selection, remaining,
     replacement::{
         ELIGIBILITY, ELIGIBLE, MAX_REPLACEMENT_REQUEST, REPEAT, REPEAT_RECORDED, ReplacementFrame,
     },
@@ -67,6 +67,8 @@ pub fn submit_stop(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result
         2 => Err(INVALID),
         3 => Err(Error("STALE_RECOVERY_SELECTION")),
         DELIVERY_WON => Err(Error("INBOX_DELIVERY_WON_RECONCILE_SEPARATELY")),
+        // Definite: decided before any stop or release was written.
+        RELEASE_REFUSED => Err(Error("INBOX_RELEASE_ROUTE_REFUSED")),
         _ => Err(unknown),
     }
 }

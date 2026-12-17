@@ -1000,6 +1000,15 @@ class InboxRecoverySdk(unittest.TestCase):
                 native.assert_called_once()
                 self.assertEqual(native.call_args.args[0][2], "stop-and-release-inbox")
 
+    def test_stop_route_refusal_is_definite_not_unknown(self):
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+            code="INBOX_RELEASE_ROUTE_REFUSED", rc=2
+        )) as native:
+            with self.assertRaisesRegex(NativeCommandError, "INBOX_RELEASE_ROUTE_REFUSED") as refused:
+                stop_and_release_inbox("/private/socket", 123, self.selector)
+            self.assertNotIsInstance(refused.exception, InboxReleaseUnknown)
+            native.assert_called_once()
+
     def test_delivery_won_is_distinct_and_history_is_passive(self):
         with patch("flow_sdk.client.subprocess.run", return_value=reply(
             code="INBOX_DELIVERY_WON_RECONCILE_SEPARATELY", rc=1

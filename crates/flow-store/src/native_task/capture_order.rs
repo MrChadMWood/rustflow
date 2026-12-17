@@ -90,6 +90,92 @@ impl CompletedEmptyOrder {
     }
 }
 
+/// Bound the retained dense calendar so a recipe stays within one exact request.
+pub const MAX_DENSE_CALENDAR_WINDOWS: usize = 256;
+
+/// Trusted dense civil calendar from schedule preparation: the exact source
+/// window of each consecutive slot, starting with the scope's origin batch.
+/// A strict successor needs explicit coverage of every slot between its
+/// prior nonempty batch and itself. Revision adjacency or a sparse gap is
+/// never coverage; only an exact accepted completed-empty capture of that
+/// slot's window is.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DenseCalendarOrder {
+    pub windows: Vec<String>,
+}
+
+impl DenseCalendarOrder {
+    pub fn policy_digest(&self) -> Option<String> {
+        let distinct: std::collections::BTreeSet<_> = self.windows.iter().collect();
+        if !(2..=MAX_DENSE_CALENDAR_WINDOWS).contains(&self.windows.len())
+            || distinct.len() != self.windows.len()
+            || !self.windows.iter().all(|window| valid_digest(window))
+        {
+            return None;
+        }
+        Some(blob_digest(
+            format!(
+                "rustflow/dense-calendar-order/v1\0{}",
+                self.windows.join("\0")
+            )
+            .as_bytes(),
+        ))
+    }
+
+    pub(super) fn slot(&self, window: &str) -> Option<usize> {
+        self.windows.iter().position(|slot| slot == window)
+    }
+}
+
+/// Explicit coverage of one dense slot after an exact prior nonempty batch:
+/// an accepted completed-empty capture of exactly `window` in the bounded
+/// source range after `prior`, and no nonempty capture of that window there.
+/// The read is fresh: a later empty repair poll can supply missing coverage,
+/// while a nonempty capture of the slot withholds it (the slot has data).
+pub(super) fn dense_slot_covered(
+    conn: &Connection,
+    namespace: &str,
+    source: &str,
+    prior: InitialBoundary<'_>,
+    window: &str,
+) -> Result<bool> {
+    let mut query = conn.prepare(
+        "SELECT revision, commit_id, batch_digest IS NOT NULL FROM source_capture
+         WHERE source = ?1 AND revision > ?2 AND revision <= ?3 AND window = ?4
+         ORDER BY revision",
+    )?;
+    let rows = query
+        .query_map(
+            params![
+                source,
+                prior.revision,
+                prior.revision + MAX_ORIGIN_CUT,
+                window
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
+        )?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut covered = false;
+    for (revision, commit, nonempty) in rows {
+        if nonempty {
+            return Ok(false);
+        }
+        let pin = InitialBoundary {
+            revision,
+            commit: &commit,
+        };
+        covered |= completed_empty(conn, namespace, source, pin, window)?.is_some();
+    }
+    Ok(covered)
+}
+
 /// One retained read, with no credentials, live authority, or dispatch rights.
 pub struct CaptureOrderRead {
     namespace: String,
