@@ -23,6 +23,7 @@ pub struct Error {
     pub pointer: String,
     pub at: Option<Box<Origin>>,
     pub first: Option<Box<Origin>>,
+    pub conflicting_values: Option<Box<[String; 2]>>,
     pub admission_phase: Option<&'static str>,
 }
 fn error(code: &'static str, pointer: &str, at: Option<&Origin>) -> Error {
@@ -31,6 +32,7 @@ fn error(code: &'static str, pointer: &str, at: Option<&Origin>) -> Error {
         pointer: pointer.into(),
         at: at.cloned().map(Box::new),
         first: None,
+        conflicting_values: None,
         admission_phase: None,
     }
 }
@@ -856,6 +858,13 @@ pub fn error_report(error: &Error, bytes: usize) -> Result<String, Error> {
         origin(at, &mut out)?;
     } else {
         out.push("null")?;
+    }
+    if let Some(values) = &error.conflicting_values {
+        out.push(",\"conflicting_values\":[")?;
+        out.quote(&values[0])?;
+        out.push(",")?;
+        out.quote(&values[1])?;
+        out.push("]")?;
     }
     out.push(",\"admission_phase\":")?;
     if let Some(phase) = error.admission_phase {

@@ -169,6 +169,11 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    asset_yaml = commands.add_parser(
+        "validate-asset-yaml", help="validate an AssetWorkflow YAML file without running it",
+        allow_abbrev=False,
+    )
+    asset_yaml.add_argument("source", metavar="FILE")
     catalog = commands.add_parser(
         "catalog", help="inspect or publish exact retained catalog evidence", allow_abbrev=False
     )
@@ -997,6 +1002,15 @@ def main(argv=None):
         if verb in ("skip-task", "backfill-skip", "backfill-cancel"):
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
+    if options.command == "validate-asset-yaml":
+        try:
+            status = local._native(
+                (["validate-asset-yaml", options.source], None), capture=False,
+            ).returncode
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        return status if status >= 0 else 128 - status
     if options.command == "run":
         if options.retained is None:
             if options.source is None:

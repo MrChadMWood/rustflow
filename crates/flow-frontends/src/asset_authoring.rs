@@ -1,11 +1,11 @@
 //! Passive asset-workflow declarations. Callable code is supplied separately by
 //! explicit prepared modules; this parser never imports or authorizes execution.
 use crate::{
-    document::{Error, Kind, Node, Writer},
+    document::{Entry, Error, Kind, Node, Writer},
     typed_scalar::{Budget, Scalar},
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn fail(node: &Node, code: &'static str) -> Error {
     Error {
@@ -13,6 +13,7 @@ pub(crate) fn fail(node: &Node, code: &'static str) -> Error {
         pointer: node.pointer.clone(),
         at: node.origin.clone().map(Box::new),
         first: None,
+        conflicting_values: None,
         admission_phase: None,
     }
 }
@@ -22,6 +23,12 @@ pub(crate) fn at_key(entry: &crate::document::Entry, code: &'static str) -> Erro
         at: Some(Box::new(entry.key_origin.clone())),
         ..fail(&entry.node, code)
     }
+}
+
+pub(crate) fn conflicting_keys(first: &Entry, second: &Entry, code: &'static str) -> Error {
+    let mut error = at_key(second, code);
+    error.first = Some(Box::new(first.key_origin.clone()));
+    error
 }
 
 pub(crate) fn fields<'a>(
@@ -276,7 +283,7 @@ pub(crate) fn render(
     let mut scalar_deadline = None;
     let mut scalar_loss_policy = None;
     let mut scalar_deferral = None;
-    let mut logical_keys = BTreeSet::new();
+    let mut logical_keys = BTreeMap::new();
     let mut external = Vec::new();
     let mut aliases = Vec::new();
     if let Some(entry) = root_fields.get("external") {
@@ -292,7 +299,13 @@ pub(crate) fn render(
             if request.partition.is_some() {
                 return Err(fail(item, "UNSUPPORTED_ASSET_GRAPH_PARTITION"));
             }
-            if !logical_keys.insert((request.key.namespace.clone(), request.key.path.clone())) {
+            if logical_keys
+                .insert(
+                    (request.key.namespace.clone(), request.key.path.clone()),
+                    None,
+                )
+                .is_some()
+            {
                 return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
             }
             external.push(
@@ -318,7 +331,10 @@ pub(crate) fn render(
                 .map_err(|_| fail(item, "INVALID_ALIAS_REQUEST"))?;
             declaration_profile(item, &alias.key, &alias.scope)?;
             declaration_profile(item, &alias.target, &alias.scope)?;
-            if !logical_keys.insert((alias.key.namespace.clone(), alias.key.path.clone())) {
+            if logical_keys
+                .insert((alias.key.namespace.clone(), alias.key.path.clone()), None)
+                .is_some()
+            {
                 return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
             }
             aliases.push(
@@ -351,7 +367,10 @@ pub(crate) fn render(
             }
             view.inputs
                 .sort_by(|a, b| (&a.namespace, &a.path).cmp(&(&b.namespace, &b.path)));
-            if !logical_keys.insert((view.key.namespace.clone(), view.key.path.clone())) {
+            if logical_keys
+                .insert((view.key.namespace.clone(), view.key.path.clone()), None)
+                .is_some()
+            {
                 return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
             }
             views.push(
@@ -375,7 +394,10 @@ pub(crate) fn render(
                 .map_err(|_| fail(item, "INVALID_REGISTERED_ASSET_REQUEST"))?;
             flow_model::asset::content_ref(&pin.target_binding_id, "asset_binding")
                 .map_err(|_| fail(item, "INVALID_REGISTERED_ASSET_REQUEST"))?;
-            if !logical_keys.insert((pin.key.namespace.clone(), pin.key.path.clone())) {
+            if logical_keys
+                .insert((pin.key.namespace.clone(), pin.key.path.clone()), None)
+                .is_some()
+            {
                 return Err(fail(item, "DUPLICATE_ASSET_DECLARATION"));
             }
             registered.push(
@@ -687,10 +709,11 @@ pub(crate) fn render(
             let Kind::Map(declarations) = &declarations.node.kind else {
                 return Err(fail(&declarations.node, "YAML_EXPECTED_MAPPING"));
             };
-            for (port, key) in declarations {
+            for (port, output) in declarations {
                 charge(budget, 1)?;
-                identifier(&key.node, port, false)?;
-                let properties = fields(&key.node, &["namespace", "path"], &["namespace", "path"])?;
+                identifier(&output.node, port, false)?;
+                let properties =
+                    fields(&output.node, &["namespace", "path"], &["namespace", "path"])?;
                 let key = flow_model::asset::AssetKey::new(
                     text(&properties["namespace"].node)?,
                     &texts(&properties["path"].node)?,
@@ -704,8 +727,19 @@ pub(crate) fn render(
                 for name in &key.path {
                     identifier(&entry.node, name, false)?;
                 }
-                if !logical_keys.insert((key.namespace.clone(), key.path.clone())) {
-                    return Err(fail(&entry.node, "DUPLICATE_ASSET_DECLARATION"));
+                if let Some(first) =
+                    logical_keys.insert((key.namespace.clone(), key.path.clone()), Some(output))
+                {
+                    let code = "DUPLICATE_ASSET_DECLARATION";
+                    let Some(first) = first else {
+                        return Err(at_key(output, code));
+                    };
+                    let (first, second) = if first.key_origin.start > output.key_origin.start {
+                        (output, first)
+                    } else {
+                        (first, output)
+                    };
+                    return Err(conflicting_keys(first, second, code));
                 }
                 assets.insert(
                     port.clone(),
@@ -883,7 +917,7 @@ pub(crate) fn render(
                 let key: flow_model::asset::AssetKey =
                     serde_json::from_value(binding["key"].clone())
                         .map_err(|_| fail(root, "INVALID_ASSET_DECLARATION"))?;
-                if !logical_keys.contains(&(key.namespace, key.path)) {
+                if !logical_keys.contains_key(&(key.namespace, key.path)) {
                     return Err(fail(root, "YAML_UNKNOWN_ASSET_DEPENDENCY"));
                 }
             }

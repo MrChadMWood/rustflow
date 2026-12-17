@@ -184,7 +184,7 @@ pub fn validate(
             schema_work,
             ..admission
         };
-        let (root, mut budget, usage) = document::construct_admitted(
+        let (mut root, mut budget, usage) = document::construct_admitted(
             source,
             selected.parser,
             selected.integer_digits,
@@ -204,7 +204,7 @@ pub fn validate(
         let parser_remaining = budget.remaining;
         let schema_start = parser_remaining.min(schema_work);
         budget.remaining = schema_start;
-        let report = render(&root, mode, &mut budget, selected, parser_remaining)
+        let report = render(&mut root, mode, &mut budget, selected, parser_remaining)
             .map_err(|e| indexed(e, index, cap))?;
         let semantic = schema_start
             .checked_sub(budget.remaining)

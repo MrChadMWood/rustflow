@@ -24,6 +24,161 @@ fn manifest(source: &str) -> Value {
     serde_json::from_str::<Value>(&report).unwrap()["manifest"].clone()
 }
 
+const FRAGMENT_PREFIX: &str = "\
+# café
+schema_version: 1
+dag_id: generated
+producers:
+  'z/seed':
+    callable: tasks.seed
+    assets:
+      'raw output': {namespace: 'Demo', path: ['Sales Daily', '2026']}
+fragments:
+  - producers:
+      a/final:
+        callable: tasks.finish
+        inputs:
+          payload: {task: z/seed, output: 'raw output'}
+        assets:
+          \"own output\": {namespace: 'demo', path: ['Sales Daily', '2026']}
+";
+
+fn source_slice<'a>(source: &'a str, origin: &Value) -> &'a str {
+    let start = origin["start_byte"].as_u64().unwrap() as usize;
+    let end = origin["end_byte"].as_u64().unwrap() as usize;
+    &source[start..end]
+}
+
+fn diagnostic(source: &str, code: &str) -> Value {
+    let failure = validate(source, Mode::AssetWorkflow, admission()).unwrap_err();
+    assert_eq!(failure.code, code);
+    let report: Value = serde_json::from_str(failure.diagnostic.as_deref().unwrap()).unwrap();
+    assert!(report.get("manifest").is_none());
+    assert_eq!(report["execution_authorized"], false);
+    assert_eq!(report["apply_authorized"], false);
+    assert_eq!(report["error"]["code"], code);
+    report["error"].clone()
+}
+
+#[test]
+fn asset_producer_fragments_preserve_keys_and_anchor_real_output_definitions() {
+    let source = FRAGMENT_PREFIX.replace('\n', "\r\n");
+    let manifest = manifest(&source);
+    let tasks = manifest["producers"].as_array().unwrap();
+    assert_eq!(tasks[0]["path"], "a/final");
+    assert_eq!(
+        tasks[0]["bindings"]["payload"],
+        json!({"kind":"output","task_path":"z/seed","output_name":"raw output"})
+    );
+    assert_eq!(
+        tasks[0]["assets"]["own output"],
+        json!({"namespace":"demo","path":["Sales Daily","2026"]})
+    );
+    assert_eq!(
+        tasks[1]["assets"]["raw output"],
+        json!({"namespace":"Demo","path":["Sales Daily","2026"]})
+    );
+
+    let conflict = source.replace("namespace: 'demo'", r#"namespace: "\u0044emo""#);
+    let error = diagnostic(&conflict, "DUPLICATE_ASSET_DECLARATION");
+    assert_eq!(
+        error["pointer"],
+        "/fragments/0/producers/a~1final/assets/own output"
+    );
+    assert_eq!(
+        source_slice(&conflict, &error["first_source"]),
+        "'raw output'"
+    );
+    assert_eq!(source_slice(&conflict, &error["source"]), "\"own output\"");
+    assert_eq!(error["first_source"]["line"], 8);
+    assert_eq!(error["source"]["line"], 16);
+    assert!(error.get("conflicting_values").is_none());
+
+    let duplicate = source.replace("a/final:", "'z/seed':");
+    let error = diagnostic(&duplicate, "YAML_DUPLICATE_KEY");
+    assert_eq!(source_slice(&duplicate, &error["first_source"]), "'z/seed'");
+    assert_eq!(source_slice(&duplicate, &error["source"]), "'z/seed'");
+}
+
+#[test]
+fn predecessor_fragments_compare_exact_pins_in_the_same_label() {
+    use flow_model::{asset::AssetPayload, partition::MappingDeclaration};
+    let limits = flow_model::Limits {
+        bytes: 32768,
+        depth: 32,
+        nodes: 8192,
+        integer_digits: 4096,
+    };
+    let space = format!("partition_space:sha256:{}", "c".repeat(64));
+    let mapping = |from| {
+        let declaration = MappingDeclaration::parse(
+            &json!({"source_space_revision_id":space,"target_space_revision_id":space,"pairs":[[from, 1]]}),
+            limits,
+        )
+        .unwrap();
+        AssetPayload::Mapping(declaration).record(limits).unwrap()["record_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let initial = mapping(0);
+    let alternate = mapping(1);
+    let axis = format!("partition_time_axis:sha256:{}", "b".repeat(64));
+    let group = format!(
+        "      balance:\n        axis_binding_id: '{axis}'\n        mapping_relation_id: '{initial}'\n        grain: DAY\n        start_local_seconds: '0'\n        end_local_seconds: '172800'\n        lag_grains: '1'\n        state_tasks: [z/seed, a/final]\n        state_output_name: result\n        predecessor_input_name: previous\n"
+    );
+    let original = format!("{FRAGMENT_PREFIX}  - partition_predecessors:\n{group}");
+    let equal_pin = format!(
+        "{original}  - partition_predecessors:\n      'balance':\n        'mapping_relation_id': \"{initial}\"\n"
+    );
+    let merged = manifest(&equal_pin);
+    assert_eq!(merged, manifest(&original));
+    assert_eq!(
+        merged["partition_predecessors"]["balance"]["mapping_relation_id"],
+        initial
+    );
+    assert_eq!(
+        merged["partition_predecessors"]["balance"]["state_tasks"],
+        json!(["a/final", "z/seed"])
+    );
+    let different_label = format!(
+        "{original}  - partition_predecessors:\n{}",
+        group
+            .replace("balance:", "other:")
+            .replace(&initial, &alternate)
+    );
+    assert_eq!(
+        manifest(&different_label)["partition_predecessors"]["other"]["mapping_relation_id"],
+        alternate
+    );
+
+    for conflict in [
+        equal_pin.replace(&format!("\"{initial}\""), &format!("\"{alternate}\"")),
+        format!(
+            "{original}  - partition_predecessors:\n{}",
+            group.replace(&initial, &alternate)
+        ),
+    ] {
+        let conflict = conflict.replace('\n', "\r\n");
+        let error = diagnostic(&conflict, "CONFLICTING_PREDECESSOR_MAPPING");
+        assert_eq!(
+            error["pointer"],
+            "/fragments/2/partition_predecessors/balance/mapping_relation_id"
+        );
+        assert_eq!(error["conflicting_values"], json!([initial, alternate]));
+        assert_eq!(
+            source_slice(&conflict, &error["first_source"]),
+            format!("'{initial}'")
+        );
+        let current = source_slice(&conflict, &error["source"]);
+        assert!(current == format!("'{alternate}'") || current == format!("\"{alternate}\""));
+    }
+    let invalid_pin = equal_pin.replace(&format!("\"{initial}\""), "'LATEST'");
+    diagnostic(&invalid_pin, "INVALID_ASSET_REFERENCE");
+    let unknown_fragment_section = format!("{original}  - external: []\n");
+    diagnostic(&unknown_fragment_section, "YAML_UNKNOWN_FIELD");
+}
+
 #[test]
 fn task_origins_are_raw_yaml_key_anchors_separate_from_sorted_semantics() {
     let source = "# é\r\nschema_version: 1\r\ndag_id: anchors\r\nproducers:\r\n  'stage/z':\r\n    callable: tasks.finish\r\n    inputs:\r\n      value: {task: stage/a, output: result}\r\n  stage/a: {callable: tasks.seed}\r\n";
