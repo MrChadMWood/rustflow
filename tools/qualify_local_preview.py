@@ -396,6 +396,7 @@ JOURNEYS = (
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
             journey("ordinary_monthly_window"),
+            journey("project_d_mixed_partitions"),
             journey("ordinary_dynamic_membership"),
             journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),

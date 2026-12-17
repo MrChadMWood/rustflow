@@ -2213,14 +2213,17 @@ Use profile `version: 3` and replace the previous publication field with
 `selected_two_day_publication`. Include `civil` as above,
 `second_day_start_local_seconds: 1730764800`, and
 `unpartitioned_asset: "summary:total"`. This selects November 3 and November
-5 in the example, with no coverage implied for November 4.
+5 in the example, with no coverage implied for November 4. To publish more
+days of the same asset, add `further_day_start_local_seconds` with later
+local midnights in increasing order, all in the same month; each day is
+another required slot keyed `civil-day:<local start>`.
 
 The sink declares the two assets as before, but returns bytes by **slot**:
 `"civil-day:1730592000"`, `"civil-day:1730764800"`, and `"whole-asset"`.
-All three slots are required and may contain at most 2,048 bytes combined.
+Every slot is required; together they may contain at most 2,048 bytes.
 Re-bind and use the new pins with the same SQLite run, resume, and inspection
-commands. Inspection lists three requested slots and, after completion,
-three accepted artifacts on one original receipt. On interruption or partial
+commands. Inspection lists every requested slot and, after completion,
+one accepted artifact per slot on one original receipt. On interruption or partial
 staging, resume cannot publish a subset or repeat an unresolved sink.
 This profile accepts either inline membership or an exact registered sparse
 UTC space as described below. Versions 1 and 2 of publication still use

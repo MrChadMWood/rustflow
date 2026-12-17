@@ -2,8 +2,8 @@
 
 The installed `flow mapped` window commands support an explicitly selected
 civil-day output in a fresh ordinary Linux SQLite deployment, alone (v1) or
-with one unpartitioned sibling (v2). Version 3 selects exactly two civil days
-for the same asset and one unpartitioned sibling. The commands continue to run and inspect existing
+with one unpartitioned sibling (v2). Version 3 selects two or more civil days
+of the same asset in one month and one unpartitioned sibling. The commands continue to run and inspect existing
 scalar-only and single-output profiles with unchanged pins and receipt
 projections. `flow materialize` is not a substitute for the mapped civil
 output coordinate.
@@ -185,7 +185,12 @@ selection instead of either earlier publication field:
 ```
 
 This selects Nov 3 and Nov 5, 2024 in the pinned New York calendar. It does
-not select Nov 4 or the interval between the dates. Use the same exact
+not select Nov 4 or the interval between the dates. To select more days of
+the same civil asset, add `"further_day_start_local_seconds": [...]` with
+later local midnights in strictly increasing order, all in the same month
+(at most 31 days in total). Each selected day is its own required slot;
+the days need not be contiguous. An empty list is omitted, so a two-day
+selection keeps its original pins. Use the same exact
 scalar roots and independent unpartitioned DATA input as in v2, and declare
 both distinct assets on the sink. Return a dict keyed by **output slot**,
 not by asset name:
@@ -204,6 +209,8 @@ exact coordinate and binding; it does not authorize execution. The two input
 pins are still the scalar input pins. Use the resulting `--window-pin`,
 `--exact-input-pin` and `--plan-revision` with `run-window` and `resume-window`;
 give both `--artifact-root`, and include `--incarnation` on resume.
+With further days, the slot keys and `requested_coverage` rows list every
+selected day in date order, then `whole-asset`.
 `inspect-window` uses the profile, window and exact input pins, graph revision
 and incarnation. It reports the request separately from actual accepted
 coverage, including the exact original DATA receipts, even with the source
@@ -222,9 +229,10 @@ relabel the original. With no access to the exact registered evidence,
 including for a settled run. This does not change the native retained pin
 reader or offline inspection with the original registry available.
 
-The v3 direct worker receives the exact three slot keys and checks its declared
+The v3 direct worker receives the exact slot keys and checks its declared
 assets. The coordinator rejects a wrong version, duplicate, missing or foreign
 slot, or a reply above 2,048 combined bytes, before the first CAS install.
+The reply frame bound allows a full month of day keys with that byte budget.
 Each accepted row names the same original receipt but has its own binding,
 coordinate, materialization ID and artifact. Interrupted staging can leave
 unaccepted CAS bytes, but cannot publish a subset, release the native
@@ -275,14 +283,32 @@ to exercise the same v3 slots with the exact sparse time×region inputs,
 including the same-hour wrong-region, crossed-rename and partial-staging
 controls. Omit `--publication candidate` for the sparse scalar journey.
 
+### Composed R32-D journey
+
+`tests/installed/project_d_mixed_partitions.py <exact-wheel>` composes these
+pieces in one stock SQLite installation. A registered sparse time×region space
+on a DYNAMIC hourly axis supplies 31 hourly tuples of one renamed region
+inside the Wednesday-start New York week, including every hour of the
+25-hour Nov 3 day (both 01:00 instants are distinct inputs) and none from the
+second region. One consumer also reads an unpartitioned input and returns
+five November days of `daily:total` (Nov 2, 3, 4, 5 and 29, via
+`further_day_start_local_seconds`) and the whole `summary:total`, bounded by
+the November publication month. A monthly input profile binds the same
+day coordinates and slices. Requested coverage is read before execution;
+actual coverage is empty until the single bundle is accepted, and an
+interrupted publication leaves it empty under the original hold. A later
+membership revision that retires one hour and adds another binds a fresh
+selection with new pins and cannot open the original run.
+
 ### Native authority for version 3
 
 The trusted Rust planner can use `MappedWindowTwoDaySink` with the first
 `MappedWindowSink` declaration in `civil`, an explicit
-`second_day_start_local_seconds`, and one `unpartitioned_asset`. The native
+`second_day_start_local_seconds`, optional `further_day_start_local_seconds`
+and one `unpartitioned_asset`. The native
 `civil.anchor_local_seconds` is the publication month start; for installed
-weekly v3 it is not the input week start. The two days must be strictly
-increasing local midnights in that month. They
+weekly v3 it is not the input week start. The days must be strictly
+increasing local midnights in that month (`MAX_MAPPED_DAYS`, 31, in total). They
 share the civil asset and the exact TZif and horizon proof; both day boundaries
 must resolve uniquely. The sibling must be a different asset. This route still
 requires the pinned mapped inputs and independent exact side edge under the
@@ -291,7 +317,7 @@ trusted planner contract. No extra tasks, graph routes or outputs are admitted.
 The store seals `mapped_window_sink_v3` through
 `submit_mapped_window_two_day_sink`. A detached SQLite reader uses
 `read_mapped_window_two_day_sink_pin` with the exact incarnation and plan
-revision. The pin keeps both dates and their UTC intervals, coordinate IDs,
+revision. The pin keeps every selected date and its UTC intervals, coordinate IDs,
 bindings and logical `civil-day:<local start>` write slices, and a separate
 whole-asset slot. Each day uses the same coordinate and logical write slice
 that an individual v1/v2 request would derive for that date, but its binding
@@ -299,7 +325,8 @@ commits to the v3 plan. The legacy APIs cannot claim or read a partial v3 pin.
 
 After the ordinary scalar roots accept, `claim_mapped_window_two_day_sink`
 requires the full v3 pin. It binds the original named DATA receipts to one
-attempt, fence and reservation generation covering all three writes. Submit
+attempt, fence and reservation generation covering every day and the whole
+asset. Submit
 one all-local required-output bundle through `complete_local_materializations`
 on that fence (64 KiB combined native byte bound). The bundle must supply the
 exact coordinate/binding pair for each day and for the whole asset; order is
@@ -311,9 +338,10 @@ and slot identity, not the business meaning of opaque artifact bytes.
 
 `read_mapped_window_two_day_sink_evidence` reads the requested pin and original
 DATA receipts with either no accepted coverage or one accepted receipt and
-three materializations. The accepted day rows match the exact pairs in
+one materialization per requested slot. The accepted day rows match the exact pairs in
 requested date order, with the whole-asset row separate. `mapped_window_two_day_sink_has_work`
 is the resume probe for this exact pin, not a repeat grant.
 
 The installed route adds no native authority. It does not open protected,
-PostgreSQL, standalone sliced, restore or activation paths, or other D shapes.
+PostgreSQL, standalone sliced, restore or activation paths, or optional or
+empty day slots.

@@ -135,23 +135,23 @@ pub(super) fn publish<S: PreviewStore + Send>(
     const { assert!(LIMIT <= MAX_OUTPUT_BYTES) };
     let (bundle, timing) = prepare_attempt(Some(control), claim, started, None, |timing| {
         let slots = match pin {
-            PublicationPin::TwoDay(pin) => Some([
-                (
-                    day_key(pin.days[0].day_start_local_seconds),
-                    pin.civil_asset.as_str(),
-                    &pin.days[0].slot,
-                ),
-                (
-                    day_key(pin.days[1].day_start_local_seconds),
-                    pin.civil_asset.as_str(),
-                    &pin.days[1].slot,
-                ),
-                (
-                    WHOLE_KEY.to_owned(),
-                    pin.unpartitioned_asset.as_str(),
-                    &pin.unpartitioned_slot,
-                ),
-            ]),
+            PublicationPin::TwoDay(pin) => Some(
+                pin.days
+                    .iter()
+                    .map(|day| {
+                        (
+                            day_key(day.day_start_local_seconds),
+                            pin.civil_asset.as_str(),
+                            &day.slot,
+                        )
+                    })
+                    .chain([(
+                        WHOLE_KEY.to_owned(),
+                        pin.unpartitioned_asset.as_str(),
+                        &pin.unpartitioned_slot,
+                    )])
+                    .collect::<Vec<_>>(),
+            ),
             PublicationPin::Legacy(_) => None,
         };
         let request_slots = slots.as_ref().map(|slots| {
