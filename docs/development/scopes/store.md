@@ -726,6 +726,32 @@ inbox. It does not enable grouped sensors, checked-sensor scopes, the stock
 singleton orders merge, passive copies of grouped history, or PostgreSQL
 grouped execution.
 
+#### Stock PostgreSQL ordered destination
+
+`flow capture ordered-* --destination-postgres` replaces the local inbox file
+with an external PostgreSQL destination for strict plain delivery. The native
+side is unchanged: the same consumption kind, scope binding, ordered gate,
+dispatch authorization, hold and audited reconciliation. The adapter
+(`flow-cli` `ordinary_capture/remote_postgres.rs`) implements
+`LandingDestination` for `flow_runtime::capture_inbox::dispatch_ordered_local_landing`,
+which verifies the exact local landing bytes before reservation. Its
+`apply_once` writes those bytes and a receipt keyed by the stable operation in
+one destination transaction; `DestinationLookup` and
+`DestinationReconciliation` read them back through a separate, verified
+read-only lookup role. An ambiguous reply permits one lookup and never a
+second apply. Repeat delivery of a settled or held attempt returns before any
+destination connection. The destination schema and receipt are specified in
+[the destination format](../../formats/postgres-ordered-destination.md).
+
+Native cases: `cargo test -p flow-cli --bin flow-local remote_postgres --
+--include-ignored` with `RUSTFLOW_TEST_DESTINATION_POSTGRES` set to a
+disposable PostgreSQL 16 superuser keyword DSN over a private Unix socket
+(trust authentication). The ignored case drops the COMMIT reply through an
+in-test TCP proxy, reattaches by operation, refuses a second submission and
+an unavailable, denied or writable lookup role, and detects changed effect
+bytes. The installed journey is
+`tests/installed/ordinary_postgres_remote_destination.py WHEEL`.
+
 #### Retained capture freshness evidence
 
 Stock SQLite manual and scheduled captures atomically retain source progress and

@@ -193,7 +193,7 @@ def journey(root, wheel, pg, dest):
 
     def run(operation, *operands, code=0, env=None):
         args = [pg.flow, "capture", operation, workspace, *operands]
-        output = pg.command(operation, args, env=env or environment(), code=code)
+        output = pg.command(f"{operation} {[str(o) for o in operands]}", args, env=env or environment(), code=code)
         require(code == 0 or not output, f"{operation}: refused operation reported output")
         return json.loads(output) if code == 0 else None
 
@@ -257,6 +257,14 @@ def journey(root, wheel, pg, dest):
                 f"GRANT SELECT ON ALL TABLES IN SCHEMA rustflow_destination_v1 TO rf_lookup")
     require(destination("SELECT count(*) FROM rustflow_destination_v1.binding") == "1",
             "destination binding missing")
+
+    # An independent consumer on its own write resource (the stock merge).
+    # Native ordering binds every scope before the first consumption submit.
+    merge_dir = root / "merge"
+    merge_dir.mkdir(mode=0o700)
+    merge = merge_dir / "orders.sqlite"
+    merge_target = run("ordered-init", "--plan", plans[0], "--merge-orders",
+                       "--destination", merge)["target_incarnation"]
 
     def pins(index):
         return ("--plan", plans[index], "--cut", str(index + 1), "--target-incarnation", target,
@@ -341,11 +349,6 @@ def journey(root, wheel, pg, dest):
             "a held predecessor's destination effect authorized its successor")
 
     # Unrelated work with an independent write resource continues.
-    merge_dir = root / "merge"
-    merge_dir.mkdir(mode=0o700)
-    merge = merge_dir / "orders.sqlite"
-    merge_target = run("ordered-init", "--plan", plans[0], "--merge-orders",
-                       "--destination", merge)["target_incarnation"]
     merged = run("ordered-deliver", "--plan", plans[0], "--cut", "1", "--target-incarnation", merge_target,
                  "--merge-orders", "--reader", "orders-v1", "--destination", merge)
     require(merged["status"] == "accepted", "independent work was blocked by the held destination")
@@ -449,12 +452,13 @@ def main():
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing wheel outside this checkout")
     try:
-        with tempfile.TemporaryDirectory(prefix="rf-pg-remote-destination-") as temp:
+        with tempfile.TemporaryDirectory(prefix="rf-pg-remote-destination-") as temp, \
+                tempfile.TemporaryDirectory(prefix="rfd-") as destination_temp:
             root = Path(temp).resolve()
             docker = shutil.which("docker")
             require(docker, "Docker with a cached PostgreSQL image is required")
-            dest_root = root / f"{root.name}-destination"
-            dest_root.mkdir(mode=0o700)
+            # A separate short private root keeps the Unix socket path valid.
+            dest_root = Path(destination_temp).resolve()
             pg, dest = Journey(root, docker), Journey(dest_root, docker)
             with pg.server(options.image), dest.server(options.image):
                 journey(root, wheel, pg, dest)
