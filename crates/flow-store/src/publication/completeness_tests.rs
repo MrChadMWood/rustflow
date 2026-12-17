@@ -100,12 +100,18 @@ fn repair_member_evidence_joins_at_one_cut_and_inherits_budget() {
         "../../tests/fixtures/store/workflow-members-one-dx008-completeness-meter/manifest.json",
     );
     let (_scratch, path, manifest) = coverage_meter_fixture(&manifest_path, None);
-    let snapshot = Snapshot::open(&path, &p).unwrap();
-    let before = state(&snapshot.connection).unwrap();
+    // The checked-in store is bound to the unchanged candidate identity and its
+    // stored profile record, so its 1024 ms reader lifetime cannot be raised.
+    // The store has no writer, so every reader observes the same cut. Give each
+    // independent observation its own finite reader lease: time spent verifying
+    // an earlier observation must not exhaust a later one on a loaded host.
+    // The one-cut join itself is checked inside each repair_member_evidence call.
+    let open = || Snapshot::open(&path, &p).unwrap();
+    let before = state(&open().connection).unwrap();
     let request = &manifest["requests"]["stale"];
-    let coverage = snapshot.partition_completeness(request).unwrap();
+    let coverage = open().partition_completeness(request).unwrap();
     let missing = coverage["missing_member_indices"][0].as_u64().unwrap() as usize;
-    let result = snapshot.repair_member_evidence(request, missing).unwrap();
+    let result = open().repair_member_evidence(request, missing).unwrap();
     assert_eq!(result["coverage"], coverage);
     assert_eq!(result["membership"], "MISSING");
     assert!(result["direct_observed_impact"].is_null());
@@ -113,7 +119,7 @@ fn repair_member_evidence_joins_at_one_cut_and_inherits_budget() {
     assert_eq!(result["repair_plan"], "NOT_COMPUTED");
     assert_eq!(result["repair_authorized"], false);
     assert_eq!(
-        snapshot.repair_member_evidence(
+        open().repair_member_evidence(
             request,
             coverage["expected_count"].as_u64().unwrap() as usize
         ),
@@ -121,13 +127,12 @@ fn repair_member_evidence_joins_at_one_cut_and_inherits_budget() {
     );
 
     let request = &manifest["requests"]["complete"];
-    let coverage = snapshot.partition_completeness(request).unwrap();
+    let coverage = open().partition_completeness(request).unwrap();
     let member = coverage["covered"][0]["member_index"].as_u64().unwrap() as usize;
     let id = coverage["covered"][0]["materialization_id"]
         .as_str()
         .unwrap();
-    let impact = snapshot.materialization_impact(id, None).unwrap();
-    drop(snapshot);
+    let impact = open().materialization_impact(id, None).unwrap();
     // Each work-budget probe gets a fresh finite reader lease. Time spent
     // verifying the earlier evidence must not exhaust the later probe's lease.
     let snapshot = Snapshot::open(&path, &p).unwrap();

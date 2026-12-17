@@ -87,7 +87,11 @@ expire them first and report a false `ARTIFACT_DEADLINE` or
 `INVOCATION_DEADLINE`. They bind a fresh workspace to the private
 `crate::test_profiles` fixture profile instead: the candidate with only
 `reader_lifetime_ms` and `invocation_deadline_ms` raised to finite values and a
-recomputed profile identity; every work and space limit is unchanged. Deadline
+recomputed profile identity; every work and space limit is unchanged. A
+checked-in store fixture is bound to its candidate identity and stored profile
+record, so its lifetime cannot be raised (an injected payload is refused as
+`CORRUPT_STORE`); such tests give each independent observation its own fresh
+reader lease instead of aging one reader. Deadline
 oracles inside those fixtures back-date the reader opening anchor or advance
 the active operation's clock sample, so they stay deterministic under load. Do
 not reach a fixture deadline by sleeping, and do not raise a lifetime to hide a
