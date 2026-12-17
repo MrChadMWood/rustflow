@@ -1221,7 +1221,7 @@ For [one opt-in ordinary retry and exact resume](ordinary-retry.md), reuse the
 original task source. This preview does not support TCP or TLS database
 addresses, general continuation, or protected operations. Nodes on other hosts
 can join a run only through a host-local Unix-socket relay to the shared
-server. That route is verified in [emulation](../development/independent-host-emulation.md)
+server. That route is verified in isolated-host emulation
 (R32-B), not on separate machines. For bounded scalar/control
 profiles see [local placement](ordinary-placement.md). This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
