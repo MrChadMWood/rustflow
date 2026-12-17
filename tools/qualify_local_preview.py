@@ -364,6 +364,7 @@ JOURNEYS = (
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_registered_membership"),
             journey("ordinary_capture_declaration"),
+            journey("ordinary_landing_schema"),
             journey("ordinary_capture_link"),
             journey("ordinary_sensor_atomic"),
             journey("ordinary_sensor_atomic", "--cursor-reset", name="ordinary-sensor-cursor-reset"),

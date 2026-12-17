@@ -69,6 +69,10 @@ def journey(root, wheel, env):
     plan_v1, receipt_v1 = poll(v1, "v1", deployment_v1, COLUMNS, [ROW])
     v2, deployment_v2 = setup("v2")
     plan_v2, receipt_v2 = poll(v2, "v2", deployment_v2, V2, [ROW])
+    different, deployment_different = setup("different")
+    different_plan, different_receipt = poll(
+        different, "different", deployment_different, V2, [dict(ROW, quantity=91)],
+    )
     correction_plan, correction = poll(
         v2, "correction", deployment_v2, V2, [dict(ROW, seq=2, currency="USD")], revision=1,
     )
@@ -95,7 +99,11 @@ def journey(root, wheel, env):
         "digest": digest(json.dumps([ENCODING, FIELDS], separators=(",", ":")).encode()),
     }
     require(canonical(shape) == canonical(second["landing"]["schema"]) and shape == expected_shape,
-            "landing shape followed the source declaration instead of the verified encoding")
+             "landing shape followed the source declaration instead of the verified encoding")
+    different_landing = inspect(different, different_plan, different_receipt)["landing"]
+    require(different_landing["artifact"]["blob_digest"] != second["landing"]["artifact"]["blob_digest"]
+            and different_landing["schema"] == shape,
+            "changed row values did not preserve the same observed landing shape")
     changed_shape = changed["landing"]["schema"]
     require(changed["schema"] == second["schema"] and changed_shape["digest"] != shape["digest"]
             and changed_shape["fields"] == [

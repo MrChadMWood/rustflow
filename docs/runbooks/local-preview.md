@@ -1073,8 +1073,9 @@ or DDL policy.
 
 The source snapshot and declaration can be offline; the exact retained CAS
 bytes must be available and intact. The command refuses empty polls,
-crossed pins, and records from other capture routes. It performs no writes
-or repair and does not persist a landing-schema observation. Plain
+crossed pins, and records from other capture routes. It does not change
+database records, repair artifacts, or persist a landing-schema observation.
+SQLite may still use WAL coordination sidecars for the read. Plain
 `ordinary-receipt` without `--landing-schema` remains metadata-only and
 does not need CAS access.
 
