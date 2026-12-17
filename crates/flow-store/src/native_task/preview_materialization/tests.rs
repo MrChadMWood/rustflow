@@ -7,6 +7,7 @@ mod check_binding;
 mod completed_empty;
 mod mixed;
 mod partial_physical;
+mod placed;
 mod restore_target;
 
 const ASSET: &str = "warehouse:preview/rows";

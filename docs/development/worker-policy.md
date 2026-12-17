@@ -45,7 +45,9 @@ In the policy model, executable tasks use shared mode by default, subject to
 their pinned definitions and capabilities. These rules also apply to checks,
 evaluators and reconciliation tasks when an execution route exposes placement.
 An indivisible MultiAsset function is one task, routed once; there are no
-selectors for its outputs. Consumers take their own route regardless of which
+selectors for its outputs. The installed `flow materialize --placement` route
+binds a standalone all-required producer once and enforces it at native claim
+([runbook](../runbooks/ordinary-placement.md#materialize-several-assets-as-one-placed-executable-unit-wp04)). Consumers take their own route regardless of which
 worker produced their inputs. Routing recovery work never authorizes repeating
 the protected business operation. Non-execution control commands and task
 readiness/recovery remain separate from these predicates. See the
