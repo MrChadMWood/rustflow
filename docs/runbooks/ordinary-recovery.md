@@ -635,7 +635,16 @@ python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4 --yaml --placed
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker --postgres
 ```
+
+The paused-worker lane stops the installed native coordinator with `SIGSTOP`
+while its body runs and lets the claim expire. A second `flow resume` then
+holds the attempt by default or, for `retry_safe`, accepts a fresh attempt.
+After `SIGCONT`, the original returns and its body produces its own value. The
+runner exits `2` and changes no state. Its old result is not accepted, and the
+current hold or replacement result stays as it was.
 
 The PostgreSQL journey uses a disposable socket-only server with persistent
 container storage. It abruptly stops and reopens that server after loading the

@@ -35,6 +35,23 @@ pub struct CaptureOrderSuffix<'a> {
     pub first: InitialBoundary<'a>,
 }
 
+/// Stable operation of one declared `AtomicGroupInSourceOrder` load, shared by
+/// SQLite and PostgreSQL. Cut, page, reader, run and target incarnation cannot
+/// manufacture a new operation for the same ordered members; per-member
+/// application keys separately exclude overlapping or regrouped loads.
+pub fn atomic_group_operation(scope: &ConsumptionScope, inputs: &[String]) -> Option<String> {
+    if inputs.is_empty() {
+        return None;
+    }
+    let bytes = serde_json::to_vec(&(
+        "rustflow/ordered-atomic-capture-operation/v1",
+        scope.digest(),
+        inputs,
+    ))
+    .ok()?;
+    Some(blob_digest(&bytes))
+}
+
 /// The two exact source-window pins come from trusted schedule preparation.
 /// Revision adjacency alone is not proof that they are the expected days.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
