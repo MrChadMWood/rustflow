@@ -1,8 +1,8 @@
 //! Shared public local operator boundary; no worker or dispatch grants.
 use flow_model::{
     Error,
-    native_hold::{ExclusionReleaseRecord, HoldDetails, HoldReason, HoldSummary},
-    native_task::{InvocationId, TaskCommands, valid_key},
+    native_hold::{ExclusionReleaseRecord, HoldDetails, HoldPage, HoldReason, HoldSummary},
+    native_task::{InvocationId, MAX_DISCOVERY_PAGE, TaskCommands, valid_key},
     protected_admission::WriteScope,
 };
 use flow_store::native_task::{CommandError, SqliteTaskStore};
@@ -116,6 +116,26 @@ fn exclusion_record(record: &ExclusionReleaseRecord) -> Value {
     })
 }
 
+/// `--limit N [--after GENERATION]` for one bounded hold-discovery page.
+pub(crate) fn list_page(rest: &[OsString]) -> Result<(u32, Option<i64>), Error> {
+    let (limit, after) = match rest {
+        [flag, limit] if flag == "--limit" => (number(limit)?, None),
+        [flag, limit, cursor, after] if flag == "--limit" && cursor == "--after" => {
+            (number(limit)?, Some(number::<i64>(after)?))
+        }
+        _ => return Err(INVALID),
+    };
+    if !(1..=MAX_DISCOVERY_PAGE).contains(&limit) || after.is_some_and(|n| n <= 0) {
+        return Err(INVALID);
+    }
+    Ok((limit, after))
+}
+
+pub(crate) fn hold_page(page: &HoldPage) -> Value {
+    let holds: Vec<_> = page.holds.iter().map(summary).collect();
+    json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
+}
+
 pub(crate) fn summary(hold: &HoldSummary) -> Value {
     let reason = match &hold.reason {
         HoldReason::PriorDispatchUnresolved => json!({"kind":"prior_dispatch_unresolved"}),
@@ -150,10 +170,17 @@ pub(crate) fn installed(mut args: impl Iterator<Item = OsString>) -> std::proces
     let result = match args.as_slice() {
         [help] if help == "--help" || help == "-h" => Ok(json!({"text": concat!(
             "flow recovery authority NATIVE_DB [--json]\n",
+            "flow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]\n",
             "flow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]"
         )})),
         [verb, db] if verb == "authority" => local_authority(Path::new(db)),
+        [verb, db, page @ ..] if verb == "list" => list_page(page).and_then(|(limit, after)| {
+            let store = SqliteTaskStore::open_read_only(Path::new(db)).map_err(read_error)?;
+            Ok(hold_page(
+                &store.list_holds(after, limit).map_err(read_error)?,
+            ))
+        }),
         [verb, db, run, revision, task] if verb == "hold" || verb == "exclusion-release" => {
             invocation(run, revision, task).and_then(|id| {
                 let path = Path::new(db);

@@ -4,8 +4,9 @@ use crate::runner::inbox_delivery::{trusted_parents, validate_file};
 use flow_model::{
     identity::{blob_digest, hex, is_event_id},
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
+    native_hold::{HoldReason, HoldSummary},
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
-    native_task::TaskCommands,
+    native_task::{Recovery, TaskCommands},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
 use flow_runtime::{
@@ -13,7 +14,7 @@ use flow_runtime::{
     protected_consumption::DispatchResult,
 };
 use flow_store::{destination_inbox::Inbox, native_artifacts::LocalArtifacts};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -38,10 +39,15 @@ pub(in crate::runner) fn execute(
     if let ("append-inbox-init", [destination]) = (verb, args) {
         return initialize(&reader, destination.as_ref(), uid);
     }
-    let ("append-inbox-record", [plan, commit, materialization, incarnation, destination]) =
-        (verb, args)
+    let (recover, [plan, commit, materialization, incarnation, rest @ ..]) =
+        (verb == "append-inbox-recover", args)
     else {
         return Err(Error::Usage);
+    };
+    let destination = match (verb, rest) {
+        ("append-inbox-record", [destination]) => Some(destination),
+        ("append-inbox-recover", []) => None,
+        _ => return Err(Error::Usage),
     };
 
     let issued =
@@ -99,6 +105,12 @@ pub(in crate::runner) fn execute(
     if report(&reader)? {
         return Ok(0);
     }
+    let Some(destination) = destination else {
+        debug_assert!(recover);
+        return recover_expired(
+            reader, root, &id, &operation, &scope, &writes, &exact, report,
+        );
+    };
 
     let path = Path::new(destination);
     validate_file(path, uid)?;
@@ -134,6 +146,72 @@ pub(in crate::runner) fn execute(
         Ok(DispatchResult::Accepted(_) | DispatchResult::NotAdmitted) if report(&writer)? => Ok(0),
         _ => Err(Error::InboxUnconfirmed),
     }
+}
+
+/// Mirror of the PostgreSQL `ordered-recover`: convert an expired admitted
+/// delivery of this exact landing to its durable `PriorDispatchUnresolved`
+/// hold. The original attempt, fence epoch and write reservation are kept;
+/// nothing is dispatched or applied, and neither the inbox nor the CAS is
+/// read. Repeating the command returns the same hold.
+#[allow(clippy::too_many_arguments)]
+fn recover_expired(
+    reader: SqliteTaskStore,
+    root: &Path,
+    id: &InvocationId,
+    operation: &str,
+    scope: &ConsumptionScope,
+    writes: &WriteSet,
+    exact: &ExactCaptureRequest,
+    report: impl Fn(&SqliteTaskStore) -> Result<bool>,
+) -> Result<u8> {
+    let pending = |status: &str, hold: Option<Value>| -> Result<u8> {
+        let mut response = json!({"version": 1, "status": status, "invocation": id});
+        if let Some(hold) = hold {
+            response["hold_generation"] = hold["generation"].clone();
+            response["hold"] = hold;
+        }
+        super::write_response(&response)?;
+        Ok(0)
+    };
+    match reader.recover_planned_gated_consumption(id, operation, &scope.digest(), writes)? {
+        None => return pending("unissued", None),
+        Some(retained) if &retained != exact => return Err(Error::InboxUnconfirmed),
+        Some(_) => (),
+    }
+    let deployment = reader.deployment().clone();
+    drop(reader);
+    let mut writer = store::open_sqlite_worker(&root.join("native.sqlite"), &deployment)?;
+    let recovery = writer.recover_expired(id)?;
+    if report(&writer)? {
+        return Ok(0);
+    }
+    match recovery {
+        Recovery::NotExpired => pending("unconfirmed", None),
+        Recovery::Held => {
+            let hold = writer.inspect_hold(id)?.ok_or(Error::InboxUnconfirmed)?;
+            if hold.writes != *writes {
+                return Err(Error::InboxUnconfirmed);
+            }
+            pending("held", Some(hold_summary(&hold.summary)))
+        }
+        Recovery::ExclusionReleased => {
+            let hold = writer
+                .inspect_hold(id)?
+                .map(|hold| hold_summary(&hold.summary));
+            pending("exclusion_released", hold)
+        }
+        Recovery::Ready => Err(Error::InboxUnconfirmed),
+    }
+}
+
+fn hold_summary(hold: &HoldSummary) -> Value {
+    let reason = match hold.reason {
+        HoldReason::PriorDispatchUnresolved => "prior_dispatch_unresolved",
+        HoldReason::CancelledAfterAdmission => "cancelled_after_admission",
+        HoldReason::AcceptedFailure { .. } => "accepted_failure",
+    };
+    json!({"attempt": hold.attempt, "epoch": hold.epoch,
+        "generation": hold.generation, "reason": reason})
 }
 
 fn binding(reader: &SqliteTaskStore, incarnation: &str) -> Result<(ConsumptionScope, WriteSet)> {
