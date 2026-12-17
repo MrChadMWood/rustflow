@@ -1220,6 +1220,44 @@ and starts no dependents, and the body runs once. A gated body is stopped. After
 restart or thaw, the attempt is held and independent work completes. This is
 a same-host process fault, not a network partition, failover, or power loss.
 
+### Compare SQLite and PostgreSQL outcomes
+
+```sh
+python3 -B tests/installed/backend_parity.py "$wheel"
+python3 -B tests/installed/backend_parity.py "$wheel" --concurrent-kill
+```
+
+The first command runs the same ordinary scenarios through the public CLI on a
+fresh SQLite database and on a fresh database of one disposable PostgreSQL 16
+server. It compares each step's exit code, report or acknowledgement,
+refusal diagnostic, body effects and durable attempts and acceptances. It
+replaces worker, commit, incarnation and wall-clock identities with
+placeholders. The scenarios cover:
+
+- a branching DAG with a tolerant `all_done` join, a definitive failure and
+  a blocked consumer;
+- an explicit retry with an early and an eligible resume;
+- a lost body that is held, and a `retry_safe` lost body that is replaced;
+- a repaired linked rerun;
+- task and run-wide cancellation;
+- built-in JSON objects, trusted pickle under configured placement, named
+  JSON outputs, a placement route partition and an asset materialization.
+
+Accepted values, outcome digests, artifact digests, attempt epochs and states,
+and refusal codes must be equal. The only allowed differences are listed in
+[current implementation](../reference/current-implementation.md#sqlite-and-postgresql-parity).
+Each scenario also checks its expected outcome. `--only NAME` selects one
+scenario, and `--dump FILE` keeps both normalized histories.
+
+`--concurrent-kill` is PostgreSQL-specific. One `flow run` and three
+`flow resume` processes, each with two workers, contend for 24 gated
+`retry_safe` roots and a sink. Eight claims are held at once, on eight
+incarnations. The runner sends `SIGKILL` to one engine while its two workers
+hold claims, then opens the gate. Survivors finish all other work. A later
+resume replaces each lost claim once, after its lease expires, under a fresh
+fence. Every task has sequential epochs and exactly one acceptance. Every
+other body runs once.
+
 ## Limits
 
 The PostgreSQL target minimum is **16**. The qualified installed combination

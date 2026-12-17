@@ -558,6 +558,8 @@ JOURNEYS = (
             ),
             journey("ordinary_postgres_preprovision", "--pairs", "1"),
             journey("ordinary_postgres_independent_hosts", name="postgres-independent-hosts"),
+            journey("backend_parity"),
+            journey("backend_parity", "--concurrent-kill", name="postgres-concurrent-kill"),
             journey("ordinary_fault_boundaries", "--cancel-race", name="fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--cancel-race", "--postgres", name="postgres-fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--run-cancel-race", name="fault-run-cancel-race"),
@@ -993,7 +995,7 @@ class Gate:
         if script == "ordinary_postgres_preprovision.py":
             # This journey is pinned to the measured stock 16.4 fixture.
             args.extend(("--wheel-sha256", wheel_digest))
-        elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
+        elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
             args.extend(("--image", self.args.pg_image))
         log = lane / f"{spec.name}.log"
         with timed(f"{lane.name}/{spec.name} ({log})"):
