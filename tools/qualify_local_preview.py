@@ -159,6 +159,21 @@ NATIVE = (
                     "--features operator-db-host-registration --bin flow-db-host-registration"
                 ),
             ),
+            # Workspace clippy unifies flow-cli's unix-control selection, so
+            # check the store's own feature-free targets and the shared worker.
+            Check(
+                "store-postgres-clippy",
+                words(
+                    "cargo clippy -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
+                ),
+            ),
+            Check(
+                "shared-worker-feature",
+                words(
+                    "cargo check --offline --locked -p flow-cli "
+                    "--features operator-shared-worker --bin flow-shared-worker"
+                ),
+            ),
             cargo_test(
                 "preview-materialization",
                 "-p flow-store --lib native_task::preview_materialization::tests -- --test-threads=2",

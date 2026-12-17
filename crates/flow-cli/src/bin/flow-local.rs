@@ -60,10 +60,13 @@ mod protected_resolution;
 mod restore_operator;
 #[cfg(target_os = "linux")]
 #[cfg_attr(
-    feature = "operator-shared-worker",
+    any(
+        feature = "operator-publication-owner",
+        feature = "operator-shared-worker"
+    ),
     allow(
         dead_code,
-        reason = "shared-worker feature is unified across CLI binaries"
+        reason = "operator-only seams are unified across CLI binaries"
     )
 )]
 #[path = "local_preview/runner.rs"]
