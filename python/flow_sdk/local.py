@@ -34,6 +34,7 @@ __all__ = [
     "approve_run",
     "approved_runs",
     "cancel",
+    "cancel_run",
     "defer",
     "discover_placement",
     "discover_worker_placement",
@@ -81,7 +82,11 @@ _PLACEMENT_PROFILE_LIMIT = 32
 _PLACEMENT_FACT_LIMIT = 32
 _EXPLAIN_SIMPLE_REASONS = frozenset({
     "unknown_task", "unsupported_revision", "outside_allow_list", "explicitly_excluded",
-    "slot_mismatch", "pool_mismatch", "queue_mismatch",
+    "slot_mismatch", "pool_mismatch", "queue_mismatch", "runtime_unobserved",
+})
+# Runtime pin reasons name the required pin and the measured value.
+_EXPLAIN_RUNTIME_REASONS = frozenset({
+    "implementation_mismatch", "interpreter_mismatch", "sdk_mismatch",
 })
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _POSTGRES_DATABASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
@@ -143,6 +148,8 @@ _MATERIALIZATION_STAGING_DIAGNOSTIC = (
     "materialization output staging failed in the local artifact store"
 )
 _CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
+_RUN_CANCEL_DISPOSITIONS = (*_CANCEL_DISPOSITIONS, "exclusion_released")
+_RUN_CANCEL_OUTCOMES = ("cancelled", "unresolved", "partially_completed", "already_completed")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
 _DISTRIBUTION = "rustflow-local-preview"
 _ENVIRONMENT_LIMIT = 2048
@@ -1691,9 +1698,27 @@ def _check_placement(placement, command):
             and all(map(selector, groups))
         )
 
+    def interpreter(value):
+        # A trusted local interpreter selection, measured by the engine.
+        return (
+            type(value) is str
+            and 0 < len(value) <= 4096
+            and os.path.isabs(value)
+            and "\0" not in value
+        )
+
+    def runtime_pins(value):
+        return (
+            fields(value, {"implementation", "python", "sdk"})
+            and value
+            and all(type(pin) is str and 0 < len(pin) <= 128 for pin in value.values())
+        )
+
     def profile(value):
         return (
-            fields(value, {"capabilities", "object_access", "online", "allow", "exclude", "supported"})
+            fields(value, {"capabilities", "object_access", "online", "allow", "exclude", "supported",
+                           "python"})
+            and ("python" not in value or interpreter(value["python"]))
             and names(value.get("capabilities", []), _PLACEMENT_FACT_LIMIT)
             and names(value.get("object_access", []), _PLACEMENT_FACT_LIMIT)
             and type(value.get("online", True)) is bool
@@ -1711,7 +1736,7 @@ def _check_placement(placement, command):
     if not fields(
         placement,
         {"expected_revision", "groups", "group_routes", "task_routes", "strict_routes",
-         "requires", "prefer", "profiles", "retain_offline", "domains"},
+         "requires", "runtime", "prefer", "profiles", "retain_offline", "domains"},
     ):
         raise ValueError("placement must be an object with only supported fields")
     if type(placement.get("retain_offline", False)) is not bool:
@@ -1754,6 +1779,8 @@ def _check_placement(placement, command):
         lambda value: names(value, _PLACEMENT_FACT_LIMIT),
     ):
         raise ValueError("invalid placement requires")
+    if not mapping(placement.get("runtime", {}), _TASK_LIMIT, _identifier, runtime_pins):
+        raise ValueError("invalid placement runtime")
     if not mapping(placement.get("prefer", {}), _TASK_LIMIT, _identifier, _native_key):
         raise ValueError("invalid placement prefer")
     if placement.get("prefer") and "domains" in placement:
@@ -2615,6 +2642,45 @@ def _cancel_request(task, db, *, postgres=False):
     return ["cancel", task, *_backend_args(db, postgres)], None
 
 
+def _cancel_run_request(db, *, postgres=False):
+    return ["cancel-run", *_backend_args(db, postgres)], None
+
+
+def _check_run_cancellation(value):
+    """Validate a run-wide cancellation section; return it or raise ValueError.
+
+    ``cancelled`` is accepted only when every task was cancelled before
+    dispatch, so a winning completion or held dispatch is never reported as
+    a completed cancellation.
+    """
+    if (
+        type(value) is not dict
+        or value.keys() != {"scope", "outcome", "tasks"}
+        or value["scope"] != "run"
+        or value["outcome"] not in _RUN_CANCEL_OUTCOMES
+        or type(value["tasks"]) is not dict
+        or not value["tasks"]
+        or len(value["tasks"]) > _TASK_LIMIT
+        or any(
+            not _identifier(name) or outcome not in _RUN_CANCEL_DISPOSITIONS
+            for name, outcome in value["tasks"].items()
+        )
+    ):
+        raise ValueError
+    outcomes = set(value["tasks"].values())
+    if outcomes & {"held", "exclusion_released"}:
+        expected = "unresolved"
+    elif outcomes == {"cancelled_before_dispatch"}:
+        expected = "cancelled"
+    elif outcomes == {"already_accepted"}:
+        expected = "already_completed"
+    else:
+        expected = "partially_completed"
+    if value["outcome"] != expected:
+        raise ValueError
+    return value
+
+
 def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root, slot=None):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
@@ -2659,7 +2725,7 @@ def _digest(value):
 
 def _check_explain_reasons(reasons):
     if type(reasons) is not list or len(reasons) > (
-        len(_EXPLAIN_SIMPLE_REASONS) + _PLACEMENT_FACT_LIMIT
+        len(_EXPLAIN_SIMPLE_REASONS) + len(_EXPLAIN_RUNTIME_REASONS) + _PLACEMENT_FACT_LIMIT
     ):
         raise ValueError
     seen = set()
@@ -2673,6 +2739,13 @@ def _check_explain_reasons(reasons):
             ):
                 raise ValueError
             key = (code, reason["capability"])
+        elif code in _EXPLAIN_RUNTIME_REASONS:
+            if reason.keys() != {"code", "required", "observed"} or not all(
+                type(reason[field]) is str and 0 < len(reason[field]) <= 128
+                for field in ("required", "observed")
+            ):
+                raise ValueError
+            key = (code,)
         else:
             if reason.keys() != {"code"} or code not in _EXPLAIN_SIMPLE_REASONS:
                 raise ValueError
@@ -3024,9 +3097,17 @@ def _report(
             if fields != {"version", "tasks"}:
                 raise ValueError
             fields.add("keyed_children")
+        if "cancellation" in report:
+            if not fields.isdisjoint(("rerun", "keyed_children")):
+                raise ValueError
+            fields.add("cancellation")
         if report.keys() != fields:
             raise ValueError
         tasks = report["tasks"]
+        if "cancellation" in fields and (
+            _check_run_cancellation(report["cancellation"])["tasks"].keys() != tasks.keys()
+        ):
+            raise ValueError
         if (
             type(tasks) is not dict
             or len(tasks) > _TASK_LIMIT
@@ -3309,8 +3390,10 @@ def discover_placement(task, db=None, *, postgres=False):
     From one read-only snapshot, ``current_workers`` lists registered members,
     ``compatible_registered_workers`` lists compatible incarnation IDs, and
     ``offline_profiles`` lists declared offline slots with compatibility and
-    hard-policy reasons. The report requires no source or placement file and
-    makes no assertion about worker liveness.
+    hard-policy reasons. Each ``registered_workers`` entry also carries the
+    incarnation's retained measured ``runtime``; a task's ``runtime`` pins add
+    reasons such as ``interpreter_mismatch``. The report requires no source or
+    placement file and makes no assertion about worker liveness.
     """
     return _placement_read(
         _discover_placement_request(task, db, postgres=postgres), {"task": task},
@@ -3323,9 +3406,10 @@ def discover_worker_placement(worker_incarnation, db=None, *, postgres=False):
     From one read-only snapshot, each ``tasks`` row has the exact
     ``invocation``, ``definition`` and this worker's admitted ``attempts``.
     When the current policy accepts the incarnation (``accepted``), rows also
-    carry ``compatible`` and the hard-policy ``reasons``. A replaced
-    incarnation reports ``accepted: False`` and only its own attempts. The
-    report requires no source or placement file and does not assess liveness.
+    carry ``compatible`` and the hard-policy ``reasons``, including runtime
+    pin mismatches against the worker's retained measured ``runtime``. A
+    replaced incarnation reports ``accepted: False`` and only its own attempts.
+    The report requires no source or placement file and does not assess liveness.
     """
     result = _native(
         _discover_worker_placement_request(worker_incarnation, db, postgres=postgres),
@@ -4328,6 +4412,38 @@ def cancel(task, db=None, *, postgres=False):
     except (ValueError, RecursionError):
         raise LocalCommandError(
             "local engine returned an invalid cancellation acknowledgement"
+        ) from None
+    return reply
+
+
+def cancel_run(db=None, *, postgres=False):
+    """Request run-wide cancellation of an existing local preview run.
+
+    The native engine durably records the intent and applies the per-task
+    decision to every task in one transaction: never-started tasks will not
+    start, a completion that already won stays accepted and a dispatched task
+    is held. Return ``{"version": 1, "scope": "run", "outcome": ..., "tasks":
+    {...}}``. ``outcome`` is ``cancelled`` only when no task was dispatched;
+    otherwise it is ``partially_completed``, ``already_completed`` or
+    ``unresolved`` (a held dispatch). This does not stop a running body,
+    release a hold or authorize repeat. Repeating returns the same report. On
+    LocalCommandError, inspect the stored report; a missing acknowledgement
+    does not establish non-commit.
+    """
+    result = _native(_cancel_run_request(db, postgres=postgres), capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; "
+            "no usable run cancellation acknowledgement"
+        )
+    try:
+        reply = _decode(result.stdout)
+        if not _version_one(reply) or reply.keys() != {"version", "scope", "outcome", "tasks"}:
+            raise ValueError
+        _check_run_cancellation({key: reply[key] for key in ("scope", "outcome", "tasks")})
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            "local engine returned an invalid run cancellation acknowledgement"
         ) from None
     return reply
 

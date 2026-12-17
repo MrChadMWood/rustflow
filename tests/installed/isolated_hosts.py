@@ -15,6 +15,12 @@ with one veth port on that bridge:
   requires. Worker bridge ports are isolated from each other, so the only
   shared channel is the declared database endpoint.
 
+Link latency: ``delay(one_way_ms)`` adds a netem qdisc to both directions of
+a host's switch link (the lab-side port and the host's own ``eth0``), so the
+host's round trip to the database grows by twice that delay. The lab and host
+network namespaces are owned by the lab's user namespace, so this needs no
+real root and changes nothing outside the lab.
+
 Faults: ``kill`` sends SIGKILL to a host's PID 1, which the kernel turns into
 SIGKILL for every process in that host. ``partition``/``heal`` take the host's
 switch port down and up: packets are silently dropped and established TCP
@@ -130,7 +136,7 @@ def reexec_in_lab():
         return
     require(sys.platform == "linux", "independent-host emulation requires Linux")
     require(os.getuid() != 0, "run as an unprivileged user; the lab maps it to namespace root")
-    for tool in ("unshare", "nsenter", "ip", "socat", "mount", "cc"):
+    for tool in ("unshare", "nsenter", "ip", "tc", "socat", "mount", "cc"):
         require(shutil.which(tool) is not None, f"{tool} is required")
     env = {**os.environ, "RF_ISOLATED_LAB": "1"}
     # Keep the interpreter options (for example -E -s -B) of the original call.
@@ -243,6 +249,7 @@ class Host:
         self.proc.stdin.flush()
         require(self.proc.stdout.readline().strip() == "ready", f"{name}: host relay failed")
         self.alive = True
+        self.one_way_ms = 0
 
     def prefix(self, cwd=None, env=None):
         # The environment is applied inside the host, so host paths such as an
@@ -267,6 +274,16 @@ class Host:
         inner = Path(inner)
         require(inner.is_relative_to("/run/host"), "not a host-private path")
         return self.dir / inner.relative_to("/run/host")
+
+    def delay(self, one_way_ms):
+        """Delay every packet on this host's switch link by one_way_ms in each direction."""
+        require(0 <= one_way_ms <= 1000, "link delay out of range")
+        for prefix, device in (([], self.port), (self.prefix(), "eth0")):
+            run([*prefix, "tc", "qdisc", "del", "dev", device, "root"], check=False)
+            if one_way_ms:
+                run([*prefix, "tc", "qdisc", "add", "dev", device, "root", "netem",
+                     "delay", f"{one_way_ms}ms", "limit", "100000"])
+        self.one_way_ms = one_way_ms
 
     def partition(self):
         run(["ip", "link", "set", self.port, "down"])
@@ -406,7 +423,7 @@ class Lab:
     def isolation_report(self):
         """Observe, from inside every worker host, what it can and cannot reach."""
         probe = r"""
-import json, os, socket, sys
+import json, os, socket, sys, time
 peers, hidden, lab_root = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3]
 def ns(kind): return os.readlink(f"/proc/self/ns/{kind}")
 def reach(address):
@@ -415,6 +432,10 @@ def reach(address):
             return True
     except OSError:
         return False
+def connect_ms(address):
+    started = time.monotonic()
+    with socket.create_connection((address, 5432), timeout=3):
+        return (time.monotonic() - started) * 1000
 db = socket.socket(socket.AF_UNIX)
 db.settimeout(3)
 db.connect("/run/host/pg/.s.PGSQL.5432")
@@ -433,6 +454,7 @@ print(json.dumps({
     "db_unix_socket_answers": db_ok,
     "peer_tcp": {peer: reach(peer) for peer in peers},
     "declared_db_tcp": reach(hidden),
+    "db_connect_ms": sorted(connect_ms(hidden) for _ in range(5)),
     "own_files": sorted(os.listdir("/run/host")),
 }))
 """
@@ -459,6 +481,9 @@ print(json.dumps({
             require(row["declared_db_tcp"], f"{host.name}: declared database address unreachable")
             require(not any(row["peer_tcp"].values()), f"{host.name}: reached another worker host")
             require(len(row["visible_pids"]) <= 8, f"{host.name}: PID namespace not private")
+            # A TCP connect takes one round trip (SYN, SYN-ACK).
+            rtt = row["db_connect_ms"][len(row["db_connect_ms"]) // 2]
+            require(rtt >= 2 * host.one_way_ms * 0.9, f"{host.name}: injected link delay not observed")
         for index, current in enumerate(namespaces):
             for other in namespaces[index + 1:]:
                 require(all(a != b for a, b in zip(current, other)), "hosts share a namespace")

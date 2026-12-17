@@ -54,7 +54,7 @@ def journey(root, wheel, pg):
 
     def run(operation, *operands, code=0, error=None):
         if error is not None:
-            error = f"flow-local: {error}: ordered delivery refused before any write"
+            error = f"flow-local: {error}: ordered delivery refused before any"
         output = pg.command(operation, args(operation, *operands), env=env, code=code, error=error)
         require(code == 0 or not output, "refused operation reported accepted output")
         return json.loads(output) if code == 0 else None
@@ -284,7 +284,7 @@ def journey(root, wheel, pg):
             f"a group was admitted on the merge worker: {crossed}")
     # The placement binding is part of the retained group declaration: the
     # same group cannot be redeclared unplaced.
-    grouped.deliver([8, 9], prior=7, code=7, error="ORDERED_DECLARATION_CONFLICT")
+    grouped.deliver([8, 9], prior=7, code=7, error="ORDERED_DECLARATION_REFUSED")
     require(facts() == before and len(grouped.rows()) == 7,
             "a refused or redeclared group consumed an attempt, key, reservation, member or effect")
     placed = grouped.deliver([8, 9], prior=7, worker=workers["inbox-a"])

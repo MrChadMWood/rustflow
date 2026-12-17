@@ -6,6 +6,12 @@ Lanes (select exactly one, optionally with ``--postgres``):
   on fresh stores. Every task has one defined winner, the cancel acknowledgement
   agrees with the durable state, and a dispatched task is never reported as a
   completed (``cancelled``) cancellation.
+* ``--run-cancel-race``: a run-wide ``flow cancel --run`` races the return and
+  acceptance of a running body while an accepted root, a never-started
+  dependent and a queued independent task exist. Each task keeps its defined
+  per-task winner, never-started tasks never start, and neither the
+  acknowledgement nor inspection reports a completed (``cancelled``) run when
+  any completion won or a dispatched result is held.
 * ``--paused-worker``: SIGSTOP the installed native coordinator while its body
   runs, let its claim expire, continue the run from a second process (default
   Hold, or opted-in retry-safe replacement), then SIGCONT the original. Its old
@@ -415,6 +421,194 @@ def cancel_race(backend):
     print(f"cancel-race {backend.name} winners={json.dumps(winners)}", flush=True)
 
 
+# --- R32-P15: run-wide cancellation intent races completion ---------------
+
+RUN_RACE = BARRIER + '''
+
+@task
+def a_done():
+    mark("a_done.effect")
+    return 1
+
+
+@task(inputs={"seed": "a_done"})
+def target(seed):
+    mark("target.effect")
+    mark("target.entered")
+    gate("target", 30)
+    mark("target.returned")
+    return 11
+
+
+@task(inputs={"value": "target"})
+def child(value):
+    mark("child.effect")
+    return value + 1
+
+
+@task(inputs={"seed": "a_done"})
+def z_tail(seed):
+    mark("z_tail.effect")
+    return 2
+'''
+
+RUN_TASKS = ("a_done", "child", "target", "z_tail")
+RUN_STATUS = {"already_accepted": "succeeded", "cancelled_before_dispatch": "cancelled",
+              "held": "held"}
+
+
+def run_outcome(tasks):
+    """The only truthful run outcome for these per-task winners."""
+    values = set(tasks.values())
+    if values & {"held", "exclusion_released"}:
+        return "unresolved"
+    if values == {"cancelled_before_dispatch"}:
+        return "cancelled"
+    if values == {"already_accepted"}:
+        return "already_completed"
+    return "partially_completed"
+
+
+def check_run_ack(text):
+    ack = json.loads(text)
+    require(
+        isinstance(ack, dict) and ack.keys() == {"version", "scope", "outcome", "tasks"}
+        and ack["version"] == 1 and ack["scope"] == "run"
+        and isinstance(ack["tasks"], dict) and set(ack["tasks"]) == set(RUN_TASKS),
+        f"invalid run acknowledgement {ack}",
+    )
+    require(ack["outcome"] == run_outcome(ack["tasks"]), f"untruthful run outcome {ack}")
+    return ack
+
+
+def run_race_once(backend, index, offset):
+    store = backend.store(f"run-race-{index:02d}")
+    flow, cwd = backend.flow, store.cwd
+    source = cwd / "dag.py"
+    source.write_text(RUN_RACE, encoding="utf-8")
+    run = store.popen([flow, "run", source, *store.storage, "--workers", "1"])
+    cancel_argv = [flow, "cancel", "--run", *store.storage]
+    try:
+        wait_until((cwd / "target.entered").exists, "target body entry", 20, run)
+        if offset == "before":
+            (cwd / "release").touch()
+            run_out, run_err = run.communicate(timeout=60)
+            ack = store.invoke("run cancel after settlement", cancel_argv)
+        elif offset == "after":
+            ack = store.invoke("run cancel before return", cancel_argv)
+            require(not (cwd / "target.returned").exists(), "body returned before release")
+            (cwd / "release").touch()
+            run_out, run_err = run.communicate(timeout=60)
+        else:
+            if offset < 0:
+                (cwd / "release").touch()
+                sleep(-offset)
+                racer = store.popen(cancel_argv)
+            else:
+                racer = store.popen(cancel_argv)
+                sleep(offset)
+                (cwd / "release").touch()
+            out, err = racer.communicate(timeout=60)
+            leak_free("racing run cancel", out.decode(), err.decode(), sentinels=store.sentinels)
+            require(racer.returncode == 0, f"racing run cancel failed: {err!r}")
+            ack = out.decode()
+            run_out, run_err = run.communicate(timeout=60)
+    finally:
+        (cwd / "release").touch()
+        if run.poll() is None:
+            try:
+                run.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                run.kill()
+                run.communicate()
+    run_out, run_err = run_out.decode(), run_err.decode()
+    leak_free("racing run", run_out, run_err, sentinels=store.sentinels)
+    ack = check_run_ack(ack)
+    tasks = ack["tasks"]
+    require(tasks["a_done"] == "already_accepted", "accepted root lost its completion")
+    # A dispatched task is never acknowledged as cancelled before dispatch.
+    require(tasks["target"] in ("held", "already_accepted"), f"dispatched target {tasks}")
+    # An accepted completion won, so the run is never a completed cancellation.
+    require(ack["outcome"] != "cancelled", "run reported as a completed cancellation")
+    if offset == "before":
+        require(ack["outcome"] == "already_completed", f"settled run reported {ack}")
+    elif offset == "after":
+        require(tasks["target"] == "held", "acknowledged run cancellation lost to a later return")
+    attempts, receipts = store.facts()
+    require([row[0] for row in attempts["target"]] == [1], "the race created another target attempt")
+    require(lines(cwd / "target.entered") == 1, "target body ran more than once")
+    for name, outcome in tasks.items():
+        effect = lines(cwd / f"{name}.effect")
+        if outcome == "already_accepted":
+            require(name in receipts and receipts[name][0] == 1, f"{name}: no accepted receipt")
+            require(effect == 1, f"{name}: accepted body did not run exactly once")
+        elif outcome == "cancelled_before_dispatch":
+            require(name not in attempts and name not in receipts, f"{name}: dispatched after all")
+            require(effect == 0, f"{name}: never-started task ran")
+        else:
+            require(outcome == "held", f"{name}: unexpected run disposition {outcome}")
+            require(name not in receipts, f"{name}: late result accepted after cancellation won")
+            require(attempts.get(name), f"{name}: held without a dispatch")
+            require(all(row[1] not in ("accepted", "complete") for row in attempts[name]),
+                    f"{name}: held attempt recorded as accepted")
+    if tasks["target"] == "held":
+        require(tasks["child"] == "cancelled_before_dispatch", "dependent of a held task started")
+    expected = {name: (RUN_STATUS[outcome], NO_VALUE) for name, outcome in tasks.items()}
+    if ack["outcome"] == "already_completed":
+        require(run.returncode == 0, f"completed run exited {run.returncode}: {run_err}")
+    else:
+        # The original runner never reports success once the intent won anywhere.
+        require(run.returncode in (1, 2), f"cancelled run exited {run.returncode}")
+    if run_out.strip():
+        report = json.loads(run_out)
+        require("cancellation" not in report or report["cancellation"]["outcome"] != "cancelled",
+                "run report claimed a completed cancellation")
+        for name, row in report["tasks"].items():
+            require(not (tasks[name] != "cancelled_before_dispatch" and row["status"] == "cancelled"),
+                    f"run report labelled dispatched {name} cancelled")
+
+    inspect = [flow, "inspect", *store.storage]
+
+    def inspected():
+        report = json.loads(store.invoke("inspect run cancellation", inspect, code=(0, 1)))
+        require(report.keys() == {"version", "tasks", "cancellation"}, f"inspect shape {report}")
+        require(
+            report["cancellation"] == {key: ack[key] for key in ("scope", "outcome", "tasks")},
+            "inspection disagrees with the acknowledged run intent",
+        )
+        statuses = {name: row["status"] for name, row in report["tasks"].items()}
+        require(statuses == {name: value[0] for name, value in expected.items()},
+                f"inspected statuses {statuses} disagree with {tasks}")
+        return report
+
+    reported = inspected()
+    retained = store.snapshot()
+    repeat = check_run_ack(store.invoke("repeat run cancel", cancel_argv))
+    require(repeat == ack, "repeated run cancellation changed the acknowledged winners")
+    python = Path(flow).parent / "python"
+    sdk = json.loads(store.invoke("sdk run cancel", [
+        python, "-I", "-c",
+        "import json, sys; from flow_sdk.local import cancel_run; "
+        "print(json.dumps(cancel_run(*sys.argv[1:2], postgres=sys.argv[1:] == [])))",
+        *(store.storage[1:] if store.storage[0] == "--db" else []),
+    ]))
+    require(sdk == ack, "SDK run cancellation disagrees with the CLI acknowledgement")
+    single = json.loads(store.invoke("per-task cancel after run", [flow, "cancel", "target", *store.storage]))
+    require(single["disposition"] == tasks["target"], "per-task and run-wide winners differ")
+    require(inspected() == reported and store.snapshot() == retained,
+            "repeated cancellation or inspection changed state")
+    return tasks["target"], ack["outcome"]
+
+
+def run_cancel_race(backend):
+    winners = {}
+    for index, offset in enumerate(RACE_OFFSETS):
+        winners[str(offset)] = run_race_once(backend, index, offset)
+    seen = {target for target, _ in winners.values()}
+    require(seen == {"held", "already_accepted"}, f"both target winners must occur: {winners}")
+    print(f"run-cancel-race {backend.name} winners={json.dumps(winners)}", flush=True)
+
+
 # --- R32-P02: a paused worker loses its claim, then returns ---------------
 
 def paused_worker(backend, *, retry_safe):
@@ -666,6 +860,7 @@ def main():
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     lane = parser.add_mutually_exclusive_group(required=True)
     lane.add_argument("--cancel-race", action="store_true")
+    lane.add_argument("--run-cancel-race", action="store_true")
     lane.add_argument("--paused-worker", action="store_true")
     lane.add_argument("--backend-loss", action="store_true")
     parser.add_argument("--postgres", action="store_true", help="use disposable socket-only PG16")
@@ -678,7 +873,8 @@ def main():
         parser.error("provide an existing .whl file outside this checkout")
     if args.backend_loss and not args.postgres:
         parser.error("--backend-loss requires --postgres")
-    lane = "cancel race" if args.cancel_race else "paused worker" if args.paused_worker else "backend loss"
+    lane = ("cancel race" if args.cancel_race else "run cancel race" if args.run_cancel_race
+            else "paused worker" if args.paused_worker else "backend loss")
     label = "PostgreSQL" if args.postgres else "SQLite"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-fault-") as temp:
@@ -688,6 +884,8 @@ def main():
             def lanes(backend):
                 if args.cancel_race:
                     cancel_race(backend)
+                elif args.run_cancel_race:
+                    run_cancel_race(backend)
                 elif args.paused_worker:
                     paused_worker(backend, retry_safe=False)
                     paused_worker(backend, retry_safe=True)

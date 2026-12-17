@@ -1333,6 +1333,7 @@ fn pinned_task(
 pub(super) fn catalog_root(cut: &CatalogTaskCut, run: &str) -> Result<(Invocation, Vec<u8>)> {
     let invocation = cut.invocation(run).ok_or(CommandError::Format)?;
     let placement = TaskPlacement {
+        runtime: None,
         task: cut.task.clone(),
         capabilities: Default::default(),
     }

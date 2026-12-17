@@ -4,8 +4,9 @@
 use super::{Error, Graph, Mode, Result};
 use flow_core::worker_policy::{
     CoverageProfile, DefinitionRevision, DomainCoverageStatus, GroupError, GroupScope,
-    GroupSelector, HardPolicy, Ineligible, Route, Routes, TaskGroup, TaskGroups, TaskRequirements,
-    TaskSelection, WorkerEligibility, WorkerFacts, explain_domain_coverage,
+    GroupSelector, HardPolicy, Ineligible, Route, Routes, RuntimeMismatch, RuntimeObservation,
+    TaskGroup, TaskGroups, TaskRequirements, TaskSelection, WorkerEligibility, WorkerFacts,
+    explain_domain_coverage,
     prebound::{CompatibilityReason, PlacementDenial, PolicySnapshot, TaskPlacement},
 };
 use flow_model::{
@@ -17,7 +18,10 @@ use flow_store::native_task::{
 };
 use flow_store_postgres::DomainSpec;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 #[path = "placement/config.rs"]
 mod config;
@@ -27,6 +31,9 @@ mod preference;
 pub(super) use preference::{Preference, RankedWorker};
 #[path = "placement/domain_operator.rs"]
 pub(super) mod domain_operator;
+#[path = "placement/runtime_probe.rs"]
+mod runtime_probe;
+pub(super) use runtime_probe::Probed;
 
 #[path = "placement/runtime_requirement.rs"]
 #[allow(
@@ -43,6 +50,8 @@ pub(super) struct Prepared {
     pub preference: Option<Preference>,
     pub offline_only: BTreeSet<String>,
     pub domains: Option<BTreeMap<String, DomainSpec>>,
+    /// The interpreter each online slot's worker launches task code with.
+    pub pythons: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -91,8 +100,21 @@ pub(super) fn retained_report(
             }
         },
     };
+    let pins = |required: &flow_core::worker_policy::RuntimeRequirement| {
+        serde_json::to_value(required).expect("serializable requirement")
+    };
     let runtime = match report.runtime {
-        RuntimeCompatibility::Unknown => "unknown",
+        RuntimeCompatibility::NotRequired => serde_json::json!({"status": "not_required"}),
+        RuntimeCompatibility::Match(required) => {
+            serde_json::json!({"status": "match", "required": pins(&required)})
+        }
+        RuntimeCompatibility::Mismatch(required, reasons) => {
+            let reasons: Vec<_> = reasons
+                .into_iter()
+                .map(|reason| CompatibilityReason::from(Ineligible::Runtime(reason)))
+                .collect();
+            serde_json::json!({"status": "mismatch", "required": pins(&required), "reasons": reasons})
+        }
     };
     let mut value = serde_json::json!({
         "version": 1,
@@ -104,6 +126,7 @@ pub(super) fn retained_report(
         "placement_revision": report.placement_revision,
         "policy": policy,
         "runtime": runtime,
+        "observed_runtime": report.observed_runtime,
     });
     if let Some(epoch) = epoch {
         value["attempt_epoch"] = serde_json::json!(epoch);
@@ -140,6 +163,8 @@ pub(super) struct WorkerDiscovery {
     placement_revision: i64,
     /// Whether the current head accepts this incarnation for new claims.
     accepted: bool,
+    /// The launcher-measured runtime retained with this registration.
+    runtime: Option<RuntimeObservation>,
     tasks: Vec<WorkerTaskRow>,
 }
 
@@ -163,17 +188,18 @@ pub(super) fn worker_discovery(
         .flat_map(|report| &report.attempts)
         .find(|attempt| attempt.worker.worker_incarnation == worker)
         .map(|attempt| attempt.worker.worker_slot.clone());
+    // Registration is append-only and its slot and runtime are immutable: a
+    // separate exact read classifies the incarnation as registered (accepted
+    // or not) or stale/absent, and supplies its retained runtime.
+    let registered = backend.explain_retained_placement(&first.invocation, worker, None)?;
     let worker_slot = match (current, admitted_slot) {
         (Some(selector), _) => selector.worker_slot.clone(),
         (None, Some(slot)) => slot,
-        // Registration is append-only: a separate exact read only classifies
-        // the incarnation as registered-but-not-accepted, or stale/absent.
-        (None, None) => {
-            backend
-                .explain_retained_placement(&first.invocation, worker, None)?
-                .worker_slot
-        }
+        (None, None) => registered.worker_slot.clone(),
     };
+    if worker_slot != registered.worker_slot {
+        return Err(Error::Native);
+    }
     let accepted = current.is_some();
     let tasks = reports
         .iter()
@@ -183,7 +209,9 @@ pub(super) fn worker_discovery(
                 .registered_workers
                 .iter()
                 .find(|entry| entry.worker_incarnation == worker);
-            if accepted != explained.is_some() {
+            if accepted != explained.is_some()
+                || explained.is_some_and(|entry| entry.runtime != registered.observed_runtime)
+            {
                 return Err(Error::Native);
             }
             Ok(WorkerTaskRow {
@@ -211,6 +239,7 @@ pub(super) fn worker_discovery(
         worker_slot,
         placement_revision: first.placement_revision,
         accepted,
+        runtime: registered.observed_runtime,
         tasks,
     })
 }
@@ -342,6 +371,16 @@ fn reason_codes(reasons: &[Ineligible]) -> String {
             Ineligible::PoolMismatch => "pool_mismatch".to_owned(),
             Ineligible::QueueMismatch => "queue_mismatch".to_owned(),
             Ineligible::MissingCapability(label) => format!("missing_capability {label}"),
+            Ineligible::Runtime(RuntimeMismatch::Unobserved) => "runtime_unobserved".to_owned(),
+            Ineligible::Runtime(RuntimeMismatch::Implementation { required, observed }) => {
+                format!("implementation_mismatch {required} {observed}")
+            }
+            Ineligible::Runtime(RuntimeMismatch::Interpreter { required, observed }) => {
+                format!("interpreter_mismatch {required} {observed}")
+            }
+            Ineligible::Runtime(RuntimeMismatch::Sdk { required, observed }) => {
+                format!("sdk_mismatch {required} {observed}")
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -358,6 +397,43 @@ fn slot_list<'a>(slots: impl IntoIterator<Item = &'a String>) -> String {
 impl Config {
     pub(super) fn has_owned_domains(&self) -> bool {
         self.domains.is_some()
+    }
+
+    /// Select and measure the interpreter of every online slot, in slot order.
+    /// A slot without `python` uses the runner's interpreter. Offline profiles
+    /// are not launched by this command and are not measured.
+    pub(super) fn probe(&self, default_python: &Path) -> Result<Probed> {
+        let mut probed = Probed::default();
+        for (slot, profile) in self.profiles.iter().filter(|(_, profile)| profile.online) {
+            let python = profile
+                .python
+                .as_deref()
+                .map_or_else(|| default_python.to_owned(), PathBuf::from);
+            probed
+                .observed
+                .insert(slot.clone(), runtime_probe::observe(&python, slot)?);
+            probed.pythons.insert(slot.clone(), python);
+        }
+        Ok(probed)
+    }
+
+    /// Hard reasons for one configured slot: declarations, then (for an online
+    /// slot) the binding's runtime pins against that slot's measured runtime.
+    /// Offline profiles have no measurement here; their runtime is compared
+    /// when a worker registers and claims.
+    fn pair_reasons(
+        &self,
+        slot: &str,
+        candidate: &WorkerEligibility<'_>,
+        required: &TaskRequirements,
+        binding: &TaskPlacement,
+        probed: &Probed,
+    ) -> Vec<Ineligible> {
+        let mut reasons = candidate.reasons(required);
+        if self.profiles[slot].online {
+            reasons.extend(binding.runtime_reasons(probed.observed.get(slot)));
+        }
+        reasons
     }
 
     fn compile(&self, graph: &Graph<'_>, materialized: Option<&str>) -> Result<Compiled> {
@@ -399,6 +475,21 @@ impl Config {
                 .task_routes
                 .keys()
                 .any(|name| !graph.by_name.contains_key(name.as_str()))
+            || self.runtime.iter().any(|(name, required)| {
+                !graph.by_name.contains_key(name.as_str()) || !required.valid()
+            })
+            || self.profiles.values().any(|profile| {
+                profile
+                    .python
+                    .as_deref()
+                    .is_some_and(|python| !Path::new(python).is_absolute())
+            })
+            || (self.domains.is_some()
+                && (!self.runtime.is_empty()
+                    || self
+                        .profiles
+                        .values()
+                        .any(|profile| profile.python.is_some())))
         {
             return Err(Error::PlacementConfig);
         }
@@ -704,6 +795,7 @@ impl Config {
         derived: Option<&BTreeSet<String>>,
     ) -> Result<(TaskPlacement, TaskRequirements)> {
         let binding = TaskPlacement {
+            runtime: self.runtime.get(&definition.task).cloned(),
             task: definition.task.clone(),
             capabilities: self
                 .requires
@@ -724,12 +816,24 @@ impl Config {
         Ok((binding, required))
     }
 
-    /// Explain only declared compatibility, not claim authority or live capacity.
+    /// Explain declared compatibility and, for measured online slots, runtime
+    /// pins. This is not claim authority or live capacity.
+    #[cfg(test)]
     pub(super) fn explain(
         &self,
         graph: &Graph<'_>,
         task: Option<&str>,
         worker: Option<&str>,
+    ) -> Result<Vec<CompatibilityRow>> {
+        self.explain_observed(graph, task, worker, &Probed::default())
+    }
+
+    pub(super) fn explain_observed(
+        &self,
+        graph: &Graph<'_>,
+        task: Option<&str>,
+        worker: Option<&str>,
+        probed: &Probed,
     ) -> Result<Vec<CompatibilityRow>> {
         let valid_selector = match (task, worker) {
             (Some(name), None) => graph.by_name.contains_key(name),
@@ -745,7 +849,7 @@ impl Config {
         let mut requirements = BTreeMap::new();
         for definition in &compiled.definitions {
             // Validate even unselected tasks: the query concerns a whole config.
-            let (_, required) =
+            let (binding, required) =
                 self.task_placement(definition, compiled.objects.tasks.get(&definition.task))?;
             requirements.insert(definition.task.clone(), required.clone());
             if task.is_some_and(|name| name != definition.task) {
@@ -755,7 +859,7 @@ impl Config {
                 if worker.is_some_and(|name| name != *slot) {
                     continue;
                 }
-                let reasons = candidate.reasons(&required);
+                let reasons = self.pair_reasons(slot, candidate, &required, &binding, probed);
                 rows.push(CompatibilityRow {
                     task: definition.task.clone(),
                     worker: (*slot).to_owned(),
@@ -780,7 +884,15 @@ impl Config {
         let [entry] = graph.entries.as_slice() else {
             return Err(Error::PlacementUnsupported);
         };
-        if self.expected_revision.is_some() || self.retain_offline || self.domains.is_some() {
+        if self.expected_revision.is_some()
+            || self.retain_offline
+            || self.domains.is_some()
+            || !self.runtime.is_empty()
+            || self
+                .profiles
+                .values()
+                .any(|profile| profile.python.is_some())
+        {
             return Err(Error::PlacementUnsupported);
         }
         let producer = entry.task.name.as_str();
@@ -836,11 +948,24 @@ impl Config {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn prepare(
         &self,
         graph: &Graph<'_>,
         mode: Mode,
         objects: ObjectRoute,
+    ) -> Result<Prepared> {
+        self.prepare_observed(graph, mode, objects, Probed::default())
+    }
+
+    /// Prepare a cohort from the measured online slots. Runtime pins narrow
+    /// each slot's eligible tasks exactly as its claims will.
+    pub(super) fn prepare_observed(
+        &self,
+        graph: &Graph<'_>,
+        mode: Mode,
+        objects: ObjectRoute,
+        probed: Probed,
     ) -> Result<Prepared> {
         if matches!(mode, Mode::Run) != self.expected_revision.is_none()
             || matches!(mode, Mode::LinkedResume)
@@ -876,9 +1001,10 @@ impl Config {
             let (binding, required) =
                 self.task_placement(definition, compiled.objects.tasks.get(&definition.task))?;
             requirements.insert(name.clone(), required.clone());
-            let compatible = candidates
-                .iter()
-                .filter(|(_, worker)| worker.reasons(&required).is_empty());
+            let compatible = candidates.iter().filter(|(slot, worker)| {
+                self.pair_reasons(slot, worker, &required, &binding, &probed)
+                    .is_empty()
+            });
             let mut any = false;
             let mut live = false;
             for (slot, _) in compatible {
@@ -913,6 +1039,7 @@ impl Config {
                 snapshot.offline_profiles.insert(slot.clone(), facts);
             }
         }
+        snapshot.registration_runtimes = probed.observed;
         let preference = Preference::new(&eligible, &self.prefer);
         Ok(Prepared {
             expected: self.expected_revision,
@@ -935,6 +1062,7 @@ impl Config {
                     })
                     .collect()
             }),
+            pythons: probed.pythons,
         })
     }
 }
@@ -962,6 +1090,142 @@ mod tests {
             .as_ref()
             .unwrap()
             .prepare(&graph, mode, ObjectRoute::None)
+    }
+
+    fn measured(python: &str) -> RuntimeObservation {
+        RuntimeObservation {
+            implementation: "CPython".into(),
+            python: python.into(),
+            system: "Linux".into(),
+            machine: "x86_64".into(),
+            sdk: "0.1.0".into(),
+        }
+    }
+
+    fn probed(slots: &[(&str, &str)]) -> Probed {
+        Probed {
+            pythons: slots
+                .iter()
+                .map(|(slot, _)| {
+                    (
+                        (*slot).into(),
+                        PathBuf::from(format!("/venv/{slot}/bin/python")),
+                    )
+                })
+                .collect(),
+            observed: slots
+                .iter()
+                .map(|(slot, python)| ((*slot).into(), measured(python)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn runtime_pins_narrow_eligibility_explain_mismatch_and_bind_immutably() {
+        let config = json!({
+            "runtime": {"a": {"python": "3.14"}},
+            "profiles": {
+                "py313": {"python": "/venv/py313/bin/python"},
+                "py314": {},
+                "standby": {"online": false}
+            }
+        })
+        .to_string();
+        let plan = plan(&config);
+        let graph = Graph::new(&plan).unwrap();
+        let placement = plan.placement.as_ref().unwrap();
+        let measured_cohort = probed(&[("py313", "3.13.15"), ("py314", "3.14.7")]);
+        let prepared = placement
+            .prepare_observed(&graph, Mode::Run, ObjectRoute::None, measured_cohort)
+            .unwrap();
+        assert!(prepared.eligible["py313"].is_empty());
+        assert_eq!(prepared.eligible["py314"], BTreeSet::from(["a".into()]));
+        assert_eq!(
+            prepared.bindings["a"]
+                .runtime
+                .as_ref()
+                .unwrap()
+                .python
+                .as_deref(),
+            Some("3.14")
+        );
+        // Measurements go to registration, not into the policy snapshot.
+        assert_eq!(prepared.snapshot.registration_runtimes.len(), 2);
+        assert_eq!(
+            prepared.pythons["py313"],
+            PathBuf::from("/venv/py313/bin/python")
+        );
+        let rows = placement
+            .explain_observed(
+                &graph,
+                Some("a"),
+                None,
+                &probed(&[("py313", "3.13.15"), ("py314", "3.14.7")]),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(rows).unwrap(),
+            json!([
+                {"task":"a","worker":"py313","online":true,"compatible":false,
+                 "reasons":[{"code":"interpreter_mismatch","required":"3.14","observed":"3.13.15"}]},
+                {"task":"a","worker":"py314","online":true,"compatible":true,"reasons":[]},
+                {"task":"a","worker":"standby","online":false,"compatible":true,"reasons":[]}
+            ])
+        );
+        // No measured online runtime satisfies the pin: impossible here, and
+        // an unmeasured cohort is explained as unobserved, never admitted.
+        let only_old = probed(&[("py313", "3.13.15"), ("py314", "3.13.15")]);
+        assert!(matches!(
+            placement.prepare_observed(&graph, Mode::Run, ObjectRoute::None, only_old),
+            Err(Error::PlacementOffline(task)) if task == "a"
+        ));
+        assert_eq!(
+            serde_json::to_value(placement.explain(&graph, None, Some("py314")).unwrap()).unwrap(),
+            json!([{"task":"a","worker":"py314","online":true,"compatible":false,
+                    "reasons":[{"code":"runtime_unobserved"}]}])
+        );
+        for invalid in [
+            json!({"runtime":{"absent":{"python":"3.14"}},"profiles":{"p":{}}}),
+            json!({"runtime":{"a":{}},"profiles":{"p":{}}}),
+            json!({"runtime":{"a":{"python":"3.x"}},"profiles":{"p":{}}}),
+            json!({"profiles":{"p":{"python":"venv/bin/python"}}}),
+        ] {
+            assert!(
+                matches!(
+                    explain(&invalid.to_string(), Some("a"), None),
+                    Err(Error::PlacementConfig)
+                ),
+                "{invalid}"
+            );
+        }
+        for invalid in [
+            json!({"runtime":{"a":{"python":"3.14","path":"/x"}},"profiles":{"p":{}}}),
+            json!({"runtime":{"a":[null,"3.14",null]},"profiles":{"p":{}}}),
+        ] {
+            let request = format!(
+                r#"{{"version":1,"source":"...","tasks":[{{"name":"a","inputs":{{}}}}],"placement":{invalid}}}"#
+            );
+            assert!(Plan::read(request.as_bytes()).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn probe_refuses_an_interpreter_without_a_usable_sdk() {
+        // The test host's system interpreter has no RustFlow SDK installed.
+        let python = ["/usr/bin/python3", "/bin/python3"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file());
+        if let Some(python) = python {
+            assert!(matches!(
+                runtime_probe::observe(python, "slot"),
+                Err(Error::PlacementRoutes(detail)) if detail.contains("slot slot")
+            ));
+        }
+        assert!(matches!(
+            runtime_probe::observe(Path::new("relative/python"), "slot"),
+            Err(Error::PlacementRoutes(_))
+        ));
     }
 
     #[test]

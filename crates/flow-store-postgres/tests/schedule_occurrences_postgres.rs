@@ -1195,6 +1195,7 @@ fn schedule_restarts_replays_and_finishes_without_runnable_work() {
     ));
     let invocation = cut.invocation(&run.id).unwrap();
     let placement = TaskPlacement {
+        runtime: None,
         task: cut.task,
         capabilities: Default::default(),
     };

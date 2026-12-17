@@ -2,7 +2,8 @@ use super::{Error, Result};
 use flow_core::worker_policy::prebound::{PolicySnapshot, TaskPlacement};
 use flow_model::{
     native_task::{
-        Cancellation, Completion, Deployment, Fence, InvocationId, Receipt, Rejection, TaskCommands,
+        Cancellation, Completion, Deployment, Fence, InvocationId, Receipt, Rejection,
+        RunCancellation, TaskCommands,
     },
     ordinary_object::{AttemptFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, TerminalRules},
@@ -520,6 +521,7 @@ pub(super) struct PreviewInspection {
     pub link: Option<PreviewRerun>,
     pub placement_revision: Option<i64>,
     pub keyed: Option<flow_store::native_task::keyed_children::KeyedChildInspection>,
+    pub run_cancellation: Option<RunCancellation>,
 }
 
 impl Backend {
@@ -613,6 +615,7 @@ impl Backend {
                         link: None,
                         placement_revision: None,
                         keyed: Some(keyed),
+                        run_cancellation: None,
                     });
                 }
                 Ok(PreviewInspection {
@@ -620,6 +623,7 @@ impl Backend {
                     link: store.local_preview_rerun_link()?,
                     placement_revision: store.local_preview_placement_revision()?,
                     keyed: None,
+                    run_cancellation: store.local_preview_run_cancellation()?,
                 })
             }
             Self::Postgres => {
@@ -644,6 +648,7 @@ impl Backend {
                     link: view.link,
                     placement_revision: view.placement_revision,
                     keyed: None,
+                    run_cancellation: view.run_cancellation,
                 })
             }
         }
@@ -662,6 +667,23 @@ impl Backend {
                 let endpoint = SocketEndpoint::from_env()?;
                 PostgresTasks::open_local_preview(endpoint.connect(false)?)?
                     .cancel_local_preview_task(task)
+                    .map_err(|_| Error::CancelUnknown)
+            }
+        }
+    }
+
+    /// Record the run-wide intent and every task's native decision in one
+    /// backend transaction. As for one task, an error after submission may
+    /// include a lost commit acknowledgement: inspect, never assume non-commit.
+    pub(super) fn cancel_run(&self) -> Result<RunCancellation> {
+        match self {
+            Self::Sqlite(db) => SqliteTaskStore::open(db)?
+                .cancel_local_preview_run()
+                .map_err(|_| Error::CancelUnknown),
+            Self::Postgres => {
+                let endpoint = SocketEndpoint::from_env()?;
+                PostgresTasks::open_local_preview(endpoint.connect(false)?)?
+                    .cancel_local_preview_run()
                     .map_err(|_| Error::CancelUnknown)
             }
         }

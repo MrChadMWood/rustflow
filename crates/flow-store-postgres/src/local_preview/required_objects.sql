@@ -4,7 +4,8 @@
 SELECT NOT EXISTS (
     SELECT 1 FROM (VALUES ('linked', 3, 'boolean'::regtype, true),
                          ('ordinary_input_bindings', 4, 'bytea'::regtype, false),
-                         ('ordinary_inputs_sealed', 5, 'boolean'::regtype, true))
+                         ('ordinary_inputs_sealed', 5, 'boolean'::regtype, true),
+                         ('run_cancel_requested_ms', 6, 'bigint'::regtype, false))
         required(name, position, kind, required_value)
     WHERE NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute a
@@ -33,6 +34,29 @@ SELECT NOT EXISTS (
       AND btrim(f.prosrc, E'\n') = $body$BEGIN
     IF OLD.ordinary_inputs_sealed THEN
         RAISE EXCEPTION 'ordinary input bindings are immutable';
+    END IF;
+    RETURN NEW;
+END;$body$
+) AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = to_regclass('flow_native_v1.local_preview_v1')
+      AND conname = 'run_cancellation_intent' AND contype = 'c' AND convalidated
+      AND pg_get_expr(conbin, conrelid) =
+          '((run_cancel_requested_ms IS NULL) OR (run_cancel_requested_ms > 0))'
+) AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger t
+    JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid
+    JOIN pg_catalog.pg_language l ON l.oid = f.prolang
+    WHERE t.tgrelid = to_regclass('flow_native_v1.local_preview_v1')
+      AND t.tgname = 'run_cancellation_immutable' AND NOT t.tgisinternal AND t.tgtype = 19
+      AND t.tgattr::text = '6' AND t.tgqual IS NULL AND t.tgnargs = 0
+      AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
+      AND f.oid = to_regprocedure('flow_native_v1.keep_run_cancellation()')
+      AND l.lanname = 'plpgsql' AND f.prorettype = 'trigger'::regtype
+      AND f.proconfig = ARRAY['search_path=pg_catalog']
+      AND btrim(f.prosrc, E'\n') = $body$BEGIN
+    IF OLD.run_cancel_requested_ms IS NOT NULL THEN
+        RAISE EXCEPTION 'run cancellation intent is immutable';
     END IF;
     RETURN NEW;
 END;$body$

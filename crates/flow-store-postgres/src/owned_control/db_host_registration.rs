@@ -219,7 +219,7 @@ fn select_worker(
     pins: &RegistrationPins<'_>,
     logical_worker: &str,
 ) -> Result<RegistrationSelection, Error> {
-    let worker = register_worker_in(tx, pins.deployment, logical_worker)?;
+    let worker = register_worker_in(tx, pins.deployment, logical_worker, None)?;
     if !valid_key(&worker) {
         return Err(Error::Invariant);
     }

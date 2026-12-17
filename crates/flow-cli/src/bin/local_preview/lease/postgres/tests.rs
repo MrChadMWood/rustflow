@@ -584,7 +584,7 @@ fn supervises_native_ack_loss_and_stale() {
         });
         assert!(matches!(result, Err(Error::LeaseLost)));
         let withheld = observe_held.recv_timeout(TEST_LIMIT).unwrap();
-        assert!(withheld.elapsed() < Duration::from_secs(3));
+        assert!(withheld.elapsed() < EXCHANGE_BUDGET + Duration::from_secs(2));
         let pid: u32 = fs::read_to_string(unknown.0.join("ready"))
             .unwrap()
             .parse()

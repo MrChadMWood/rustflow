@@ -50,7 +50,7 @@ EOF
     server_version=$(run psql -XAtw -h /socket -U postgres -d postgres -c "SHOW server_version_num")
     test "$server_version" = 160004
     printf "Fixture PostgreSQL server_version_num=%s\n" "$server_version"
-    for db in placement_entry placement_race placement_replacement; do
+    for db in placement_entry placement_race placement_replacement placement_route_claim; do
         run createdb -h /socket -U postgres "$db"
     done
 '
@@ -63,4 +63,8 @@ export RUSTFLOW_TEST_RETAINED_PLACEMENT_SOCKET="$work/s"
 export RUSTFLOW_TEST_POSTGRES="host=$work/s user=postgres dbname=placement_race"
 export RUSTFLOW_TEST_POSTGRES_WORKER_REPLACEMENT="host=$work/s user=postgres dbname=placement_replacement"
 cargo test --offline --locked -j1 -p flow-store-postgres --test placement_postgres -- \
-    --ignored --test-threads=1
+    --ignored --test-threads=1 --skip route_claim::
+# The route race initializes its own deployment: give it a fresh database.
+RUSTFLOW_TEST_POSTGRES="host=$work/s user=postgres dbname=placement_route_claim" \
+    cargo test --offline --locked -j1 -p flow-store-postgres --test placement_postgres -- \
+    --ignored --exact --test-threads=1 route_claim::route_change_and_capability_exclusion_at_claim

@@ -108,3 +108,35 @@ class CancellationCLI(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "flow: cannot resolve database path\n")
         native.assert_not_called()
+
+
+class RunCancellationCLI(unittest.TestCase):
+    def test_run_flag_dispatches_run_wide_request(self):
+        for selector, db, postgres in (
+            (["--db", "my preview.db"], "my preview.db", False),
+            (["--postgres"], None, True),
+        ):
+            with (
+                self.subTest(selector=selector),
+                patch.object(local, "_cancel_run_request") as build_request,
+                patch.object(local, "_cancel_request") as task_request,
+                patch.object(local, "_native", return_value=CompletedProcess([], 0)) as native,
+            ):
+                self.assertEqual(_local_cli.main(["cancel", "--run", *selector]), 0)
+            build_request.assert_called_once_with(db, postgres=postgres)
+            task_request.assert_not_called()
+            native.assert_called_once_with(build_request.return_value, capture=False)
+
+    def test_task_and_run_are_mutually_exclusive(self):
+        for args in (["exact_task", "--run", "--postgres"], ["--run"], ["--postgres"]):
+            with (
+                self.subTest(args=args),
+                patch.object(local, "_native") as native,
+                redirect_stdout(StringIO()),
+                redirect_stderr(StringIO()) as stderr,
+                self.assertRaises(SystemExit) as failure,
+            ):
+                _local_cli.main(["cancel", *args])
+            self.assertEqual(failure.exception.code, 2)
+            self.assertIn("invalid command arguments", stderr.getvalue())
+            native.assert_not_called()

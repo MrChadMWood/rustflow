@@ -61,8 +61,12 @@ impl PostgresTasks {
             request.generation,
         )
         .map_err(Error::Selection)?;
+        // The stock local ordered consumers read locally verified orders
+        // landings, exactly as their protected selection does.
+        let local = ordered_consumption::local_orders_kind(request.target, request.consumer, None)?
+            .is_some();
         self.inspect(|tx| {
-            let page = Self::read_capture_batches(tx, &self.deployment.namespace, request.source, request.cut, request.after, request.limit)?;
+            let page = Self::read_capture_batches_for(tx, &self.deployment.namespace, request.source, request.cut, request.after, request.limit, local)?;
             let ids: Vec<_> = page.batches.iter().flat_map(|batch| &batch.materializations).map(|m| m.id.as_str()).collect();
             let confirmed = tx.query("SELECT materialization FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = ANY($2)",
                 &[&scope.digest(), &ids])?.into_iter().map(|row| row.try_get(0)).collect::<Result<_,_>>()?;

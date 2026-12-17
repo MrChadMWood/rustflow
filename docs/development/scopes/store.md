@@ -261,6 +261,15 @@ Existing unconfigured named graphs still refuse generic activation and
 retrofitting; passive named recovery continues to accept only unconfigured
 history. Private named origins and versioned S3 are outside the configured route.
 
+Each fresh configured worker incarnation retains the launcher's bounded runtime
+measurement (implementation, Python release, system, machine, installed SDK
+version) in its registration row (`worker.runtime`; SQLite format 99, PostgreSQL
+constraint `worker_runtime_v1`). It is insert-only, outside the policy snapshot,
+and never derived from task code. A bound task's optional runtime pins are part
+of its immutable placement binding; the claim transaction compares them with the
+claiming incarnation's retained measurement and refuses a mismatched or
+unmeasured runtime before admission.
+
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
 In an explicitly opted-in native `flow` build, `asset exact-upstream` reads
@@ -1109,9 +1118,29 @@ Through a separate connection and worker, the materialization and
 wrong-window scopes and Friday wait with no attempt. Friday still waits after
 Thursday's inbox commit, then reserves only after native confirmation. A
 fresh attachment reads every original receipt, the exact consumed inputs and
-Friday's confirmed predecessor evidence. Installed callers, dense-calendar
-activation, skip or fail-before-execution, and PostgreSQL grouped scopes are
-not covered.
+Friday's confirmed predecessor evidence. Dense-calendar activation, skip or
+fail-before-execution, and grouped empty-origin scopes are not covered here.
+
+The installed stock route binds this boundary for a strict plain inbox with
+`ordered-init --after-empty EMPTY --predicate task-success|materialization`
+([runbook](../../runbooks/postgres-preview.md#root-a-target-at-an-explicitly-empty-poll)).
+The empty and successor plans supply the exact windows, so the predicate is
+part of the scope policy. The SQLite `operator-inbox-delivery` route accepts the
+same boundary as an `after_completed_empty` order
+([runtime](runtime.md#sqlite-materialization-inbox-destination)). R32-W02
+installed checks over one empty poll: `tests/installed/ordered_pending_postgres.py
+--case empty-predicate` and `local_capture_inbox
+empty_predicate::wheel_installed_completed_empty_poll_satisfies_task_success_but_not_materialization`.
+Under `task-success` the successor is accepted at epoch 1; under
+`materialization` it reports `not_admitted` with no attempt, application key,
+consumption or inbox row, and a declaration with the other predicate is
+refused.
+
+`PostgresTasks::pending_capture_page` (and `plan_pending_capture_inputs`)
+read locally verified stock orders landings for the stock local ordered
+consumers, as their protected selection does, so the installed `capture
+pending --postgres` reports their pending page. The installed load-failure
+and correction journeys (R32-W09, R32-W12) are in the same script.
 
 `artifact_verification::read_configured_s3_version_into` is a trusted store
 primitive for future sealed file staging. It uses the deployment-configured
@@ -1294,8 +1323,9 @@ concurrency or production settings:
   two fit strictly before the fixture's local cutoff (at most one if no more
   than 20 seconds remain from claim start). The 12.2-second task crosses the
   first lease on the positive path. Each renewal requests 35 seconds, clipped
-  by the native task cutoff. The owned exchange uses at most 900 ms or the prior
-  confirmed window if shorter. A late or failed ACK stops authority; there
+  by the native task cutoff. The owned exchange uses at most the exchange
+  budget (lease/7, 5 s for the 35 s lease) or the prior confirmed window if
+  shorter. A late or failed ACK stops authority; there
   is no renewal redial. Those sends share one startup. In the same supervision
   loop, a 720-second ceiling at this cadence could permit at most 71 sends
   strictly before cutoff, not 71 additional startups. Neither ceiling
@@ -1929,6 +1959,71 @@ The public routes cannot express edited-definition reruns, whole-asset or
 scoped backfills, or caller-chosen operation keys. These remain native checks.
 PostgreSQL successor refusal also follows from ordered delivery, not only from
 the held write scope.
+
+#### Installed lost acknowledgement, no-op merge and competing writers (R32-W10/W11/W13/P05)
+
+Each check below runs the exact wheel and injects faults at the process
+level. None of them adds a product hook.
+
+- Lost acknowledgement after destination commit (W10). On SQLite,
+  `protected_once_inbox.py` holds the native write lock and SIGKILLs an
+  append delivery after its inbox commit. `daily_backfill_campaign.py`
+  does the same to a `flow backfill apply` merge. After lease expiry, each
+  original is held. Repeating the append delivery is refused, and the
+  campaign's next day waits. `reconcile-inbox` or `flow backfill recover` then reads the
+  original destination receipt and settles the same attempt. An
+  undelivered authorized original stays held (`UNRESOLVED_DESTINATION`).
+  On PostgreSQL 16.4, `ordinary_postgres_ordered_inbox.py --reconcile`
+  and `ordinary_postgres_orders_merge.py [--restart-held]` block native
+  acceptance and SIGKILL `ordered-deliver` after its destination commit.
+  `ordered-recover` holds the original fence. In these cases, repeat
+  delivery returns the hold without an attempt, and an unavailable or
+  damaged destination does not settle the hold. Only `ordered-reconcile`
+  with the original receipt settles the same attempt and releases the
+  successor. A hold does not prove that the old process stopped.
+- No-op merge (W11). `noop_merge_consumption.py` runs the stock
+  `flow backfill` campaign. Its day 3 is a nonempty input that equals the
+  target rows. It then reads the native store and checks the following.
+  The confirmation reports `changed_rows: 0`. Its acceptance consumed
+  exactly that input in the campaign scope, with no capture, bundle or
+  materialization. Each destination receipt is one confirmed consumption.
+  On PostgreSQL, `ordinary_postgres_orders_merge.py` commits a zero-row
+  merge, loses its reply, and reconciles it. This advances consumption
+  without a new target materialization.
+- Competing writers of one target (W13). `competing_target_writers.py`
+  admits an append delivery of window B1, then stops its process (SIGSTOP)
+  after dispatch authorization and before its inbox write. While it is
+  stopped, deliveries of other windows (B2, B3) to the same target
+  incarnation are refused at epoch zero. They get no attempt, reservation
+  or append, in a fresh process too. B4 on another target incarnation is
+  admitted. After the original continues and completes, B2 and B3 are
+  admitted once each with later reservation generations. The installed
+  PostgreSQL stock targets do not reach this case. They reserve one fixed
+  resource per destination kind. Strict source order and the
+  per-consumer application key already serialize every writer of a kind,
+  so the PostgreSQL write-scope race is covered natively.
+- Remote submission with a lost reply (P05, native with an installed status
+  read). `run-ordered-s3-handoff.sh` runs with the installed venv and the
+  wheel commit (see
+  [the fixture note](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md)).
+  The destination is a separate PostgreSQL database reached over TCP. The
+  private adapter hides the reply after the destination commits.
+  Dispatch returns `Uncertain`, recovery holds the attempt, and a
+  read-only observer looks up the original operation. A repeat or an
+  alternate run spends no attempt and makes no destination call. The
+  installed private status reader reports `held` with
+  `launch_permitted: false`. The installed product has no public remote
+  submission route. Its protected destinations are owner-local SQLite
+  files.
+
+```sh
+python3 -B tests/installed/protected_once_inbox.py "$wheel"
+python3 -B tests/installed/noop_merge_consumption.py "$wheel"
+python3 -B tests/installed/competing_target_writers.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_ordered_inbox.py "$wheel" --reconcile
+python3 -B tests/installed/ordinary_postgres_orders_merge.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_orders_merge.py "$wheel" --restart-held
+```
 
 ### Protected required materializations
 

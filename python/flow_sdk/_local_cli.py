@@ -342,8 +342,11 @@ def main(argv=None):
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
-        if verb in ("init", "ordinary-poll", "ordinary-receipt"):
+        if verb in ("init", "ordinary-poll", "ordinary-receipt", "checkpoint", "pending"):
             operation.add_argument("--postgres", action="store_true", help="dedicated local PostgreSQL Unix socket")
+        if verb in ("checkpoint", "pending"):
+            operation.add_argument("--plan", metavar="FILE",
+                                   help="with --postgres: any owner-issued plan of this workspace")
         if verb == "run-linked":
             operation.add_argument("graph", metavar="DAG.py")
             operation.add_argument("--plan", metavar="FILE", required=True)
@@ -402,6 +405,18 @@ def main(argv=None):
             destination_mode.add_argument(
                 "--grouped", action="store_true",
                 help="declare (init) or use an atomic source-order group contract on the plain inbox",
+            )
+            operation.add_argument(
+                "--after-empty", metavar="FILE",
+                help="root a strict plain-inbox target at this accepted explicitly empty poll plan",
+            )
+            operation.add_argument(
+                "--predicate", choices=("task-success", "materialization"),
+                help="with --after-empty: what the empty poll must satisfy before its successor",
+            )
+            operation.add_argument(
+                "--successor-plan", metavar="FILE",
+                help="with --after-empty: the first nonempty plan after the empty poll (default --plan)",
             )
             if verb in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
                 operation.add_argument("--destination", metavar="INBOX", required=True)
@@ -769,9 +784,14 @@ def main(argv=None):
         help="hand off a drained domain while admitted tasks keep their own claims",
     )
     cancel = commands.add_parser(
-        "cancel", help="request cancellation of one stored task", allow_abbrev=False
+        "cancel", help="request cancellation of one stored task or the whole run",
+        allow_abbrev=False,
     )
-    cancel.add_argument("task", metavar="TASK", help="exact task name")
+    cancel.add_argument("task", metavar="TASK", nargs="?", help="exact task name")
+    cancel.add_argument(
+        "--run", action="store_true",
+        help="record a run-wide cancellation intent and report each task's winner",
+    )
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
@@ -1117,6 +1137,8 @@ def main(argv=None):
         if verb in ("skip-task", "backfill-skip", "backfill-cancel"):
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
+    if options.command == "cancel" and (options.task is None) != options.run:
+        parser.error("select exactly one of TASK or --run")
     if options.command == "validate-asset-yaml":
         try:
             status = local._native(
@@ -1775,6 +1797,16 @@ def main(argv=None):
                 if options.grouped:
                     args.extend(("atomic-group", str(len(group_plans)),
                                  *(os.path.abspath(plan) for plan in group_plans)))
+                if (options.after_empty is None) != (options.predicate is None):
+                    raise ValueError("--after-empty and --predicate must be given together")
+                if options.after_empty is not None:
+                    if getattr(options, "prior_plan", None) and options.successor_plan is None:
+                        raise ValueError("--prior-plan with --after-empty requires --successor-plan")
+                    args.extend(("after-empty", os.path.abspath(options.after_empty),
+                                 os.path.abspath(options.successor_plan or options.plan),
+                                 options.predicate))
+                elif options.successor_plan is not None:
+                    raise ValueError("--successor-plan requires --after-empty")
                 args.append(os.path.abspath(options.plan))
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),
@@ -1784,6 +1816,11 @@ def main(argv=None):
                 if options.operation == "ordered-reconcile":
                     args.extend((options.attempt, str(options.hold_generation)))
             elif options.operation != "init":
+                if options.operation in ("checkpoint", "pending"):
+                    if bool(options.postgres) != bool(options.plan):
+                        raise ValueError("--plan is required with --postgres and only valid with it")
+                    if options.postgres:
+                        args.append(os.path.abspath(options.plan))
                 args.append(options.source)
             if options.operation == "record":
                 args.extend((
@@ -1821,6 +1858,8 @@ def main(argv=None):
                     else:
                         raise ValueError("recency requires --at-ms and --max-age-ms; event-time uses --at-unix-seconds")
             request = args, frame
+        elif options.command == "cancel" and options.run:
+            request = local._cancel_run_request(options.db, postgres=options.postgres)
         else:  # cancel
             request = local._cancel_request(
                 options.task, options.db, postgres=options.postgres

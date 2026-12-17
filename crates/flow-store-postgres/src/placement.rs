@@ -26,7 +26,10 @@ pub(super) enum CompletionPin<'a> {
         gated_dispatch: bool,
     },
 }
-use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
+use flow_core::worker_policy::RuntimeObservation;
+use flow_core::worker_policy::prebound::{
+    PlacementCheckError, check_accepted, check_claim_accepted,
+};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
 use flow_store::native_task::{
     AdmittedPlacementSelector, PlacementWorkerSelector, RetainedPlacementDiscovery,
@@ -77,11 +80,19 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             let mut current_workers = Vec::with_capacity(snapshot.workers.len());
+            let mut observed = std::collections::BTreeMap::new();
             for (worker_incarnation, facts) in &snapshot.workers {
                 let worker_slot =
                     read_registered_slot(tx, &self.deployment, worker_incarnation, false)?;
                 if worker_slot != facts.slot {
                     return Err(Error::Invariant);
+                }
+                if let Some(runtime) = read_registered_runtime(tx, worker_incarnation)? {
+                    observed.insert(
+                        worker_incarnation.clone(),
+                        RuntimeObservation::decode_retained(&runtime)
+                            .map_err(|_| Error::Invariant)?,
+                    );
                 }
                 current_workers.push((worker_incarnation.clone(), worker_slot));
             }
@@ -101,6 +112,7 @@ impl PostgresTasks {
                         &id.task,
                         &stored.invocation.definition,
                         stored.placement.as_deref(),
+                        &observed,
                     )
                     .map_err(|_| Error::Invariant)?;
                 // The graph reader bounded the current epoch by the retry/deferral contract.
@@ -124,7 +136,7 @@ impl PostgresTasks {
                     }
                     let worker_slot =
                         read_registered_slot(tx, &self.deployment, &worker_incarnation, false)?;
-                    match check_claim(tx, revision, &stored, &worker_incarnation, &worker_slot) {
+                    match check_policy(tx, revision, &stored, &worker_incarnation, &worker_slot) {
                         Err(Error::PlacementDenied(_)) => return Err(Error::Invariant),
                         other => other?,
                     }
@@ -216,7 +228,7 @@ impl PostgresTasks {
                 read_head(tx)?
             };
             let policy = if let Some(revision) = placement_revision {
-                match check_claim(tx, revision, &stored, worker_incarnation, &worker_slot) {
+                match check_policy(tx, revision, &stored, worker_incarnation, &worker_slot) {
                     Ok(()) => RetainedPlacementStatus::Compatible,
                     Err(Error::PlacementDenied(denial)) if epoch.is_none() => {
                         RetainedPlacementStatus::Denied(denial)
@@ -227,6 +239,15 @@ impl PostgresTasks {
             } else {
                 RetainedPlacementStatus::Unconfigured
             };
+            let (runtime, observed_runtime) = RuntimeCompatibility::evaluate(
+                stored.placement.as_deref(),
+                read_registered_runtime(tx, worker_incarnation)?.as_deref(),
+            )
+            .map_err(|_| Error::Invariant)?;
+            // An admitted attempt passed the same runtime check at its claim.
+            if epoch.is_some() && matches!(runtime, RuntimeCompatibility::Mismatch(..)) {
+                return Err(Error::Invariant);
+            }
             Ok(Some(RetainedPlacementExplanation {
                 deployment: self.deployment.clone(),
                 invocation: stored.invocation.id,
@@ -235,7 +256,8 @@ impl PostgresTasks {
                 worker_slot,
                 placement_revision,
                 policy,
-                runtime: RuntimeCompatibility::Unknown,
+                runtime,
+                observed_runtime,
             }))
         })
     }
@@ -248,7 +270,8 @@ impl PostgresTasks {
     ) -> Result<i64, Error> {
         validate(
             expected_revision.is_none_or(|revision| revision > 0)
-                && snapshot.offline_profiles.is_empty(),
+                && snapshot.offline_profiles.is_empty()
+                && snapshot.registration_runtimes.is_empty(),
         )?;
         let bytes = snapshot.encode_for_activation()?;
         self.command(|tx| {
@@ -584,7 +607,8 @@ pub(super) fn read_registered_slot(
     Ok(slot)
 }
 
-pub(super) fn check_claim(
+/// Declared policy alone for inspection and admitted-attempt validation.
+pub(super) fn check_policy(
     tx: &mut impl TransactionSql,
     revision: i64,
     invocation: &LockedInvocation,
@@ -599,10 +623,65 @@ pub(super) fn check_claim(
         incarnation,
         slot,
     )
-    .map_err(|error| match error {
+    .map_err(placement_error)
+}
+
+/// Claim-time placement: the accepted declarations at `revision` (if any) and
+/// the binding's runtime requirement against the claimant's retained
+/// observation, both read in the caller's claim transaction before admission.
+pub(super) fn check_claim(
+    tx: &mut impl TransactionSql,
+    revision: Option<i64>,
+    invocation: &LockedInvocation,
+    incarnation: &str,
+    slot: &str,
+) -> Result<(), Error> {
+    let observed = read_registered_runtime(tx, incarnation)?;
+    let Some(revision) = revision else {
+        let reasons = flow_core::worker_policy::prebound::check_runtime(
+            invocation.placement.as_deref(),
+            observed.as_deref(),
+        )
+        .map_err(placement_error)?;
+        if !reasons.is_empty() {
+            return Err(Error::PlacementDenied(PlacementDenial::Incompatible(
+                reasons,
+            )));
+        }
+        return Ok(());
+    };
+    let snapshot = read_policy(tx, revision)?;
+    check_claim_accepted(
+        &snapshot,
+        invocation.placement.as_deref(),
+        &invocation.invocation.definition,
+        incarnation,
+        slot,
+        observed.as_deref(),
+    )
+    .map_err(placement_error)
+}
+
+fn placement_error(error: PlacementCheckError) -> Error {
+    match error {
         PlacementCheckError::Denied(reason) => Error::PlacementDenied(reason),
         PlacementCheckError::InvalidStoredFacts => Error::Invariant,
-    })
+    }
+}
+
+/// The retained runtime observation bytes of one registered incarnation.
+pub(super) fn read_registered_runtime(
+    tx: &mut impl TransactionSql,
+    incarnation: &str,
+) -> Result<Option<String>, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT runtime FROM flow_native_v1.worker WHERE incarnation = $1",
+            &[&incarnation],
+        )?
+        .map(|row| row.try_get::<_, Option<String>>(0))
+        .transpose()?
+        .flatten())
 }
 
 pub(super) fn read_policy(tx: &mut impl TransactionSql, revision: i64) -> Result<Vec<u8>, Error> {

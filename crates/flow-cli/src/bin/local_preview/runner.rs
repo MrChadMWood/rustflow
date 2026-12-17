@@ -3,7 +3,8 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, PredecessorEvidence, TaskCommands, valid_key,
+        OutcomeStatus, PredecessorEvidence, RunCancellation, RunCancellationOutcome, TaskCommands,
+        valid_key,
     },
     ordinary_object::{AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
@@ -163,9 +164,9 @@ pub(crate) enum Error {
     InboxUnconfirmed,
     /// A definite ordered-declaration refusal decided before any write.
     OrderRefused(flow_core::capture_order::OrderRefusal),
-    /// The ordered declaration transaction refused the request for another
-    /// conflict with the scope's retained declarations and rolled back.
-    DeclarationConflict,
+    /// Another definite PostgreSQL ordered declaration or reservation
+    /// refusal (read-only, or rolled back before any dispatch grant).
+    OrderedDeclarationRefused,
     /// A selected landing is already consumed by another invocation of this
     /// inbox consumer; read from immutable accepted consumption.
     MemberConsumed,
@@ -181,7 +182,7 @@ impl Error {
     fn exit_code(&self) -> u8 {
         let code = match self {
             Self::OrderRefused(refusal) => refusal.code(),
-            Self::DeclarationConflict => "ORDERED_DECLARATION_CONFLICT",
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED",
             Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED",
             _ => return 2,
         };
@@ -261,7 +262,7 @@ impl Error {
                 };
                 return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
             }
-            Self::DeclarationConflict => "ORDERED_DECLARATION_CONFLICT: ordered delivery refused before any write; nothing was declared, reserved or delivered: the request conflicts with the bound scope or its retained declaration (for example, the same delivery declared with another placement binding)",
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the delivery does not follow the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin, predicate or placement binding)",
             Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write; nothing was declared, reserved or delivered: a group member is already consumed by another delivery to this target",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
@@ -361,6 +362,9 @@ enum Args {
         backend: Backend,
         task: String,
     },
+    CancelRun {
+        backend: Backend,
+    },
 }
 
 enum RestoreTarget {
@@ -388,6 +392,7 @@ impl Args {
         let mut placement = None;
         let mut placement_epoch = None;
         let mut discover_placement = None;
+        let mut cancel_run = false;
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => {
                 if args.peek().is_some_and(|flag| flag == "--retained") {
@@ -479,6 +484,10 @@ impl Args {
                     .filter(|name| wire::identifier(name))
                     .ok_or(Error::Usage)?;
                 (None, Some(task))
+            }
+            Some("cancel-run") => {
+                cancel_run = true;
+                (None, None)
             }
             _ => return Err(Error::Usage),
         };
@@ -597,6 +606,8 @@ impl Args {
             })
         } else if let Some(selector) = discover_placement {
             Ok(Self::DiscoverPlacement { backend, selector })
+        } else if cancel_run {
+            Ok(Self::CancelRun { backend })
         } else {
             Ok(Self::Inspect { backend })
         }
@@ -806,7 +817,10 @@ mod refusal_code_tests {
             )));
         }
         for (error, code) in [
-            (Error::DeclarationConflict, "ORDERED_DECLARATION_CONFLICT"),
+            (
+                Error::OrderedDeclarationRefused,
+                "ORDERED_DECLARATION_REFUSED",
+            ),
             (Error::MemberConsumed, "INBOX_MEMBER_ALREADY_CONSUMED"),
         ] {
             assert_eq!(error.exit_code(), 7);
@@ -1227,11 +1241,12 @@ fn command() -> Result<u8> {
         },
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
-            report_with_keyed(
+            report_inspection(
                 view.tasks,
                 view.link.as_ref(),
                 view.placement_revision,
                 view.keyed,
+                view.run_cancellation.as_ref(),
             )?;
             Ok(0)
         }
@@ -1474,6 +1489,15 @@ fn command() -> Result<u8> {
             .map_err(|_| Error::CancelUnknown)?;
             Ok(0)
         }
+        Args::CancelRun { backend } => {
+            let cancellation = backend.cancel_run()?;
+            write_response(&RunCancellationAck {
+                version: 1,
+                cancellation: RunCancellationReport::new(&cancellation),
+            })
+            .map_err(|_| Error::CancelUnknown)?;
+            Ok(0)
+        }
         Args::Execute {
             mode: Mode::LinkedResume,
             backend,
@@ -1642,7 +1666,8 @@ fn command() -> Result<u8> {
                     } else {
                         placement::ObjectRoute::Placed
                     };
-                    config.prepare(&graph, mode, objects)
+                    let probed = config.probe(&python)?;
+                    config.prepare_observed(&graph, mode, objects, probed)
                 })
                 .transpose()?;
             match backend {
@@ -1837,7 +1862,8 @@ fn explain(mut args: impl Iterator<Item = OsString>, input: impl Read) -> Result
     let config = plan.placement.as_ref().ok_or(Error::PlacementConfig)?;
     child::verify_declarations(&python, &plan)?;
     let graph = Graph::new(&plan)?;
-    let matches = config.explain(&graph, task.as_deref(), worker.as_deref())?;
+    let probed = config.probe(&python)?;
+    let matches = config.explain_observed(&graph, task.as_deref(), worker.as_deref(), &probed)?;
     #[derive(Serialize)]
     struct Explanation {
         version: u8,
@@ -2345,6 +2371,7 @@ where
                 .map(|(slot, id)| CohortMember {
                     id,
                     eligible: placement.eligible.remove(&slot).expect("checked slot"),
+                    python: placement.pythons.remove(&slot),
                 })
                 .collect();
             Workers::Configured(
@@ -2501,6 +2528,18 @@ impl Workers {
 struct CohortMember {
     id: String,
     eligible: BTreeSet<String>,
+    /// The slot's measured interpreter; `None` uses the runner's interpreter.
+    python: Option<PathBuf>,
+}
+
+impl Worker<'_> {
+    /// The interpreter this worker launches task code with.
+    fn python<'p>(&'p self, default: &'p Path) -> &'p Path {
+        match self {
+            Self::Configured(_, member, ..) => member.python.as_deref().unwrap_or(default),
+            Self::Unconfigured(_) => default,
+        }
+    }
 }
 
 enum Worker<'a> {
@@ -2552,10 +2591,11 @@ where
             let named = named_endpoint
                 .map(|endpoint| scalar_postgres::NamedAcceptance::attach(endpoint, deployment))
                 .transpose()?;
+            let python = worker.python(python).to_owned();
             work(
                 WorkerDb::Standard(store),
                 (control, named),
-                python,
+                &python,
                 graph,
                 worker,
                 cas,
@@ -2686,10 +2726,11 @@ fn run_postgres_workers(
     if let Some(error) = run_worker_cohort(
         owned_workers,
         |(owner, worker), stop| {
+            let python = worker.python(python).to_owned();
             work::<PostgresTasks>(
                 WorkerDb::Postgres(Box::new(owner)),
                 (None, None),
-                python,
+                &python,
                 graph,
                 worker,
                 cas,
@@ -4403,6 +4444,57 @@ enum Disposition {
     CancelledBeforeDispatch,
     Held,
     AlreadyAccepted,
+    /// Only within a run-wide report: the dispatched attempt stays fenced
+    /// with its assessed exclusion released; it is not a cancelled task.
+    ExclusionReleased,
+}
+
+impl Disposition {
+    fn of(cancellation: Cancellation) -> Self {
+        match cancellation {
+            Cancellation::CancelledBeforeDispatch => Self::CancelledBeforeDispatch,
+            Cancellation::AlreadyAccepted => Self::AlreadyAccepted,
+            Cancellation::ExclusionReleased => Self::ExclusionReleased,
+            // Never reached through a committed run intent; report it as
+            // unresolved rather than as a cancellation.
+            Cancellation::HeldForRecovery | Cancellation::NotFound => Self::Held,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RunCancellationAck {
+    version: u8,
+    #[serde(flatten)]
+    cancellation: RunCancellationReport,
+}
+
+/// The run-wide intent is always reported with each task's native winner.
+/// Its outcome is `cancelled` only when no task was ever dispatched.
+#[derive(Serialize)]
+struct RunCancellationReport {
+    scope: &'static str,
+    outcome: &'static str,
+    tasks: BTreeMap<String, Disposition>,
+}
+
+impl RunCancellationReport {
+    fn new(cancellation: &RunCancellation) -> Self {
+        Self {
+            scope: "run",
+            outcome: match cancellation.outcome() {
+                RunCancellationOutcome::Cancelled => "cancelled",
+                RunCancellationOutcome::Unresolved => "unresolved",
+                RunCancellationOutcome::PartiallyCompleted => "partially_completed",
+                RunCancellationOutcome::AlreadyCompleted => "already_completed",
+            },
+            tasks: cancellation
+                .tasks
+                .iter()
+                .map(|(task, outcome)| (task.clone(), Disposition::of(*outcome)))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -4417,6 +4509,8 @@ struct Report {
     placement_revision: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keyed_children: Option<KeyedChildInspection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancellation: Option<RunCancellationReport>,
 }
 
 #[derive(Serialize)]
@@ -4602,6 +4696,16 @@ fn report_with_keyed(
     placement_revision: Option<i64>,
     keyed_children: Option<KeyedChildInspection>,
 ) -> Result<bool> {
+    report_inspection(snapshot, link, placement_revision, keyed_children, None)
+}
+
+fn report_inspection(
+    snapshot: Vec<TaskSnapshot>,
+    link: Option<&PreviewRerun>,
+    placement_revision: Option<i64>,
+    keyed_children: Option<KeyedChildInspection>,
+    cancellation: Option<&RunCancellation>,
+) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     let mut follow_ups = TerminalRules::new();
@@ -4749,6 +4853,7 @@ fn report_with_keyed(
         rerun: link.map(RerunReport::new).transpose()?,
         placement_revision,
         keyed_children,
+        cancellation: cancellation.map(RunCancellationReport::new),
     })?;
     Ok(all_succeeded)
 }

@@ -189,6 +189,7 @@ fn stock_named_graph_cannot_be_retrofitted_with_placement() {
     assert_eq!(placement::head(&store.conn).unwrap(), None);
 
     let binding = TaskPlacement {
+        runtime: None,
         task: fanout.producer.id.task.clone(),
         capabilities: Default::default(),
     }
@@ -261,6 +262,7 @@ fn configured_stock_named_install_is_atomic_and_claims_use_the_accepted_head() {
             (
                 name.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: name,
                     capabilities,
                 },
