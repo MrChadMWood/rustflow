@@ -19,6 +19,7 @@ pub struct MappedConditionQuery<'a> {
     pub task: &'a str,
     pub input: &'a str,
     pub asset_binding: &'a str,
+    /// Optional comparison against the latest exact materialization at `at`.
     pub materialization: Option<&'a str>,
 }
 
@@ -205,14 +206,39 @@ impl Snapshot<'_> {
         if !selected.slices().contains(&assigned) {
             return Err(EVIDENCE_MISMATCH);
         }
-        let materialization = query
-            .materialization
-            .map(|id| {
-                asset::content_ref(id, "materialization")?;
-                let sequence = birth(c, id)?;
-                if sequence > cut.sequence {
-                    return Err(CUT_UNAVAILABLE);
-                }
+        if let Some(id) = query.materialization {
+            asset::content_ref(id, "materialization")?;
+            if birth(c, id)? > cut.sequence {
+                return Err(CUT_UNAVAILABLE);
+            }
+        }
+        let (completion, launch) = child_facts(
+            c,
+            p,
+            at,
+            query.workflow,
+            producer_command,
+            &upstream,
+            source.selection(),
+        )?;
+        let latest = match completion {
+            Some(completed) => latest_materialization(
+                c,
+                p,
+                &owner,
+                (completed, at),
+                producer_command,
+                query.asset_binding,
+            )?,
+            None => None,
+        };
+        if let Some(expected) = query.materialization
+            && latest.as_ref().is_none_or(|(id, _)| expected != id)
+        {
+            return Err(EVIDENCE_MISMATCH);
+        }
+        let materialization = latest
+            .map(|(id, sequence)| {
                 let pair = self.read_workflow_mapped_pair_inner(MappedPairQuery {
                     at: MappedHistoryCut {
                         cut: PortCut { sequence, ..cut },
@@ -222,7 +248,7 @@ impl Snapshot<'_> {
                     input: &input,
                     relation,
                     anchor: target.selection(),
-                    materialization: id,
+                    materialization: &id,
                 })?;
                 if pair.asset_binding != query.asset_binding || pair.slice != assigned {
                     return Err(EVIDENCE_MISMATCH);
@@ -230,15 +256,6 @@ impl Snapshot<'_> {
                 Ok((pair.accepted, sequence))
             })
             .transpose()?;
-        let (absence_proven, launch) = child_facts(
-            c,
-            p,
-            at,
-            query.workflow,
-            producer_command,
-            &upstream,
-            source.selection(),
-        )?;
         let activity = match &launch {
             ChildActivity::Idle => Activity::Idle,
             ChildActivity::Permitted(id) => Activity::InFlight { reference: id },
@@ -282,7 +299,7 @@ impl Snapshot<'_> {
                 let exact_child = slice == &assigned;
                 Ok(SliceFacts {
                     cut,
-                    absence_proven: exact_child && absence_proven,
+                    absence_proven: false,
                     materialized_at: match evidence {
                         Evidence::Accepted(_) => {
                             materialization.as_ref().map(|(_, sequence)| *sequence)
@@ -361,6 +378,57 @@ fn birth(c: &Connection, id: &str) -> Result<u64, Error> {
     u64::try_from(birth).map_err(|_| Error("CORRUPT_STORE"))
 }
 
+fn latest_materialization(
+    c: &Connection,
+    p: &OperationalProfile,
+    owner: &OwnerStamp,
+    (completed, at): (i64, i64),
+    child: &str,
+    binding: &str,
+) -> Result<Option<(String, u64)>, Error> {
+    // Registration follows completion and has its own fact before native
+    // acceptance can be observed. The facts primary key supplies reverse cut
+    // order without sorting or consulting records born after `at`.
+    let mut statement = c
+        .prepare(
+            "SELECT substr(entity_id,1,256), length(CAST(entity_id AS BLOB)), sequence
+             FROM facts
+             WHERE sequence>?1 AND sequence<=?2 AND kind='ASSET_RECORD_REGISTERED'
+               AND entity_id GLOB 'materialization:*'
+             ORDER BY sequence DESC LIMIT ?3",
+        )
+        .map_err(db_error)?;
+    let limit = i64::try_from(p.query_rows).map_err(|_| Error("RESOURCE_LIMIT"))?;
+    let mut rows = statement
+        .query(params![completed, at, limit])
+        .map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        read_operation::step(c, 1)?;
+        let length: i64 = row.get(1).map_err(db_error)?;
+        if !(1..=256).contains(&length) {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        let id: String = row.get(0).map_err(db_error)?;
+        let sequence: i64 = row.get(2).map_err(db_error)?;
+        let sequence = u64::try_from(sequence).map_err(|_| Error("CORRUPT_STORE"))?;
+        let original = birth(c, &id)?;
+        if original > sequence {
+            return Err(Error("CORRUPT_STORE"));
+        }
+        if original < sequence {
+            continue; // Re-registering an immutable record is not an update.
+        }
+        let record = assets::registered_view(c, p, owner, at, &id)?;
+        if record["payload"]["producer_command_id"] == child
+            && record["payload"]["asset_binding_id"] == binding
+        {
+            return Ok(Some((id, original)));
+        }
+    }
+    // Exhausting the bounded scan is never proof of missing coverage.
+    Ok(None)
+}
+
 enum ChildActivity {
     Idle,
     Permitted(String),
@@ -375,13 +443,13 @@ fn child_facts(
     child: &str,
     upstream: &TaskPort,
     source: &PartitionSelection,
-) -> Result<(bool, ChildActivity), Error> {
+) -> Result<(Option<i64>, ChildActivity), Error> {
     let admission = runtime_admissions::load(c, p, child)?;
     let Some(admission) = admission else {
-        return Ok((true, ChildActivity::Unknown));
+        return Ok((None, ChildActivity::Unknown));
     };
     if sequence(&admission["committed_sequence"])? > cut {
-        return Ok((true, ChildActivity::Unknown));
+        return Ok((None, ChildActivity::Unknown));
     }
     if admission["command"]["arguments"]["workflow_id"] != workflow
         || admission["command"]["arguments"]["task_path"] != upstream.owner().task_path()
@@ -391,18 +459,20 @@ fn child_facts(
         return Err(EVIDENCE_MISMATCH);
     }
     let completion = task_completions::read(c, p, child)?;
-    if let Some(receipt) = completion
-        && sequence(&receipt["committed_sequence"])? <= cut
-    {
-        let can_materialize = receipt["execution"] == "SUCCEEDED"
-            && receipt["shutdown"] == "QUIESCENT"
-            && receipt["outputs"][upstream.name()]["presence"] == "PRESENT";
-        let activity = if receipt["shutdown"] == "QUIESCENT" {
-            ChildActivity::Idle
-        } else {
-            ChildActivity::Unknown
-        };
-        return Ok((!can_materialize, activity));
+    if let Some(receipt) = completion {
+        let committed = sequence(&receipt["committed_sequence"])?;
+        if committed <= cut {
+            let quiescent = receipt["shutdown"] == "QUIESCENT";
+            let named_output = quiescent
+                && receipt["execution"] == "SUCCEEDED"
+                && receipt["outputs"][upstream.name()]["presence"] == "PRESENT";
+            let activity = if quiescent {
+                ChildActivity::Idle
+            } else {
+                ChildActivity::Unknown
+            };
+            return Ok((named_output.then_some(committed), activity));
+        }
     }
     let launch_id = text(&admission["launch_intent_id"])?;
     let (launch, _) = launch::read_body_at(c, p, launch_id, cut)?;
@@ -417,9 +487,7 @@ fn child_facts(
     } else {
         ChildActivity::Unknown
     };
-    // Materialization requires a successful quiescent completion of this
-    // immutable child command. Other children and runs are outside the scope.
-    Ok((true, activity))
+    Ok((None, activity))
 }
 
 fn candidate_json(candidate: &Candidate<'_>) -> Value {

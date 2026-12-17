@@ -148,7 +148,6 @@ in a prepared local SQLite workspace:
   "task": "down",
   "input": "payload",
   "asset_binding": "<registered asset binding ID for the assigned source slice>",
-  "materialization": "<exact materialization ID>",
   "at": "42",
   "since": "40"
 }
@@ -163,20 +162,24 @@ sensor evaluation history. The workflow supplies its original target
 assignment, named producer output, TIME pins and registered relation; the
 reader enumerates the relation's source slices for that assignment. It
 validates that the selected binding names the exact producer Definition,
-environment, output and source coordinate. Use the binding and receipt IDs from the
-[native asset registry](../formats/native-assets-candidate.md). You can omit
-`materialization` when no exact receipt is known.
+environment, output and source coordinate. Use the binding ID from the
+[native asset registry](../formats/native-assets-candidate.md). The optional
+`materialization` field checks the ID against the evidence resolved at `at`.
+An older, crossed or future ID is refused.
 
 The report evaluates `(missing OR newly_accepted) AND NOT in_flight` over
 those slices. Coverage and activity apply only to the original workflow's
-assigned producer child. Before that child's completion, native history
-proves that the child has no materialization. A retained permitted launch is
-`in_flight`; a proven quiescent completion is `idle`. A successful named
-output alone leaves materialization coverage `unknown`. An exact supplied
-materialization is verified against the original child and named output,
-then classified using its registration sequence rather than the earlier task
-completion sequence. Its `accepted.commit` is the workspace producer
-command ID. Other mapped members remain `unknown`. Aggregate
+assigned producer child. A retained permitted launch is `in_flight`; a
+proven quiescent completion is `idle`. After a successful completion with the
+named output present, the reader searches registration history backward from
+`at` for the latest original materialization of that child and binding. It
+verifies the exact producer and result and uses the original registration
+sequence for the delta. Re-registering an immutable record does not make it
+newly accepted. Its `accepted.commit` is the workspace producer command ID.
+The reader examines at most the workspace profile's query-row limit of
+materialization registration facts, under the native read budget. Coverage
+stays `unknown` when no exact evidence is proven, including when the row limit
+prevents resolution. Other mapped members remain `unknown`. Aggregate
 `any_updated` and `any_in_flight` use `null` for unknown. Invalid or crossed
 selectors refuse rather than falling back to a newer cut.
 

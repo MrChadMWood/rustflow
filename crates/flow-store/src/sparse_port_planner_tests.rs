@@ -246,12 +246,13 @@ fn exercise_sparse(executable: bool) {
 
 fn check_stock_condition(
     path: &std::path::Path,
-    profile: &OperationalProfile,
+    store: &mut Store<'_>,
     [active, completed, accepted, fresh]: [i64; 4],
     workflow: &str,
     asset_binding: &str,
     materialization: &str,
 ) {
+    let profile = store.profile;
     let reader = Snapshot::open(path, profile).unwrap();
     let incarnation = reader.header["incarnation"].as_str().unwrap().to_owned();
     let workspace = reader.header["workspace_id"].as_str().unwrap().to_owned();
@@ -277,7 +278,7 @@ fn check_stock_condition(
         task: "down",
         input: "x",
         asset_binding,
-        materialization: Some(materialization),
+        materialization: None,
     };
     let read = |query| {
         let reader = Snapshot::open(path, profile).unwrap();
@@ -295,11 +296,10 @@ fn check_stock_condition(
     let active_report = read(MappedConditionQuery {
         at: at(active),
         since: active.try_into().unwrap(),
-        materialization: None,
         ..query
     })
     .unwrap();
-    assert_eq!(active_report["candidates"][0]["coverage"], "missing");
+    assert_eq!(active_report["candidates"][0]["coverage"], "unknown");
     assert_eq!(
         active_report["candidates"][0]["decision"],
         "false_in_flight"
@@ -308,12 +308,15 @@ fn check_stock_condition(
     let completed_report = read(MappedConditionQuery {
         at: at(completed),
         since: active.try_into().unwrap(),
-        materialization: None,
         ..query
     })
     .unwrap();
     assert_eq!(completed_report["candidates"][0]["coverage"], "unknown");
     assert_eq!(completed_report["candidates"][0]["activity"], "idle");
+    assert_eq!(
+        completed_report["candidates"][0]["decision"],
+        "unknown_coverage"
+    );
     let accepted_query = MappedConditionQuery {
         at: at(accepted),
         since: completed.try_into().unwrap(),
@@ -338,6 +341,18 @@ fn check_stock_condition(
     assert_eq!(accepted_report["execution_authorized"], false);
     let current_report = read(query).unwrap();
     assert_eq!(current_report["candidates"][0]["decision"], "false_current");
+    assert_eq!(
+        current_report["candidates"][0]["accepted"]["materialization_id"],
+        materialization,
+    );
+    assert_eq!(
+        read(MappedConditionQuery {
+            materialization: Some(materialization),
+            ..query
+        })
+        .unwrap(),
+        current_report
+    );
     assert!(current_report["any_updated"].is_null());
     assert_eq!(
         read(MappedConditionQuery {
@@ -365,6 +380,7 @@ fn check_stock_condition(
         MappedConditionQuery {
             at: at(completed),
             since: completed.try_into().unwrap(),
+            materialization: Some(materialization),
             ..query
         },
         MappedConditionQuery {
@@ -402,7 +418,7 @@ fn check_stock_condition(
         let mut request = object!({
             "version":2, "workspace":path, "workspace_id":workspace, "incarnation":incarnation,
             "workflow_id":workflow, "task":"down", "input":"x", "asset_binding":asset_binding,
-            "materialization":materialization, "at":accepted.to_string(), "since":completed.to_string()
+            "at":accepted.to_string(), "since":completed.to_string()
         });
         let invoke = |request: &Value| {
             let mut file = std::fs::OpenOptions::new()
@@ -429,6 +445,97 @@ fn check_stock_condition(
         request["activity"] = "idle".into();
         assert!(!invoke(&request).status.success());
     }
+
+    // Register a second original for the same child, plus a later valid
+    // materialization of the same output and coordinate under another binding.
+    let owner = store.stamp();
+    let producer = current_report["producer_command_id"].as_str().unwrap();
+    let second = store
+        .record_asset_materialization(
+            &owner,
+            &event("command", 340),
+            asset_binding,
+            producer,
+            &object!({"tag":"map","entries":{"revision":{"tag":"text","value":"second"}}}),
+        )
+        .unwrap();
+    let second_id = second["record"]["record_id"].as_str().unwrap();
+    let second_cut = Snapshot::open(path, profile).unwrap().cut;
+    let reader = Snapshot::open(path, profile).unwrap();
+    let mut crossed = reader.asset_record(asset_binding).unwrap()["record"]["payload"].clone();
+    let mut crossed_producer = reader
+        .asset_record(crossed["target"]["producer_binding_id"].as_str().unwrap())
+        .unwrap()["record"]["payload"]
+        .clone();
+    drop(reader);
+    crossed["scope"]["resource_scope"] = "crossed".into();
+    crossed_producer["scope"] = crossed["scope"].clone();
+    crossed["target"]["producer_binding_id"] =
+        asset_record(store, &owner, 341, "producer_binding", crossed_producer).into();
+    let crossed_binding = asset_record(store, &owner, 342, "asset_binding", crossed);
+    let before_crossed = Snapshot::open(path, profile).unwrap().cut;
+    let report = read(MappedConditionQuery {
+        at: at(before_crossed),
+        asset_binding: &crossed_binding,
+        ..query
+    })
+    .unwrap();
+    assert_eq!(report["candidates"][0]["decision"], "unknown_coverage");
+    let crossed = store
+        .record_asset_materialization(
+            &owner,
+            &event("command", 343),
+            &crossed_binding,
+            producer,
+            &object!({"tag":"map","entries":{}}),
+        )
+        .unwrap();
+    let crossed_id = crossed["record"]["record_id"].as_str().unwrap();
+    // A fresh intent for the first record does not change its original birth.
+    let replay = store
+        .record_asset_materialization(
+            &owner,
+            &event("command", 344),
+            asset_binding,
+            producer,
+            &object!({"tag":"map","entries":{}}),
+        )
+        .unwrap();
+    assert_eq!(replay["record"]["record_id"], materialization);
+    let latest_cut = Snapshot::open(path, profile).unwrap().cut;
+    let latest_query = MappedConditionQuery {
+        at: at(latest_cut),
+        ..query
+    };
+    let latest_report = read(latest_query).unwrap();
+    assert_eq!(latest_report["candidates"][0]["decision"], "eligible");
+    assert_eq!(
+        latest_report["candidates"][0]["accepted"]["materialization_id"],
+        second_id
+    );
+    assert_eq!(
+        latest_report["candidates"][0]["materialized_at"],
+        second_cut.to_string()
+    );
+    for selector in [materialization, crossed_id] {
+        assert_eq!(
+            read(MappedConditionQuery {
+                materialization: Some(selector),
+                ..latest_query
+            }),
+            Err(Error("MAPPED_CONDITION_EVIDENCE_MISMATCH"))
+        );
+    }
+    assert_eq!(read(query).unwrap(), current_report);
+    assert_eq!(read(accepted_query).unwrap(), accepted_report);
+    assert_eq!(
+        read(MappedConditionQuery {
+            since: second_cut as u64,
+            ..latest_query
+        })
+        .unwrap()["candidates"][0]["decision"],
+        "false_current"
+    );
 }
 
 fn exercise(fixture: PartitionPlannerFixture) {
@@ -782,14 +889,6 @@ impl Sparse {
             binding,
             id,
         );
-        check_stock_condition(
-            path,
-            profile,
-            [active_cut, before_cut, original_cut, fresh_cut],
-            workflow,
-            binding,
-            id,
-        );
         let expected_cut = PortCut {
             namespace: namespace["workspace_id"].as_str().unwrap(),
             sequence: original_cut.try_into().unwrap(),
@@ -1002,6 +1101,14 @@ impl Sparse {
             .unwrap();
             assert_eq!(alternate.connection.total_changes(), 0);
         }
+        check_stock_condition(
+            path,
+            store,
+            [active_cut, before_cut, original_cut, fresh_cut],
+            workflow,
+            binding,
+            id,
+        );
     }
 
     fn check_replayed_inputs(
