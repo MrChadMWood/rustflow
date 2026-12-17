@@ -303,6 +303,8 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
         || (named_json && (cutoff || checkpoint))
         || (head.owned_domains && (cutoff || checkpoint || named_json))
+        // Owned managed-object graphs have no passive copy validator yet.
+        || (head.owned_domains && ordinary_object::exists(tx)?)
     {
         return Err(Error::UnsupportedFormat);
     }

@@ -1,4 +1,12 @@
-"""Exercise installed fixed owned domains on dedicated socket-only PostgreSQL."""
+"""Exercise installed fixed owned domains on dedicated socket-only PostgreSQL.
+
+The default journey uses scalar tasks. ``--retain-active`` runs the explicit
+retained-active handoff. ``--objects`` runs owned domains over a managed local
+object graph: the in-flight producer's encoded bytes are verified and accepted
+once across a retained handoff, the stale owner admits nothing further, and
+an ordinary drain-first fresh handoff then lets the replacement decode the
+retained object.
+"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -374,6 +382,159 @@ def retained_journey(pg):
     case.effects(("a_hold", "b_producer", "c_consumer"))
 
 
+OBJECT_SOURCE = """\
+from pathlib import Path
+from time import monotonic, sleep
+from flow_sdk.local import task
+
+PAYLOAD = "owned-object:caf\u00e9\U0001f680" * (48 * 1024)
+
+def enter(name):
+    with Path(name + ".effect").open("ab") as effects:
+        effects.write(b"once\\n")
+
+def wait_for_release(name):
+    limit = monotonic() + 45
+    while not Path(name).exists():
+        assert monotonic() < limit
+        sleep(0.02)
+
+@task(output_codec="json")
+def a_producer():
+    enter("a_producer")
+    wait_for_release("release")
+    return {"payload": PAYLOAD, "rows": [1, None, False, 2.5]}
+
+@task(inputs={"value": "a_producer"})
+def b_consumer(value):
+    assert value == {"payload": PAYLOAD, "rows": [1, None, False, 2.5]}
+    enter("b_consumer")
+    return len(value["payload"])
+
+@task(output_codec="json")
+def c_sibling():
+    enter("c_sibling")
+    return {"sibling": [True, None], "payload": PAYLOAD}
+"""
+OBJECT_PAYLOAD_CHARS = len("owned-object:caf\u00e9\U0001f680") * 48 * 1024
+
+
+def object_configuration():
+    return {
+        "groups": {"pipeline": {"tasks": ["a_producer", "b_consumer", "c_sibling"]}},
+        "profiles": {"original": {}, "replacement": {}},
+        "domains": {
+            "pipeline": {"members": {"groups": [{"name": "pipeline", "scope": "direct"}]},
+                         "owner_slot": "original"},
+        },
+    }
+
+
+def object_journey(pg):
+    """R32-M6-01 owned managed objects through the installed CLI and SDK."""
+    from ordinary_objects import check_object
+
+    case = Case(pg, "owned_objects", True)
+    case.source.write_text(OBJECT_SOURCE, encoding="utf-8")
+    case.set_policy(object_configuration())
+    cas = case.cwd / "cas"
+    flow = pg.flow
+
+    def command(op):
+        return [flow, op, case.source, "--postgres", "--artifact-root", cas, "--placement", case.config]
+
+    def operator(op, domain, token=None, worker=None, *, slot=None, retain=False):
+        return [flow, "placement-domain", op, domain, "--postgres",
+                *(["--token", token] if token is not None else []),
+                *(["--worker-incarnation", worker] if worker is not None else []),
+                *(["--worker-slot", slot] if slot is not None else []),
+                *(["--retain-active"] if retain else [])]
+
+    def inspect(domain):
+        return json.loads(case.run("inspect owned object domain", operator("inspect", domain)))
+
+    def sdk(op, domain, *args):
+        return json.loads(case.run("SDK placement domain", [
+            flow.with_name("python"), "-I", "-c", SDK, op, domain, *args,
+        ]))
+
+    admissions = """
+        SELECT a.task, a.worker, a.state, s.generation
+        FROM flow_native_v1.attempt a
+        JOIN flow_native_v1.scheduling_domain_admission s ON s.attempt = a.id
+        ORDER BY a.task, a.epoch
+    """
+    acceptance = "SELECT task, attempt, commit_id, outcome FROM flow_native_v1.acceptance ORDER BY task"
+    case.set_policy(object_configuration() | {"prefer": {"a_producer": "original"}})
+    case.run("owned objects refuse preference", command("run"), codes=(2,))
+    case.set_policy(object_configuration())
+    require(not cas.exists(), "refused owned object run created an artifact root")
+    with case.live(command("run")) as original:
+        try:
+            wait_for(case.cwd / "a_producer.effect", original)
+            pipeline = inspect("pipeline")
+            owner = pipeline["eligible_registered_workers"]["original"]
+            replacement = pipeline["eligible_registered_workers"]["replacement"]
+            [active] = case.attempts()
+            require(active[0] == "a_producer" and active[2] == owner and active[-1] == "active",
+                    "original owner did not admit the object producer")
+            drained = sdk("drain", "pipeline", pipeline["token"])
+            case.run("ordinary handoff waits for the in-flight object task",
+                     operator("handoff", "pipeline", drained["token"], replacement), codes=(2,))
+            moved = sdk("handoff-retain", "pipeline", drained["token"], replacement)
+            require(moved["owner"] == replacement and moved["generation"] == 2 and not moved["draining"],
+                    "retained handoff did not publish the replacement generation")
+            require(case.attempts() == [active], "domain transfer changed the in-flight object claim")
+        finally:
+            case.release.touch()
+        report = json.loads(case.result("stale owner publishes its admitted object", original, (1,)))
+    require(report["tasks"]["b_consumer"] == {"status": "pending"}
+            and report["tasks"]["c_sibling"] == {"status": "pending"},
+            f"stale owner admitted work under its old grant: {report}")
+    blob = check_object(report["tasks"]["a_producer"], "json", cas)
+    require(json.loads(blob.read_bytes())["rows"] == [1, None, False, 2.5],
+            "accepted object bytes are not the producer's encoded result")
+    [receipt] = case.rows(acceptance)
+    require(receipt[0] == "a_producer" and receipt[1] == active[1],
+            "object result was not accepted once on the original fence")
+    require(case.rows(admissions) == [("a_producer", owner, "complete", "1")],
+            "stale owner admitted new work")
+
+    # Ordinary drain-first transfer: with no active member, replace the idle
+    # replacement with a fresh incarnation of the original slot.
+    idle = sdk("drain", "pipeline", moved["token"])
+    case.run("refuse the pre-handoff token", operator("handoff", "pipeline", drained["token"], slot="original"),
+             codes=(2,))
+    fresh_grant = sdk("handoff-fresh", "pipeline", idle["token"], "original")
+    fresh = fresh_grant["owner"]
+    require(fresh not in (owner, replacement) and fresh_grant["generation"] == 3
+            and fresh_grant["placement_revision"] == 2 and not fresh_grant["draining"],
+            "settled fresh handoff did not advance the generation once")
+    case.set_policy(object_configuration() | {"expected_revision": 1})
+    case.run("refuse resume at the superseded roster revision", command("resume"), codes=(2,))
+    case.set_policy(object_configuration() | {"expected_revision": 2})
+    final = json.loads(case.run("fresh owner decodes the retained object", command("resume"), codes=(0,)))
+    require(final["tasks"]["a_producer"] == report["tasks"]["a_producer"]
+            and final["tasks"]["b_consumer"]["value"] == OBJECT_PAYLOAD_CHARS,
+            f"consumer did not decode the accepted object: {final}")
+    check_object(final["tasks"]["c_sibling"], "json", cas)
+    require(case.rows(admissions) == [
+        ("a_producer", owner, "complete", "1"),
+        ("b_consumer", fresh, "complete", "3"),
+        ("c_sibling", fresh, "complete", "3"),
+    ], "fresh owner admissions or generations are wrong")
+    rows = case.rows(acceptance)
+    require(len(rows) == 3 and receipt in rows and len({row[0] for row in rows}) == 3,
+            "an object task was accepted more than once")
+    case.effects(("a_producer", "b_consumer", "c_sibling"))
+    case.source.unlink()
+    case.config.unlink()
+    require(json.loads(case.inspect()) == final and inspect("pipeline") == fresh_grant,
+            "source-free inspection lost the owned object state")
+    case.run("no passive copy route for owned object graphs",
+             [flow, "recovery-status", "--postgres"], codes=(2,))
+
+
 def check_passive_restore(case, final, owned, operator, stale_fence_probe):
     pg = case.journey
     source = case.pg
@@ -493,8 +654,11 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
     parser.add_argument("--stale-fence-probe", type=Path, help="exact-cut local_preview_postgres test executable")
-    parser.add_argument("--retain-active", action="store_true",
-                        help="run only the explicit retained-active handoff journey")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--retain-active", action="store_true",
+                      help="run only the explicit retained-active handoff journey")
+    mode.add_argument("--objects", action="store_true",
+                      help="run only the owned managed-object journey")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rf-owned-install-") as directory:
         pg = Journey(Path(directory), shutil.which("docker"))
@@ -502,10 +666,14 @@ def main():
         with pg.server(args.image, expected_major=16):
             if args.retain_active:
                 retained_journey(pg)
+            elif args.objects:
+                object_journey(pg)
             else:
                 journey(pg, args.stale_fence_probe.resolve(strict=True) if args.stale_fence_probe else None)
     if args.retain_active:
         print("PASS installed PostgreSQL owned domains: retained active claim and stale owner refusal")
+    elif args.objects:
+        print("PASS installed PostgreSQL owned domains: managed objects across retained and settled handoff")
     else:
         print("PASS installed PostgreSQL owned domains: fresh handoff, held work, and validated inactive copy")
 

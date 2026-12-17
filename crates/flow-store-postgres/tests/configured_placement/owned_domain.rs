@@ -966,3 +966,334 @@ fn retained_active_handoff_keeps_claims_and_fences_the_stale_owner() {
         Some(fresh_worker.as_str())
     );
 }
+
+/// R32-M6-01 owned managed objects: a fixed domain over a local managed-object
+/// graph uses the shared placed object plan, claims and verified acceptance.
+/// The grant only selects who may admit. Object bytes are verified before
+/// the single acceptance; a retained handoff of an in-flight object task
+/// keeps its fence, and neither the stale owner nor the replacement can admit
+/// a duplicate.
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database and Unix socket"]
+fn owned_object_domain_accepts_verified_bytes_once_across_retained_handoff() {
+    use flow_model::{
+        artifact_ref::ArtifactRef,
+        ordinary_object::{CodecId, ObjectCodec, ObjectPlan},
+    };
+    use flow_store::native_artifacts::LocalArtifacts;
+    use flow_store_postgres::ActiveTasks::{Retain, Settle};
+    use std::os::unix::fs::DirBuilderExt;
+
+    const BYTES: &[u8] = br#"{"rows":[1,2,3],"label":"owned"}"#;
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_OWNED_OBJECTS").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let mut config: tokio_postgres::Config = url.parse().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "owned-object-cas-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let cas = LocalArtifacts::initialize(&root, NAMESPACE).unwrap();
+
+    let mut admin = connect(&url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&url)));
+    let deployment = store.deployment().clone();
+    let codec = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: 4096,
+        module: None,
+    };
+    let objects = ObjectPlan {
+        outputs: BTreeMap::from([
+            ("producer".into(), codec.clone()),
+            ("sibling".into(), codec.clone()),
+        ]),
+    };
+    let [producer, sibling, consumer] = ["producer", "sibling", "consumer"].map(|name| {
+        let mut invocation = task(name);
+        invocation.output_contract = PostgresTasks::local_json_output_contract(&objects);
+        invocation
+    });
+    let predecessors = [producer.id.task.clone()];
+    let plan = [&producer, &sibling, &consumer].map(|invocation| PreviewSubmission {
+        invocation,
+        predecessors: if invocation.id == consumer.id {
+            &predecessors
+        } else {
+            &[]
+        },
+        retry: None,
+    });
+    let bindings: BTreeMap<_, _> = plan
+        .iter()
+        .map(|task| {
+            let task = &task.invocation.id.task;
+            (
+                task.clone(),
+                TaskPlacement {
+                    task: task.clone(),
+                    capabilities: ["artifact:managed".into(), "decoder:json-v1".into()].into(),
+                },
+            )
+        })
+        .collect();
+    let facts = |slot: &str| WorkerFacts {
+        slot: slot.into(),
+        capabilities: ["artifact:managed".into(), "decoder:json-v1".into()].into(),
+        supported: plan
+            .iter()
+            .map(|task| DefinitionRevision {
+                task: task.invocation.id.task.clone(),
+                revision: task.invocation.definition.clone(),
+            })
+            .collect(),
+        ..WorkerFacts::default()
+    };
+    let policy = PolicySnapshot {
+        tasks: bindings.keys().cloned().collect(),
+        groups: BTreeMap::from([(
+            "pipeline".into(),
+            TaskGroup {
+                tasks: bindings.keys().cloned().collect(),
+                ..TaskGroup::default()
+            },
+        )]),
+        workers: BTreeMap::from([
+            ("old".into(), facts("old")),
+            ("replacement".into(), facts("replacement")),
+        ]),
+        ..PolicySnapshot::default()
+    };
+    let domains = BTreeMap::from([("pipeline".into(), spec("pipeline", "old"))]);
+
+    // The scalar entry point refuses an object graph; validation and
+    // installation use the placed object pins.
+    assert!(matches!(
+        store.configure_owned_local_preview(&plan, &bindings, &policy, &domains),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    call(PostgresTasks::validate_owned_local_objects(
+        &plan,
+        &bindings,
+        &policy,
+        &domains,
+        Some(&objects),
+    ));
+    assert_eq!(counts(&mut admin), (0, 0, 0, 0));
+    let (revision, workers) = call(
+        store.configure_owned_local_objects(&plan, &bindings, &policy, &domains, &objects, None),
+    );
+    let old = workers["old"].as_str();
+    let replacement = workers["replacement"].as_str();
+    let (reopened, cut) = call(store.reopen_owned_local_objects(
+        &plan,
+        &bindings,
+        &policy,
+        &domains,
+        revision,
+        Some(&objects),
+    ));
+    assert_eq!(reopened.revision, revision);
+    assert_eq!(cut.len(), plan.len());
+    // An owned object graph cannot be reopened as a scalar graph, nor can
+    // shared placement replace its policy.
+    assert!(
+        store
+            .reopen_owned_local_objects(&plan, &bindings, &policy, &domains, revision, None)
+            .is_err()
+    );
+    assert!(matches!(
+        store.configure_local_json_placement(
+            &plan,
+            &bindings,
+            Some((revision, &cut)),
+            &policy,
+            &objects,
+            None
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+
+    let g1 = DomainGrant {
+        domain: "pipeline",
+        placement_revision: revision,
+        generation: 1,
+    };
+    let g2 = DomainGrant {
+        generation: 2,
+        ..g1
+    };
+    let mut control = call(Control::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        deadline(),
+    ));
+    // Shared object claims and ungranted claims miss; only the grant admits.
+    assert!(
+        call(control.claim_placed_json(&producer.id, old, 60_000, revision, deadline())).is_none()
+    );
+    assert!(call(store.claim(&producer.id, old, 60_000)).is_none());
+    assert!(
+        call(control.claim_owned_ordinary(&producer.id, replacement, 60_000, g1, deadline()))
+            .is_none()
+    );
+    let admitted =
+        call(control.claim_owned_ordinary(&producer.id, old, 60_000, g1, deadline())).unwrap();
+
+    // Drain-first; ordinary handoff still waits for the in-flight object task.
+    call(store.drain_owned_domain(g1));
+    assert!(matches!(
+        store.handoff_owned_domain(g1, replacement, Settle),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let moved = call(store.handoff_owned_domain(g1, replacement, Retain));
+    assert_eq!(
+        (moved.generation, moved.owner.as_deref(), moved.draining),
+        (2, Some(replacement), false)
+    );
+    let attempts = counts(&mut admin).3;
+    for (id, who, grant) in [
+        (&sibling.id, old, g1),
+        (&sibling.id, old, g2),
+        (&producer.id, replacement, g2),
+        (&consumer.id, replacement, g2),
+    ] {
+        assert!(call(control.claim_owned_ordinary(id, who, 60_000, grant, deadline())).is_none());
+    }
+    assert_eq!(counts(&mut admin).3, attempts);
+
+    // The retained attempt renews and publishes on its original fence. Its
+    // managed bytes are verified before the one acceptance.
+    assert!(call(control.renew(&admitted.fence, 60_000, deadline())) >= admitted.lease_until_ms);
+    let reference = ArtifactRef::local(NAMESPACE, &blob_digest(BYTES), BYTES.len() as u64).unwrap();
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference.clone())),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = Completion {
+        commit: format!("local:{}", admitted.fence.attempt),
+        fence: admitted.fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let mut accept = call(Acceptance::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        deadline(),
+    ));
+    let mut readback = call(Acceptance::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        deadline(),
+    ));
+    let receipts = |admin: &mut Client| -> i64 {
+        admin
+            .query_one("SELECT count(*) FROM flow_native_v1.acceptance", &[])
+            .unwrap()
+            .get(0)
+    };
+    assert!(matches!(
+        accept.complete_preview_json_object(
+            &completion,
+            &bundle,
+            (&cas, 4096),
+            true,
+            deadline(),
+            deadline
+        ),
+        Err(Error::Artifact(_))
+    ));
+    assert_eq!(receipts(&mut admin), 0);
+    assert_eq!(cas.install(BYTES, 4096, deadline()).unwrap(), reference);
+    let receipt = call(accept.complete_preview_json_object(
+        &completion,
+        &bundle,
+        (&cas, 4096),
+        true,
+        deadline(),
+        deadline,
+    ));
+    assert_eq!(receipt.completion, completion);
+    assert_eq!(
+        call(readback.lookup_preview_json(&completion, Some(&bundle), true, deadline())),
+        Some(receipt.clone())
+    );
+    // A different result on the same fence is not a second acceptance.
+    let other = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(true)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    assert!(
+        accept
+            .complete_preview_json_inline(
+                &Completion {
+                    outcome: other.outcome_digest(),
+                    ..completion.clone()
+                },
+                Some(&other),
+                true,
+                deadline(),
+            )
+            .is_err()
+    );
+    assert_eq!(receipts(&mut admin), 1);
+
+    // The replacement admits the consumer once under its generation, pinned
+    // to the original producer receipt.
+    let dependent =
+        call(control.claim_owned_ordinary(&consumer.id, replacement, 60_000, g2, deadline()))
+            .unwrap();
+    assert_eq!(dependent.predecessors.len(), 1);
+    assert_eq!(dependent.predecessors[0].commit, completion.commit);
+    assert!(
+        call(control.claim_owned_ordinary(&consumer.id, replacement, 60_000, g2, deadline()))
+            .is_none()
+    );
+    let next = call(control.claim_owned_ordinary(&sibling.id, replacement, 60_000, g2, deadline()))
+        .unwrap();
+    assert_eq!(next.fence.epoch, 1);
+    assert_eq!(
+        admissions(&mut admin),
+        [
+            ("consumer".into(), replacement.into(), "active".into(), 2),
+            ("producer".into(), old.into(), "complete".into(), 1),
+            ("sibling".into(), replacement.into(), "active".into(), 2),
+        ]
+    );
+    // There is no passive copy validator for owned object graphs yet.
+    assert!(matches!(
+        PostgresTasks::local_preview_recovery_status(&mut admin),
+        Err(Error::UnsupportedFormat)
+    ));
+}

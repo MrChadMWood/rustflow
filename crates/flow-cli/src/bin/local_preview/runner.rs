@@ -1474,11 +1474,16 @@ fn command() -> Result<u8> {
                 .as_ref()
                 .is_some_and(placement::Config::has_owned_domains)
                 && (!matches!(backend, Backend::Postgres)
-                    || plan.artifacts
-                    || plan.has_objects()
                     || plan.has_named()
                     || plan.has_deferral()
-                    || artifact_root.is_some())
+                    || stop_after_attempt
+                    // Owned scalar graphs have no artifact root. Owned object
+                    // graphs use the placed local managed-object route.
+                    || if plan.has_objects() {
+                        !plan.is_placed_object_plan(false) || artifact_root.is_none()
+                    } else {
+                        plan.artifacts || artifact_root.is_some()
+                    })
             {
                 return Err(Error::PlacementUnsupported);
             }
@@ -1580,7 +1585,13 @@ fn command() -> Result<u8> {
                     let endpoint = SocketEndpoint::from_env()?;
                     if let Some(owned) = prepared.as_ref().filter(|config| config.domains.is_some())
                     {
-                        return scalar_postgres::run_owned(&endpoint, &python, mode, &graph, owned);
+                        return scalar_postgres::run_owned(
+                            &endpoint,
+                            &python,
+                            mode,
+                            (&graph, &plan, artifact_root.as_deref()),
+                            owned,
+                        );
                     }
                     if let Some(incarnation) = expected_incarnation {
                         let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;

@@ -210,6 +210,26 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         )
     }
 
+    /// Validate a placed local graph before a dedicated database exists.
+    pub(super) fn validate_placed_local(
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+    ) -> Result<(), Error> {
+        let deployment = Deployment {
+            namespace: NAMESPACE.into(),
+            incarnation: String::new(),
+        };
+        validate_request(
+            &deployment,
+            tasks,
+            objects,
+            &NO_DEADLINES,
+            Storage::LocalCas,
+            PlanRoute::Placed,
+        )
+        .map(drop)
+    }
+
     /// The manifest retains the full source codec plan, even for omitted
     /// invocations. The caller must have verified the exact link first.
     pub(super) fn linked_local_json(

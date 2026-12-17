@@ -2199,8 +2199,10 @@ def _run_request(
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
-        if "domains" in placement and (not postgres or artifact_root is not None):
-            raise ValueError("placement domains require dedicated PostgreSQL scalar execution")
+        if "domains" in placement and not postgres:
+            raise ValueError(
+                "placement domains require dedicated PostgreSQL scalar or managed-object execution"
+            )
     args, frame = _execution_request(
         command,
         source,

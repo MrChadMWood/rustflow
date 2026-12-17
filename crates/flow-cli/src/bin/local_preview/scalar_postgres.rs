@@ -1,15 +1,16 @@
 //! Dedicated Unix-socket owners for ordinary scalar and placed execution.
 
 use super::{
-    CohortMember, Error, Graph, Mode, Preparation, Publication, Result, Workers,
+    CohortMember, Error, Graph, Mode, ObjectPreflight, Plan, Preparation, Publication, Result,
+    Workers,
     admission::{Limits, LocalAdmission},
-    all_succeeded,
+    all_succeeded, artifact_store,
     child::LEASE_MS,
     lease::{
         Window,
         postgres::{CONTROL_FDS, EXCHANGE_BUDGET, ReservedControl},
     },
-    placement, postgres_cohort, report, run_postgres_workers,
+    placement, postgres_cohort, preflight_objects, report, run_postgres_workers,
     store::SocketEndpoint,
 };
 use flow_model::{
@@ -59,43 +60,76 @@ pub(super) fn run_owned(
     endpoint: &SocketEndpoint,
     python: &Path,
     mode: Mode,
-    graph: &Graph<'_>,
+    (graph, plan, artifact_root): (&Graph<'_>, &Plan, Option<&Path>),
     config: &placement::Prepared,
 ) -> Result<u8> {
     let tasks = graph.submissions();
     let domains = config.domains.as_ref().ok_or(Error::Contract)?;
-    let (store, revision) = match mode {
+    // An owned object graph uses the same retained object plan, input pins,
+    // claims, artifact verification and acceptance as shared placed objects.
+    let objects = graph.objects.as_ref();
+    let inputs = objects.map(|_| graph.input_bindings());
+    let (store, revision, cas) = match mode {
         Mode::Run => {
-            PostgresTasks::validate_owned_local_preview(
+            PostgresTasks::validate_owned_local_objects(
                 &tasks,
                 &config.bindings,
                 &config.snapshot,
                 domains,
+                objects,
             )
             .map_err(|_| Error::PlacementConfig)?;
+            if objects.is_some() {
+                endpoint.require_fresh()?;
+            }
+            let cas = artifact_store(plan, artifact_root, true)?;
             let mut store = endpoint.initialize()?;
-            let (revision, _) = store
-                .configure_owned_local_preview(&tasks, &config.bindings, &config.snapshot, domains)
-                .map_err(|_| Error::PlacementConflict)?;
-            (store, revision)
+            let (revision, _) = match objects {
+                None => store.configure_owned_local_preview(
+                    &tasks,
+                    &config.bindings,
+                    &config.snapshot,
+                    domains,
+                ),
+                Some(objects) => store.configure_owned_local_objects(
+                    &tasks,
+                    &config.bindings,
+                    &config.snapshot,
+                    domains,
+                    objects,
+                    inputs.as_ref(),
+                ),
+            }
+            .map_err(|_| Error::PlacementConflict)?;
+            (store, revision, cas)
         }
         Mode::Resume => (
             endpoint.open_read_only()?,
             config.expected.ok_or(Error::PlacementConfig)?,
+            artifact_store(plan, artifact_root, false)?,
         ),
         Mode::LinkedResume => return Err(Error::Contract),
     };
-    let owned = Arc::new(
-        store
-            .reopen_owned_local_preview(
-                &tasks,
-                &config.bindings,
-                &config.snapshot,
-                domains,
-                revision,
-            )
-            .map_err(|_| Error::PlacementConflict)?,
-    );
+    let (owned, cut) = store
+        .reopen_owned_local_objects(
+            &tasks,
+            &config.bindings,
+            &config.snapshot,
+            domains,
+            revision,
+            objects,
+        )
+        .map_err(|_| Error::PlacementConflict)?;
+    if objects.is_some() && matches!(mode, Mode::Resume) {
+        // Required predecessor bytes must still verify before any claim.
+        preflight_objects(
+            graph,
+            &cut,
+            cas.as_ref(),
+            ObjectPreflight::PlacedReplacement,
+        )?;
+    }
+    let owned = Arc::new(owned);
     let mut active = BTreeMap::<&str, BTreeSet<String>>::new();
     for domain in owned
         .domains
@@ -120,7 +154,12 @@ pub(super) fn run_owned(
         BTreeSet::new(),
         None,
     );
-    let mut cohort = postgres_cohort(endpoint, store, &workers, Route::PlacedScalar)?;
+    let route = if objects.is_some() {
+        Route::Json { placed: true }
+    } else {
+        Route::PlacedScalar
+    };
+    let mut cohort = postgres_cohort(endpoint, store, &workers, route)?;
     if cohort.workers.is_empty() {
         // A stopped/dormant cohort has no command workers to sweep expired
         // attempts. Resolve those via the ordinary recovery authority.
@@ -133,7 +172,7 @@ pub(super) fn run_owned(
     for worker in &mut cohort.workers {
         worker.owned = Some(Arc::clone(&owned));
     }
-    run_postgres_workers(cohort, python, workers, graph, None, None)
+    run_postgres_workers(cohort, python, workers, graph, None, cas.as_ref())
 }
 
 impl Cohort {
