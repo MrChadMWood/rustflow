@@ -283,6 +283,12 @@ PostgreSQL 16+ major set `RUSTFLOW_QUALIFY_PG_MAJOR` to the expected major (use
 pass is evidence for that artifact and interpreter, not for a newer source cut,
 the other ABI, or the full matrix.
 
+`tools/ordinary_placement_measurement.py` compares the configured one-worker,
+shared, affinity and owned-domain placement modes on the same installed wheel,
+with a skewed scalar DAG and a mid-run takeover. See
+`benchmarks/ordinary-placement-modes.md` for its oracle and measurement
+definitions.
+
 The fresh evidence directory contains native check logs, fixture diagnostics for
 MinIO, per-lane build and journey logs, and `SHA256SUMS` for each lane's wheel and
 exact Git source archive. The gate verifies the wheel's source provenance and

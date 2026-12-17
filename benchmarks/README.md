@@ -16,6 +16,11 @@ The [installed scalar baseline](ordinary-scalar-durability.md) compares one
 identical three-task DAG on SQLite and dedicated-socket PostgreSQL 16.4,
 with synchronous local commit on both.
 
+The [installed placement comparison](ordinary-placement-modes.md) runs one
+skewed scalar DAG under the one-worker, shared, affinity and owned-domain
+placement modes at equal durability, including a mid-run takeover for the
+shared and owned modes.
+
 ## Daily backfill: 1,000 historical partitions
 
 Use the normal installed [`flow backfill` campaign](../docs/runbooks/local-preview.md#run-a-fixed-utc-daily-backfill-campaign)
