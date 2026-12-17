@@ -132,6 +132,8 @@ def preview_databases():
         ("PREVIEW_MATERIALIZATION_LOST", "materialization_lost"),
         ("PREVIEW_MATERIALIZATION_BATCH", "materialization_batch"),
         ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
+        ("PREVIEW_MATERIALIZATION_PARTIAL", "materialization_partial"),
+        ("PREVIEW_MATERIALIZATION_PLACED", "materialization_placed"),
         ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
         *(
             (f"PREVIEW_{family}{suffix}", f"{family.lower()}{suffix.lower()}")
