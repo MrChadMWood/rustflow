@@ -1187,8 +1187,13 @@
         "R32-M3-03",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -EBs tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --restart-held",
+        "inputs": "An exact stock Linux preview wheel and matching CPython, an owner-private SQLite destination, and a disposable PostgreSQL 16.4 server from the cached image.",
+        "covers": "Kill the merge worker after destination commit and before native confirmation. Once its lease expires, verify that the exact attempt and original generation remain held with an unreleased native write reservation, including after PostgreSQL restart. Independent consumption progresses, and unavailable or crossed destination evidence cannot settle the hold. The original receipt settles the same attempt and releases only its reservation without repeating the effect.",
+        "limitations": "Same-host PostgreSQL coordination and a SQLite orders destination. This case does not establish physical stop after lease expiry, independent-host recovery, or general destination reattachment."
+      }
     },
     {
       "acceptance_id": "R32-W15",
