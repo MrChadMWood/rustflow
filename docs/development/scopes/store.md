@@ -197,6 +197,102 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --re
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-repair
 ```
 
+#### Large campaign resume (R32-E)
+
+`tests/installed/daily_backfill_large_resume.py` (selector
+`daily_backfill_large_resume`) settles a 4,096-day campaign (every 97th day
+nonempty) with 64-day request pages and an eight-day staging window through
+the public `flow backfill` commands. Every command is a fresh process; the
+journey resumes from the inspected durable position at each page boundary
+and fault. It loses the operator with SIGKILL at each crash point:
+
+| Point | Injection | Required result |
+| --- | --- | --- |
+| Before accepting a page, stage or apply | The journey holds `BEGIN IMMEDIATE` on `native.sqlite`; the command waits for the writer (5 s busy timeout) and is killed | No intent, evaluation, stage, apply or settled-prefix change |
+| After committing a page, stage or apply | An `LD_PRELOAD` shim sends SIGKILL to `flow-local` at its first write to standard output, which follows the commit | The work is retained (exactly one page for `queue`); the resumed command replays it |
+| Operator restart mid-campaign | Re-provision the same profile | The original registration reply, with no change |
+
+Before and after each crash, the immutable request intents (position, key and
+payload), page evaluations, accepted stage rows and apply bindings must be an
+exact prefix of the later ones: the expansion is never regenerated and no
+historical member is deleted. Provision creates no intent or evaluation.
+Accepted intents never exceed the settled prefix plus the staging window and
+one page, and equal 64 times the accepted pages. At the end there are 4,096
+intents in 64 pages and an accepted stage for every day. Paged inspection
+lists every member; sampled stage and apply receipts replay unchanged with the
+member's original stage commit, and the destination has one operation per
+nonempty day.
+
+While the campaign's staging window is full (the next stage returns
+`waiting`), and every 512 days, an unrelated `flow capture record` source in
+the same workspace commits an ordinary native invocation, attempt and
+acceptance without waiting and without changing the campaign.
+
+```sh
+TMPDIR=/tmp/opencode python3.14 -B tests/installed/daily_backfill_large_resume.py "$wheel" --out result.json
+```
+
+The run takes about 25 minutes, almost all in two process starts per day. This
+is one local SQLite workspace on one host. Fairness is shown as
+non-starvation of independent work while the backfill is at its admission
+bound, not as a measured share. The `--stage-restart` mode of
+`daily_backfill_campaign.py` (selector `daily_backfill_stage_restart`) covers
+time-based recovery of a lost fetch: the reservation becomes reclaimable when
+its real lease expires, with no notification.
+
+### Automation crash matrix on independent hosts (R32-E)
+
+`tests/installed/automation_independent_hosts.py` (selector
+`postgres-automation-independent-hosts`) runs the public PostgreSQL one-day
+schedule (`flow capture scheduled-register/-wake/-poll`) and the ordered merge
+sensor (`flow capture ordered-sensor-wake`, `ordered-deliver
+--sensor-evaluation`) on two [emulated hosts](../independent-host-emulation.md)
+that share one PostgreSQL 16.4 deployment and nothing else. Each host has its
+own wheel installation and its own copy of the capture workspace (its
+same-host private CAS). node-b owns the merge destination.
+
+Every crash is a whole-host SIGKILL. The node restarts as a fresh host on its
+retained disk. Database-side gates hold the crash point open without a product
+hook:
+
+* Before acceptance: a separate session holds the deployment row that every
+  native write shares (`FOR UPDATE`); the node's first write waits behind it
+  and the host is lost. The orphaned transaction aborts once released.
+* After acceptance: a deferred constraint trigger on the accepted row waits
+  for an advisory lock at commit. The journey requires that the node waits in
+  `COMMIT`, loses the host and then releases the lock, so the transaction
+  commits after its client is gone and no reply is received. The trigger is
+  dropped afterwards.
+
+| Step | Fault | Required result |
+| --- | --- | --- |
+| S1 | node-a and node-b wake one occurrence behind the held row | One `evaluated` and one exact `evaluation-replay`; one evaluation and intent; one run, attempt and capture after handoffs from both nodes |
+| S2 | node-a lost while its wake waits | No evaluation, intent, run or capture |
+| S3 | node-a lost after sending the wake commit | Evaluation and pending intent retained; both nodes replay the same evaluation |
+| S4 | node-a lost while its handoff waits (before run dispatch) | No run, admission or attempt |
+| S5 | node-a lost after the admission commit (run created, unclaimed) | One run and admission, no attempt; node-b executes once; handoffs from both nodes replay the original receipt |
+| S1b | Both nodes hand off one accepted occurrence at once | Both admit the same run; one claims and captures; the other exits 2 (`local worker completion not confirmed`) without a claim; one run and attempt; later handoffs replay the winner's receipt |
+| S6 | node-a lost while its sensor wake (revision 0) waits | Head stays at revision 0 with no evaluation or intent |
+| S7 | Both nodes wake the same revision and cut behind the held row | One fresh decision and one exact replay; one evaluation and request |
+| S8 | node-b lost while its delivery of that request waits (before dispatch) | No attempt, consumption or destination change; restarted, it delivers once and replays the receipt |
+| S9 | node-a lost after sending the revision-1 wake commit | Evaluation and request retained; both nodes replay it; node-b delivers it once |
+
+Finally every host is lost: a `pg_dump` of the deployment is unchanged over
+five seconds (all-off means no progress), and the restarted nodes replay every
+sensor decision, delivery and schedule receipt without changing the database.
+The journey retains each node's commands, the blocked sessions observed at
+each gate, the isolation report and the server log.
+
+```sh
+TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/automation_independent_hosts.py \
+  "$wheel" --image postgres:16.4 --out "$evidence_dir"
+```
+
+This uses emulated hosts on one machine and one PostgreSQL server without
+failover. The schedule route is the stock one-day orders capture
+registration; the sensor is the ordered merge sensor. Recovery after a lost
+reply is by exact replay of the same deterministic occurrence or revision.
+
 #### Held work against retry, rerun and new backfills (R32-W15)
 
 `tests/installed/manual_policy_bypass.py "$INSTALLED_WHEEL"` installs one exact
