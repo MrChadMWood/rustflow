@@ -394,6 +394,7 @@ impl SqliteTaskStore {
             pin,
             false,
             false,
+            false,
         )
     }
 
@@ -416,6 +417,7 @@ impl SqliteTaskStore {
             Some(pin),
             true,
             false,
+            false,
         )
     }
 
@@ -434,6 +436,7 @@ impl SqliteTaskStore {
             None,
             true,
             false,
+            false,
         )
     }
 
@@ -441,7 +444,15 @@ impl SqliteTaskStore {
     pub(super) fn prepare_campaign_stage_submission(
         invocation: &Invocation,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {
-        Self::prepare_submission(invocation, None, &[], None, None, None, true, false)
+        Self::prepare_submission(invocation, None, &[], None, None, None, true, false, false)
+    }
+
+    /// One owner-authorized replacement fetch for a definitively failed day.
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare_campaign_repair_submission(
+        invocation: &Invocation,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {
+        Self::prepare_submission(invocation, None, &[], None, None, None, false, false, true)
     }
 
     #[cfg(target_os = "linux")]
@@ -467,6 +478,7 @@ impl SqliteTaskStore {
             Some(pin),
             false,
             true,
+            false,
         )
     }
 
@@ -496,6 +508,7 @@ impl SqliteTaskStore {
             Some(pin),
             true,
             false,
+            false,
         )
     }
 
@@ -509,6 +522,7 @@ impl SqliteTaskStore {
         pin: Option<CompletionPin<'a>>,
         sensor_root: bool,
         campaign_apply: bool,
+        campaign_repair: bool,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
         require(
             invocation.is_valid()
@@ -539,8 +553,16 @@ impl SqliteTaskStore {
                 .starts_with(super::backfill_campaign::APPLY_RUN_PREFIX)
                 == campaign_apply,
         )?;
+        #[cfg(target_os = "linux")]
+        require(
+            invocation
+                .id
+                .run
+                .starts_with(super::backfill_campaign::REPAIR_RUN_PREFIX)
+                == campaign_repair,
+        )?;
         #[cfg(not(target_os = "linux"))]
-        require(!campaign_apply)?;
+        require(!campaign_apply && !campaign_repair)?;
         #[cfg(not(target_os = "linux"))]
         let origin_required = false;
         #[cfg(target_os = "linux")]

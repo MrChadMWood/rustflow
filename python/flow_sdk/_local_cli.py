@@ -997,7 +997,8 @@ def main(argv=None):
         "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
     )
     backfill_commands = backfill.add_subparsers(dest="operation", required=True)
-    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "cancel"):
+    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "repair",
+                 "cancel"):
         operation = backfill_commands.add_parser(verb, allow_abbrev=False)
         operation.add_argument("profile", metavar="TARGET" if verb == "init-target" else "PROFILE")
         if verb in ("stage", "apply", "hold", "recover"):
@@ -1006,6 +1007,10 @@ def main(argv=None):
             operation.add_argument("index", nargs="?", type=int)
         elif verb == "cancel":
             operation.add_argument("reason")
+        elif verb == "repair":
+            operation.add_argument("index", type=int)
+            operation.add_argument("authorization", metavar="AUTHORIZATION")
+            operation.add_argument("replacement", metavar="REPLACEMENT")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -1450,6 +1455,8 @@ def main(argv=None):
                 args.append(str(options.index))
             elif options.operation == "cancel":
                 args.append(options.reason)
+            elif options.operation == "repair":
+                args.extend((str(options.index), options.authorization, options.replacement))
             request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
