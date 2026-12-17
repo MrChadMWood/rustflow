@@ -788,12 +788,11 @@ def scenario_placement(store):
     policy.write_text(json.dumps(PLACEMENT), encoding="utf-8")
     report = store.invoke("run", store.args("run", "--placement", policy), expect=0)
     require(values(report) == {"a_extract": 3, "b_write": 6, "c_read": 4}, "placement values")
-    # Compare the route partition: b_write runs on the writer slot, the
-    # read-capable tasks share the other slot.
+    # The routed b_write and the read-only c_read run on different slots;
+    # unconstrained a_extract may run on either, so it is not compared.
     raw = {name: row["worker"] for name, row in report["tasks"].items()}
-    require(raw["a_extract"] == raw["c_read"] != raw["b_write"], f"placement routes: {raw}")
-    store.steps.append({"label": "routes", "partition": sorted(
-        sorted(name for name in raw if raw[name] == worker) for worker in set(raw.values()))})
+    require(raw["b_write"] != raw["c_read"], f"placement routes: {raw}")
+    store.steps.append({"label": "routes", "separate": True})
     store.invoke("inspect", store.args("inspect", source=False), expect=0)
     store.checkpoint("after run")
 

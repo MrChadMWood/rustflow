@@ -1241,7 +1241,7 @@ placeholders. The scenarios cover:
 - a repaired linked rerun;
 - task and run-wide cancellation;
 - built-in JSON objects, trusted pickle under configured placement, named
-  JSON outputs, a placement route partition and an asset materialization.
+  JSON outputs, placement routes and an asset materialization.
 
 Accepted values, outcome digests, artifact digests, attempt epochs and states,
 and refusal codes must be equal. The only allowed differences are listed in
