@@ -1179,6 +1179,10 @@ class Gate:
                         (browser, "-B", catalog / "stopped_transitive_browser_test.py", flow),
                         log,
                     )
+                    self.command(
+                        (browser, "-B", catalog / "installed_observed_transform_browser_test.py", flow),
+                        log,
+                    )
                     mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
                     ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
                     self.command((*ordered, "--two-ordered-consumers", engine), log)
