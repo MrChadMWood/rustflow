@@ -592,6 +592,7 @@ JOURNEYS = (
             journey("ordered_pending_postgres", "--case", "load-failure", name="postgres-ordered-load-failure"),
             journey("ordered_pending_postgres", "--case", "correction", name="postgres-ordered-correction"),
             journey("load_failure_pending"),
+            journey("ordinary_postgres_remote_destination", name="postgres-remote-destination"),
             journey("ordinary_shared_join"),
             journey("ordinary_route_claim_race"),
             postgres("ordinary_route_claim_race"),
