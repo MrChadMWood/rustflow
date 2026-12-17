@@ -2018,6 +2018,7 @@ def _execution_request(
     linked_objects=False,
     max_attempts=None,
     config=None,
+    keyed_child=None,
 ):
     if config is not None and (
         command not in ("run", "resume")
@@ -2048,6 +2049,10 @@ def _execution_request(
                             and command in ("run", "resume")))
         and max_attempts is None,
     )
+    if keyed_child is not None:
+        from ._local_keyed import declaration
+
+        plan["keyed_child"] = declaration(plan["source"], plan["tasks"], keyed_child)
     if (postgres
             and any("deferral" in entry for entry in plan["tasks"])
             and any("retry" in entry for entry in plan["tasks"])):
@@ -2142,7 +2147,8 @@ def _execution_request(
         plan["repair_source"] = _read_source(repair_source)
     frame = _encode(plan)
     args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
-    if command == "run" and not postgres and placement is None and not _has_named(plan["tasks"]):
+    if (command == "run" and not postgres and placement is None and keyed_child is None
+            and not _has_named(plan["tasks"])):
         report = environment()
         if not _valid_environment(report):
             raise LocalCommandError("cannot collect a usable launch environment report")
@@ -2163,7 +2169,14 @@ def _run_request(
     max_attempts=None,
     config=None,
     expected_incarnation=None,
+    keyed_child=None,
 ):
+    if keyed_child is not None and (
+        command not in ("run", "resume")
+        or postgres or yaml is not None or artifact_root is None or placement is not None
+        or config is not None or expected_incarnation is not None
+    ):
+        raise ValueError("keyed_child requires unconfigured Python SQLite with an artifact root")
     if expected_incarnation is not None and (
         not _native_key(expected_incarnation)
         or command != "run"
@@ -2197,6 +2210,7 @@ def _run_request(
         placement=placement,
         max_attempts=max_attempts,
         config=config,
+        keyed_child=keyed_child,
         unconfigured_scalar_sqlite=(
             command in ("run", "resume")
             and not postgres
@@ -2812,6 +2826,7 @@ def _report(
     allow_objects=False,
     json_objects_only=False,
     allow_named=False,
+    allow_keyed=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -2838,6 +2853,10 @@ def _report(
             if "rerun" in fields or not _positive_i64(report["placement_revision"]):
                 raise ValueError
             fields.add("placement_revision")
+        if allow_keyed and "keyed_children" in report:
+            if fields != {"version", "tasks"}:
+                raise ValueError
+            fields.add("keyed_children")
         if report.keys() != fields:
             raise ValueError
         tasks = report["tasks"]
@@ -2847,6 +2866,11 @@ def _report(
             or (running and not tasks)
         ):
             raise ValueError
+        child_ids = set()
+        if "keyed_children" in fields:
+            from ._local_keyed import check_report
+
+            child_ids = check_report(report["keyed_children"], tasks)
         follow_ups = report.get("follow_ups", {})
         if "follow_ups" in fields and (
             not fields.isdisjoint(("rerun", "placement_revision"))
@@ -2876,7 +2900,7 @@ def _report(
         deferred = False
         for name, info in tasks.items():
             if (
-                not _identifier(name)
+                (not _identifier(name) and name not in child_ids)
                 or type(info) is not dict
                 or not info.keys() <= task_fields
             ):
@@ -2953,11 +2977,12 @@ def _report(
                     raise ValueError
             elif "eligible_at_ms" in info:
                 raise ValueError
-        if running and (result.returncode == 0) != all(
+        sealed = "keyed_children" not in fields or report["keyed_children"]["children"] is not None
+        if running and (result.returncode == 0) != (sealed and all(
             info["status"] == "succeeded"
             or (name in follow_ups and info["status"] in ("failed", "not_applicable", "blocked"))
             for name, info in tasks.items()
-        ):
+        )):
             raise ValueError
     except (ValueError, RecursionError):
         raise LocalCommandError("local engine returned an invalid report") from None
@@ -2968,7 +2993,7 @@ def _report(
 
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, config=None, expected_incarnation=None,
+    yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
@@ -2993,6 +3018,9 @@ def run(
     persist return values as objects. A success reports "object" with its
     codec and reference; codec failures report a fixed "stage". With one
     worker, pass ``max_attempts=1`` to stop after one attempt and resume later.
+    On unconfigured Python SQLite, ``keyed_child="leaf"`` pins a plain leaf
+    function. The sole task must return a bounded JSON list of keyed input rows.
+    Pass the same declaration on resume.
     In unconfigured Python SQLite execution with a private artifact root,
     ``config=ConfigSnapshot(...)`` adds a JSON v1 ``configuration`` producer.
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
@@ -3042,6 +3070,7 @@ def run(
                 max_attempts=max_attempts,
                 config=config,
                 expected_incarnation=expected_incarnation,
+                keyed_child=keyed_child,
             ),
             capture=True,
         ),
@@ -3051,6 +3080,7 @@ def run(
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
         allow_named=artifact_root is not None,
+        allow_keyed=keyed_child is not None,
     )
 
 
@@ -3065,6 +3095,8 @@ def inspect(db=None, *, postgres=False):
     two retained ``named_outputs``.
     A ``deadline_expired`` task reports only its status and ``deadline_at_ms``.
     A waiting deferral reports its ``eligible_at_ms``, never checkpoint bytes.
+    Keyed runs include the original producer receipt and the sealed key-to-ID
+    map (``None`` before admission), without opening the artifact store.
     """
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True),
@@ -3075,6 +3107,7 @@ def inspect(db=None, *, postgres=False):
         allow_objects=True,
         json_objects_only=postgres,
         allow_named=True,
+        allow_keyed=not postgres,
     )
 
 
@@ -4195,7 +4228,7 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
 
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, config=None,
+    yaml=None, max_attempts=None, config=None, keyed_child=None,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -4225,6 +4258,8 @@ def resume(
     Unconfigured SQLite object plans and local PostgreSQL JSON object or
     stock named JSON plans with one worker may use ``max_attempts=1`` to
     bound this resume command.
+    For keyed children, pass the original ``keyed_child`` declaration. Resume
+    uses the sealed argument rows once available.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.
@@ -4256,6 +4291,7 @@ def resume(
                 placement=placement,
                 max_attempts=max_attempts,
                 config=config,
+                keyed_child=keyed_child,
             ),
             capture=True,
         ),
@@ -4265,6 +4301,7 @@ def resume(
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
         allow_named=artifact_root is not None,
+        allow_keyed=keyed_child is not None,
     )
 
 

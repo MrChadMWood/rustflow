@@ -70,6 +70,17 @@ impl StagedObject {
         Ok(stage)
     }
 
+    /// Stage trusted retained bytes as one read-only attempt input.
+    pub(super) fn sealed_bytes(bytes: &[u8]) -> Result<OwnedFd> {
+        let stage = Self::new()?;
+        stage
+            .0
+            .write_all_at(bytes, 0)
+            .map_err(|_| Error::Artifact)?;
+        fs::fcntl_add_seals(&stage.0, CONTENT_SEALS).map_err(|_| Error::Artifact)?;
+        stage.reader()
+    }
+
     /// Reopen only in the runner, to downgrade access and give each binding
     /// an independent cursor (dup or another rights message would share it).
     pub(super) fn reader(&self) -> Result<OwnedFd> {

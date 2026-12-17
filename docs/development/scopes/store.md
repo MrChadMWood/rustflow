@@ -18,6 +18,53 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Stock SQLite keyed child admission (R32-S18)
+
+`submit_local_keyed_child_plan` installs one unconfigured stock producer and
+its authored child template in a fresh workspace. The declaration binds the
+producer, its graph revision and JSON v1 output contract, the child executable
+key, and the exact keyword names. Resume can verify the authored pins with
+`verify_local_keyed_child_plan`.
+
+`expand_local_keyed_children` selects that declaration and the original
+successful native `Receipt`. It reads only the local CAS artifact referenced by
+that receipt's accepted bundle, outside the writer transaction. The model
+validates and sorts the complete projection by NFC key. The writer rechecks
+authority and either reads an existing seal or inserts the canonical bindings,
+ordinary child invocations and seal in one transaction. Each child depends on
+the original producer and pins its canonical argument row. The bounded batch is
+at most 63 children, with a 1 MiB cap on the input and aggregate canonical
+key/row bytes and a 256-byte key cap; JSON depth and node limits also apply.
+Successful `[]` records a seal with no children. Invalid, unaccepted, failed or
+held results cannot publish a prefix.
+
+`lookup_local_keyed_children` reopens the same seal and verifies the exact
+producer, artifact, child invocations and bindings without reading CAS bytes.
+Before issuing a child fence, native claim replays the bounded seal in its
+writer transaction and checks the resolved dependency against the original
+producer's successful receipt. Replay trusts retained metadata from the SQLite
+writer; it does not establish integrity against arbitrary database rewrites.
+
+The stock SQLite worker selects the retained successful producer receipt through
+`expand_ready_local_keyed_children`. `inspect_local_keyed_children` reads the task
+snapshot, original receipt and key-to-ID projection in one read transaction.
+Submitting the keyed graph atomically marks its SQLite format in `user_version`
+and installs the keyed attachment. Open requires the marked format and its
+matching schema, including before sealing and for a sealed empty result. Preview
+reads, retained link and retry proofs, and native claims also check that the
+marker and attachment agree in their own transactions, so an already-open store
+cannot fall back to the ordinary route when either witness is lost. The
+ordinary preview format is unchanged. The
+[installed keyed route](../../runbooks/local-preview.md#run-keyed-children-from-one-ordinary-json-result)
+does not include selected rerun, inactive restore, configured placement, or
+PostgreSQL.
+
+```sh
+CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/keyed-child-store.XXXXXX)" \
+  CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --offline --locked -j2 -p flow-store --lib keyed_children
+```
+
 ### Fixed UTC daily campaign (R32-E)
 
 The SQLite campaign route stores one immutable compact registration plus a

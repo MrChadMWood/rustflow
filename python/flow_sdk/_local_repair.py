@@ -129,6 +129,7 @@ def _verify(raw):
         static_fields | {"completed_empty"},
         static_fields | {"empty_asset"},
         static_fields | {"codec_origins"},
+        static_fields | {"keyed_child"},
     ):
         parameter = next(iter(message.keys() - static_fields), None)
         subset_parameter = parameter if parameter in ("requested_asset", "requested_assets") else None
@@ -143,7 +144,7 @@ def _verify(raw):
         )
         if semantic_yield:
             _semantic_yield_producer(_task_entries(tasks))
-        if parameter not in (None, "codec_origins"):
+        if parameter not in (None, "codec_origins", "keyed_child"):
             _reject_objects(tasks.values())
             _reject_deadlines(tasks.values())
             _reject_all_done(tasks.values())
@@ -161,6 +162,14 @@ def _verify(raw):
         else:
             _reject_subsettable(tasks.values())
         _check_declarations(message["tasks"], tasks)
+        if parameter == "keyed_child":
+            from ._local_keyed import declaration
+
+            template = message["keyed_child"]
+            if type(template) is not dict or template != declaration(
+                message["original"], _task_entries(tasks), template.get("task"),
+            ):
+                raise ValueError("exact keyed leaf declaration required")
         if parameter == "codec_origins":
             modules = _pinned_codec_modules(_task_entries(tasks))
             if not modules or _placed_codec_origins(modules) != message[parameter]:

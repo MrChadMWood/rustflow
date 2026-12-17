@@ -160,6 +160,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
+    super::keyed_children::attachment(tx)?;
     let Some(link) = read_link(tx)? else {
         return Ok(None);
     };

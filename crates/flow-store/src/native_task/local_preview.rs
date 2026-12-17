@@ -361,6 +361,7 @@ impl SqliteTaskStore {
         deferral_scope: DeferralScope<'_>,
         at: i64,
     ) -> Result<PreviewRead> {
+        super::keyed_children::attachment(tx)?;
         let (expected, binding) = match deferral_scope {
             None => {
                 super::ordinary_deferral::refuse_present(tx)?;

@@ -78,6 +78,7 @@ def _configured_execution(options):
         or options.artifact_root is None
         or options.yaml is not None
         or options.placement is not None
+        or options.keyed_child is not None
     ):
         raise ValueError("--config requires ordinary Python SQLite run or resume with --artifact-root")
     config = _read_config(options.config[0])
@@ -528,6 +529,10 @@ def main(argv=None):
                 help="explicit first run in the exact deployment from provision-postgres",
             )
         _add_artifact_root(command)
+        command.add_argument(
+            "--keyed-child", metavar="FUNCTION",
+            help="pin a leaf function for one ordinary JSON producer (Python SQLite)",
+        )
         command.add_argument(
             "--config", metavar="FILE", action="append",
             help="nonsecret UTF-8 JSON snapshot (schema and values; Python SQLite with --artifact-root)",
@@ -1016,6 +1021,7 @@ def main(argv=None):
             for option in (
                 "source", "yaml", "workers", "placement", "artifact_root", "max_attempts", "config",
                 "expect_incarnation",
+                "keyed_child",
             )
         ):
             run.error("retained run requires exactly one name without ordinary run options")
@@ -1298,6 +1304,7 @@ def main(argv=None):
                 if options.placement is not None else None,
                 max_attempts=options.max_attempts,
                 expected_incarnation=expected[0] if expected is not None else None,
+                keyed_child=options.keyed_child,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

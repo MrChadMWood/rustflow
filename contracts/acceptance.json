@@ -705,8 +705,13 @@
         "R32-M2-02",
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -EBs tests/installed/ordinary_keyed_children.py \"$wheel\" && python3 -EBs tests/installed/ordinary_keyed_seal_loss.py \"$wheel\" --wheel-sha256 \"$digest\"",
+        "inputs": "Linux x86-64, exact stock SQLite wheel for the running Python minor, independently recorded wheel SHA-256, and GDB with the kernel tracing policy permitting the disposable child process.",
+        "covers": "Canonical keys keep stable child invocation IDs across reordered discovery, deliberate stop/resume and abrupt process loss. Before the native seal commits no partial child is admitted; after commit all original ready bindings survive with zero child claims. Resumption reuses the original producer receipt and accepts each child once without rediscovery.",
+        "limitations": "Stock local SQLite, one JSON producer and one keyed template. Abrupt controls kill the worker immediately before/after commit, without simulating power loss or interruption inside SQLite commit I/O. Configured placement, PostgreSQL, selected rerun and inactive restore are outside this route."
+      }
     },
     {
       "acceptance_id": "R32-S19",

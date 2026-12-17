@@ -440,6 +440,13 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         raise ValueError("unexpected object descriptors")
     if admitted_fixture:
         return _admitted_request(message, stages, descriptor_mode=descriptor_mode)
+    if descriptor_mode:
+        object_io = message.get("object_io")
+        handles = object_io.get("inputs") if type(object_io) is dict else None
+        if type(handles) is dict and "keyed-row" in handles:
+            from ._local_keyed import worker_request
+
+            return worker_request(message, stages, handles["keyed-row"])
     if "empty_asset" in message:
         if (
             message.keys() != {

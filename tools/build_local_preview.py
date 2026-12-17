@@ -29,7 +29,8 @@ TARGET = "x86_64-unknown-linux-gnu"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
     "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
-    "_local_repair.py", "_local_object.py", "_local_deferral_worker.py", "observations.py",
+    "_local_repair.py", "_local_object.py", "_local_keyed.py", "_local_deferral_worker.py",
+    "observations.py",
     "schedule_timer.py", "capture.py", "_protected_recovery.py",
 )
 NATIVE = "flow_sdk/_bin/flow-local"
