@@ -166,14 +166,23 @@ pub(super) fn finish(tx: &mut impl TransactionSql, completion: &Completion) -> R
         return Ok(());
     }
     let [run, rev, task] = params(&fence.invocation);
-    let generation: i64 = tx
-        .query_opt(
-            "SELECT generation FROM flow_native_v1.write_reservation
+    let retained = if fence.invocation.run == preview_materialization::RUN && fence.epoch > 1 {
+        let invocation = read_invocation(tx, &fence.invocation, false)?.ok_or(Error::Invariant)?;
+        preview_materialization::retained_generation(tx, &invocation, fence.epoch)?
+    } else {
+        None
+    };
+    let generation: i64 = match retained {
+        Some(generation) => generation,
+        None => tx
+            .query_opt(
+                "SELECT generation FROM flow_native_v1.write_reservation
         WHERE (run,revision,task,epoch) = ($1,$2,$3,$4) AND NOT released",
-            &[run, rev, task, &fence.epoch],
-        )?
-        .ok_or(Error::Invariant)?
-        .try_get(0)?;
+                &[run, rev, task, &fence.epoch],
+            )?
+            .ok_or(Error::Invariant)?
+            .try_get(0)?,
+    };
     // The invocation lock protects its reservation. Release only removes a
     // blocker; a concurrent claim may conservatively see the old exclusion.
     if completion.status == OutcomeStatus::Succeeded {

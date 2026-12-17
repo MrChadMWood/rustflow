@@ -74,7 +74,7 @@ class LocalExplainSDK(unittest.TestCase):
                 native.assert_called_once_with(
                     [local._NATIVE, "explain", "--python", os.path.abspath(sys.executable), f"--{flag}", value],
                     input=run_frame, stdin=None, stdout=local.subprocess.PIPE,
-                    stderr=local.subprocess.DEVNULL, check=False,
+                    stderr=local.subprocess.PIPE, check=False,
                 )
         self.assertEqual(set(self.folder.iterdir()), {self.source, self.file})
 

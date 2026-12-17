@@ -445,8 +445,9 @@ print(json.dumps({"outcome": outcome,
 
     # The authorized, undelivered B3 cannot be sealed as non-start (its gate
     # was authorized) and cannot be reconciled (the inbox holds no delivery).
-    # The seal service reports any native refusal as unconfirmed by design;
-    # the documented follow-up is a passive seal read, which shows no seal.
+    # The native seal refuses an authorized gate before any write, so both
+    # the console and the SDK report the definite refusal, and the passive
+    # seal read shows no seal.
     held_report = held.recover(*b3)
     require(held_report == hold and "destination_scope" in held_report,
             f"held B3 did not report its hold and destination scope: {held_report}")
@@ -455,12 +456,12 @@ print(json.dumps({"outcome": outcome,
                      "hold_reason": "prior_dispatch_unresolved"}}
     listener = serve("serve-seal-once", grant(held, held_report, "seal-b3", seal))
     recovery("seal-non-start", *selector(held_report),
-             refused="DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY")
+             refused="DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED")
     served(listener)
     listener = serve("serve-seal-once", grant(held, held_report, "seal-b3", seal))
     result = sdk("seal", held_report, "seal")
-    require(result == {"outcome": "unknown", "history": None},
-            f"SDK sealed an authorized gate or reported history: {result}")
+    require(result == {"outcome": "DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED", "history": None},
+            f"SDK did not report the definite authorized-gate refusal: {result}")
     served(listener)
     listener = serve("serve-inbox-once", grant(held, held_report, "reconcile-b3"))
     recovery("reconcile-inbox", *selector(held_report), refused="UNRESOLVED_DESTINATION")
@@ -472,8 +473,8 @@ print(json.dumps({"outcome": outcome,
             "a refused resolution left a seal or reconciliation record")
     held.record(*b3, code=2)
     held.record(*b4, code=2)
-    print("Installed resolution: authorized undelivered B3: seal-non-start (CLI and SDK) leaves"
-          " no seal, reconcile-inbox refused UNRESOLVED_DESTINATION; hold, scope, inbox unchanged")
+    print("Installed resolution: authorized undelivered B3: seal-non-start (CLI and SDK) refused"
+          " DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED with no seal, reconcile-inbox refused UNRESOLVED_DESTINATION; hold, scope, inbox unchanged")
 
     # The SIGKILLed B6 whose inbox application committed: after lease expiry
     # it is held, then reconciliation proves the original application and

@@ -147,6 +147,7 @@ def preview_databases():
         ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
         ("PREVIEW_MATERIALIZATION_PARTIAL", "materialization_partial"),
         ("PREVIEW_MATERIALIZATION_PLACED", "materialization_placed"),
+        ("PREVIEW_MATERIALIZATION_STAGING_RETRY", "materialization_staging_retry"),
         ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
         *(
             (f"PREVIEW_{family}{suffix}", f"{family.lower()}{suffix.lower()}")
@@ -454,6 +455,7 @@ JOURNEYS = (
                     "incremental_capture",
                     "manual_orders_capture_recovery",
                     "protected_once_inbox",
+                    "grouped_inbox_delivery",
                     "asset_yaml_fragments",
                     "asset_yaml_materialization",
                     "ordinary_keyed_children",
@@ -534,6 +536,7 @@ JOURNEYS = (
                     "ordinary_postgres_artifact",
                     "ordinary_postgres_capture",
                     "ordinary_postgres_ordered_inbox",
+                    "grouped_postgres_inbox",
                     "ordinary_postgres_orders_merge",
                     "ordinary_postgres_json",
                     "ordinary_postgres_named_json",

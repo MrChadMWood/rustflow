@@ -133,7 +133,9 @@ _LINKED_OBJECT_SCOPE_ERROR = (
     "PostgreSQL linked JSON supports at most one repair task"
 )
 _OBJECT_OMITTED = object()
-_MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
+_MATERIALIZATION_STATUSES = (
+    "pending", "in_flight", "retry_waiting", "held", "failed", "succeeded",
+)
 _MATERIALIZATION_UNKNOWN = (
     "; outcome unknown, inspect materialization before taking further action"
 )
@@ -3496,7 +3498,8 @@ def _check_staging_observation(observation, task):
         or not _native_key(fence["worker_incarnation"])
         or not _native_key(fence["attempt"])
         or type(fence["epoch"]) is not int
-        or fence["epoch"] != 1
+        # Epoch 2 is the attempt after one pinned staging retry.
+        or fence["epoch"] not in (1, 2)
     ):
         raise ValueError
     deployment, invocation = fence["deployment"], fence["invocation"]
@@ -3901,10 +3904,18 @@ def _materialization_graph(tasks):
             not 1 <= len(entry.get("assets", ())) <= _MATERIALIZATION_ASSET_LIMIT
             or entry["inputs"]
             or entry.get("after")
-            or "retry" in entry
         ):
             raise ValueError(
-                "materialize requires one to four declared assets and no inputs, after, or retry"
+                "materialize requires one to four declared assets and no inputs or after"
+            )
+        if "retry" in entry and (
+            len(entry["assets"]) < 2
+            or entry["retry"].keys() != {"delay_ms"}
+            or "semantic_yield" in entry
+        ):
+            raise ValueError(
+                "materialize retry requires one standalone producer of two to four "
+                "assets and a single fixed retry"
             )
         return entry, None, ()
     if len(tasks) > 4:
@@ -4063,8 +4074,17 @@ def materialize(
     inputs to a producer of one required asset, with no after edges or followers.
     The accepted producer report retains both supplied-input receipt pins.
     In the other shapes, followers must depend on the producer directly or
-    transitively through after and may also name the prerequisite. No task may
-    declare retry. One worker runs the graph.
+    transitively through after and may also name the prerequisite. One worker
+    runs the graph.
+
+    Only a standalone all-required producer of two to four assets may declare
+    ``retry={"delay_ms": N}`` (one fixed retry; no other fields). It applies
+    only to a failure to install the returned bytes in the local artifact
+    store on the live attempt. That attempt ends with its retained failure
+    history, and after the delay a new attempt with a new fence runs the
+    producer again under the same output reservation. A definitive producer
+    failure, invalid output or lost lease never retries; a lost lease is held.
+    If the retry also fails to stage, the usual staging error is raised.
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.

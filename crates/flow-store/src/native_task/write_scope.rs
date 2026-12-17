@@ -189,15 +189,23 @@ pub(super) fn finish(conn: &Connection, completion: &Completion) -> Result<()> {
     if !scoped(conn, id)? {
         return Ok(());
     }
-    let generation: i64 = conn
-        .query_row(
-            "SELECT generation FROM write_reservation
+    #[cfg(target_os = "linux")]
+    let retained =
+        super::preview_materialization::retry::retained_generation(conn, id, fence.epoch)?;
+    #[cfg(not(target_os = "linux"))]
+    let retained: Option<i64> = None;
+    let generation: i64 = match retained {
+        Some(generation) => generation,
+        None => conn
+            .query_row(
+                "SELECT generation FROM write_reservation
         WHERE (run,revision,task,epoch) = (?1,?2,?3,?4) AND released = 0",
-            params![id.run, id.revision, id.task, fence.epoch],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or(CommandError::Format)?;
+                params![id.run, id.revision, id.task, fence.epoch],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(CommandError::Format)?,
+    };
     // Success is the native release signal for this prebound writer. Failure
     // says nothing about outstanding effects and leaves the exclusion intact.
     if completion.status == OutcomeStatus::Succeeded {
@@ -243,7 +251,19 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
         WHERE i.scope_count != (SELECT count(*) FROM declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
-           OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
+           OR (r.generation IS NOT NULL AND (
+               -- A retried standalone materialization batch keeps its original
+               -- reservation through every classified retry attempt.
+               (i.epoch != r.epoch AND NOT (i.run = 'local-materialization-v1'
+                   AND i.retry_delay_ms IS NOT NULL AND r.epoch = 1
+                   AND (SELECT count(*) FROM preview_retry_failure f
+                        WHERE (f.run,f.revision,f.task) = (i.run,i.revision,i.task)
+                          AND f.epoch < i.epoch) = i.epoch - 1))
+               OR i.state = 'cancelled'
+               OR (i.state = 'ready' AND NOT (i.run = 'local-materialization-v1'
+                   AND i.retry_delay_ms IS NOT NULL AND r.released = 0
+                   AND EXISTS (SELECT 1 FROM preview_retry_failure f
+                        WHERE (f.run,f.revision,f.task,f.epoch) = (i.run,i.revision,i.task,i.epoch))))
                OR ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL) + (du.attempt IS NOT NULL) + (ou.hold_generation IS NOT NULL)) > 1
                OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL OR u.attempt IS NOT NULL OR du.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)))
         UNION ALL SELECT 1 FROM declared_write

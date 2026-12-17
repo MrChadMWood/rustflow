@@ -1,6 +1,6 @@
 //! Deployment-owned authorization for sealing a protected dispatch gate.
 use flow_model::{
-    native_dispatch_gate::{DispatchGateSealing, SealDispatchGate},
+    native_dispatch_gate::{DispatchGateSealing, SealDecision, SealDispatchGate, SealRefusal},
     native_task::{Deployment, InvocationId},
     protected_admission::StableKey,
 };
@@ -26,8 +26,15 @@ pub enum SealGateError {
     Denied,
     StaleSelection,
     ReadRejected,
-    /// The native command refused or its outcome could not be confirmed.
-    /// Inspect passive seal history; this is not proof that no seal committed.
+    /// The gate was authorized, so non-start cannot be proven. Decided by the
+    /// native command before any write: no seal exists. Use reconciliation or
+    /// a held-resolution decision instead.
+    GateAuthorized,
+    /// The native command definitively refused this seal before any write
+    /// (route, plan, a different retained decision or inactive deployment).
+    Refused,
+    /// The native outcome could not be confirmed. Inspect passive seal
+    /// history; this is not proof that no seal committed.
     SealUnconfirmed,
 }
 
@@ -69,8 +76,11 @@ pub fn seal_selected(
         return Err(StaleSelection);
     }
     match store.seal_dispatch_without_authorization(decision) {
-        Ok(true) => Ok(SealGateResult::Sealed),
-        Ok(false) => Ok(SealGateResult::Retained),
+        Ok(SealDecision::Sealed) => Ok(SealGateResult::Sealed),
+        Ok(SealDecision::Retained) => Ok(SealGateResult::Retained),
+        Ok(SealDecision::Refused(SealRefusal::GateAuthorized)) => Err(GateAuthorized),
+        Ok(SealDecision::Refused(SealRefusal::Stale)) => Err(StaleSelection),
+        Ok(SealDecision::Refused(SealRefusal::NotSealable)) => Err(Refused),
         Err(_) => Err(SealUnconfirmed),
     }
 }

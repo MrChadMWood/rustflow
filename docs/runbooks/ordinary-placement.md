@@ -164,6 +164,11 @@ preferred one first) claims the whole invocation, and native acceptance
 publishes every output atomically, exactly as without placement. A partial or
 failed bundle publishes none of them.
 
+A producer of two to four assets may also declare the one fixed
+[staging retry](local-preview.md#retry-one-classified-staging-failure). The
+retried attempt is claimed by the same admitted slot under revision 1, with a
+new fence and the original reservation; it is not a placement replacement.
+
 The report is the usual materialization report plus `placement`:
 `placement_revision`, the exact `invocation` and one `workers` row per profile
 with `worker`, `online`, `compatible`, `reasons`, `admitted` and, for online

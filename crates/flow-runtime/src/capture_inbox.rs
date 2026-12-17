@@ -30,7 +30,10 @@ use flow_model::{
 use flow_store::{
     destination_inbox::orders,
     native_artifacts::LocalArtifacts,
-    native_task::{CommandError, OrderedCaptureBoundary, SqliteTaskStore},
+    native_task::{
+        CommandError, OrderedCaptureBoundary, OrderedCaptureLoad, SqliteTaskStore,
+        capture_order::atomic_group_operation,
+    },
 };
 use std::{io, path::Path, time::Instant};
 
@@ -99,21 +102,24 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
         &mut destination,
         dispatch,
         |destination, selection| {
+            let limit = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT;
+            if selection.scope() != binding.scope {
+                return false;
+            }
+            let Some(orders) = orders else {
+                // The plain inbox applies every member of a declared group
+                // atomically; each exact local landing must verify first.
+                return local_inputs_available(selection, artifacts, limit, deadline);
+            };
             let [batch] = selection.batches() else {
                 return false;
             };
             let [input] = batch.batch.materializations.as_slice() else {
                 return false;
             };
-            if selection.scope() != binding.scope || input.artifact.s3_object().is_some() {
+            if input.artifact.s3_object().is_some() {
                 return false;
             }
-            let limit = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT;
-            let Some(orders) = orders else {
-                return artifacts
-                    .copy_verified(&input.artifact, io::sink(), limit, deadline)
-                    .is_ok();
-            };
             let pins = orders.pins;
             if batch.batch.capture.schema != pins.source_schema || batch.reader != pins.reader {
                 return false;
@@ -132,6 +138,27 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
         },
         reserve,
     )
+}
+
+/// Every selected exact input is a verified local landing within the limit.
+fn local_inputs_available(
+    selection: &CaptureSelection,
+    artifacts: &LocalArtifacts,
+    limit: u64,
+    deadline: Instant,
+) -> bool {
+    let mut inputs = selection
+        .batches()
+        .iter()
+        .flat_map(|batch| &batch.batch.materializations)
+        .peekable();
+    inputs.peek().is_some()
+        && inputs.all(|input| {
+            input.artifact.s3_object().is_none()
+                && artifacts
+                    .copy_verified(&input.artifact, io::sink(), limit, deadline)
+                    .is_ok()
+        })
 }
 
 /// Configuration comes from the deployment, not from the invocation, task
@@ -197,6 +224,38 @@ impl<'a> InboxDelivery<'a> {
             boundary,
             binding.writes,
         )?;
+        Ok(Self {
+            binding,
+            id,
+            exact: exact.clone(),
+            operation,
+            ordered: true,
+        })
+    }
+
+    /// Declare one exact contiguous group in source order on a scope bound to
+    /// the `AtomicGroupInSourceOrder` contract. The inbox applies every member
+    /// in one destination transaction under the shared group operation.
+    pub fn submit_grouped_ordered(
+        store: &mut SqliteTaskStore,
+        binding: InboxBinding<'a>,
+        id: InvocationId,
+        definition: String,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+    ) -> Result<Self, CommandError> {
+        let operation = binding.group_operation(store, exact)?;
+        let intent = store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+            id: &id,
+            definition: &definition,
+            scope: binding.scope,
+            exact,
+            boundary,
+            writes: binding.writes,
+        })?;
+        if intent.operation() != operation {
+            return Err(Rejection::Conflict.into());
+        }
         Ok(Self {
             binding,
             id,
@@ -303,15 +362,7 @@ impl<'a> InboxDelivery<'a> {
             writes: self.binding.writes,
         };
         let available = |selection: &CaptureSelection| {
-            let [batch] = selection.batches() else {
-                return false;
-            };
-            let [input] = batch.batch.materializations.as_slice() else {
-                return false;
-            };
-            artifacts
-                .copy_verified(&input.artifact, io::sink(), byte_limit, deadline)
-                .is_ok()
+            local_inputs_available(selection, artifacts, byte_limit, deadline)
         };
         if self.ordered {
             dispatch_ordered_sqlite(store, &mut destination, dispatch, available)
@@ -325,12 +376,23 @@ impl<'a> InboxDelivery<'a> {
     pub fn accepted(&self, store: &SqliteTaskStore) -> Result<Option<Receipt>, CommandError> {
         self.binding.check_store(store)?;
         let request = self.exact.as_request();
-        let Some([input]) = request.exact_inputs else {
+        let Some(inputs) = request.exact_inputs else {
             return Err(CommandError::Format);
         };
-        let Some(commit) = store.consumed_input(self.binding.scope, input)? else {
+        // A group is consumed by one confirmation or not at all.
+        let mut commits = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            commits.push(store.consumed_input(self.binding.scope, input)?);
+        }
+        let Some(Some(commit)) = commits.first().cloned() else {
+            if commits.iter().any(Option::is_some) {
+                return Err(Rejection::Conflict.into());
+            }
             return Ok(None);
         };
+        if commits.iter().any(|other| other.as_ref() != Some(&commit)) {
+            return Err(Rejection::Conflict.into());
+        }
         let receipt = store.lookup(&commit)?.ok_or(CommandError::Format)?;
         if receipt.completion.status != OutcomeStatus::Succeeded {
             return Err(CommandError::Format);
@@ -354,6 +416,39 @@ impl InboxBinding<'_> {
         if store.deployment() != self.deployment
             || self.writes.namespace().as_str() != self.deployment.namespace
         {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+
+    fn group_operation(
+        &self,
+        store: &SqliteTaskStore,
+        exact: &ExactCaptureRequest,
+    ) -> Result<String, CommandError> {
+        self.check_scope(store, exact)?;
+        let Some(inputs) = exact.as_request().exact_inputs else {
+            return Err(Rejection::Invalid.into());
+        };
+        atomic_group_operation(self.scope, inputs).ok_or(Rejection::Invalid.into())
+    }
+
+    fn check_scope(
+        &self,
+        store: &SqliteTaskStore,
+        exact: &ExactCaptureRequest,
+    ) -> Result<(), CommandError> {
+        self.check_store(store)?;
+        let request = exact.as_request();
+        let scope = ConsumptionScope::new(
+            &self.deployment.namespace,
+            request.consumer,
+            request.target,
+            request.target_incarnation,
+            request.generation,
+        )
+        .map_err(CommandError::Selection)?;
+        if &scope != self.scope {
             return Err(Rejection::Conflict.into());
         }
         Ok(())

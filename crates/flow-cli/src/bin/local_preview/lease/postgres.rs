@@ -175,7 +175,10 @@ impl ReservedControl {
             |window| renew(&mut control, claim, window),
             prepare,
         );
-        if result.is_ok() {
+        // A staging error surfaces only after the renewer joined with a live,
+        // acknowledged window, so the owner stays usable for one retried
+        // materialization attempt. Any other failure retires it.
+        if matches!(result, Ok(_) | Err(Error::MaterializationStaging)) {
             self.control = Some(control);
         }
         result

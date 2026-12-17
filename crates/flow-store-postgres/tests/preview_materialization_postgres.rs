@@ -3014,3 +3014,185 @@ fn placed_batch_admits_one_eligible_worker_and_accepts_every_output_atomically()
         1
     );
 }
+
+const STAGING_RETRY: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_STAGING_RETRY";
+
+/// A classified staging failure on the live fence of a standalone batch with
+/// one pinned fixed retry ends that attempt with its audit; only a claim after
+/// the delay takes a new fence under the same reservation, the old fence can
+/// never publish, and the spent budget leaves a second failure in flight.
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn staging_retry_takes_one_new_fence_after_the_delay_under_the_same_reservation() {
+    use flow_model::ordinary_retry::RetryPolicy;
+
+    const DELAY_MS: u32 = 400;
+    let keys = [ASSET, "warehouse:index", "warehouse:stats"].map(str::to_owned);
+    let revision = blob_digest(b"preview staging retry");
+    let plan = PreviewMaterialization::new_batch("snapshot", &revision, &keys).unwrap();
+    let single = PreviewMaterialization::new("snapshot", &revision, ASSET).unwrap();
+    let mut wider = RetryPolicy::fixed(DELAY_MS);
+    wider.max_retries = 2;
+    for (plan, policy) in [(&single, RetryPolicy::fixed(DELAY_MS)), (&plan, wider)] {
+        assert!(
+            PostgresTasks::initialize_preview_materialization_with_retry(
+                connect(STAGING_RETRY),
+                plan,
+                policy,
+            )
+            .is_err()
+        );
+    }
+    let mut store = PostgresTasks::initialize_preview_materialization_with_retry(
+        connect(STAGING_RETRY),
+        &plan,
+        RetryPolicy::fixed(DELAY_MS),
+    )
+    .unwrap();
+    let mut admin = connect(STAGING_RETRY);
+    let status = |admin: &mut Client| {
+        let statuses: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                PostgresTasks::inspect_preview_materialization(admin, key)
+                    .unwrap()
+                    .status
+            })
+            .collect();
+        assert!(statuses.windows(2).all(|pair| pair[0] == pair[1]));
+        statuses[0]
+    };
+    let id = &plan.invocation.id;
+    let first = claim(&mut store, &plan);
+    assert_eq!(first.epoch, 1);
+    assert_eq!(status(&mut admin), "in_flight");
+
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let refs: BTreeMap<_, _> = keys
+        .iter()
+        .map(|key| {
+            let bytes = format!("{key}/retry").into_bytes();
+            cas.install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline())
+                .unwrap();
+            (
+                key.clone(),
+                ArtifactRef::local(NAMESPACE, &blob_digest(&bytes), bytes.len() as u64).unwrap(),
+            )
+        })
+        .collect();
+    let bundle = plan.bundle_batch(refs).unwrap();
+    let completion = |fence: &Fence| Completion {
+        fence: fence.clone(),
+        commit: format!("staging-retry-{}", fence.epoch),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+
+    // The live first attempt spends the one retry; an exact replay is history.
+    assert!(
+        store
+            .record_preview_materialization_staging_retry(&first)
+            .unwrap()
+    );
+    assert!(
+        store
+            .record_preview_materialization_staging_retry(&first)
+            .unwrap()
+    );
+    assert_eq!(status(&mut admin), "retry_waiting");
+    let other = store.register_worker("retry-worker").unwrap();
+    assert!(
+        store
+            .claim_preview_materialization(id, &other, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    // The fenced first attempt can never publish.
+    assert!(matches!(
+        store.complete_local_materializations(
+            &completion(&first),
+            &bundle,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline()
+        ),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_unpublished(&store, &completion(&first));
+
+    std::thread::sleep(Duration::from_millis(u64::from(DELAY_MS) + 100));
+    let second = store
+        .claim_preview_materialization(id, &other, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    assert_eq!(second.epoch, 2);
+    assert_ne!(second.attempt, first.attempt);
+    assert_eq!(status(&mut admin), "in_flight");
+    let row = admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.write_reservation),
+                    (SELECT count(*) FROM flow_native_v1.write_reservation WHERE epoch = 1 AND NOT released),
+                    (SELECT string_agg(state, ',' ORDER BY epoch) FROM flow_native_v1.attempt)",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, i64>(0),
+            row.get::<_, i64>(1),
+            row.get::<_, String>(2)
+        ),
+        (1, 1, "retry_scheduled,active".into())
+    );
+    // The spent budget never schedules a second retry.
+    assert!(
+        !store
+            .record_preview_materialization_staging_retry(&second)
+            .unwrap()
+    );
+    assert_eq!(status(&mut admin), "in_flight");
+    assert!(matches!(
+        store.complete_local_materializations(
+            &completion(&first),
+            &bundle,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline()
+        ),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    store
+        .complete_local_materializations(
+            &completion(&second),
+            &bundle,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline(),
+        )
+        .unwrap();
+    assert_eq!(status(&mut admin), "succeeded");
+    for key in &keys {
+        let report = PostgresTasks::inspect_preview_materialization(&mut admin, key).unwrap();
+        let all = report.materializations.unwrap();
+        assert_eq!(all.len(), keys.len());
+        assert!(
+            all.values()
+                .all(|evidence| evidence.commit == "staging-retry-2")
+        );
+    }
+    let row = admin
+        .query_one(
+            "SELECT bool_and(released), count(*) FROM flow_native_v1.write_reservation",
+            &[],
+        )
+        .unwrap();
+    assert_eq!((row.get::<_, bool>(0), row.get::<_, i64>(1)), (true, 1));
+    assert!(
+        store
+            .claim_preview_materialization(id, &other, 60_000)
+            .unwrap()
+            .is_none()
+    );
+}

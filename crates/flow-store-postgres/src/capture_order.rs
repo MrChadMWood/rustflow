@@ -36,7 +36,10 @@ impl PostgresTasks {
         suffix: Option<CaptureOrderSuffix<'_>>,
     ) -> Result<CaptureOrderRead, Error> {
         validate(order.namespace == self.deployment.namespace && valid_key(order.source))?;
-        self.inspect(|tx| Self::read_order_window(tx, order, suffix))
+        self.inspect(|tx| {
+            ordered_consumption::require_order_read_scope(tx, order)?;
+            Self::read_order_window(tx, order, suffix)
+        })
     }
 
     pub(super) fn read_order_window(

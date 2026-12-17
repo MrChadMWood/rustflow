@@ -257,6 +257,21 @@ def check_once_policy(root, flow, env):
 
     # Deliberate exclusion-only release is audited and authorizes no repeat.
     authority = recovery(flow, cwd, env, "authority", db)["data"]
+    # The ordinary route submits no replacement invocation, so the public
+    # deliberate-repeat route refuses before any record or dispatch.
+    for replacement in ("other_day", "protected-replacement"):
+        refused = recovery(
+            flow, cwd, env, "repeat-once", db, authority["namespace"], authority["incarnation"],
+            "local-preview-v1", revision, "protected", summary["attempt"], summary["generation"],
+            "local-preview-v1", revision, replacement, "operator:w20", "accept-duplicate",
+            "possible_overlap_and_duplicate_effects", code=2,
+        )
+        require(refused["error"]["code"] == "DELIBERATE_REPEAT_DENIED",
+                f"ordinary once repeat was not denied: {refused}")
+    no_repeat = recovery(flow, cwd, env, "once-recovery", db, "local-preview-v1", revision, "protected")
+    require(not no_repeat["data"]["found"], "a refused repeat left a decision")
+    require(recovery(flow, cwd, env, "hold", db, "local-preview-v1", revision, "protected")["data"] == held,
+            "a refused repeat changed the hold")
     record = recovery(
         flow, cwd, env, "release-without-repeat", db, authority["namespace"],
         authority["incarnation"], "local-preview-v1", revision, "protected",
@@ -274,6 +289,8 @@ def check_once_policy(root, flow, env):
             "release authorized a repeat of the once scope")
     history = recovery(flow, cwd, env, "exclusion-release", db, "local-preview-v1", revision, "protected")
     require(history["data"]["found"], "release history is not retained")
+    no_repeat = recovery(flow, cwd, env, "once-recovery", db, "local-preview-v1", revision, "protected")
+    require(not no_repeat["data"]["found"], "release recorded a repeat decision")
 
     # A classified failure under RetryPolicy is terminal for a once scope.
     flaky, flaky_db = cwd / "flaky.py", cwd / "flaky.sqlite"
@@ -290,7 +307,8 @@ def check_once_policy(root, flow, env):
     )
     require(effects()["flaky"] == 1, "RetryPolicy repeated a once scope after a known failure")
     print("once policy: lost scope held once; retry, resume, race, rerun, new run and edits refused;"
-          " independent scope and unrelated rerun ran; release authorized no repeat")
+          " independent scope and unrelated rerun ran; deliberate repeat refused;"
+          " release authorized no repeat")
 
 
 def main():

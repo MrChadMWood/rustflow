@@ -51,7 +51,11 @@ _ENDPOINT_CODES = frozenset({
 })
 _DECISIONS = {
     "reconcile-inbox": (ReconciliationUnknown, {"RECONCILIATION_DENIED", "UNRESOLVED_DESTINATION"}),
-    "seal-non-start": (DispatchSealUnknown, {"DISPATCH_SEAL_DENIED"}),
+    # Both refusals are definite: decided before any write, so no seal exists.
+    "seal-non-start": (
+        DispatchSealUnknown,
+        {"DISPATCH_SEAL_DENIED", "DISPATCH_SEAL_REFUSED", "DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED"},
+    ),
 }
 _HISTORY_CODES = frozenset({"INVALID_ARGUMENTS", "READ_FAILED", "CORRUPT_STORE"})
 
@@ -166,7 +170,12 @@ def seal_non_start(
     *,
     native_executable: str | os.PathLike[str] = "flow",
 ) -> None:
-    """Seal the exact held gate without releasing exclusion or allowing repeat."""
+    """Seal the exact held gate without releasing exclusion or allowing repeat.
+
+    `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` (non-start cannot be proven) and
+    `DISPATCH_SEAL_REFUSED` are definite: nothing was written. Only
+    `DispatchSealUnknown` calls for a passive `dispatch_seal_history` read.
+    """
     data = _resolution_response(
         _recovery_path(native_executable),
         "seal-non-start",
