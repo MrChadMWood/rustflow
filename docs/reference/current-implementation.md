@@ -8,7 +8,7 @@ The initial beta remains unqualified.
 | Entry point | Current boundary |
 | --- | --- |
 | Wheel `flow` and `flow_sdk.local` | `_local_cli.py` / `local.py` lower to `flow-local`. SQLite supports bounded ordinary Python DAGs, managed codecs, explicit retries, [authored scalar deferral](../runbooks/ordinary-resume.md#resume-an-authored-checkpoint), selection, and asset graphs through route-specific combinations. `runner.rs` owns ordinary execution and receipt-pinned inputs; `materialize.rs` owns typed native output acceptance. |
-| Wheel `flow --postgres` | [Dedicated database and Unix socket](../runbooks/postgres-preview.md), including managed JSON with local artifact storage on run/resume and [two required named JSON slots with up to two scalar consumers](../runbooks/postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task). The preview does not establish remote worker replacement or general codec/placement parity. |
+| Wheel `flow --postgres` | [Dedicated database and Unix socket](../runbooks/postgres-preview.md), including managed JSON with local artifact storage on run/resume and [two required named JSON slots with up to two scalar consumers](../runbooks/postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task). The preview does not establish remote worker replacement; [backend parity](#sqlite-and-postgresql-parity) lists the remaining codec and route differences. |
 | Native catalog and operator paths | Source `flow` exposes native static export and recovery operations. Wheel operators include [SQLite protected release without repeat](../runbooks/ordinary-recovery.md#release-protected-exclusion-without-permission-to-repeat), bounded schedule/capture/inbox workflows, [stopped retained placement inspection](../runbooks/ordinary-placement.md#inspect-the-current-policy-after-launch) on both local stores, and [owner-enrolled SQLite history export](../runbooks/local-preview.md#export-retained-sqlite-history). Each route has its own provisioning and evidence limits. |
 | Feature-selected shared worker | `flow-shared-worker` reuses native claims, `stage_and_exchange`, provider storage and exact completion. M2-01/M3-03 must qualify normal provisioning, channel fencing and independent-host replacement before shipping a supported shared route. |
 | Retained source `flow` execution and legacy SDK | `src/main.rs` saved-plan execution and `flow_sdk.client` use the workspace-owner engine. M2–M5 transfer required semantics and affected tests to native per-task claims, exact result acceptance and indexed reads. Retire the old execution route after required supported workflows run on its replacement. |
@@ -30,6 +30,29 @@ diagnostic artifact; fresh ordered activation is not supported. Mapped
 destination fixtures exercise no-op confirmation and original-identity
 reconciliation. Shared PostgreSQL and artifact access remain unqualified
 for that journey.
+
+## SQLite and PostgreSQL parity
+
+The [installed parity journey](../runbooks/postgres-preview.md#compare-sqlite-and-postgresql-outcomes)
+covers branching and tolerant joins, retry, failure, held and `retry_safe`
+loss, repaired rerun, task and run-wide cancellation, JSON objects, placed
+pickle, named JSON, placement and materialization. These routes have equal
+logical outcomes. The following differences are intended backend scope.
+
+| Area | SQLite | Dedicated PostgreSQL |
+| --- | --- | --- |
+| Worker loss | The run records a hold, or replaces a `retry_safe` attempt. It also reports. | The acceptance owner retires on the unknown exchange. The run exits `2` without a report and inspect shows `pending`. After the lease expires, `resume` records the same hold or replacement. |
+| Refused late completion | The run continues queued independent work. | The refused worker's acceptance owner retires. With one worker, queued work waits for `resume`, which produces the same outcome. |
+| Retry budget | `max_retries` 1–3 and exponential backoff | One fixed-delay retry. Other values are refused before any state is created. |
+| Unconfigured objects | JSON, trusted pickle and custom codecs | Built-in JSON only. Trusted pickle and custom codecs require configured placement. |
+| Once-only scopes (`once=`) | Unconfigured scalar runs | Refused before any state is created. |
+| Inbox delivery | `capture append-inbox-*` | `capture ordered-*`. These are separate journeys with no shared comparison. |
+
+Rerun revisions and materialization IDs digest each store's own commit
+identities, so they differ even when the outcome digests are equal.
+PostgreSQL-only races are covered separately. These include claim races
+(R32-P01), placement and owned-domain handoff, exclusion release, emulated
+independent hosts, backend loss and `--concurrent-kill`.
 
 ## Historical source assessment
 
