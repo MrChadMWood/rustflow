@@ -34,7 +34,7 @@ impl SqliteTaskStore {
     /// Called by the trusted local driver only after an actual CAS install
     /// returned an error. An exact live replay is inert; no past fence may write.
     pub fn record_preview_cas_staging_error(&mut self, fence: &Fence) -> Result<()> {
-        require(valid_fence(fence) && fence.invocation.run == RUN && fence.epoch == 1)?;
+        require(valid_fence(fence) && fence.invocation.run == RUN && fence.epoch >= 1)?;
         require(matches!(self.schema, NativeSchema::Configured))?;
         self.write(|tx, deployment| {
             if deployment.namespace != NAMESPACE {

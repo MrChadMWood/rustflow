@@ -43,7 +43,7 @@ OBSERVATION_MODULES = (
 DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
 PAIRED_RESUME_ARGS = (
-    "--sqlite-format", "95", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
+    "--sqlite-format", "96", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
 )
 
 

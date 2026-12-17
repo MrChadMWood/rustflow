@@ -554,9 +554,20 @@ impl SqliteTaskStore {
             if deferred.is_some() && !super::ordinary_deferral::replacement_ready(tx, id)? {
                 return Ok(None);
             }
-            let Some(scoped) = write_scope::check_claim(tx, id)? else {
+            // A retried standalone materialization batch keeps its original
+            // reservation across attempts instead of reserving again.
+            #[cfg(target_os = "linux")]
+            let retained_generation = super::preview_materialization::retry::retained_generation(
+                tx,
+                id,
+                epoch.checked_add(1).ok_or(CommandError::Format)?,
+            )?;
+            #[cfg(not(target_os = "linux"))]
+            let retained_generation: Option<i64> = None;
+            let Some(scoped) = write_scope::check_claim_except(tx, id, retained_generation)? else {
                 return Ok(None);
             };
+            require(retained_generation.is_none() || scoped)?;
             match &route {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::PreviewTextCheck(authority) => {
@@ -640,7 +651,7 @@ impl SqliteTaskStore {
                     tx, origin.input(), producer, &fence, &predecessors,
                 )?);
             }
-            if scoped {
+            if scoped && retained_generation.is_none() {
                 let _generation = write_scope::reserve(tx, id, epoch)?;
                 #[cfg(target_os = "linux")]
                 if mapped_sink.is_some() {

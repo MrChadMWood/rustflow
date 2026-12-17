@@ -22,7 +22,7 @@ from flow_sdk import local
 _WHEEL = os.environ.get("RF_DEFERRAL_WHEEL")
 _SITE = Path(local.__file__).absolute().parents[1]
 _ENGINE = _SITE / "flow_sdk/_bin/flow-local"
-_FORMAT = 95
+_FORMAT = 96
 _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
 _FIXTURE = (
     Path(__file__).resolve().parents[2]
