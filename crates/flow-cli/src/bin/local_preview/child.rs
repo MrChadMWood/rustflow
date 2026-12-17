@@ -16,7 +16,7 @@ use std::{
     mem::MaybeUninit,
     net::Shutdown,
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     path::Path,
@@ -71,6 +71,11 @@ pub(super) enum Launch<'a> {
     AuthoredCheckpoint {
         python: &'a Path,
         package: &'a Path,
+    },
+    PreparedMonthly {
+        python: &'a Path,
+        image: &'a std::fs::File,
+        cwd: &'a Path,
     },
     #[allow(dead_code, reason = "internal launch choice; no public selector")]
     Trusted {
@@ -655,6 +660,23 @@ fn exchange_inner(
                 ])
                 .arg(package.join("__init__.py"))
                 .arg(module)
+                .env_clear()
+                .stderr(Stdio::null());
+            (command, Ownership::Direct)
+        }
+        Launch::PreparedMonthly { python, image, cwd } => {
+            if stages.len() != 3 || fixture_arg.is_some() {
+                return Err(Error::Child);
+            }
+            let mut command = Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
+            command
+                .arg0(python)
+                .args([
+                    "-ISB",
+                    "-c",
+                    include_str!("../../../../../python/rustflow_worker/monthly.py"),
+                ])
+                .current_dir(cwd)
                 .env_clear()
                 .stderr(Stdio::null());
             (command, Ownership::Direct)

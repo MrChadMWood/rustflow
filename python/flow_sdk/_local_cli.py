@@ -766,6 +766,18 @@ def main(argv=None):
         "explain", help="read one retained monthly or weekly input window", allow_abbrev=False
     )
     mapped_explain.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
+    bind_monthly = mapped_commands.add_parser(
+        "bind-monthly", help="verify an exact retained Definition and its monthly input receipts",
+        allow_abbrev=False,
+    )
+    bind_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
+    bind_monthly.add_argument("--binding-pin", help="compare with the original monthly binding pin")
+    run_monthly = mapped_commands.add_parser(
+        "run-monthly", help="materialize one pinned prepared YAML monthly output",
+        allow_abbrev=False,
+    )
+    run_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
+    run_monthly.add_argument("--binding-pin", required=True)
     bind_window = mapped_commands.add_parser(
         "bind-window", help="check ordinary DAG inputs against a pinned monthly or weekly window",
         allow_abbrev=False,
@@ -1183,6 +1195,13 @@ def main(argv=None):
             return 0
         if options.command == "mapped" and options.operation == "explain":
             request = ["mapped", "explain", options.profile], None
+        elif options.command == "mapped" and options.operation == "bind-monthly":
+            args = ["mapped", "bind-monthly", options.profile]
+            if options.binding_pin is not None:
+                args.append(options.binding_pin)
+            request = args, None
+        elif options.command == "mapped" and options.operation == "run-monthly":
+            request = ["mapped", "run-monthly", options.profile, options.binding_pin], None
         elif options.command == "mapped" and options.operation == "bind-window":
             graph = local._execution_plan(options.graph)
             request = ["mapped", "bind-window", options.profile], local._encode(graph)

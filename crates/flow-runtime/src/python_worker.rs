@@ -30,7 +30,8 @@ pub const SOURCE: &str = concat!(
     "\n",
     include_str!("../../../python/rustflow_worker/bootstrap.py")
 );
-pub(crate) const TASK_SOURCE: &str = concat!(
+/// The exact ordinary executor bytes retained in prepared environments.
+pub const TASK_SOURCE: &str = concat!(
     include_str!("../../../python/rustflow_worker/values.py"),
     "\n",
     include_str!("../../../python/rustflow_worker/task.py")

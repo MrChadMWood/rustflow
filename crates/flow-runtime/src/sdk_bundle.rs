@@ -192,7 +192,8 @@ impl SdkPackage {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn seal_bytes(bytes: &[u8], expected_digest: &str) -> Result<File, Error> {
+/// Transfer native-verified content to a worker without a mutable path.
+pub fn seal_bytes(bytes: &[u8], expected_digest: &str) -> Result<File, Error> {
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, fcntl_get_seals, memfd_create};
     let fd = memfd_create(
         "rustflow-sdk-v1",

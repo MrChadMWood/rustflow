@@ -59,8 +59,13 @@ class MonthlyCalendars(unittest.TestCase):
     capture = authoring.AssetAuthoring.capture
     prepare = authoring.AssetAuthoring.prepare
     prepare_yaml = authoring.AssetAuthoring.prepare_yaml
-    argv = mapped.MappedExecution.argv
     call = authoring.AssetAuthoring.call
+
+    def argv(self, operation="run", intent=None, trust=True, interpreter=None):
+        argv = mapped.MappedExecution.argv(self, operation, intent, trust, interpreter)
+        if operation == "run" and getattr(self, "monthly_roots_only", False):
+            argv += ["--select-task", "hour_a", "--select-task", "hour_b"]
+        return argv
 
     def native(self, *arguments, expected=0, executable=None):
         argv = [str(executable or self.flow), *arguments, "--profile", str(self.profile), "--candidate-profile", "--json"]
@@ -152,7 +157,10 @@ class MonthlyCalendars(unittest.TestCase):
         self.ambient_file.rename(self.root / "registered-calendar-update-input.tzif")
         self.assertEqual(self.preview()["data"]["utc_intervals"], preview["utc_intervals"])
 
-    def prepare_project(self, yaml=False, *, fail_second=False, declare_total_asset=False):
+    def prepare_project(
+        self, yaml=False, *, fail_second=False, declare_total_asset=False, file_second=False,
+        source_locations=False, fail_total=False,
+    ):
         second = "raise RuntimeError('fixture lost the required output')" if fail_second else "return 7"
         entry = f'''from pathlib import Path
 from flow_sdk import DAG,asset,AssetKey,context_ref,RequiredInputWindow
@@ -221,7 +229,27 @@ def day_total(first, second, *, context: TaskContext):
     Path({str(self.marker)!r}).open('a').write('total\\n')
     return first+second
 '''
-        return self.prepare_yaml(source, {"tasks": module})
+        if file_second:
+            module = module.replace(
+                "@task\ndef hour_b", "@task(codec='file', max_bytes=16)\ndef hour_b"
+            ).replace(
+                "    return 7\n@task\ndef day_total",
+                "    output = context.output_file()\n"
+                "    with output.open() as stream:\n"
+                "        stream.write(b'9')\n"
+                "    return output\n"
+                "@task\ndef day_total",
+            ).replace(
+                "    return first+second",
+                "    with second.open() as stream:\n"
+                "        return first * 10 + int(stream.read())",
+            )
+        if fail_total:
+            module = module.replace(
+                "    with second.open() as stream:",
+                "    raise RuntimeError('unconfirmed effect')\n    with second.open() as stream:",
+            )
+        return self.prepare_yaml(source, {"tasks": module}, source_locations=source_locations)
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_installed_stopped_explain_of_prepared_yaml_definition(self):
@@ -268,6 +296,15 @@ def day_total(first, second, *, context: TaskContext):
         self.assertEqual(diagnostic["error"]["code"], "UNSUPPORTED_ASSET_YAML_MATERIALIZATION")
         self.assertFalse(diagnostic["execution_authorized"])
         self.assertFalse(diagnostic["apply_authorized"])
+        # The real project still cannot be admitted as an unpartitioned bytes
+        # publication. Repeat the materialization request with its existing
+        # implementation, and make sure neither request opened a stock writer.
+        repeated = installed(
+            "materialize", module, "--yaml", manifest, "--db", db, "--artifact-root", cas,
+        )
+        self.assertEqual(repeated.returncode, 2, repeated)
+        self.assertFalse(repeated.stdout)
+        self.assertEqual(json.loads(repeated.stderr), diagnostic)
         self.assertFalse(list(self.root.glob("stock.sqlite*")))
         self.assertFalse(list(cas.iterdir()))
 
@@ -352,12 +389,263 @@ def day_total(first, second, *, context: TaskContext):
                 "result_id": receipt["outputs"]["result"]["result"]["record_id"],
             })
         self.assertEqual(installed("mapped", "explain", config).stdout, read.stdout)
+        config.write_text(json.dumps(request | {"definition_id": report["definition_id"]}))
+        bound = installed("mapped", "bind-monthly", config)
+        self.assertEqual(bound.returncode, 0, bound.stderr)
+        selected = installed(
+            "mapped", "run-monthly", config, "--binding-pin", json.loads(bound.stdout)["binding_pin"],
+        )
+        self.assertNotEqual(selected.returncode, 0)
+        self.assertIn("MONTHLY_MATERIALIZATION_CONSUMER_SELECTED", selected.stderr)
+        self.assertFalse((self.workspace / "monthly-native.sqlite").exists())
         with database(metadata_uri, uri=True) as db:
             self.assertEqual(db.execute("SELECT last_sequence FROM workspace_header").fetchone(), before)
         self.assertEqual(self.marker.read_text(), effects)
         self.observations.append(dict(
             case=self.id(), stock_refusal=diagnostic, stopped_report=report, completed=True,
         ))
+
+    @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
+    def test_stock_binds_original_yaml_month_receipts_and_artifact(self):
+        self.fixture()
+        self.monthly_roots_only = True
+        manifest, (module,) = self.prepare_project(
+            yaml=True, declare_total_asset=True, file_second=True, source_locations=True,
+        )
+        intent = "command:r128:" + f"{2154:032x}"
+        run = self.call(intent=intent)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        data = json.loads(run.stdout)["data"]
+        workflow = data["workflow"]
+        command = workflow["command"]
+        self.assertEqual(workflow["execution"], "SUCCEEDED")
+        tasks = workflow["tasks"]
+        self.assertNotIn("day_total", tasks)
+        effects = self.marker.read_bytes()
+        self.assertCountEqual(effects.splitlines(), [b"first", b"second"])
+        yaml_digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        yaml_capture = self.workspace / ("source-" + yaml_digest + ".utf8")
+        root_capture = self.workspace / ("source-" + hashlib.sha256(self.source.read_bytes()).hexdigest() + ".utf8")
+        self.assertEqual(yaml_capture.read_bytes(), manifest.read_bytes())
+        for path in (self.source, manifest, module, self.root / "registered-calendar-input.tzif"):
+            path.unlink()
+
+        console = Path(os.environ["RF_MONTHLY_MAPPING_FLOW"]).resolve(strict=True)
+        profile = self.root / "bind-monthly.json"
+        profile.touch(mode=0o600)
+        request = dict(
+            version=1, workspace=str(self.workspace), workspace_id=command["workspace"],
+            workflow_id=command["command_id"], task="day_total", window="month",
+            definition_id=data["definition_ref"]["definition_id"],
+        )
+        metadata_uri = (self.workspace / "metadata.sqlite").as_uri() + "?mode=ro"
+        environment = {"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"}
+
+        def bind(*flags, config=request, error=None):
+            profile.write_text(json.dumps(config))
+            with database(metadata_uri, uri=True) as db:
+                before = db.execute("SELECT last_sequence FROM workspace_header").fetchone()
+                claims = db.execute("SELECT count(*) FROM runtime_admissions").fetchone()
+            response = subprocess.run(
+                [str(console), "mapped", "bind-monthly", str(profile), *flags],
+                env=environment,
+                capture_output=True, text=True, timeout=15,
+            )
+            self.observations.append(dict(
+                case=self.id(), flags=flags, exit=response.returncode,
+                stdout=response.stdout, stderr=response.stderr,
+            ))
+            with database(metadata_uri, uri=True) as db:
+                self.assertEqual(db.execute("SELECT last_sequence FROM workspace_header").fetchone(), before)
+                self.assertEqual(db.execute("SELECT count(*) FROM runtime_admissions").fetchone(), claims)
+            self.assertEqual(self.marker.read_bytes(), effects)
+            if error is not None:
+                self.assertNotEqual(response.returncode, 0, response.stdout)
+                self.assertEqual(response.stdout, "")
+                self.assertIn(error, response.stderr)
+                return None
+            self.assertEqual(response.returncode, 0, response.stderr)
+            return json.loads(response.stdout)
+
+        report = bind()
+        self.assertFalse(report["execution_authorized"])
+        self.assertEqual(report["definition_id"], request["definition_id"])
+        self.assertEqual(report["source_id"], data["definition_ref"]["source_id"])
+        self.assertIsNone(report["consumer_command_id"])
+        with database(metadata_uri, uri=True) as db:
+            (cut,) = db.execute(
+                "SELECT sequence FROM facts WHERE kind='SOURCE_COMMAND_INTENDED' AND entity_id=?",
+                (intent,),
+            ).fetchone()
+        self.assertEqual(report["owner_registry_cut"], {
+            "sequence": str(cut), "incarnation": command["expected_incarnation"],
+            "owner_generation": tasks["hour_a"]["owner_generation"],
+        })
+        self.assertEqual(report["window_pin"]["subset"]["member_indices"], [0, 1])
+        bindings = report["required_inputs"]
+        for row, name, producer in zip(bindings, ("first", "second"), ("hour_a", "hour_b"), strict=True):
+            receipt = tasks[producer]
+            selected = receipt["outputs"]["result"]
+            self.assertEqual(row["input"], name)
+            self.assertEqual(row["mapping_relation_id"], self.relation)
+            self.assertEqual(row["source_partition"], self.assignments[producer])
+            self.assertEqual(row["producer_command_id"], receipt["command"]["command_id"])
+            self.assertEqual(row["output"]["result_id"], selected["result"]["record_id"])
+            self.assertEqual(row["receipt"]["attempt_id"], receipt["attempt_id"])
+            self.assertEqual(row["receipt"]["completion_sequence"], receipt["committed_sequence"])
+            self.assertEqual(row["receipt"]["output_sequence"], selected["committed_sequence"])
+        self.assertIsNone(bindings[0]["receipt"]["artifact"])
+        digest = hashlib.sha256(b"9").hexdigest()
+        self.assertEqual(bindings[1]["receipt"]["artifact"], {
+            "format": "artifact-ref-v1", "backend": "local", "workspace_id": command["workspace"],
+            "blob_digest": "sha256:" + digest, "byte_count": "1",
+        })
+        pin = report["binding_pin"]
+        changed_pin = "sha256:" + "0" * 64
+        native_db = self.workspace / "monthly-native.sqlite"
+
+        def materialize(binding_pin=pin, *, config=request, error=None):
+            profile.write_text(json.dumps(config))
+            response = subprocess.run(
+                [str(console), "mapped", "run-monthly", str(profile), "--binding-pin", binding_pin],
+                env=environment, capture_output=True, text=True, timeout=15,
+            )
+            self.observations.append(dict(
+                case=self.id(), operation="run-monthly", exit=response.returncode,
+                stdout=response.stdout, stderr=response.stderr,
+            ))
+            if error is not None:
+                self.assertNotEqual(response.returncode, 0, response.stdout)
+                self.assertEqual(response.stdout, "")
+                self.assertIn(error, response.stderr)
+                return None
+            self.assertEqual(response.returncode, 0, response.stderr)
+            return response.stdout
+
+        bind("--binding-pin", changed_pin, error="MONTHLY_MAPPING_INPUT_PIN_MISMATCH")
+        materialize(changed_pin, error="MONTHLY_MAPPING_INPUT_PIN_MISMATCH")
+        wrong_definition = request["definition_id"][:-1] + (
+            "0" if request["definition_id"][-1] != "0" else "1"
+        )
+        bind(config=request | {"definition_id": wrong_definition},
+             error="MONTHLY_MAPPING_DEFINITION_MISMATCH")
+        materialize(config=request | {"definition_id": wrong_definition},
+                    error="MONTHLY_MAPPING_DEFINITION_MISMATCH")
+        self.register(self.seal("partition_mapping", dict(
+            source_space_revision_id=self.assignments["hour_a"]["space_revision_id"],
+            target_space_revision_id=self.day_space, pairs=[[0, 0]],
+        )))
+        self.assertEqual(bind("--binding-pin", pin), report)
+
+        blob = self.workspace / ("blob-" + digest)
+        moved = self.root / "predecessor-file"
+        blob.rename(moved)
+        bind("--binding-pin", pin, error="ARTIFACT_UNAVAILABLE")
+        materialize(error="ARTIFACT_UNAVAILABLE")
+        blob.touch(mode=0o600)
+        blob.write_bytes(b"8")
+        bind("--binding-pin", pin, error="ARTIFACT_DIGEST_MISMATCH")
+        materialize(error="ARTIFACT_DIGEST_MISMATCH")
+        moved.replace(blob)
+
+        moved_yaml = self.root / "retained-yaml"
+        yaml_capture.rename(moved_yaml)
+        bind("--binding-pin", pin, error="SOURCE_BYTES_UNAVAILABLE")
+        materialize(error="SOURCE_BYTES_UNAVAILABLE")
+        explanation_profile = request.copy()
+        del explanation_profile["definition_id"]
+        profile.write_text(json.dumps(explanation_profile))
+        explanation = subprocess.run(
+            [str(console), "mapped", "explain", str(profile)],
+            env=environment, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(explanation.returncode, 0, explanation.stderr)
+        self.assertEqual(json.loads(explanation.stdout)["definition_id"], request["definition_id"])
+        moved_yaml.rename(yaml_capture)
+        self.assertEqual(bind("--binding-pin", pin), report)
+        self.assertFalse(native_db.exists())
+        self.assertEqual(self.marker.read_bytes(), effects)
+
+        settled = materialize()
+        published = json.loads(settled)
+        self.assertEqual(published["codec"], {"id": "json", "version": "1"})
+        self.assertEqual(published["binding_pin"], pin)
+        self.assertEqual(published["receipt"]["completion"]["fence"]["epoch"], 1)
+        self.assertEqual(published["coordinate"]["partition"]["space_revision_id"], self.day_space)
+        (output,) = published["bundle"]["outputs"]
+        artifact = output["artifact"]
+        self.assertEqual(artifact["blob_digest"], "sha256:" + hashlib.sha256(b"79").hexdigest())
+        published_blob = self.workspace / artifact["workspace_id"] / (
+            "blob-" + artifact["blob_digest"].removeprefix("sha256:")
+        )
+        self.assertEqual(published_blob.read_bytes(), b"79")
+        self.assertEqual(self.marker.read_bytes(), effects + b"total\n")
+
+        # Drop the actual captured source and both input/output byte sources
+        # during replay, then restore the disposable fixture for the Rust test.
+        self.assertEqual(materialize(), settled)
+        moved_root = self.root / "retained-root"
+        root_capture.rename(moved_root)
+        yaml_capture.rename(moved_yaml)
+        blob.rename(moved)
+        moved_output = self.root / "published-output"
+        published_blob.rename(moved_output)
+        try:
+            self.assertEqual(materialize(), settled)
+            materialize(changed_pin, error="MONTHLY_MATERIALIZATION_BINDING_MISMATCH")
+            self.assertEqual(self.marker.read_bytes(), effects + b"total\n")
+            with database(native_db.as_uri() + "?mode=ro", uri=True) as db:
+                for table in ("invocation", "attempt", "accepted", "write_reservation", "outcome_outbox"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (1,))
+                self.assertEqual(db.execute("SELECT released FROM write_reservation").fetchone(), (1,))
+        finally:
+            moved_root.replace(root_capture)
+            moved_yaml.replace(yaml_capture)
+            moved.replace(blob)
+            moved_output.replace(published_blob)
+        original = self.call("inspect", intent=intent)
+        self.assertEqual(original.returncode, 0, original.stderr)
+        self.assertEqual(json.loads(original.stdout)["data"], data)
+
+    @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
+    def test_stock_monthly_unconfirmed_effect_keeps_the_original_hold(self):
+        self.fixture()
+        self.monthly_roots_only = True
+        self.prepare_project(yaml=True, declare_total_asset=True, file_second=True,
+                             source_locations=True, fail_total=True)
+        result = self.call(intent="command:r128:" + f"{2155:032x}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)["data"]
+        command = data["workflow"]["command"]
+        config = self.root / "bind-monthly.json"
+        config.touch(mode=0o600)
+        config.write_text(json.dumps(dict(
+            version=1, workspace=str(self.workspace), workspace_id=command["workspace"],
+            workflow_id=command["command_id"], task="day_total", window="month",
+            definition_id=data["definition_ref"]["definition_id"],
+        )))
+        console = Path(os.environ["RF_MONTHLY_MAPPING_FLOW"]).resolve(strict=True)
+
+        def installed(*args):
+            return subprocess.run(
+                [console, "mapped", *args], capture_output=True, text=True, timeout=15,
+                env={"PATH": "/nonexistent", "HOME": str(self.root)},
+            )
+
+        bound = installed("bind-monthly", config)
+        self.assertEqual(bound.returncode, 0, bound.stderr)
+        pin = json.loads(bound.stdout)["binding_pin"]
+        for _ in range(2):
+            answer = installed("run-monthly", config, "--binding-pin", pin)
+            self.assertNotEqual(answer.returncode, 0)
+            self.assertEqual(answer.stdout, "")
+            self.assertIn("MONTHLY_MATERIALIZATION_UNCONFIRMED", answer.stderr)
+            self.assertNotIn("unconfirmed effect", answer.stderr)
+        self.assertCountEqual(self.marker.read_text().splitlines(), ["first", "second", "total"])
+        with database(self.workspace / "monthly-native.sqlite") as db:
+            self.assertEqual(db.execute("SELECT state, epoch FROM attempt").fetchall(), [("held", 1)])
+            self.assertEqual(db.execute("SELECT released FROM write_reservation").fetchall(), [(0,)])
+            self.assertEqual(db.execute("SELECT count(*) FROM accepted").fetchone(), (0,))
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_installed_stopped_mapping_keeps_exact_requirements(self):

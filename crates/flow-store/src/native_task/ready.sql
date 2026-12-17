@@ -10,6 +10,7 @@ candidates AS MATERIALIZED (
                    SELECT 1 FROM invocation p WHERE p.run = i.run AND p.revision = i.revision
                        AND (p.named_only OR p.named_returns IS NOT NULL)) END)
       AND origin_required = 0 AND executable_origin IS NULL
+      AND i.run <> 'local-monthly-materialization-v1'
       AND state = 'ready' AND protected_binding IS NULL AND once_only = 0 AND (run, revision, task) > (?1, ?2, ?3)
     ORDER BY run, revision, task LIMIT ?4
 )

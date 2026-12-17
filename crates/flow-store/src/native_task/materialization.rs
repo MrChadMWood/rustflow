@@ -294,6 +294,7 @@ impl SqliteTaskStore {
         deadline: std::time::Instant,
         capture: Option<&EmptyCapture>,
     ) -> Result<Receipt> {
+        require(completion.fence.invocation.run != super::preview_materialization::monthly::RUN)?;
         let digest = bundle.outcome_digest();
         let expected = match capture {
             Some(capture) => capture

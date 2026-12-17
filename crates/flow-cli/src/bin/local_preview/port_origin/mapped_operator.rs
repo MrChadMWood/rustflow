@@ -23,9 +23,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -64,6 +64,18 @@ struct MonthlyExplanation {
     workflow_id: String,
     task: String,
     window: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MonthlyInputBinding {
+    version: u8,
+    workspace: PathBuf,
+    workspace_id: String,
+    workflow_id: String,
+    task: String,
+    window: String,
+    definition_id: String,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +144,14 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let uid = rustix::process::getuid().as_raw();
     if uid != rustix::process::geteuid().as_raw() {
         return Err(REFUSED);
+    }
+    if let [verb, operands @ ..] = args {
+        if verb == "bind-monthly" {
+            return bind_monthly(operands, uid);
+        }
+        if verb == "run-monthly" {
+            return run_monthly(operands, uid);
+        }
     }
     if let [verb, profile] = args
         && verb == "bind-all"
@@ -272,6 +292,123 @@ fn explain(path: &Path, uid: u32) -> Result<Value, Error> {
     }
 }
 
+fn bind_monthly(args: &[OsString], uid: u32) -> Result<Value, Error> {
+    let (path, expected_pin) = match args {
+        [path] => (path, None),
+        [path, pin] => (
+            path,
+            Some(pin.to_str().filter(|s| valid_digest(s)).ok_or(REFUSED)?),
+        ),
+        _ => return Err(Error("INVALID_ARGUMENTS")),
+    };
+    let request: MonthlyInputBinding =
+        read_private_config(Path::new(path), uid, 4096).map_err(|_| REFUSED)?;
+    if request.version != 1 {
+        return Err(REFUSED);
+    }
+    private_directory(&request.workspace, uid)?;
+    let profile = profile::parse(PREPARED_WORKSPACE_PROFILE, true)?;
+    Snapshot::open(&request.workspace, &profile)?.bind_monthly_input_window(
+        &request.workspace_id,
+        &request.workflow_id,
+        &request.task,
+        &request.window,
+        &request.definition_id,
+        expected_pin,
+    )
+}
+
+fn run_monthly(args: &[OsString], uid: u32) -> Result<Value, Error> {
+    use crate::runner::monthly_materialization;
+    let [path, binding_pin] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let pin = binding_pin
+        .to_str()
+        .filter(|s| valid_digest(s))
+        .ok_or(REFUSED)?;
+    let request: MonthlyInputBinding = read_private_config(Path::new(path), uid, 4096)?;
+    if request.version != 1 {
+        return Err(REFUSED);
+    }
+    private_directory(&request.workspace, uid)?;
+    let db = request.workspace.join("monthly-native.sqlite");
+    let profile = profile::parse(PREPARED_WORKSPACE_PROFILE, true)?;
+    let replay = |store: &SqliteTaskStore| {
+        store
+            .replay_monthly_materialization(
+                &request.workspace_id,
+                &request.workflow_id,
+                &request.task,
+                &request.window,
+                &request.definition_id,
+                pin,
+                profile.limits,
+            )
+            .map_err(|_| Error("MONTHLY_MATERIALIZATION_BINDING_MISMATCH"))
+    };
+    let report = |(receipt, bundle, coordinate): (
+        flow_model::native_task::Receipt,
+        flow_model::result_bundle::ResultBundle,
+        flow_model::release::AssetCoordinate,
+    )| {
+        let result: Value = serde_json::from_slice(bundle.canonical_bytes()).map_err(|_| NATIVE)?;
+        Ok(
+            json!({"version": 1, "state": "accepted", "binding_pin": pin,
+            "coordinate": coordinate, "codec": {"id": "json", "version": "1"},
+            "receipt": receipt, "bundle": result}),
+        )
+    };
+    let existing = match fs::symlink_metadata(&db) {
+        Ok(metadata) if metadata.nlink() == 1 => {
+            validate_private_database(&db, uid)?;
+            let store = SqliteTaskStore::open_read_only(&db).map_err(|_| NATIVE)?;
+            if let Some(receipt) = replay(&store)? {
+                return report(receipt);
+            }
+            true
+        }
+        Ok(_) => return Err(REFUSED),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err(REFUSED),
+    };
+    let staged = Snapshot::open(&request.workspace, &profile)?.stage_monthly_materialization(
+        &request.workspace_id,
+        &request.workflow_id,
+        &request.task,
+        &request.window,
+        &request.definition_id,
+        pin,
+    )?;
+    let implementation = staged.implementation();
+    let field = |key| implementation[key].as_str().ok_or(LOADER_REFUSED);
+    let cwd = Path::new(field("cwd")?);
+    private_directory(cwd, uid)?;
+    let (python, sdk) = flow_runtime::sdk_bundle::SdkPackage::shipped_for_fixed_probe(
+        &profile,
+        Path::new(field("interpreter")?),
+    )?;
+    let image = interpreter(&python, uid, field("interpreter_digest")?)?;
+    let result = monthly_materialization::run(
+        &request.workspace,
+        &db,
+        existing,
+        &staged,
+        &profile,
+        &python,
+        &image,
+        cwd,
+        &sdk,
+    );
+    if let Ok(store) = SqliteTaskStore::open_read_only(&db)
+        && let Some(receipt) = replay(&store)?
+    {
+        return report(receipt);
+    }
+    result?;
+    Err(NATIVE)
+}
+
 fn private_directory(path: &Path, uid: u32) -> Result<(), Error> {
     trusted_parents(path, uid).map_err(|_| REFUSED)?;
     let meta = fs::symlink_metadata(path).map_err(|_| REFUSED)?;
@@ -281,10 +418,16 @@ fn private_directory(path: &Path, uid: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn interpreter(path: &Path, uid: u32, expected: &str) -> Result<(), Error> {
+fn interpreter(path: &Path, uid: u32, expected: &str) -> Result<File, Error> {
     const LIMIT: u64 = 128 * 1024 * 1024;
     trusted_parents(path, uid).map_err(|_| LOADER_REFUSED)?;
-    let metadata = fs::symlink_metadata(path).map_err(|_| LOADER_REFUSED)?;
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags as i32)
+        .open(path)
+        .map_err(|_| LOADER_REFUSED)?;
+    let metadata = file.metadata().map_err(|_| LOADER_REFUSED)?;
     if !valid_digest(expected)
         || !metadata.is_file()
         || ![0, uid].contains(&metadata.uid())
@@ -295,15 +438,14 @@ fn interpreter(path: &Path, uid: u32, expected: &str) -> Result<(), Error> {
     }
     // Check the trusted executable before invoking it. The isolated probe
     // independently rechecks the running image and ABI.
-    let file = File::open(path).map_err(|_| LOADER_REFUSED)?;
-    let mut reader = BufReader::new(file.take(LIMIT + 1));
+    let mut reader = BufReader::new((&file).take(LIMIT + 1));
     let mut hasher = BlobHasher::default();
     loop {
         let bytes = reader.fill_buf().map_err(|_| LOADER_REFUSED)?;
         if bytes.is_empty() {
             let (actual, size) = hasher.finish();
             return if size <= LIMIT && actual == expected {
-                Ok(())
+                Ok(file)
             } else {
                 Err(LOADER_REFUSED)
             };
