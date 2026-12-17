@@ -2120,7 +2120,7 @@
       "task_ids": [
         "R32-M5-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "INSTALLED_FLOW=\"${INSTALLED_FLOW:?set the exact wheel-installed flow}\" bash tests/installed/postgres_history.sh",
         "covers": "The native exporter publishes and acknowledges a higher-sorting committed event before a lower-sorting transaction commits. A fresh exporter then finds the lower event; a rollback does not surface. In a separate database the installed owner exporter uses the same reservation and publisher. Before ACK, interruption preserves the original batch. A smaller-limit retry resumes the exact files, alternate archive authority and damaged evidence refuse, and detached inspection after PostgreSQL stops returns the same typed rows.",
@@ -2142,7 +2142,7 @@
       "task_ids": [
         "R32-M5-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --offline --locked -p flow-store --lib managed_export_reopens_after_link_loss -- --test-threads=1 && RF_M503_INSTALLED_FLOW=\"${RF_M503_INSTALLED_FLOW:?set the exact wheel-installed flow path}\" cargo test --offline --locked -p flow-store --lib wheel_installed_history_resumes_after_link_loss -- --ignored && RUSTFLOW_TEST_POSTGRES_HISTORY_ACK=\"${RUSTFLOW_TEST_POSTGRES_HISTORY_ACK:?set the disposable PostgreSQL Unix socket DSN}\" CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test outbox_postgres history_ack::history_ack_replays_after_commit_reply_loss -- --ignored --exact && INSTALLED_FLOW=\"$RF_M503_INSTALLED_FLOW\" bash tests/installed/postgres_history.sh",
         "inputs": "Linux, cached locked Cargo inputs, exact wheel-installed flow under an absolute private venv, an absolute private CARGO_TARGET_DIR and a short private TMPDIR. Provision a fresh disposable PostgreSQL 16.4 database on a single private Unix socket with fsync, full_page_writes and synchronous_commit enabled. Set RUSTFLOW_TEST_POSTGRES_HISTORY_ACK to its DSN with explicit user and database and sslmode=disable; see docs/development/native-task-postgres-outbox.md.",
