@@ -111,7 +111,13 @@ A sample counts only if all of the following hold:
 - `flow inspect` reproduces the final report after the source and placement
   file are removed, and leaves the attempts and receipts unchanged.
 
-The driver does not retry a failed command. A failed check produces no report.
+The driver retries one command only: for an object workload, a live shared
+replacement that is refused with `could not confirm placement activation`.
+Object replacement refuses that way, without changing policy or accepted
+work, when another task is accepted while it verifies the retained input
+bytes. The driver retries such a refusal at most four times and records the
+count as `replacement_cut_refusals`. It retries nothing else, and a failed
+check produces no report.
 
 ## Measurements
 

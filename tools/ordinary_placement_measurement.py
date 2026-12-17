@@ -36,6 +36,10 @@ TIMEOUT = 90
 TAKEOVER_AFTER_HOT_BODIES = 4
 SAMPLER_INTERVAL_S = 0.01
 SLOTS = ("a", "b")
+# Object replacement refuses, without changing policy or work, when the task
+# cut changes during its byte preflight; the operator then retries.
+CUT_REFUSAL = "could not confirm placement activation"
+REPLACEMENT_ATTEMPTS = 5
 KIB = 1024
 MIB = 1024 * KIB
 OBJECT_MAX_BYTES = 4 * MIB
@@ -579,6 +583,7 @@ def sample(journey, index, round_, name, workload, source, values):
     before = probe.counters() if probe else None
     load_before = os.getloadavg()
     operations = {}
+    cut_refusals = 0
     original = set()
     sampler = probe.lock_sampler() if probe else contextmanager(lambda: (yield {}))()
     with sampler as locks:
@@ -620,9 +625,17 @@ def sample(journey, index, round_, name, workload, source, values):
             else:
                 revision = 2
                 config.write_text(json.dumps(policy | {"expected_revision": 1}), encoding="utf-8")
-                replacement = popen((flow, "resume", dag, *store.storage, *artifacts, "--placement", config),
-                                    cwd, store.env)
-                output = finish(replacement, f"{name} live replacement")
+                while True:
+                    replacement = popen((flow, "resume", dag, *store.storage, *artifacts, "--placement", config),
+                                        cwd, store.env)
+                    try:
+                        output = finish(replacement, f"{name} live replacement")
+                        break
+                    except AssertionError as error:
+                        if not (cas is not None and replacement.returncode == 2 and CUT_REFUSAL in str(error)
+                                and cut_refusals + 1 < REPLACEMENT_ATTEMPTS):
+                            raise
+                        cut_refusals += 1
                 partial = finish(run, f"{name} superseded original", codes=(0, 1))
                 operations["superseded_original_exit_code"] = run.returncode
                 require(json.loads(partial)["placement_revision"] in (1, 2), "superseded report lost its revision")
@@ -638,7 +651,7 @@ def sample(journey, index, round_, name, workload, source, values):
     check_placement(mode, takeover, metrics["tasks"], original)
     if takeover:
         metrics["takeover"] = {**takeover_metrics(metrics["tasks"], spans, original, trigger, end),
-                               "operations_ns": operations}
+                               "operations_ns": operations, "replacement_cut_refusals": cut_refusals}
     # The retained result is reproducible without the source or placement file.
     dag.unlink()
     config.unlink()
