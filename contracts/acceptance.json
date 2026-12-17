@@ -164,12 +164,12 @@
         "R32-M3-03",
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_remote_destination.py \"$wheel\" --image postgres:16.4",
         "inputs": "Linux with local Docker and the cached postgres:16.4 image; $wheel is the exact source-built Linux preview wheel outside the checkout. See docs/runbooks/postgres-preview.md (Deliver to a stock PostgreSQL destination).",
         "covers": "Installed, on the stock PostgreSQL ordered destination over TCP. Clause 1 (lose a remote-submit acknowledgement): the destination's COMMIT reply is dropped after a durable commit. Clause 2 (reattach by stable token where supported): the same dispatch, or later ordered-reconcile through a separate read-only lookup role, finds the receipt keyed by the stable operation token and settles the original attempt without resubmission. Clause 2 (retain uncertainty where lookup is impossible): with the lookup role refused, denied, writable or unconfigured, the outcome stays unconfirmed and then held, repeat/new delivery returns the hold without destination contact and the successor waits. Clause 3 (an expired native lease does not claim the external worker stopped): a destination session whose COMMIT is parked past lease expiry commits after ordered-recover reports held; the hold is unchanged and only reconciliation of that original receipt settles it. Clause 4 (unrelated work with independent resources continues): while the destination delivery is held, the stock merge consumer on its own write resource accepts a delivery.",
-        "limitations": "One stock destination kind (strict plain landings to PostgreSQL) and one host: both clusters and the fault-injecting proxy share a kernel; no independent-host partition, TLS, remote job handle/executor reattachment, remote cancellation or Python SDK route. Work on the same fixed orders-inbox resource is excluded while held; independence is shown with the merge consumer only. Left NOT_RUN for the broader project journey."
+        "limitations": "One stock destination kind (strict plain landings to PostgreSQL) and one host: both clusters and the fault-injecting proxy share a kernel; no independent-host partition, TLS, remote job handle/executor reattachment, remote cancellation or Python SDK route. Work on the same fixed orders-inbox resource is excluded while held; independence is shown with the merge consumer only. Coordinator review: every clause of the case text is exercised by the installed journey (also rerun on merged 68dd5b00); host separation is not part of the case text."
       }
     },
     {
