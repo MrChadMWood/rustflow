@@ -99,7 +99,8 @@ impl OrderedCaptureBinding<'_> {
             match self.boundary {
                 OrderedCaptureBoundary::Initial => OrderedCaptureBoundary::Initial,
                 OrderedCaptureBoundary::After(edge) => OrderedCaptureBoundary::After(edge),
-                OrderedCaptureBoundary::AfterCompletedEmpty { .. } => {
+                OrderedCaptureBoundary::AfterCompletedEmpty { .. }
+                | OrderedCaptureBoundary::Dense { .. } => {
                     return Err(Rejection::Invalid.into());
                 }
             },

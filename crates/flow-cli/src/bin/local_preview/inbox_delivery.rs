@@ -17,7 +17,10 @@ use flow_runtime::{
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
-    native_task::{OrderedCaptureBoundary, capture_order::CaptureOrderSuffix},
+    native_task::{
+        OrderedCaptureBoundary,
+        capture_order::{CaptureOrderSuffix, DenseCalendarOrder},
+    },
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -63,8 +66,17 @@ struct Config {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Order {
-    Initial { first: Boundary },
-    After { prior: Boundary, first: Boundary },
+    Initial {
+        first: Boundary,
+        #[serde(default)]
+        calendar: Option<DenseCalendarOrder>,
+    },
+    After {
+        prior: Boundary,
+        first: Boundary,
+        #[serde(default)]
+        calendar: Option<DenseCalendarOrder>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -85,17 +97,27 @@ impl Boundary {
 
 impl Order {
     fn first(&self) -> InitialBoundary<'_> {
-        let (Self::Initial { first } | Self::After { first, .. }) = self;
+        let (Self::Initial { first, .. } | Self::After { first, .. }) = self;
         first.as_native()
     }
 
+    fn calendar(&self) -> Option<&DenseCalendarOrder> {
+        let (Self::Initial { calendar, .. } | Self::After { calendar, .. }) = self;
+        calendar.as_ref()
+    }
+
     fn boundary(&self) -> OrderedCaptureBoundary<'_> {
-        match self {
-            Self::Initial { .. } => OrderedCaptureBoundary::Initial,
-            Self::After { prior, first } => OrderedCaptureBoundary::After(CaptureOrderSuffix {
+        let edge = match self {
+            Self::Initial { .. } => None,
+            Self::After { prior, first, .. } => Some(CaptureOrderSuffix {
                 prior: prior.as_native(),
                 first: first.as_native(),
             }),
+        };
+        match (self.calendar(), edge) {
+            (Some(calendar), edge) => OrderedCaptureBoundary::Dense { calendar, edge },
+            (None, None) => OrderedCaptureBoundary::Initial,
+            (None, Some(edge)) => OrderedCaptureBoundary::After(edge),
         }
     }
 
@@ -184,19 +206,32 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
             .map_err(|_| Error::InboxConfig)?;
         let mut store = super::store::open_sqlite_worker(&config.native_db, &deployment)?;
         if mode == "bind" {
-            let Some(order @ Order::Initial { first }) = &config.order else {
+            let Some(order @ Order::Initial { first, calendar }) = &config.order else {
                 return Err(Error::InboxConfig);
             };
             order.check_first(&store, &exact)?;
-            store
-                .bind_ordered_capture_scope(
+            if let Some(calendar) = calendar {
+                // The selection policy must be the dense calendar itself.
+                if calendar.policy_digest().as_deref() != Some(request.policy) {
+                    return Err(Error::InboxConfig);
+                }
+                store.bind_dense_ordered_capture_scope(
+                    &deployment,
+                    &scope,
+                    request.source,
+                    first.as_native(),
+                    calendar,
+                )
+            } else {
+                store.bind_ordered_capture_scope(
                     &deployment,
                     &scope,
                     request.source,
                     request.policy,
                     first.as_native(),
                 )
-                .map_err(|_| Error::InboxUnconfirmed)?;
+            }
+            .map_err(|_| Error::InboxUnconfirmed)?;
             write_response(&json!({"version":1,"status":"bound"}))?;
             return Ok(0);
         }

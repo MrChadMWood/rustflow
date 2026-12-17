@@ -2635,3 +2635,469 @@ fn sparse_order_omits_empty_day_while_dense_day_needs_explicit_coverage() {
     );
     assert!(reader.materializations("tuesday-poll").unwrap().is_empty());
 }
+
+#[test]
+fn dense_calendar_gate_needs_explicit_coverage_after_nonempty_batch() {
+    use crate::destination_inbox::Inbox;
+    use flow_model::{
+        native_consumption::{ProtectedConsumptionIntent, protected_admission},
+        protected_admission::ProtectedAdmission,
+    };
+
+    struct Unit {
+        id: InvocationId,
+        exact: ExactCaptureRequest,
+        admission: ProtectedAdmission,
+        intent: ProtectedConsumptionIntent,
+    }
+
+    let scratch = Scratch::new("dense-calendar-gate");
+    let path = scratch.path().join("coord");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let authority = store.deployment().clone();
+    let worker = store.register_worker("capture-worker").unwrap();
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    // Trusted schedule preparation: one exact source window per civil day.
+    let window = |day: &str| blob_digest(format!("orders-utc-v1:{day}").as_bytes());
+    let calendar = DenseCalendarOrder {
+        windows: ["mon", "tue", "wed", "thu", "fri"].map(window).to_vec(),
+    };
+    let schema = blob_digest(b"orders-schema");
+    let accept = |store: &mut SqliteTaskStore, revision: i64, day: &str, batch: bool| {
+        let capture = EmptyCapture {
+            source: "orders".into(),
+            expected_revision: revision - 1,
+            next_cursor: blob_digest(format!("offset-{revision}").as_bytes()),
+            window: window(day),
+            schema: schema.clone(),
+        };
+        let run = format!("capture-{revision}-{day}");
+        let receipt = if batch {
+            let slot = EmptyOutputSlot {
+                coordinate: format!("asset_coordinate:{}", capture.window),
+                binding: format!("asset_binding:{}", blob_digest(b"landing-orders-v1")),
+                asset: "orders".into(),
+            };
+            let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+            let bundle = ResultBundle::new(
+                WS,
+                ProposedOutcome::Succeeded {
+                    returned: None,
+                    checks: vec![],
+                    outputs: vec![OutputEvidence {
+                        coordinate: slot.coordinate,
+                        binding: slot.binding,
+                        coverage: Coverage::Materialized(
+                            artifacts.install(day.as_bytes(), 3, deadline()).unwrap(),
+                        ),
+                    }],
+                },
+            )
+            .unwrap();
+            let inv = invocation(&run, contract.digest());
+            store
+                .submit_capture_batch(&inv, &contract, "orders", revision - 1)
+                .unwrap();
+            let outcome = capture
+                .batch_outcome_digest(&bundle.outcome_digest())
+                .unwrap();
+            let completion = claim(store, &inv, &worker, outcome);
+            store
+                .complete_local_capture_batch(
+                    &completion,
+                    &bundle,
+                    &capture,
+                    &artifacts,
+                    3,
+                    deadline(),
+                )
+                .unwrap()
+        } else {
+            let inv = invocation(&run, capture.contract_digest().unwrap());
+            store.submit(&inv).unwrap();
+            let completion = claim(store, &inv, &worker, capture.outcome_digest().unwrap());
+            store.complete_empty_capture(&completion, &capture).unwrap()
+        };
+        let materializations = store.materializations(&receipt.completion.commit).unwrap();
+        assert_eq!(materializations.len(), usize::from(batch));
+        assert_eq!(
+            store
+                .lookup_bundle(&receipt.completion.commit)
+                .unwrap()
+                .is_some(),
+            batch
+        );
+        (receipt.completion.commit, materializations)
+    };
+    // Monday and Wednesday land. No Tuesday poll has completed yet.
+    let (monday, monday_inputs) = accept(&mut store, 1, "mon", true);
+    let (wednesday, wednesday_inputs) = accept(&mut store, 2, "wed", true);
+    let mon = InitialBoundary {
+        revision: 1,
+        commit: &monday,
+    };
+    let wed = InitialBoundary {
+        revision: 2,
+        commit: &wednesday,
+    };
+    let scope =
+        |consumer| ConsumptionScope::new(WS, consumer, "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let (sparse_scope, dense_scope) = (scope("sparse"), scope("dense"));
+    let sparse_policy = blob_digest(b"sparse-policy");
+    let dense_policy = calendar.policy_digest().unwrap();
+
+    // The calendar is exact and its first slot is the scope's origin batch.
+    for invalid in [
+        DenseCalendarOrder {
+            windows: vec![window("mon"); 2],
+        },
+        DenseCalendarOrder {
+            windows: vec![window("mon")],
+        },
+    ] {
+        assert_eq!(invalid.policy_digest(), None);
+        assert!(matches!(
+            store.bind_dense_ordered_capture_scope(
+                &authority,
+                &dense_scope,
+                "orders",
+                mon,
+                &invalid
+            ),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    let shifted = DenseCalendarOrder {
+        windows: calendar.windows[1..].to_vec(),
+    };
+    assert!(matches!(
+        store.bind_dense_ordered_capture_scope(&authority, &dense_scope, "orders", mon, &shifted),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    for _ in 0..2 {
+        store
+            .bind_dense_ordered_capture_scope(&authority, &dense_scope, "orders", mon, &calendar)
+            .unwrap();
+    }
+    assert!(matches!(
+        store.bind_ordered_capture_scope(&authority, &dense_scope, "orders", &dense_policy, mon),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    store
+        .bind_ordered_capture_scope(&authority, &sparse_scope, "orders", &sparse_policy, mon)
+        .unwrap();
+
+    let readers = BTreeMap::from([(schema.clone(), blob_digest(b"reader"))]);
+    let request = |scope: &ConsumptionScope, policy: &str, cut, input: &[String]| {
+        ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            consumer: scope.consumer(),
+            target: "warehouse",
+            target_incarnation: "v1",
+            generation: NonZeroU64::MIN,
+            source: "orders",
+            cut,
+            policy,
+            after: 0,
+            limit: 3,
+            readers: &readers,
+            exact_inputs: Some(input),
+        })
+        .unwrap()
+    };
+    let key = |s: &str| StableKey::new(s).unwrap();
+    let writes_for = |scope: &ConsumptionScope| {
+        WriteSet::new(key(WS), &[WriteScope::Resource(key(scope.consumer()))]).unwrap()
+    };
+    let definition = blob_digest(b"delivery-definition");
+    let declare = |store: &mut SqliteTaskStore,
+                   run: &str,
+                   scope: &ConsumptionScope,
+                   exact: ExactCaptureRequest,
+                   boundary: OrderedCaptureBoundary<'_>|
+     -> Result<Unit> {
+        let id = invocation(run, blob_digest(b"unused")).id;
+        store.submit_ordered_gated_consumption(
+            id.clone(),
+            definition.clone(),
+            scope,
+            &exact,
+            boundary,
+            &writes_for(scope),
+        )?;
+        let selection = store.plan_capture_inputs(&exact.as_request()).unwrap();
+        let operation = scope
+            .application_digest(&exact.as_request().exact_inputs.unwrap()[0])
+            .unwrap();
+        Ok(Unit {
+            id,
+            admission: protected_admission(&selection, &operation, writes_for(scope)).unwrap(),
+            intent: ProtectedConsumptionIntent::for_selection(&selection, &operation).unwrap(),
+            exact,
+        })
+    };
+    let dense = |edge| OrderedCaptureBoundary::Dense {
+        calendar: &calendar,
+        edge,
+    };
+    let monday_edge = CaptureOrderSuffix {
+        prior: mon,
+        first: wed,
+    };
+    let monday_ids = [monday_inputs[0].id.clone()];
+    let wednesday_ids = [wednesday_inputs[0].id.clone()];
+    // A sparse declaration cannot bypass the dense scope, even with the
+    // calendar's own policy digest, and a dense recipe is refused elsewhere.
+    let bypass = invocation("dense-bypass", blob_digest(b"unused")).id;
+    for (scope, exact, boundary) in [
+        (
+            &dense_scope,
+            request(&dense_scope, &dense_policy, 1, &monday_ids),
+            OrderedCaptureBoundary::Initial,
+        ),
+        (
+            &dense_scope,
+            request(&dense_scope, &dense_policy, 2, &wednesday_ids),
+            OrderedCaptureBoundary::After(monday_edge),
+        ),
+        (
+            &sparse_scope,
+            request(&sparse_scope, &dense_policy, 1, &monday_ids),
+            dense(None),
+        ),
+        (
+            &sparse_scope,
+            request(&sparse_scope, &sparse_policy, 1, &monday_ids),
+            dense(None),
+        ),
+    ] {
+        assert!(matches!(
+            declare(&mut store, &bypass.run, scope, exact, boundary),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(read_invocation(&store.conn, &bypass).unwrap().is_none());
+    }
+    let dense_mon = declare(
+        &mut store,
+        "dense-mon",
+        &dense_scope,
+        request(&dense_scope, &dense_policy, 1, &monday_ids),
+        dense(None),
+    )
+    .unwrap();
+    let dense_wed = declare(
+        &mut store,
+        "dense-wed",
+        &dense_scope,
+        request(&dense_scope, &dense_policy, 2, &wednesday_ids),
+        dense(Some(monday_edge)),
+    )
+    .unwrap();
+    let sparse_mon = declare(
+        &mut store,
+        "sparse-mon",
+        &sparse_scope,
+        request(&sparse_scope, &sparse_policy, 1, &monday_ids),
+        OrderedCaptureBoundary::Initial,
+    )
+    .unwrap();
+    let sparse_wed = declare(
+        &mut store,
+        "sparse-wed",
+        &sparse_scope,
+        request(&sparse_scope, &sparse_policy, 2, &wednesday_ids),
+        OrderedCaptureBoundary::After(monday_edge),
+    )
+    .unwrap();
+
+    let delivery_worker = store.register_worker("delivery-worker").unwrap();
+    let mut inboxes: BTreeMap<String, Inbox> = [&dense_scope, &sparse_scope]
+        .into_iter()
+        .map(|scope| {
+            let inbox = Inbox::initialize(
+                &scratch.path().join(format!("inbox-{}", scope.consumer())),
+                &scope.digest(),
+                &writes_for(scope),
+            )
+            .unwrap();
+            (scope.consumer().to_owned(), inbox)
+        })
+        .collect();
+    let reserve = |store: &mut SqliteTaskStore, unit: &Unit| {
+        store
+            .reserve_ordered_gated_consumption(
+                &unit.id,
+                &delivery_worker,
+                60_000,
+                &unit.admission,
+                &unit.intent,
+            )
+            .unwrap()
+    };
+    let waits = |store: &mut SqliteTaskStore, unit: &Unit| {
+        assert!(reserve(store, unit).is_none(), "{} must wait", unit.id.run);
+        assert_eq!(
+            read_invocation(&store.conn, &unit.id)
+                .unwrap()
+                .unwrap()
+                .epoch,
+            0
+        );
+    };
+    let mut deliver = |store: &mut SqliteTaskStore, scope: &ConsumptionScope, unit: &Unit| {
+        let fence = reserve(store, unit).expect("predecessor and coverage satisfied");
+        assert_eq!(fence.epoch, 1);
+        assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        let inbox = inboxes.get_mut(scope.consumer()).unwrap();
+        let delivered = inbox.apply(&unit.intent, &writes_for(scope)).unwrap();
+        let accepted = Completion {
+            fence,
+            commit: format!("{}-confirmed", unit.id.run),
+            status: OutcomeStatus::Succeeded,
+            outcome: delivered.outcome_digest(),
+        };
+        store
+            .complete_consumption(
+                &accepted,
+                &unit.exact.as_request(),
+                &destination_evidence(&delivered),
+                |candidate| {
+                    (inbox.lookup(&unit.intent).unwrap().as_ref() == Some(candidate))
+                        .then_some(())
+                        .ok_or(flow_model::Error("UNCONFIRMED"))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .consumed_input(scope, &unit.intent.inputs()[0])
+                .unwrap(),
+            Some(accepted.commit)
+        );
+    };
+    for unit in [&dense_wed, &sparse_wed] {
+        waits(&mut store, unit);
+    }
+    deliver(&mut store, &dense_scope, &dense_mon);
+    deliver(&mut store, &sparse_scope, &sparse_mon);
+    // Sparse order: no Tuesday poll and no placeholder file are required.
+    deliver(&mut store, &sparse_scope, &sparse_wed);
+    // Dense order: Monday is confirmed, but Tuesday has no explicit coverage.
+    waits(&mut store, &dense_wed);
+    // An empty poll of another day is not Tuesday's coverage.
+    accept(&mut store, 3, "sat", false);
+    waits(&mut store, &dense_wed);
+    // Tuesday's late repair poll is proven empty: exact explicit coverage.
+    accept(&mut store, 4, "tue", false);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    deliver(&mut store, &dense_scope, &dense_wed);
+
+    // Friday lands after the two empty polls. Thursday never completes.
+    let (friday, friday_inputs) = accept(&mut store, 5, "fri", true);
+    let fri = InitialBoundary {
+        revision: 5,
+        commit: &friday,
+    };
+    let friday_edge = CaptureOrderSuffix {
+        prior: wed,
+        first: fri,
+    };
+    let friday_ids = [friday_inputs[0].id.clone()];
+    let without_thursday = DenseCalendarOrder {
+        windows: ["mon", "tue", "wed", "fri"].map(window).to_vec(),
+    };
+    assert!(matches!(
+        declare(
+            &mut store,
+            &bypass.run,
+            &dense_scope,
+            request(
+                &dense_scope,
+                &without_thursday.policy_digest().unwrap(),
+                5,
+                &friday_ids
+            ),
+            OrderedCaptureBoundary::Dense {
+                calendar: &without_thursday,
+                edge: Some(friday_edge),
+            },
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let dense_fri = declare(
+        &mut store,
+        "dense-fri",
+        &dense_scope,
+        request(&dense_scope, &dense_policy, 5, &friday_ids),
+        dense(Some(friday_edge)),
+    )
+    .unwrap();
+    let sparse_fri = declare(
+        &mut store,
+        "sparse-fri",
+        &sparse_scope,
+        request(&sparse_scope, &sparse_policy, 5, &friday_ids),
+        OrderedCaptureBoundary::After(friday_edge),
+    )
+    .unwrap();
+    assert!(
+        store
+            .matches_ordered_gated_consumption(
+                &authority,
+                &dense_fri.id,
+                &definition,
+                &dense_scope,
+                &dense_fri.exact,
+                dense(Some(friday_edge)),
+                fri,
+                &writes_for(&dense_scope),
+            )
+            .unwrap()
+    );
+    assert!(
+        store
+            .matches_ordered_gated_consumption(
+                &authority,
+                &dense_fri.id,
+                &definition,
+                &dense_scope,
+                &dense_fri.exact,
+                OrderedCaptureBoundary::After(friday_edge),
+                fri,
+                &writes_for(&dense_scope),
+            )
+            .is_err()
+    );
+    // Sparse crosses the two completed-empty polls; dense waits for Thursday.
+    deliver(&mut store, &sparse_scope, &sparse_fri);
+    waits(&mut store, &dense_fri);
+    // A landed Thursday batch is data, not empty coverage, and it keeps
+    // withholding coverage even when an empty Thursday poll follows.
+    accept(&mut store, 6, "thu", true);
+    waits(&mut store, &dense_fri);
+    accept(&mut store, 7, "thu", false);
+    waits(&mut store, &dense_fri);
+    drop(store);
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    for (scope, inputs) in [
+        (&sparse_scope, [&monday_ids, &wednesday_ids, &friday_ids]),
+        (&dense_scope, [&monday_ids, &wednesday_ids, &friday_ids]),
+    ] {
+        let confirmed: Vec<_> = inputs
+            .iter()
+            .map(|ids| reader.consumed_input(scope, &ids[0]).unwrap().is_some())
+            .collect();
+        let expected = if scope == &sparse_scope {
+            [true, true, true]
+        } else {
+            [true, true, false]
+        };
+        assert_eq!(confirmed, expected);
+    }
+    for (scope, inbox) in &inboxes {
+        let expected = if scope == "sparse" { 3 } else { 2 };
+        assert_eq!(inbox.effect_count().unwrap(), expected);
+    }
+}

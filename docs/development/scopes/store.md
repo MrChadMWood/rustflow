@@ -738,7 +738,7 @@ rejected operator reconciliation advances native progress. Only audited
 reconciliation against the exact original terminal inbox record enables
 Thursday's first admission. A read-only reopen finds both native receipts
 and their exact consumed-input links. This is a native capture-order check,
-not a dense-calendar gate, repair of a terminal `AcceptedFailure`, or
+not the [dense-calendar gate](#native-dense-calendar-gate-r32-w23), repair of a terminal `AcceptedFailure`, or
 installed operator qualification. Run:
 
 ```sh
@@ -821,11 +821,57 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   native_task::capture_order::tests::sparse_order_omits_empty_day_while_dense_day_needs_explicit_coverage -- --exact
 ```
 
-The dense half is a read-side decision: the trusted caller supplies the cut
-and attests membership and closed absence, as for the daily predicate.
-Native admission checks completed-empty evidence only at the explicit
-source-origin boundary above. There is no native dense-calendar gate, and a
-dense edge after a nonempty batch is not enforced at reservation.
+That dense half is a read-side decision: the trusted caller supplies the cut
+and attests membership and closed absence, as for the daily predicate. The
+native dense-calendar gate below enforces the same explicit coverage at
+reservation.
+
+#### Native dense-calendar gate (R32-W23)
+
+`bind_dense_ordered_capture_scope` provisions a fresh strict scope with a
+trusted `DenseCalendarOrder`: the exact source window of each consecutive
+civil slot (2 to 256 distinct digests), from schedule preparation. The
+scope's origin batch must be in the first slot. The selection policy is the
+calendar's `rustflow/dense-calendar-order/v1` digest and is stored with a
+`dense1:` tag of the same width, so a plain `Initial` or `After` declaration,
+a calendar that omits a slot, a grouped load, or a dense recipe in a sparse
+scope is refused with no invocation. Declare every unit with
+`OrderedCaptureBoundary::Dense { calendar, edge }`; the edge is the ordinary
+strict sparse edge to the previous nonempty batch.
+
+Every submission, recovery match and claim rechecks that edge and
+the predecessor's scoped confirmation, then checks that the prior batch and the
+selected batch are in calendar order. It requires
+explicit coverage of each slot strictly between them: an accepted
+completed-empty capture of exactly that slot's window, after the prior batch
+and within 4,096 source revisions, with no nonempty capture of that window in
+the same range. Missing, other-window, or contradicted coverage leaves the
+unit waiting with no attempt, application key or write scope consumed. The
+accepted source prefix is immutable, so a later completed-empty repair poll
+for the missing slot satisfies the same retained declaration. Sparse scopes
+over the same history are unchanged: they never require a placeholder file
+for an absent or empty poll.
+
+`dense_calendar_gate_needs_explicit_coverage_after_nonempty_batch` uses
+Monday and Wednesday batches with no Tuesday poll. The sparse scope delivers
+Wednesday after Monday's confirmation. The dense scope waits, still waits after
+a completed-empty Saturday poll, and reserves Wednesday at epoch one after a
+reopen once Tuesday's late empty poll is accepted. A Friday batch follows two
+empty polls. Sparse Friday proceeds, while dense Friday waits for Thursday.
+A landed Thursday batch, even when followed by an empty Thursday poll, is not
+coverage. The test also checks exact recovery matching and the bypass
+refusals above.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::capture_order::tests::dense_calendar_gate_needs_explicit_coverage_after_nonempty_batch -- --exact
+```
+
+The installed `flow-local operator-inbox-delivery` route accepts the same
+calendar in its `order` descriptor ([runtime](runtime.md#sqlite-materialization-inbox-destination)).
+The gate is SQLite-only: PostgreSQL refuses a dense boundary rather than
+retaining it as a sparse recipe. The sensor, grouped, checked-PASS and
+completed-empty-origin routes do not accept a dense calendar.
 
 #### PostgreSQL ordered capture native reservation
 
