@@ -52,6 +52,18 @@ const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
 pub const LOCAL_ORDERS_INBOX: &str = "local-postgres-stock-orders-inbox-v1";
 pub const LOCAL_ORDERS_MERGE: &str = "local-postgres-stock-orders-merge-v1";
+/// Placement task names and required capability labels of the stock local
+/// ordered destinations. A placed declaration binds exactly these.
+pub const LOCAL_ORDERS_INBOX_TASK: &str = "orders-inbox";
+pub const LOCAL_ORDERS_MERGE_TASK: &str = "orders-merge";
+pub const LOCAL_ORDERS_INBOX_CAPABILITY: &str = "destination:orders-inbox";
+pub const LOCAL_ORDERS_MERGE_CAPABILITY: &str = "destination:orders-merge";
+
+/// The fixed placement binding for one stock local ordered kind
+/// ([`LOCAL_ORDERS_INBOX`] or [`LOCAL_ORDERS_MERGE`]).
+pub fn local_orders_placement(kind: &str) -> Option<TaskPlacement> {
+    LocalOrdersKind::from_id(kind).map(LocalOrdersKind::placement)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LocalOrdersKind {
@@ -60,6 +72,19 @@ pub(super) enum LocalOrdersKind {
 }
 
 impl LocalOrdersKind {
+    /// The fixed placement binding of this stock route: one task name per
+    /// destination kind and one exact destination capability label.
+    fn placement(self) -> TaskPlacement {
+        let (task, capability) = match self {
+            Self::Inbox => (LOCAL_ORDERS_INBOX_TASK, LOCAL_ORDERS_INBOX_CAPABILITY),
+            Self::Merge => (LOCAL_ORDERS_MERGE_TASK, LOCAL_ORDERS_MERGE_CAPABILITY),
+        };
+        TaskPlacement {
+            task: task.into(),
+            capabilities: [capability.to_owned()].into(),
+        }
+    }
+
     fn from_id(id: &str) -> Option<Self> {
         match id {
             LOCAL_ORDERS_INBOX => Some(Self::Inbox),
@@ -78,6 +103,16 @@ impl LocalOrdersKind {
             matches!(writes.scopes(), [WriteScope::Resource(resource)] if resource.as_str() == id),
         )
     }
+}
+
+/// A declaration is unplaced or, for a stock local kind only, carries exactly
+/// that kind's fixed placement binding.
+fn placement_matches(kind: Option<LocalOrdersKind>, stored: Option<&[u8]>) -> Result<bool, Error> {
+    Ok(match (kind, stored) {
+        (_, None) => true,
+        (Some(kind), Some(stored)) => kind.placement().encode_for_submit()? == stored,
+        (None, Some(_)) => false,
+    })
 }
 
 /// Only a closed set of paired stock identities may select local CAS history.
@@ -162,6 +197,8 @@ struct Declaration<'a> {
     exact: &'a ExactCaptureRequest,
     boundary: OrderedCaptureBoundary<'a>,
     writes: &'a WriteSet,
+    /// Bind the fixed stock placement for the local kind.
+    placed: bool,
 }
 
 /// Native status only. A hold says nothing about destination finality.
@@ -342,6 +379,36 @@ impl PostgresTasks {
         boundary: OrderedCaptureBoundary<'_>,
         writes: &WriteSet,
     ) -> Result<(), Error> {
+        self.submit_ordered_route(id, definition, scope, exact, boundary, writes, false)
+    }
+
+    /// Declare a stock local ordered delivery with its fixed placement
+    /// binding ([`local_orders_placement`]). Under an active placement policy
+    /// its reservation validates the current revision in the claim
+    /// transaction; ordering, operation keys and holds are unchanged.
+    pub fn submit_placed_ordered_gated_consumption(
+        &mut self,
+        id: InvocationId,
+        definition: String,
+        scope: &ConsumptionScope,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+        writes: &WriteSet,
+    ) -> Result<(), Error> {
+        self.submit_ordered_route(id, definition, scope, exact, boundary, writes, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_ordered_route(
+        &mut self,
+        id: InvocationId,
+        definition: String,
+        scope: &ConsumptionScope,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+        writes: &WriteSet,
+        placed: bool,
+    ) -> Result<(), Error> {
         self.command(|tx| {
             Self::submit_ordered_at(
                 tx,
@@ -353,6 +420,7 @@ impl PostgresTasks {
                     exact,
                     boundary,
                     writes,
+                    placed,
                 },
             )?;
             Ok(())
@@ -371,6 +439,7 @@ impl PostgresTasks {
             exact,
             boundary,
             writes,
+            placed,
         } = declaration;
         let request = exact.as_request();
         let Some([input]) = request.exact_inputs else {
@@ -387,6 +456,11 @@ impl PostgresTasks {
         if let Some(kind) = kind {
             kind.check_writes(writes)?;
         }
+        let placement = match (placed, kind) {
+            (false, _) => None,
+            (true, Some(kind)) => Some(kind.placement().encode_for_submit()?),
+            (true, None) => return Err(Rejection::Invalid.into()),
+        };
         validate(
             raw.len() <= ExactCaptureRequest::MAX_BYTES
                 && writes.namespace().as_str() == namespace
@@ -427,7 +501,7 @@ impl PostgresTasks {
         let inserted = placement::submit_bound_in(
             tx,
             &invocation,
-            None,
+            placement.as_deref(),
             &[],
             Some(writes),
             None,
@@ -705,7 +779,7 @@ impl PostgresTasks {
             || invocation.loss_policy != LossPolicy::Hold
             || !stored.gated_dispatch
             || stored.once_only
-            || stored.placement.is_some()
+            || !placement_matches(kind, stored.placement.as_deref())?
             || !stored.predecessors.is_empty()
             || !write_scope::matches_declaration(tx, id, Some(writes))?
         {

@@ -90,9 +90,32 @@ impl PostgresTasks {
         invocation: &Invocation,
         admission: &ProtectedAdmission,
     ) -> Result<(), Error> {
+        self.submit_protected_route(invocation, admission, None)
+    }
+
+    /// Pin protected admission together with trusted task placement. Under an
+    /// active placement policy the claim validates the current revision in
+    /// the claim transaction, exactly as for ordinary placed work; placement
+    /// never relaxes the operation keys, write exclusion or hold-on-loss.
+    pub fn submit_protected_placed(
+        &mut self,
+        invocation: &Invocation,
+        admission: &ProtectedAdmission,
+        placement: &TaskPlacement,
+    ) -> Result<(), Error> {
+        let bytes = placement.encode_for_submit()?;
+        self.submit_protected_route(invocation, admission, Some(&bytes))
+    }
+
+    fn submit_protected_route(
+        &mut self,
+        invocation: &Invocation,
+        admission: &ProtectedAdmission,
+        placement: Option<&[u8]>,
+    ) -> Result<(), Error> {
         self.submit_bound(
             invocation,
-            None,
+            placement,
             &[],
             Some(admission.writes()),
             None,

@@ -195,6 +195,13 @@ checks the inbox's durable original confirmation before accepting
 consumption under the original fence. Missing or crossed evidence leaves
 the hold intact; exact accepted replay needs neither inbox nor CAS.
 
+The same protected deliveries can be [placed](postgres-preview.md#place-the-ordered-destinations):
+`flow capture ordered-placement` activates a revision for the fixed
+`orders-merge` and `orders-inbox` tasks, and `ordered-deliver
+--worker-incarnation` claims under it with the same hard checks as ordinary
+placed tasks. A placement change or replacement worker never re-admits a
+held delivery.
+
 Reconciliation is an operator transition, with no new business-task claim
 and no authority to repeat the effect. For an ordinary scheduled task's
 unconfirmed launch, use `flow schedule resolve-task PROFILE EVALUATION_ID

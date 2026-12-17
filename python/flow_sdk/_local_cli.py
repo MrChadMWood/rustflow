@@ -293,6 +293,7 @@ def main(argv=None):
         ("append-inbox-record", "record an exact sealed JSON landing once in the inbox"),
         ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
         ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
+        ("ordered-placement", "activate one placement revision for the PostgreSQL ordered destinations"),
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
@@ -343,6 +344,10 @@ def main(argv=None):
             operation.add_argument("--cut", type=int, required=True, help="exact accepted source revision")
             operation.add_argument("--expected-revision", type=int, required=True, help="original sensor cursor revision")
             operation.add_argument("--reader", choices=("orders-v1", "orders-v2"), required=True)
+        elif verb == "ordered-placement":
+            operation.add_argument("--plan", metavar="FILE", required=True, help="any issued plan of this workspace")
+            operation.add_argument("--placement", metavar="FILE", required=True,
+                                   help="private complete placement configuration")
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
             destination_mode = operation.add_mutually_exclusive_group()
@@ -359,6 +364,9 @@ def main(argv=None):
                 operation.add_argument("--reader", metavar="VERSION",
                                        help="exact historical reader: orders-v1 or orders-v2")
                 operation.add_argument("--sensor-evaluation", help="require this retained merge sensor handoff")
+            if verb == "ordered-deliver":
+                operation.add_argument("--worker-incarnation",
+                                       help="placed delivery as this worker approved by ordered-placement")
             if verb == "ordered-reconcile":
                 operation.add_argument("--attempt", required=True)
                 operation.add_argument("--hold-generation", type=int, required=True)
@@ -1613,6 +1621,8 @@ def main(argv=None):
             elif options.operation == "ordered-sensor-wake":
                 args.extend(("merge-orders", options.reader, os.path.abspath(options.plan),
                              options.target_incarnation, str(options.cut), str(options.expected_revision)))
+            elif options.operation == "ordered-placement":
+                args.extend((os.path.abspath(options.plan), os.path.abspath(options.placement)))
             elif options.operation.startswith("ordered-"):
                 reader = getattr(options, "reader", None)
                 if options.normalize_orders or options.merge_orders:
@@ -1625,6 +1635,10 @@ def main(argv=None):
                     if not options.merge_orders:
                         raise ValueError("--sensor-evaluation requires --merge-orders")
                     args.extend(("sensor-handoff", evaluation))
+                if worker := getattr(options, "worker_incarnation", None):
+                    if getattr(options, "sensor_evaluation", None):
+                        raise ValueError("--worker-incarnation cannot be combined with --sensor-evaluation")
+                    args.extend(("placed-worker", worker))
                 args.append(os.path.abspath(options.plan))
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),
