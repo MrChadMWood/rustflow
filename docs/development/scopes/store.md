@@ -1503,6 +1503,43 @@ The SQLite check uses `release_without_repeat`. PostgreSQL has only
 until once recovery or held resolution handles it. `ready_gated_once` is a hint and can list a guard-blocked
 candidate. Reservation refuses it.
 
+#### Regrouping checks (R32-P33/W25)
+
+`flow-runtime/tests/regroup_cases_sqlite.rs` and
+`flow-store-postgres/tests/regroup_cases_postgres.rs` (run both with
+`tools/test-regroup-cases.sh`) use the ungated protected operation-binding
+route, `submit_protected` and `claim_protected`. The original loads B1 into
+the production target under one operation. Each candidate is a fresh run with
+its own definition, revision, task, group and operation. The candidates are B1
+regrouped with B2 on the same target, B2 and B1 on a nonoverlapping resource,
+B1 alone under a new operation, and the original operation over B2 alone.
+
+- B1 held: after possible dispatch, the lease lapses and the hold has reason
+  `PriorDispatchUnresolved`. Every candidate is refused through
+  `claim_protected`, ordinary `claim`, and the trusted `run_ordinary` seam,
+  whose body must not run. Ordinary discovery does not offer them. The model's
+  `repeat_conflict` names the retained application key, or the operation key
+  for the original operation. Refusal continues after SQLite reopen, from a
+  PostgreSQL peer connection, and after a hard PostgreSQL restart. Cancellation keeps the
+  hold. Independent B3 completes on another target.
+- After release without repeat: SQLite uses `release_without_repeat` and
+  PostgreSQL uses `release_stopped_and_assessed`. Neither records a repeat
+  decision, and recovery reports `ExclusionReleased`. Write exclusion on the
+  target is gone, but B1's application key still refuses every candidate.
+- After success: both non-empty and empty outcomes release exclusion and
+  keep the keys. The same candidates stay refused, and the original receipt is
+  unchanged.
+- Distinct applications on the production target are admitted: B2 alone, a
+  corrected B1 version, and B1 under processing generation 2. The model
+  carries the generation as an already authorized reprocessing choice. The
+  store does not check who authorized it.
+
+These native checks do not cover gated consumption intents, destination
+receipts, or reconciliation of a held original. The split-role
+`local_merge_binding` fixture under "Held regrouping" covers those for
+installed local merges. Non-start eligibility refuses a regrouped
+replacement, as described in the model scope.
+
 ### Protected required materializations
 
 SQLite trusted planners can pin a non-subsettable materialization contract and
