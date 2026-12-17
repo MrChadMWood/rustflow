@@ -28,6 +28,7 @@ use flow_store_postgres::{
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 const LEASE_MS: u32 = 10_000;
+const PLAIN_READER: &[u8] = b"rustflow/local-orders-inbox-identity-reader/v1";
 
 #[path = "ordered_placement.rs"]
 mod ordered_placement;
@@ -318,7 +319,12 @@ pub(super) fn execute(
             "acceptance": if grouped { "atomic-group-in-source-order" } else { "strict-per-batch" },
             "order": "previous-nonempty-source-acceptance",
             "capture_receipt": landing.receipt,
+            // Pins for `capture pending --postgres` in this target's scope.
+            "consumer": kind, "target": kind, "policy": policy,
         });
+        if target.is_none() {
+            bound["reader"] = json!(blob_digest(PLAIN_READER));
+        }
         if let Some((origin, order)) = &empty_origin {
             bound["empty_origin"] = json!({
                 "receipt": origin.receipt,
@@ -395,7 +401,7 @@ pub(super) fn execute(
         }
         digest
     } else {
-        blob_digest(b"rustflow/local-orders-inbox-identity-reader/v1")
+        blob_digest(PLAIN_READER)
     };
     let reader_pins = target.map(|_| orders::ReaderPins {
         source_schema: landing.schema.clone(),
