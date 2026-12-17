@@ -34,6 +34,7 @@ __all__ = [
     "approve_run",
     "approved_runs",
     "cancel",
+    "cancel_run",
     "defer",
     "discover_placement",
     "discover_worker_placement",
@@ -141,6 +142,8 @@ _MATERIALIZATION_STAGING_DIAGNOSTIC = (
     "materialization output staging failed in the local artifact store"
 )
 _CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
+_RUN_CANCEL_DISPOSITIONS = (*_CANCEL_DISPOSITIONS, "exclusion_released")
+_RUN_CANCEL_OUTCOMES = ("cancelled", "unresolved", "partially_completed", "already_completed")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
 _DISTRIBUTION = "rustflow-local-preview"
 _ENVIRONMENT_LIMIT = 2048
@@ -2609,6 +2612,45 @@ def _cancel_request(task, db, *, postgres=False):
     return ["cancel", task, *_backend_args(db, postgres)], None
 
 
+def _cancel_run_request(db, *, postgres=False):
+    return ["cancel-run", *_backend_args(db, postgres)], None
+
+
+def _check_run_cancellation(value):
+    """Validate a run-wide cancellation section; return it or raise ValueError.
+
+    ``cancelled`` is accepted only when every task was cancelled before
+    dispatch, so a winning completion or held dispatch is never reported as
+    a completed cancellation.
+    """
+    if (
+        type(value) is not dict
+        or value.keys() != {"scope", "outcome", "tasks"}
+        or value["scope"] != "run"
+        or value["outcome"] not in _RUN_CANCEL_OUTCOMES
+        or type(value["tasks"]) is not dict
+        or not value["tasks"]
+        or len(value["tasks"]) > _TASK_LIMIT
+        or any(
+            not _identifier(name) or outcome not in _RUN_CANCEL_DISPOSITIONS
+            for name, outcome in value["tasks"].items()
+        )
+    ):
+        raise ValueError
+    outcomes = set(value["tasks"].values())
+    if outcomes & {"held", "exclusion_released"}:
+        expected = "unresolved"
+    elif outcomes == {"cancelled_before_dispatch"}:
+        expected = "cancelled"
+    elif outcomes == {"already_accepted"}:
+        expected = "already_completed"
+    else:
+        expected = "partially_completed"
+    if value["outcome"] != expected:
+        raise ValueError
+    return value
+
+
 def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root, slot=None):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
@@ -3018,9 +3060,17 @@ def _report(
             if fields != {"version", "tasks"}:
                 raise ValueError
             fields.add("keyed_children")
+        if "cancellation" in report:
+            if not fields.isdisjoint(("rerun", "keyed_children")):
+                raise ValueError
+            fields.add("cancellation")
         if report.keys() != fields:
             raise ValueError
         tasks = report["tasks"]
+        if "cancellation" in fields and (
+            _check_run_cancellation(report["cancellation"])["tasks"].keys() != tasks.keys()
+        ):
+            raise ValueError
         if (
             type(tasks) is not dict
             or len(tasks) > _TASK_LIMIT
@@ -4297,6 +4347,38 @@ def cancel(task, db=None, *, postgres=False):
     except (ValueError, RecursionError):
         raise LocalCommandError(
             "local engine returned an invalid cancellation acknowledgement"
+        ) from None
+    return reply
+
+
+def cancel_run(db=None, *, postgres=False):
+    """Request run-wide cancellation of an existing local preview run.
+
+    The native engine durably records the intent and applies the per-task
+    decision to every task in one transaction: never-started tasks will not
+    start, a completion that already won stays accepted and a dispatched task
+    is held. Return ``{"version": 1, "scope": "run", "outcome": ..., "tasks":
+    {...}}``. ``outcome`` is ``cancelled`` only when no task was dispatched;
+    otherwise it is ``partially_completed``, ``already_completed`` or
+    ``unresolved`` (a held dispatch). This does not stop a running body,
+    release a hold or authorize repeat. Repeating returns the same report. On
+    LocalCommandError, inspect the stored report; a missing acknowledgement
+    does not establish non-commit.
+    """
+    result = _native(_cancel_run_request(db, postgres=postgres), capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; "
+            "no usable run cancellation acknowledgement"
+        )
+    try:
+        reply = _decode(result.stdout)
+        if not _version_one(reply) or reply.keys() != {"version", "scope", "outcome", "tasks"}:
+            raise ValueError
+        _check_run_cancellation({key: reply[key] for key in ("scope", "outcome", "tasks")})
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            "local engine returned an invalid run cancellation acknowledgement"
         ) from None
     return reply
 

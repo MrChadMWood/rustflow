@@ -3,7 +3,8 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, PredecessorEvidence, TaskCommands, valid_key,
+        OutcomeStatus, PredecessorEvidence, RunCancellation, RunCancellationOutcome, TaskCommands,
+        valid_key,
     },
     ordinary_object::{AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
@@ -328,6 +329,9 @@ enum Args {
         backend: Backend,
         task: String,
     },
+    CancelRun {
+        backend: Backend,
+    },
 }
 
 enum RestoreTarget {
@@ -355,6 +359,7 @@ impl Args {
         let mut placement = None;
         let mut placement_epoch = None;
         let mut discover_placement = None;
+        let mut cancel_run = false;
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => {
                 if args.peek().is_some_and(|flag| flag == "--retained") {
@@ -446,6 +451,10 @@ impl Args {
                     .filter(|name| wire::identifier(name))
                     .ok_or(Error::Usage)?;
                 (None, Some(task))
+            }
+            Some("cancel-run") => {
+                cancel_run = true;
+                (None, None)
             }
             _ => return Err(Error::Usage),
         };
@@ -564,6 +573,8 @@ impl Args {
             })
         } else if let Some(selector) = discover_placement {
             Ok(Self::DiscoverPlacement { backend, selector })
+        } else if cancel_run {
+            Ok(Self::CancelRun { backend })
         } else {
             Ok(Self::Inspect { backend })
         }
@@ -1160,11 +1171,12 @@ fn command() -> Result<u8> {
         },
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
-            report_with_keyed(
+            report_inspection(
                 view.tasks,
                 view.link.as_ref(),
                 view.placement_revision,
                 view.keyed,
+                view.run_cancellation.as_ref(),
             )?;
             Ok(0)
         }
@@ -1403,6 +1415,15 @@ fn command() -> Result<u8> {
                 version: 1,
                 task,
                 disposition,
+            })
+            .map_err(|_| Error::CancelUnknown)?;
+            Ok(0)
+        }
+        Args::CancelRun { backend } => {
+            let cancellation = backend.cancel_run()?;
+            write_response(&RunCancellationAck {
+                version: 1,
+                cancellation: RunCancellationReport::new(&cancellation),
             })
             .map_err(|_| Error::CancelUnknown)?;
             Ok(0)
@@ -4324,6 +4345,57 @@ enum Disposition {
     CancelledBeforeDispatch,
     Held,
     AlreadyAccepted,
+    /// Only within a run-wide report: the dispatched attempt stays fenced
+    /// with its assessed exclusion released; it is not a cancelled task.
+    ExclusionReleased,
+}
+
+impl Disposition {
+    fn of(cancellation: Cancellation) -> Self {
+        match cancellation {
+            Cancellation::CancelledBeforeDispatch => Self::CancelledBeforeDispatch,
+            Cancellation::AlreadyAccepted => Self::AlreadyAccepted,
+            Cancellation::ExclusionReleased => Self::ExclusionReleased,
+            // Never reached through a committed run intent; report it as
+            // unresolved rather than as a cancellation.
+            Cancellation::HeldForRecovery | Cancellation::NotFound => Self::Held,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RunCancellationAck {
+    version: u8,
+    #[serde(flatten)]
+    cancellation: RunCancellationReport,
+}
+
+/// The run-wide intent is always reported with each task's native winner.
+/// Its outcome is `cancelled` only when no task was ever dispatched.
+#[derive(Serialize)]
+struct RunCancellationReport {
+    scope: &'static str,
+    outcome: &'static str,
+    tasks: BTreeMap<String, Disposition>,
+}
+
+impl RunCancellationReport {
+    fn new(cancellation: &RunCancellation) -> Self {
+        Self {
+            scope: "run",
+            outcome: match cancellation.outcome() {
+                RunCancellationOutcome::Cancelled => "cancelled",
+                RunCancellationOutcome::Unresolved => "unresolved",
+                RunCancellationOutcome::PartiallyCompleted => "partially_completed",
+                RunCancellationOutcome::AlreadyCompleted => "already_completed",
+            },
+            tasks: cancellation
+                .tasks
+                .iter()
+                .map(|(task, outcome)| (task.clone(), Disposition::of(*outcome)))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -4338,6 +4410,8 @@ struct Report {
     placement_revision: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keyed_children: Option<KeyedChildInspection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancellation: Option<RunCancellationReport>,
 }
 
 #[derive(Serialize)]
@@ -4523,6 +4597,16 @@ fn report_with_keyed(
     placement_revision: Option<i64>,
     keyed_children: Option<KeyedChildInspection>,
 ) -> Result<bool> {
+    report_inspection(snapshot, link, placement_revision, keyed_children, None)
+}
+
+fn report_inspection(
+    snapshot: Vec<TaskSnapshot>,
+    link: Option<&PreviewRerun>,
+    placement_revision: Option<i64>,
+    keyed_children: Option<KeyedChildInspection>,
+    cancellation: Option<&RunCancellation>,
+) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     let mut follow_ups = TerminalRules::new();
@@ -4670,6 +4754,7 @@ fn report_with_keyed(
         rerun: link.map(RerunReport::new).transpose()?,
         placement_revision,
         keyed_children,
+        cancellation: cancellation.map(RunCancellationReport::new),
     })?;
     Ok(all_succeeded)
 }

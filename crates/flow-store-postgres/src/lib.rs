@@ -5,7 +5,8 @@ use std::{cell::RefCell, fmt};
 use flow_model::native_task::{
     Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
-    Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
+    Recovery, Rejection, RunCancellation, TaskCommands, canonical_predecessors, valid_digest,
+    valid_key,
 };
 use flow_model::ordinary_retry::RetryPolicy;
 use flow_model::preview_submission::PreviewSubmission;
