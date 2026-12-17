@@ -2409,13 +2409,15 @@ def _discover_placement_request(task, db, *, postgres=False):
 
 
 def _placement_domain_request(operation, domain, token=None, worker_incarnation=None, *,
-                              worker_slot=None):
+                              worker_slot=None, retain_active=False):
     if not _native_key(domain):
         raise ValueError("expected an exact placement domain key")
     arguments = ["placement-domain", operation, domain]
     if (operation == "inspect" and token is not None
             or operation != "handoff" and (worker_incarnation is not None or worker_slot is not None)):
         raise ValueError("unexpected placement domain selector")
+    if type(retain_active) is not bool or retain_active and operation != "handoff":
+        raise ValueError("retain_active applies only to an explicit handoff")
     if operation != "inspect":
         parts = token.split("/") if type(token) is str else ()
         if len(parts) != 4 or not all(map(_native_key, parts)) or parts[2] != domain:
@@ -2431,6 +2433,8 @@ def _placement_domain_request(operation, domain, token=None, worker_incarnation=
             if not _native_key(worker_incarnation):
                 raise ValueError("expected an exact registered worker incarnation")
             arguments.append(worker_incarnation)
+        if retain_active:
+            arguments.append("--retain-active")
     return [*arguments, "--postgres"], None
 
 
@@ -3157,9 +3161,11 @@ def inspect_placement(run, revision, task, worker_incarnation, db=None, *,
     )
 
 
-def _placement_domain(operation, domain, token=None, worker_incarnation=None, *, worker_slot=None):
+def _placement_domain(operation, domain, token=None, worker_incarnation=None, *, worker_slot=None,
+                      retain_active=False):
     request = _placement_domain_request(
         operation, domain, token, worker_incarnation, worker_slot=worker_slot,
+        retain_active=retain_active,
     )
     result = _native(request, capture=True)
     if result.returncode != 0:
@@ -3208,10 +3214,17 @@ def drain_placement_domain(domain, *, token):
     return _placement_domain("drain", domain, token)
 
 
-def handoff_placement_domain(domain, worker_incarnation=None, *, token, worker_slot=None):
-    """Hand off a settled domain to an accepted incarnation or register a fresh one by slot."""
+def handoff_placement_domain(domain, worker_incarnation=None, *, token, worker_slot=None,
+                             retain_active=False):
+    """Hand off a drained domain to an accepted incarnation or register a fresh one by slot.
+
+    By default every admitted member must first complete or settle through recovery.
+    With ``retain_active=True`` active members keep their own claims and fences; the
+    replacement cannot claim them while they remain active.
+    """
     return _placement_domain(
         "handoff", domain, token, worker_incarnation, worker_slot=worker_slot,
+        retain_active=retain_active,
     )
 
 

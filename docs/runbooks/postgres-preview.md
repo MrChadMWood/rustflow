@@ -285,6 +285,21 @@ ordinary recovery settles them, handoff advances the generation once. If the
 operator reply is uncertain, inspect again. A task held for recovery stays
 held. Run `flow resume` again to use the replacement grant.
 
+To transfer a drained domain without waiting for its active tasks, add
+`--retain-active` to either handoff form (SDK: `retain_active=True`):
+
+```sh
+flow placement-domain handoff pipeline --postgres --token "$token" \
+  --worker-incarnation "$replacement" --retain-active
+```
+
+Each active task keeps its own claim. Its runner can still renew it and
+publish its result, and that result is accepted as usual. The original
+runner admits nothing further, because its grant is now stale. The
+replacement cannot claim a task while it is active. If such a task's lease
+expires, ordinary recovery settles it; a hold stays held. Drain is still
+required first. The option does not stop user code or external requests.
+
 A compatible initial profile declared offline queues its domain without
 dispatch. You can hand the domain to an already accepted worker as above, or
 register a fresh incarnation for a compatible retained offline slot:

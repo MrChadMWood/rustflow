@@ -47,7 +47,9 @@ mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
 mod owned_domain;
-pub use owned_domain::{DomainGrant, DomainSpec, DomainState, OwnedDomain, OwnedPlacement};
+pub use owned_domain::{
+    ActiveTasks, DomainGrant, DomainSpec, DomainState, OwnedDomain, OwnedPlacement,
+};
 #[cfg(all(
     unix,
     any(test, feature = "unix-control", feature = "remote-pg-startup")

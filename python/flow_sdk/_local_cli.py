@@ -694,6 +694,10 @@ def main(argv=None):
     domain_worker = placement_domain.add_mutually_exclusive_group()
     domain_worker.add_argument("--worker-incarnation", help="eligible accepted incarnation for handoff")
     domain_worker.add_argument("--worker-slot", help="register a fresh incarnation for an eligible offline or incumbent slot")
+    placement_domain.add_argument(
+        "--retain-active", action="store_true",
+        help="hand off a drained domain while admitted tasks keep their own claims",
+    )
     cancel = commands.add_parser(
         "cancel", help="request cancellation of one stored task", allow_abbrev=False
     )
@@ -1405,7 +1409,7 @@ def main(argv=None):
         elif options.command == "placement-domain":
             request = local._placement_domain_request(
                 options.operation, options.domain, options.token, options.worker_incarnation,
-                worker_slot=options.worker_slot,
+                worker_slot=options.worker_slot, retain_active=options.retain_active,
             )
         elif options.command == "observation":
             request = [

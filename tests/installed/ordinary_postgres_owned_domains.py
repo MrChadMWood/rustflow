@@ -66,6 +66,8 @@ elif op == "drain":
     result = local.drain_placement_domain(domain, token=args[0])
 elif op == "handoff-fresh":
     result = local.handoff_placement_domain(domain, token=args[0], worker_slot=args[1])
+elif op == "handoff-retain":
+    result = local.handoff_placement_domain(domain, args[1], token=args[0], retain_active=True)
 else:
     result = local.handoff_placement_domain(domain, args[1], token=args[0])
 print(json.dumps(result))
@@ -278,6 +280,100 @@ def journey(pg, stale_fence_probe=None):
     check_passive_restore(case, final, awakened, operator, stale_fence_probe)
 
 
+def retained_journey(pg):
+    """R32-P37/WP09 and R32-P38 through the installed CLI and SDK.
+
+    An explicitly allowed handoff leaves the original runner's active claim in
+    place. That runner completes it on its own fence but cannot admit further
+    work under its old grant; the replacement admits the rest once.
+    """
+    case = Case(pg, "owned_retained", True)
+    case.source.write_text(SOURCE, encoding="utf-8")
+    case.set_policy(configuration())
+    flow = pg.flow
+
+    def operator(op, domain, token=None, worker=None, *, retain=False):
+        return [flow, "placement-domain", op, domain, "--postgres",
+                *(["--token", token] if token is not None else []),
+                *(["--worker-incarnation", worker] if worker is not None else []),
+                *(["--retain-active"] if retain else [])]
+
+    def inspect(domain):
+        return json.loads(case.run("inspect owned domain", operator("inspect", domain)))
+
+    def sdk(op, domain, *args):
+        return json.loads(case.run("SDK placement domain", [
+            flow.with_name("python"), "-I", "-c", SDK, op, domain, *args,
+        ]))
+
+    admissions = """
+        SELECT a.task, a.worker, a.state, s.generation
+        FROM flow_native_v1.attempt a
+        JOIN flow_native_v1.scheduling_domain_admission s ON s.attempt = a.id
+        ORDER BY a.task, a.epoch
+    """
+    with case.live(case.cli("run")) as original:
+        try:
+            wait_for(case.cwd / "a_hold.effect", original)
+            pipeline = inspect("pipeline")
+            owner = pipeline["eligible_registered_workers"]["original"]
+            replacement = pipeline["eligible_registered_workers"]["replacement"]
+            [active] = case.attempts()
+            require(active[0] == "a_hold" and active[2] == owner and active[-1] == "active",
+                    "original owner did not admit the first task")
+            before = case.snapshot()
+            case.run("retained handoff still requires drain",
+                     operator("handoff", "pipeline", pipeline["token"], replacement, retain=True),
+                     codes=(2,))
+            case.run("retain-active is only a handoff option",
+                     operator("drain", "pipeline", pipeline["token"], retain=True), codes=(2,))
+            require(case.snapshot() == before, "refused operator changed ownership or attempts")
+            drained = sdk("drain", "pipeline", pipeline["token"])
+            case.run("ordinary handoff waits for the active task",
+                     operator("handoff", "pipeline", drained["token"], replacement), codes=(2,))
+            moved = sdk("handoff-retain", "pipeline", drained["token"], replacement)
+            require(moved["owner"] == replacement and moved["generation"] == 2
+                    and moved["placement_revision"] == pipeline["placement_revision"]
+                    and not moved["draining"] and moved == inspect("pipeline"),
+                    "retained handoff did not publish the replacement generation")
+            require(case.attempts() == [active],
+                    "domain transfer changed or duplicated the active claim")
+            case.run("stale token after retained handoff",
+                     operator("handoff", "pipeline", drained["token"], replacement, retain=True),
+                     codes=(2,))
+        finally:
+            (case.cwd / "release-held").touch()
+        # The original runner keeps its claim and completes it, then returns
+        # to discovery with a stale grant and admits nothing further.
+        report = json.loads(case.result("stale owner completes its admitted task", original, (1,)))
+    held_row = report["tasks"]["a_hold"]
+    require(held_row.get("status") == "succeeded" and "value" in held_row and held_row["value"] is None
+            and report["tasks"]["b_producer"] == {"status": "pending"},
+            f"stale owner did not complete only its own admitted task: {report}")
+    [completed] = case.attempts()
+    require(completed == (*active[:-1], "complete"), "transfer replaced the original fence")
+    acceptance = "SELECT task, attempt, commit_id, outcome FROM flow_native_v1.acceptance ORDER BY task"
+    [receipt] = case.rows(acceptance)
+    require(receipt[0] == "a_hold" and receipt[1] == active[1], "original receipt was not accepted")
+    require(case.rows(admissions) == [("a_hold", owner, "complete", "1")],
+            "stale owner admitted new work")
+
+    case.release.touch()
+    case.set_policy(configuration() | {"expected_revision": 1})
+    final = json.loads(case.run("replacement admits the remaining work", case.cli("resume"), codes=(1,)))
+    require(final["tasks"]["a_hold"] == report["tasks"]["a_hold"]
+            and final["tasks"]["b_producer"]["value"] == -7
+            and final["tasks"]["c_consumer"]["value"] == 42
+            and final["tasks"]["archive"] == {"status": "pending"},
+            f"replacement did not finish the transferred domain once: {final}")
+    require(case.rows(admissions) == [
+        ("a_hold", owner, "complete", "1"),
+        ("b_producer", replacement, "complete", "2"),
+        ("c_consumer", replacement, "complete", "2"),
+    ] and receipt in case.rows(acceptance), "replacement changed original native authority")
+    case.effects(("a_hold", "b_producer", "c_consumer"))
+
+
 def check_passive_restore(case, final, owned, operator, stale_fence_probe):
     pg = case.journey
     source = case.pg
@@ -397,13 +493,21 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
     parser.add_argument("--stale-fence-probe", type=Path, help="exact-cut local_preview_postgres test executable")
+    parser.add_argument("--retain-active", action="store_true",
+                        help="run only the explicit retained-active handoff journey")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rf-owned-install-") as directory:
         pg = Journey(Path(directory), shutil.which("docker"))
         pg.install(args.wheel.resolve(strict=True))
         with pg.server(args.image, expected_major=16):
-            journey(pg, args.stale_fence_probe.resolve(strict=True) if args.stale_fence_probe else None)
-    print("PASS installed PostgreSQL owned domains: fresh handoff, held work, and validated inactive copy")
+            if args.retain_active:
+                retained_journey(pg)
+            else:
+                journey(pg, args.stale_fence_probe.resolve(strict=True) if args.stale_fence_probe else None)
+    if args.retain_active:
+        print("PASS installed PostgreSQL owned domains: retained active claim and stale owner refusal")
+    else:
+        print("PASS installed PostgreSQL owned domains: fresh handoff, held work, and validated inactive copy")
 
 
 if __name__ == "__main__":
