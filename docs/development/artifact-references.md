@@ -55,7 +55,10 @@ semantic records/events. A failed acceptance leaves unreferenced bytes, not a
 materialization. Routine reads must resolve accepted input/checkpoint evidence
 and retain it for replacement workers; collection must protect live proposals
 and accepted references and prove an orphan can no longer be published before
-deleting it. No cross-system transaction is implied.
+deleting it. No cross-system transaction is implied. For a required
+multi-output batch, a durable prefix of outputs (or damaged bytes in a later
+slot) is not a partial acceptance; see
+[partial multi-output writes](scopes/store.md#partial-multi-output-physical-writes-r32-p08).
 
 The focused tests exercise wire admission, physical local verification (including
 a seeded orphan that does not change metadata), and the S3 identity/content

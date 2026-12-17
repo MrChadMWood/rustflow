@@ -2007,8 +2007,13 @@
         "R32-M1-03",
         "R32-M4-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --locked -p flow-store --lib native_task::preview_materialization::tests::partial_physical && cargo test --locked -p flow-store-postgres --test preview_materialization_postgres partial_physical_batch_publishes_nothing_then_converges_on_one_set -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl --postgres --image postgres:16.4",
+        "covers": "SQLite and PostgreSQL native acceptance of a required three-output batch: with none, some, or damaged durable output bytes the exact full bundle is refused and a bundle of only the durable outputs conflicts; no receipt, materialization, outbox event or reservation release appears and every key stays in_flight. The passive SQLite staging observation leaves the attempt unsettled. Once every output is durable the original live fence accepts the same bundle once and replay returns that receipt; other bytes under the commit conflict, another commit or a failed completion is stale, no new claim is admitted, and alternative bytes stay unreferenced orphans. The installed SQLite and PostgreSQL 16.4 journeys keep a partial local CAS install (first blob staged, second obstructed) in_flight with no receipt, event or sibling publication and refuse a second materialize without change. A user write to an external file before an exception or worker loss records only a failed receipt or hold and leaves the external evidence in place.",
+        "limitations": "One unpartitioned producer of two (installed) or three (native) outputs, same-host local CAS, built-in bytes. Same-fence convergence is a native store property; the installed materialize runner does not retry staging, so a staging error leaves the original attempt in_flight and then held with no installed retry, resume or hold resolution for this route. Exact backup repair (R32-P04) applies only to accepted batches. No release manifest, destination transaction, remote upload, orphan collection or reconciliation of user external writes.",
+        "inputs": "A matching Linux x86_64 CPython preview wheel built from the same cut. The live PostgreSQL Rust test needs RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_PARTIAL pointing to a fresh disposable PostgreSQL 16 database; the installed --postgres journey needs Docker with the cached postgres:16.4 image."
+      }
     },
     {
       "acceptance_id": "R32-P09",

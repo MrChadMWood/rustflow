@@ -2603,3 +2603,223 @@ fn artifact_input_controls(admin: &mut Client) {
             .unwrap();
     }
 }
+
+const PARTIAL: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_PARTIAL";
+
+/// R32-P08: physical output writes that only partly succeed stay outside the
+/// native bundle; the live original fence converges on exactly one set.
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn partial_physical_batch_publishes_nothing_then_converges_on_one_set() {
+    let mut admin = connect(PARTIAL);
+    let keys = [ASSET, "warehouse:index", "warehouse:stats"].map(str::to_owned);
+    let plan = PreviewMaterialization::new_batch(
+        "snapshot",
+        &blob_digest(b"preview partial physical writes"),
+        &keys,
+    )
+    .unwrap();
+    let mut store =
+        PostgresTasks::initialize_preview_materialization(connect(PARTIAL), &plan).unwrap();
+    let fence = claim(&mut store, &plan);
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let payloads = |version: &str| -> BTreeMap<String, Vec<u8>> {
+        keys.iter()
+            .map(|key| (key.clone(), format!("{key}/{version}").into_bytes()))
+            .collect()
+    };
+    let references = |values: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, ArtifactRef> {
+        values
+            .iter()
+            .map(|(key, bytes)| {
+                let digest = blob_digest(bytes);
+                let reference = ArtifactRef::local(NAMESPACE, &digest, bytes.len() as u64);
+                (key.clone(), reference.unwrap())
+            })
+            .collect()
+    };
+    let blob = |reference: &ArtifactRef| {
+        scratch
+            .0
+            .join(NAMESPACE)
+            .join(reference.local_blob_name().unwrap())
+    };
+    let values = payloads("v1");
+    let refs = references(&values);
+    let bundle = plan.bundle_batch(refs.clone()).unwrap();
+    let completion = Completion {
+        fence: fence.clone(),
+        commit: "partial-physical".into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    let proposed = |proposal: &ResultBundle| Completion {
+        outcome: proposal.outcome_digest(),
+        ..completion.clone()
+    };
+    let publish = |store: &mut PostgresTasks, completion: &Completion, proposal: &ResultBundle| {
+        store.complete_local_materializations(
+            completion,
+            proposal,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline(),
+        )
+    };
+    let counts = |admin: &mut Client| -> (i64, i64, i64, bool) {
+        let row = admin
+            .query_one(
+                "SELECT (SELECT count(*) FROM flow_native_v1.acceptance),
+                        (SELECT count(*) FROM flow_native_v1.outcome_outbox),
+                        (SELECT count(*) FROM flow_native_v1.attempt),
+                        (SELECT bool_and(released) FROM flow_native_v1.write_reservation)",
+                &[],
+            )
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2), row.get(3))
+    };
+    let assert_no_set = |admin: &mut Client, store: &PostgresTasks| {
+        assert_unpublished(store, &completion);
+        assert_eq!(counts(admin), (0, 0, 1, false));
+        for key in &keys {
+            let report = PostgresTasks::inspect_preview_materialization(admin, key).unwrap();
+            assert_eq!(report.status, "in_flight", "{key}");
+            assert!(report.materialization.is_none() && report.materializations.is_none());
+            assert_no_restore_target(admin, key);
+        }
+    };
+
+    // Physical writes proceed in the runner's key order. Every durable prefix,
+    // including none, leaves the exact full proposal unacceptable.
+    let order: Vec<&String> = values.keys().collect();
+    for installed in 0..order.len() {
+        if installed > 0 {
+            let key = order[installed - 1];
+            assert_eq!(
+                cas.install(values[key].as_slice(), MAX_ARTIFACT_BYTES, deadline())
+                    .unwrap(),
+                refs[key]
+            );
+        }
+        assert!(matches!(
+            publish(&mut store, &completion, &bundle),
+            Err(Error::Artifact(flow_model::Error("ARTIFACT_UNAVAILABLE")))
+        ));
+        assert_no_set(&mut admin, &store);
+    }
+    // The durable outputs cannot be proposed as the accepted set either.
+    let last = refs[order[order.len() - 1]].clone();
+    let durable = bundle
+        .materialized_outputs()
+        .unwrap()
+        .iter()
+        .filter(|output| !matches!(&output.coverage, Coverage::Materialized(r) if *r == last))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(durable.len(), keys.len() - 1);
+    let prefix = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            outputs: durable,
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        publish(&mut store, &proposed(&prefix), &prefix),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    // Damaged bytes at the last slot's path are not a completed write.
+    fs::write(blob(&last), b"torn").unwrap();
+    assert!(matches!(
+        publish(&mut store, &completion, &bundle),
+        Err(Error::Artifact(_))
+    ));
+    assert_no_set(&mut admin, &store);
+    fs::remove_file(blob(&last)).unwrap();
+
+    let key = order[order.len() - 1];
+    cas.install(values[key].as_slice(), MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    let receipt = publish(&mut store, &completion, &bundle).unwrap();
+    assert_eq!(receipt.completion, completion);
+    assert_eq!(publish(&mut store, &completion, &bundle).unwrap(), receipt);
+
+    // Alternative bytes are durable, verified and still not a second set.
+    let other = payloads("v2");
+    for bytes in other.values() {
+        cas.install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline())
+            .unwrap();
+    }
+    let replacement = plan.bundle_batch(references(&other)).unwrap();
+    // Same commit with other bytes conflicts; any other commit is stale.
+    for (candidate, proposal, expected) in [
+        (proposed(&replacement), &replacement, Rejection::Conflict),
+        (
+            Completion {
+                commit: "second-set".into(),
+                ..proposed(&replacement)
+            },
+            &replacement,
+            Rejection::Stale,
+        ),
+        (
+            Completion {
+                commit: "second-set".into(),
+                ..completion.clone()
+            },
+            &bundle,
+            Rejection::Stale,
+        ),
+    ] {
+        assert!(
+            matches!(
+                publish(&mut store, &candidate, proposal),
+                Err(Error::Rejected(actual)) if actual == expected
+            ),
+            "{candidate:?}"
+        );
+    }
+    assert!(matches!(
+        store.complete(&Completion {
+            commit: "failed-after-accept".into(),
+            status: OutcomeStatus::Failed,
+            outcome: failed_outcome(),
+            ..completion.clone()
+        }),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let worker = store.register_worker("second-worker").unwrap();
+    assert!(
+        store
+            .claim_preview_materialization(&plan.invocation.id, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+
+    assert_eq!(counts(&mut admin), (1, 1, 1, true));
+    assert_eq!(
+        store.pending_outcomes(10).unwrap(),
+        [completion.commit.as_str()]
+    );
+    assert!(store.lookup("second-set").unwrap().is_none());
+    let records = store.materializations(&completion.commit).unwrap();
+    assert_eq!(records.len(), keys.len());
+    for key in &keys {
+        let report = PostgresTasks::inspect_preview_materialization(&mut admin, key).unwrap();
+        assert_eq!((&report.asset, report.status), (key, "succeeded"));
+        let evidence = report.materializations.unwrap();
+        assert_eq!(evidence.len(), keys.len());
+        for (key, reference) in &refs {
+            assert_eq!(evidence[key].commit, completion.commit);
+            assert_eq!(evidence[key].artifact, reference.to_value());
+        }
+    }
+    // Unreferenced alternative bytes remain orphans; no record points at them.
+    for reference in references(&other).values() {
+        assert!(blob(reference).is_file());
+        assert!(records.iter().all(|record| &record.artifact != reference));
+    }
+}
