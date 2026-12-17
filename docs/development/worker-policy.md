@@ -221,6 +221,46 @@ overlap and duplicate effects, not proof of non-start or safe redispatch.
 It does not enable installed or public protected dispatch, or cover PostgreSQL
 or optional task-domain ownership.
 
+### Excluded capabilities and route changes during a claim (P35, P36)
+
+A claim that the current snapshot denies returns `PlacementDenied` with every
+applicable hard reason, such as `UnsupportedRevision` for a definition revision
+the worker does not support, or one `MissingCapability` per absent label.
+Known object decoder, project and artifact-access requirements are ordinary
+exact capability labels in the planner's binding (for example
+`decoder:pickle-v1`, `project:etl`, `artifact:shared-root`). The store compares
+them as declared facts; it does not probe the worker. The denial rolls back the
+whole claim transaction: the invocation stays ready at epoch zero with no
+attempt, lease or dispatch, and repeating the denied claim changes nothing.
+The same worker can still claim its compatible work, and a compatible worker
+later takes the denied invocation's first attempt. `explain_retained_placement`
+returns the same reasons without claiming.
+
+A claim and a route or capability edit linearize on the transaction that holds
+the placement authority first: the SQLite writer lock (`BEGIN IMMEDIATE`), or
+PostgreSQL's placement-head row (shared for claims, exclusive for activation).
+If the claim holds it first, the edit waits and the admitted attempt records
+the revision the claim validated. If the edit holds it first, the waiting claim
+validates the newly committed revision. A narrowing edit denies it and a
+widening edit admits it. A route previously inspected as compatible cannot
+admit work after a narrowing edit commits. Edits never revoke admitted
+attempts, which complete on their own fences.
+
+```sh
+cargo test --offline --locked -p flow-store --lib \
+  native_task::tests::placement::route_claim
+RUSTFLOW_TEST_POSTGRES='<fresh disposable PostgreSQL connection config>' \
+  cargo test --offline --locked -p flow-store-postgres --test placement_postgres \
+  route_claim::route_change_and_capability_exclusion_at_claim -- --ignored --exact
+```
+
+The SQLite fixtures pause one real transaction in its commit hook, while it
+holds the writer lock. They release it only after the other command has
+reported `SQLITE_BUSY` to its busy handler. The PostgreSQL fixture observes each
+waiter in `pg_blocking_pids` before releasing a separate session's row lock.
+These are native prebound tests on one database. They do not test installed
+derivation of object requirements, independent hosts or task-domain ownership.
+
 ### PostgreSQL same-slot replacement (WP14, native)
 
 `register_worker("loader")` allocates a fresh incarnation on every call; the

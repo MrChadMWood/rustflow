@@ -20,6 +20,9 @@ use postgres::{Client, Config, NoTls};
 #[path = "configured_placement/retained_entry.rs"]
 mod retained_entry;
 
+#[path = "placement/route_claim.rs"]
+mod route_claim;
+
 const TASK: &str = "pipeline.load";
 
 fn client(url: &str) -> Client {
