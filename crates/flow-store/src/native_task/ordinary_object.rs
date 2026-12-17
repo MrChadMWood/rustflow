@@ -88,6 +88,9 @@ impl SqliteTaskStore {
         let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
+        if super::keyed_children::present(&tx)? {
+            return Err(Rejection::Conflict.into());
+        }
         let retained = read(&tx)?.ok_or(Rejection::Conflict)?;
         let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
         if !retained.matches_pins(&tasks[0].invocation.id.revision, &digest, &bytes)

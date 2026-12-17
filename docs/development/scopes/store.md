@@ -18,6 +18,39 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Stock SQLite keyed child admission (R32-S18)
+
+`submit_local_keyed_child_plan` installs one unconfigured stock producer and
+its authored child template in a fresh workspace. The declaration binds the
+producer, its graph revision and JSON v1 output contract, the child executable
+key, and the exact keyword names. Resume can verify the authored pins with
+`verify_local_keyed_child_plan`.
+
+`expand_local_keyed_children` selects that declaration and the original
+successful native `Receipt`. It reads only the local CAS artifact referenced by
+that receipt's accepted bundle, outside the writer transaction. The model
+validates and sorts the complete projection by NFC key. The writer rechecks
+authority and either reads an existing seal or inserts the canonical bindings,
+ordinary child invocations and seal in one transaction. Each child depends on
+the original producer and pins its canonical argument row. The bounded batch is
+at most 63 children, with a 1 MiB cap on the input and aggregate canonical
+key/row bytes and a 256-byte key cap; JSON depth and node limits also apply.
+Successful `[]` records a seal with no children. Invalid, unaccepted, failed or
+held results cannot publish a prefix.
+
+`lookup_local_keyed_children` reopens the same seal and verifies the exact
+producer, artifact, child invocations and bindings without reading CAS bytes.
+The keyed schema is installed only with this fresh stock graph. The ordinary
+preview graph remains closed to other submissions. This native boundary has no
+installed authoring or runner integration, selected rerun, inactive restore,
+configured placement or PostgreSQL route. Full installed S18 remains open.
+
+```sh
+CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/keyed-child-store.XXXXXX)" \
+  CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --offline --locked -j2 -p flow-store --lib keyed_children
+```
+
 ### Fixed UTC daily campaign (R32-E)
 
 The SQLite campaign route stores one immutable compact registration plus a

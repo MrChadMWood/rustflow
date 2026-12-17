@@ -41,6 +41,8 @@ pub(crate) use catalog_read::daily_predecessor_fixture;
 #[doc(hidden)]
 pub mod history_scope;
 #[cfg(target_os = "linux")]
+pub mod keyed_children;
+#[cfg(target_os = "linux")]
 pub use catalog_read::{
     CaptureFreshness, CaptureFreshnessStatus, CaptureRecency, CaptureRecencyPolicy,
 };

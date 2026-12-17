@@ -16,6 +16,8 @@ pub(super) enum CompletionPin<'a> {
     #[cfg(target_os = "linux")]
     FreshPreview(Option<RetryPolicy>),
     #[cfg(target_os = "linux")]
+    KeyedChild,
+    #[cfg(target_os = "linux")]
     PreviewMaterialization,
     #[cfg(target_os = "linux")]
     PreviewMaterializationFollower,
@@ -497,6 +499,19 @@ impl SqliteTaskStore {
                     == sensor_root,
         )?;
         #[cfg(target_os = "linux")]
+        let keyed_child = matches!(pin, Some(CompletionPin::KeyedChild));
+        #[cfg(not(target_os = "linux"))]
+        let keyed_child = false;
+        #[cfg(target_os = "linux")]
+        require(
+            (invocation.id.run == local_preview::RUN
+                && invocation
+                    .id
+                    .task
+                    .starts_with(super::keyed_children::TASK_PREFIX))
+                == keyed_child,
+        )?;
+        #[cfg(target_os = "linux")]
         require(
             invocation
                 .id
@@ -644,6 +659,7 @@ impl SqliteTaskStore {
             Some(
                 CompletionPin::PreviewRetry(_)
                 | CompletionPin::FreshPreview(_)
+                | CompletionPin::KeyedChild
                 | CompletionPin::PreviewMaterialization
                 | CompletionPin::PreviewMaterializationFollower
                 | CompletionPin::PreviewLocalTextCheck
@@ -674,7 +690,7 @@ impl SqliteTaskStore {
             {
                 return Err(Rejection::Conflict.into());
             }
-            if !named_consumer && predecessors::closed_preview_graph(tx)? {
+            if !named_consumer && !keyed_child && predecessors::closed_preview_graph(tx)? {
                 // Only the fresh whole-plan transaction may finish inserting
                 // its declared graph after the first retry-safe row closes it.
                 #[cfg(target_os = "linux")]
