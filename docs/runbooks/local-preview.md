@@ -405,6 +405,14 @@ The module must provide `encode(value, file, version)` and
 launcher verifies and pins its wheel-owned Python sources without importing
 them. Exact resume checks that pin before dispatch; installing a changed
 wheel under the same package name and version does not preserve the pin.
+Each named attempt in that graph checks the same pin again before decoding
+or running task code. Imports from the pinned distribution use the verified
+source bytes for that attempt, including package initializers and sibling
+modules; they do not use bytecode caches. A worker-side pin mismatch produces
+no task result and follows the existing uncertain-attempt handling.
+Use a standalone module or regular packages from a trusted installation.
+The pin covers wheel-owned Python source; other distributions, interpreter
+startup, and non-Python resources are part of the trusted environment.
 A decoder error fails only the consumer of that slot before its task body
 or resources run.
 

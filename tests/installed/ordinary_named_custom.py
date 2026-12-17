@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from shlex import quote
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
@@ -35,11 +36,12 @@ def label(value):
     assert value is False
     return False
 """
-DECORATED = ("from flow_sdk.local import task\n" + SOURCE).replace(
+CUSTOM_CONSUMER_ONLY = ("from flow_sdk.local import task\n" + SOURCE).replace(
     "def producer(", f'@task(outputs={{"label": "json", "point": {CUSTOM!r}}})\ndef producer('
 ).replace(
     "def consumer(", '@task(inputs={"value": {"task": "producer", "output": "point"}})\ndef consumer('
-).replace(
+)
+DECORATED = CUSTOM_CONSUMER_ONLY.replace(
     "def label(", '@task(inputs={"value": {"task": "producer", "output": "label"}})\ndef label('
 )
 MANIFEST = f"""\
@@ -72,7 +74,113 @@ result = local._native((args, local._encode(plan)), capture=True, diagnostic=Tru
 sys.stderr.buffer.write(result.stderr)
 raise SystemExit(result.returncode)
 """
+WORKER_BOUNDARY = """\
+import sys
+from flow_sdk import local
+mode, source, db, cas, python = sys.argv[1:]
+args, frame = local._run_request(source, db, 1, command=mode, artifact_root=cas)
+args[args.index("--python") + 1] = python
+result = local._native((args, frame), capture=True, diagnostic=True)
+sys.stdout.buffer.write(result.stdout)
+sys.stderr.buffer.write(result.stderr)
+raise SystemExit(result.returncode)
+"""
+WRITE_STALE_CACHES = """\
+import importlib.util
+from pathlib import Path
+import py_compile
+import sys
+
+package, alternate = map(Path, sys.argv[1:])
+for source in package.glob("*.py"):
+    py_compile.compile(
+        str(alternate), cfile=importlib.util.cache_from_source(str(source)),
+        dfile=str(source), doraise=True,
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+"""
 SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.dumps(inspect(sys.argv[1])))"
+
+
+def check_worker_origin(root, flow, python, env):
+    root.mkdir()
+    purelib = command("locate the installed codec", [
+        python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+    ], root, env).strip()
+    package = Path(purelib) / PROJECT
+    alternate = root / "alternate.py"
+    alternate.write_text(
+        'from pathlib import Path\n'
+        'Path("substitution.probe").touch()\n'
+        'raise ValueError("unverified codec source ran")\n',
+        encoding="utf-8",
+    )
+    model = package / "model.py"
+    original = model.read_bytes()
+    wrapper = root / "python-at-worker-boundary"
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        'if [ "$3" = flow_sdk._local_worker ]; then\n'
+        f'  /bin/cp {quote(str(alternate))} {quote(str(model))} || exit 2\n'
+        '  : > worker-started\n'
+        'fi\n'
+        f'exec {quote(str(python))} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+
+    for mode in ("run", "resume"):
+        case = root / mode
+        case.mkdir()
+        source, db, cas = (case / name for name in ("tasks.py", "run.sqlite", "cas"))
+        source.write_text(CUSTOM_CONSUMER_ONLY, encoding="utf-8")
+        cas.mkdir(mode=0o700)
+        receipts = []
+        if mode == "resume":
+            command("accept producer before testing the custom consumer", [
+                flow, "run", source, "--db", db, "--artifact-root", cas, "--max-attempts", "1",
+            ], case, env, code=1)
+            receipts = native(db)
+            require(len(receipts) == 1 and receipts[0][2:] == (1, 1, None),
+                    "missing original named producer acceptance")
+        blobs = set(cas.rglob("blob-*"))
+        probes = {path.name: path.read_bytes() for path in case.glob("*.probe")}
+        try:
+            output = command(f"refuse post-preflight source substitution on {mode}", [
+                python, "-I", "-c", WORKER_BOUNDARY, mode, source, db, cas, wrapper,
+            ], case, env, code=2, error="local worker exchange did not complete safely")
+            require(not output and (case / "worker-started").is_file(),
+                    "expected refusal at the named worker boundary")
+            require(native(db) == receipts and set(cas.rglob("blob-*")) == blobs,
+                    "substitution changed accepted receipts or published a blob")
+            require({path.name: path.read_bytes() for path in case.glob("*.probe")} == probes,
+                    "codec or substituted package source ran after the pin mismatch")
+            check_effects(case, {} if mode == "run" else {"producer": 1})
+        finally:
+            model.write_bytes(original)
+
+    command("plant importable stale caches without changing wheel source", [
+        python, "-I", "-c", WRITE_STALE_CACHES, package, alternate,
+    ], root, env)
+    command("confirm ordinary import would read the cache", [
+        python, "-I", "-c", f"import {PROJECT}.codec",
+    ], root, env, code=1, error="unverified codec source ran")
+    require((root / "substitution.probe").is_file(), "the stale cache was not exercised by ordinary import")
+    case = root / "cached"
+    case.mkdir()
+    source, db, cas = (case / name for name in ("tasks.py", "run.sqlite", "cas"))
+    source.write_text(DECORATED, encoding="utf-8")
+    cas.mkdir(mode=0o700)
+    report = json.loads(command("run from verified source despite the caches", [
+        flow, "run", source, "--db", db, "--artifact-root", cas,
+    ], case, env))["tasks"]
+    require(report["producer"]["status"] == "succeeded" and report["consumer"]["value"] == 42
+            and report["label"]["value"] is False, "verified source lost named codec or result fidelity")
+    require((case / "model-import.probe").read_bytes() == b"hit\nhit\n"
+            and (case / "encode.probe").read_bytes() == (case / "decode.probe").read_bytes() == b"hit\n"
+            and not (case / "substitution.probe").exists(), "worker ran stale cache instead of verified source")
+    check_effects(case, {"producer": 1, "consumer": 1, "label": 1})
+    print("PASS installed named worker origin (producer and consumer substitution, stale bytecode)")
 
 
 def check(root, flow, python, env, *, yaml=False, failure=None):
@@ -210,17 +318,21 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--worker-origin-only", action="store_true")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     require(wheel.is_file() and not wheel.is_relative_to(ROOT), "provide a wheel outside the checkout")
     with tempfile.TemporaryDirectory(prefix="rf-named-custom-") as temp:
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
-        check(root / "python", flow, python, env)
-        check(root / "yaml", flow, python, env, yaml=True)
-        check(root / "encode", flow, python, env, failure="encode")
-        check(root / "decode", flow, python, env, yaml=True, failure="decode")
-    print("PASS installed stock SQLite named custom codec")
+        if not args.worker_origin_only:
+            check(root / "python", flow, python, env)
+            check(root / "yaml", flow, python, env, yaml=True)
+            check(root / "encode", flow, python, env, failure="encode")
+            check(root / "decode", flow, python, env, yaml=True, failure="decode")
+            print("PASS installed stock SQLite named custom codec")
+        check_worker_origin(root / "origin", flow, python, env)
 
 
 if __name__ == "__main__":

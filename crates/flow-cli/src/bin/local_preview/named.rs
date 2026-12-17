@@ -21,6 +21,7 @@ pub(super) struct Graph {
     producer: usize,
     consumers: BTreeMap<usize, LocalNamedInput>,
     contract: NamedReturnContract,
+    codec_origins: Vec<(String, String)>,
 }
 
 impl Graph {
@@ -113,6 +114,7 @@ impl Graph {
             producer,
             consumers,
             contract,
+            codec_origins: plan.codec_origins.clone(),
         })
     }
 
@@ -256,6 +258,7 @@ impl Graph {
                         inputs: BTreeMap::new(),
                         output: None,
                         outputs,
+                        codec_origins: &self.codec_origins,
                     };
                     match exchange(&claim, entry, python, started, timing, io, stages)? {
                         AttemptReply::NamedObjects(sizes) => {
@@ -293,6 +296,7 @@ impl Graph {
                         inputs,
                         output: None,
                         outputs: BTreeMap::new(),
+                        codec_origins: &self.codec_origins,
                     };
                     match exchange(&claim, entry, python, started, timing, io, vec![fd])? {
                         AttemptReply::Succeeded(WireValue::Scalar(value)) => Outcome::Scalar(value),

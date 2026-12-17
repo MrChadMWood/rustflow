@@ -9,6 +9,8 @@ import socket
 import sys
 import types
 from contextlib import ExitStack, contextmanager
+from importlib.machinery import SourceFileLoader
+from importlib.util import spec_from_file_location
 from inspect import Parameter, signature
 
 from . import _local_object
@@ -18,6 +20,7 @@ from .local import (
     _ARTIFACT_LIMIT,
     _INPUT_LIMIT,
     _MATERIALIZATION_ASSET_LIMIT,
+    _PLACED_CODEC_ORIGIN_ERROR,
     _SOURCE_LIMIT,
     _WIRE_LIMIT,
     _completed_empty_producer,
@@ -29,6 +32,7 @@ from .local import (
     _materialization_graph,
     _parse_source,
     _mixed_producer,
+    _placed_codec_origins,
     _plan,
     _reject_all_done,
     _reject_deadlines,
@@ -141,11 +145,19 @@ def _object_staging(message, inputs, name, tasks, stages):
             expected_inputs[parameter] = tasks[producer]["output_codec"]
     expected_output = options.get("output_codec")
     named = options.get("named_outputs", {})
+    pinned_modules = sorted({
+        codec["module"]
+        for task in tasks.values()
+        for codec in task.get("named_outputs", {}).values()
+        if codec["id"] == "custom"
+    })
     fields = {"inputs"}
     if expected_output is not None:
         fields.add("output")
     if named:
         fields.add("outputs")
+    if pinned_modules:
+        fields.add("codec_origins")
     if type(message) is not dict or message.keys() != fields:
         raise ValueError("invalid object worker request")
     handles = message["inputs"]
@@ -175,7 +187,63 @@ def _object_staging(message, inputs, name, tasks, stages):
             if identity in identities:
                 raise ValueError("named outputs need independent stages")
             identities.add(identity)
+    if pinned_modules:
+        # The entire graph's module can execute in any attempt, including a JSON
+        # sibling consumer. Install the verified source importer before that code
+        # or any decoder is allowed to run.
+        _pin_named_codec(pinned_modules, message.pop("codec_origins"))
     return message
+
+
+class _VerifiedSourceLoader(SourceFileLoader):
+    def __init__(self, name, path, source):
+        super().__init__(name, path)
+        self.source = source
+
+    def get_data(self, path):
+        if path != self.path:
+            raise OSError("only verified codec source is available")
+        return self.source
+
+    def get_code(self, fullname):
+        # The default SourceFileLoader reads caches even under -B. Compile only
+        # the bytes already hashed against the launch pin; never reopen source.
+        return self.source_to_code(self.source, self.path)
+
+
+class _NamedCodecFinder:
+    def __init__(self, snapshot):
+        self.sources = {}
+        for record, (source, data) in snapshot.items():
+            package = len(record.parts) > 1 and record.name == "__init__.py"
+            parts = record.parts[:-1] if package else (*record.parts[:-1], record.stem)
+            if not all(part.isidentifier() for part in parts):
+                continue
+            name = ".".join(parts)
+            if name in self.sources:
+                raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+            self.sources[name] = str(source), data
+        self.roots = {name.partition(".")[0] for name in self.sources}
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.partition(".")[0] not in self.roots:
+            return None
+        if fullname not in self.sources:
+            raise ModuleNotFoundError("no verified codec source for module", name=fullname)
+        source, data = self.sources[fullname]
+        return spec_from_file_location(fullname, source, loader=_VerifiedSourceLoader(fullname, source, data))
+
+
+def _pin_named_codec(modules, origins):
+    snapshot = {}
+    if len(modules) != 1 or _placed_codec_origins(modules, snapshot=snapshot) != origins:
+        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+    finder = _NamedCodecFinder(snapshot)
+    if modules[0] not in finder.sources or any(
+        name.partition(".")[0] in finder.roots for name in sys.modules
+    ):
+        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+    sys.meta_path.insert(0, finder)
 
 
 def _admitted_declaration(source):

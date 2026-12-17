@@ -1185,6 +1185,8 @@ pub struct ObjectIo<'a> {
     pub output: Option<ObjectFile<'a>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<&'a str, ObjectFile<'a>>,
+    #[serde(skip_serializing_if = "<[(String, String)]>::is_empty")]
+    pub codec_origins: &'a [(String, String)],
 }
 
 #[derive(Serialize)]

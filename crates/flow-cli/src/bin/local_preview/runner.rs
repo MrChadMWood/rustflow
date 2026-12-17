@@ -3773,6 +3773,7 @@ fn stage_and_exchange<'a>(
         object_io: objects.map(|_| wire::ObjectIo {
             inputs: files,
             outputs: BTreeMap::new(),
+            codec_origins: &[],
             output: output.as_ref().map(|(_, codec)| wire::ObjectFile {
                 slot: output_slot,
                 size: None,

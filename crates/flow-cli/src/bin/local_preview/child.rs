@@ -930,6 +930,7 @@ mod tests {
                     object_io: (mode == "missing-stages").then(|| super::super::wire::ObjectIo {
                         inputs: BTreeMap::new(),
                         outputs: BTreeMap::new(),
+                        codec_origins: &[],
                         output: Some(super::super::wire::ObjectFile {
                             slot: 0,
                             size: None,
@@ -1031,6 +1032,7 @@ def consumer(b, a):
             inputs: BTreeMap::new(),
             object_io: Some(ObjectIo {
                 outputs: BTreeMap::new(),
+                codec_origins: &[],
                 inputs: BTreeMap::from([
                     (
                         "a",

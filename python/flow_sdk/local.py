@@ -1849,8 +1849,8 @@ def _pinned_codec_modules(tasks):
     })
 
 
-def _placed_codec_origins(modules):
-    """Resolve modules and pin their wheel-owned Python sources without imports."""
+def _placed_codec_origins(modules, *, snapshot=None):
+    """Pin wheel-owned Python sources without imports; optionally retain the hashed bytes."""
     if not sys.flags.isolated:
         raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
     result = []
@@ -1881,11 +1881,11 @@ def _placed_codec_origins(modules):
         if len(owners) != 1:
             raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
         dist, records = owners[0]
-        result.append([module, _placed_codec_wheel_pin(root, dist, records)])
+        result.append([module, _placed_codec_wheel_pin(root, dist, records, snapshot)])
     return result
 
 
-def _placed_codec_wheel_pin(root, dist, records):
+def _placed_codec_wheel_pin(root, dist, records, snapshot):
     wheel = (dist.read_text("WHEEL") or "").splitlines()
     tags = [line for line in wheel if line.startswith("Tag: ")]
     if (
@@ -1914,15 +1914,20 @@ def _placed_codec_wheel_pin(root, dist, records):
                 or recorded is None or recorded.mode != "sha256"):
             raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
         digest = sha256()
+        verified = io.BytesIO() if snapshot is not None else None
         with source.open("rb") as stream:
             while data := stream.read(min(remaining + 1, 128 * 1024)):
                 remaining -= len(data)
                 if remaining < 0:
                     raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
                 digest.update(data)
+                if verified is not None:
+                    verified.write(data)
         if recorded.value != urlsafe_b64encode(digest.digest()).rstrip(b"=").decode("ascii"):
             raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
         pin.update(b"\0" + _encode([record.as_posix(), digest.hexdigest()]))
+        if verified is not None:
+            snapshot[record] = (source, verified.getvalue())
     return f"sha256:{pin.hexdigest()}"
 
 
