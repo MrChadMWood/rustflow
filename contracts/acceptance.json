@@ -908,7 +908,7 @@
         "R32-M4-04",
         "R32-M5-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib workspace::partition_domains::predecessor_tests::daily_condition::daily_condition_reopens_exact_failed_and_repaired_native_predecessor -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::capture_order::tests::sparse_order_omits_empty_day_while_dense_day_needs_explicit_coverage -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::capture_order::tests::exact_completed_empty_day_gates_first_delivery_and_strict_suffix -- --exact && RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE=\"${FLOW_LOCAL:?absolute flow_sdk/_bin/flow-local from the verified exact wheel installation}\" CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox empty_predicate::wheel_installed_completed_empty_poll_satisfies_task_success_but_not_materialization -- --ignored --exact && python3.14 -B tests/installed/ordered_pending_postgres.py \"$wheel\" --case empty-predicate",
         "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a private TMPDIR. The installed steps need the exact Linux CPython 3.14 preview wheel built from the bound commit: FLOW_LOCAL is the verified flow_sdk/_bin/flow-local of that wheel installed in a fresh venv outside the checkout, and the PostgreSQL script installs the same wheel itself and starts a disposable Unix-socket PostgreSQL 16.4 server from the cached postgres:16.4 image.",
@@ -1078,7 +1078,7 @@
         "R32-M5-03",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -B tests/installed/load_failure_pending.py \"$wheel\" && python3.14 -B tests/installed/historical_capture_window.py \"$wheel\" --append-inbox && python3.14 -B tests/installed/ordered_pending_postgres.py \"$wheel\" --case load-failure",
         "inputs": "Linux, CPython 3.14 and the exact preview wheel built from the bound commit, outside the checkout; each script installs it offline into a fresh venv. The PostgreSQL script starts a disposable Unix-socket PostgreSQL 16.4 server from the cached postgres:16.4 image.",
@@ -1157,7 +1157,7 @@
         "R32-M4-03",
         "R32-M5-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -B tests/installed/historical_capture_window.py \"$wheel\" --append-inbox && python3.14 -B tests/installed/ordered_pending_postgres.py \"$wheel\" --case correction",
         "inputs": "Linux, CPython 3.14 and the exact preview wheel built from the bound commit, outside the checkout; each script installs it offline into a fresh venv. The PostgreSQL script starts a disposable Unix-socket PostgreSQL 16.4 server from the cached postgres:16.4 image.",
