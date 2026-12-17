@@ -241,6 +241,28 @@ overlap and duplicate effects, not proof of non-start or safe redispatch.
 It does not enable installed or public protected dispatch, or cover PostgreSQL
 or optional task-domain ownership.
 
+### PostgreSQL worker, route and regrouping changes over held writes (WP11)
+
+`no_repeat_recovery_postgres::worker_route_and_regroup_changes_keep_protected_admission_and_holds`
+expires an authorized gated write-once attempt and an operation-keyed protected
+claim (application key `B1`, one resource) into native holds, and checks that
+neither original fence can renew or complete. The original worker and two
+newly registered workers then cannot claim, reserve or protected-claim either
+invocation. Before any placement policy, a
+new run that regroups `B1` with `B2` under a new operation and a new-run
+write-once backfill of the held partition are refused; a disjoint `B2`-only
+operation runs. Two real policy revisions then route ordinary placed work to
+the original pool and move the group and the other workers to a recovery pool;
+ordinary work completes under each revision while the held originals stay
+refused. After a reopened session, the attempt, reservation and acceptance rows
+for the originals and both holds are unchanged.
+
+On PostgreSQL, unplaced protected and write-once invocations have no route once
+a placement policy is active: a new claim is `PlacementDenied`, while the held
+originals return no permit before any route is evaluated. Placed protected
+dispatch is not a public PostgreSQL route, and this test does not cover
+task-domain ownership, operator recovery or physical stop.
+
 ### Excluded capabilities and route changes during a claim (P35, P36)
 
 A claim that the current snapshot denies returns `PlacementDenied` with every

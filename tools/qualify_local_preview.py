@@ -522,6 +522,10 @@ JOURNEYS = (
                 name="postgres-ordered-hold-restart",
             ),
             journey(
+                "ordinary_postgres_orders_merge", "--paused-held",
+                name="postgres-ordered-hold-paused",
+            ),
+            journey(
                 "ordinary_postgres_ordered_inbox", "--reconcile", name="postgres-ordered-inbox-reconcile",
             ),
             journey(

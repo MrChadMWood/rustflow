@@ -731,6 +731,23 @@ the distinct fixture file is pinned by Git blob
 `360e91270c38d91309de8ee6482686412bee9b39`. This is a local R32-F subset,
 not remote submission, reattachment, or independent-host qualification.
 
+The `postgres-ordered-hold-paused` regression
+(`--paused-held`) covers a merge whose write claim expires while the
+original process is still alive. The fixture holds the SQLite inbox write
+lock so the authorized delivery waits before its destination write with no
+PostgreSQL transaction open, then stops (does not kill) that process. After
+the lease expires, `ordered-recover` reports `held` with the original fence;
+the reservation stays unreleased, redelivery from a fresh process returns the
+same hold and the ordered successor is `not_admitted`. When the original
+continues, its business write commits to the inbox after the hold: native
+fencing does not stop it or the destination. Its native confirmation is
+refused (exit 2, `inbox delivery not confirmed; ...`) and the hold,
+reservation, attempts and consumption are unchanged. The journey then
+continues through the `--restart-held` restart, unavailable-destination
+refusal and exact original-receipt reconciliation. A held report asserts only
+the native hold; it does not claim that the original process stopped or that
+the destination excluded it.
+
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox
 effect excludes SQL merges, warehouse or HTTP writes, arbitrary Python

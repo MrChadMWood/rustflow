@@ -1584,6 +1584,17 @@ receipts, or reconciliation of a held original. The split-role
 installed local merges. Non-start eligibility refuses a regrouped
 replacement, as described in the model scope.
 
+#### Resource expiry and no-repeat recovery checks (R32-P16/WP11)
+
+`tools/test-resource-expiry-cases.sh` runs the SQLite P39 policy-edit check
+and, on a disposable PostgreSQL 16.4 container, the live-worker resource
+expiry regression in `protected_postgres` (see
+[native-task-postgres.md](../native-task-postgres.md#declared-write-reservations))
+and `no_repeat_recovery_postgres` (see
+[worker-policy.md](../worker-policy.md)). The installed counterpart for a
+paused original that outlives its claim is the `postgres-ordered-hold-paused`
+journey in the PostgreSQL preview runbook.
+
 ### Protected required materializations
 
 SQLite trusted planners can pin a non-subsettable materialization contract and

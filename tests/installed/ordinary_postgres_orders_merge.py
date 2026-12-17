@@ -24,7 +24,7 @@ COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
 def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False,
-            sensor=False, sensor_paged=False, restart_held=False):
+            sensor=False, sensor_paged=False, restart_held=False, paused_held=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -207,8 +207,18 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         same_wake = wake(3, 2, "orders-v2")
         same_pins += issued(same_wake, same_capture, revision=3)
 
-    new_attempt = interrupt_confirmation(pg, env, args("ordered-deliver", *same_pins, "--destination", destination),
-                                         lambda: len(merge_snapshot()[1]) == 2)
+    delivery_command = args("ordered-deliver", *same_pins, "--destination", destination)
+    if paused_held:
+        new_attempt, paused_hold = pause_delivery(
+            pg, env, delivery_command, destination,
+            recover=lambda: run("ordered-recover", *same_pins),
+            status=lambda: run("ordered-status", *same_pins),
+            redeliver=lambda: deliver(same_pins),
+            successor=lambda: deliver(changed_pins),
+            terminals=lambda: len(merge_snapshot()[1]),
+        )
+    else:
+        new_attempt = interrupt_confirmation(pg, env, delivery_command, lambda: len(merge_snapshot()[1]) == 2)
     after, terminal = merge_snapshot()
     [noop] = [receipt for operation, receipt in terminal.items() if operation not in first_terminal]
     require(after == before and noop["changed_rows"] == 0
@@ -234,6 +244,8 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     held = None
     wait_for(recover, "interrupted no-op did not preserve its original hold", seconds=15)
     require(held["fence"]["attempt"] == new_attempt, "the original dispatch fence changed")
+    if paused_held:
+        require(held == paused_hold, "the late original return changed the expired attempt's hold")
     if sensor:
         require(wake(3, 2, "orders-v2") == {**same_wake, "replayed": True}
                 and deliver(same_pins) == held, "replayed wake changed the original held operation")
@@ -481,6 +493,111 @@ def interrupt_confirmation(pg, env, command, committed):
         lock.communicate(timeout=5)
 
 
+def pause_delivery(pg, env, command, destination, *, recover, status, redeliver, successor, terminals):
+    """Let the original attempt's resource claim expire while its process stays alive.
+
+    The test holds the destination's SQLite write lock, so the authorized delivery waits
+    before its destination write with no PostgreSQL transaction open. The process group
+    is stopped (not killed), native recovery holds the expired attempt, and then the
+    original continues: its destination write lands after recovery and its native
+    confirmation must be refused without releasing the reservation or the hold.
+    """
+    def native(sql):
+        return pg.sql(DATABASE, sql).strip()
+
+    def reservation():
+        return native(f"""
+            SELECT a.state, r.generation, r.released
+            FROM flow_native_v1.attempt a
+            JOIN flow_native_v1.write_reservation r USING (run, revision, task, epoch)
+            WHERE a.id = '{attempt}' AND a.epoch = 1 AND a.dispatch_gate = 'authorized'
+        """)
+
+    def facts():
+        return native("""
+            SELECT (SELECT count(*) FROM flow_native_v1.attempt WHERE task = 'orders-3'),
+                   (SELECT count(*) FROM flow_native_v1.consumed_input),
+                   (SELECT count(*) FROM flow_native_v1.acceptance WHERE task = 'orders-3'),
+                   (SELECT count(*) FROM flow_native_v1.write_reservation WHERE NOT released)
+        """)
+
+    before_terminals = terminals()
+    lock = sqlite3.connect(destination, isolation_level=None)
+    delivery = None
+    attempt = None
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        delivery = subprocess.Popen(command, env=env, cwd=pg.root, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+
+        def authorized():
+            nonlocal attempt
+            attempt = native("""
+                SELECT id FROM flow_native_v1.attempt
+                WHERE task = 'orders-3' AND epoch = 1 AND dispatch_gate = 'authorized'
+            """)
+            return bool(attempt)
+
+        wait_for(authorized, "the original delivery was not authorized")
+        # Stop, not kill: the original process keeps its native fence and pending write.
+        os.killpg(delivery.pid, signal.SIGSTOP)
+        wait_for(lambda: Path(f"/proc/{delivery.pid}/stat").read_text().split(") ", 1)[1][0] == "T",
+                 "the original delivery did not stop")
+        require(delivery.poll() is None, "the original delivery exited before its write")
+        require(native(f"""
+            SELECT count(*) FROM pg_stat_activity
+            WHERE datname = '{DATABASE}' AND pid <> pg_backend_pid()
+              AND (state <> 'idle' OR xact_start IS NOT NULL)
+        """) == "0", "the stopped delivery kept a PostgreSQL transaction open")
+        lock.execute("ROLLBACK")
+        require(terminals() == before_terminals, "the destination changed before the original write")
+
+        held = None
+
+        def expired():
+            nonlocal held
+            held = recover()
+            return held["status"] == "held"
+
+        wait_for(expired, "the expired resource claim was not held", seconds=30)
+        require(held["fence"]["attempt"] == attempt
+                and set(held) == {"version", "status", "capture_receipt", "fence", "hold_generation"},
+                "the hold changed the original fence or reported more than the native hold")
+        held_reservation = reservation()
+        require(held_reservation == f"held|{held['hold_generation']}|f",
+                f"lease expiry released the original reservation: {held_reservation!r}")
+        held_facts = facts()
+        require(delivery.poll() is None, "the original process is no longer alive")
+        # A fresh CLI process registers a new worker; neither it nor a successor proceeds.
+        require(redeliver() == held and status() == held,
+                "a fresh worker replaced the held original operation")
+        require(successor()["status"] == "not_admitted", "the ordered successor passed the held claim")
+        require(facts() == held_facts and reservation() == held_reservation,
+                "redelivery or the successor created attempts, receipts, or released the claim")
+        require(terminals() == before_terminals, "the destination changed while the original was stopped")
+
+        os.killpg(delivery.pid, signal.SIGCONT)
+        stdout, stderr = delivery.communicate(timeout=30)
+        stderr = stderr.decode("utf-8", errors="replace")
+        require(delivery.returncode == 2 and not stdout
+                and "inbox delivery not confirmed; resolve the exact retained plan, do not repeat" in stderr,
+                f"the late original return was not refused: exit {delivery.returncode}, stderr {stderr!r}")
+        # The old process did act: its write reached the unfenced destination after the hold.
+        require(terminals() == before_terminals + 1, "the continued original did not reach the destination")
+        require(status() == held and facts() == held_facts and reservation() == held_reservation,
+                "the late original confirmation changed native state or released the claim")
+        print(f"Paused original {attempt}: lease expired while alive; held generation "
+              f"{held['hold_generation']}; its later destination write committed and native confirmation "
+              f"was refused (exit 2); reservation unreleased")
+        return attempt, held
+    finally:
+        lock.close()
+        if delivery is not None and delivery.poll() is None:
+            os.killpg(delivery.pid, signal.SIGKILL)
+            os.killpg(delivery.pid, signal.SIGCONT)
+            delivery.communicate(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -492,6 +609,9 @@ def main():
                        help="also continue past 32 accepted revisions without skipping backlog")
     extra.add_argument("--restart-held", action="store_true",
                        help="restart PostgreSQL and refuse unavailable lookup before resolving the original hold")
+    extra.add_argument("--paused-held", action="store_true",
+                       help="pause the original delivery past lease expiry, let it continue and refuse it, "
+                            "then exercise --restart-held")
     parser.add_argument("--scheduled", action="store_true",
                         help="capture the stock windows through explicit retained PostgreSQL wakes")
     parser.add_argument("--sensor", action="store_true",
@@ -506,11 +626,12 @@ def main():
             docker = shutil.which("docker")
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
-            with pg.server(options.image, persistent=options.restart_held):
+            restart_held = options.restart_held or options.paused_held
+            with pg.server(options.image, persistent=restart_held):
                 sensor = options.sensor or options.sensor_paged
                 journey(root, wheel, pg, late_trigger=options.late_receipt_trigger,
                         scheduled=options.scheduled or sensor, sensor=sensor, sensor_paged=options.sensor_paged,
-                        restart_held=options.restart_held)
+                        restart_held=restart_held, paused_held=options.paused_held)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
@@ -521,7 +642,9 @@ def main():
         variant += " from scheduled capture through retained sensor handoff"
     elif options.scheduled:
         variant += " from scheduled capture"
-    if options.restart_held:
+    if options.paused_held:
+        variant += " after a paused original outlived its claim"
+    if options.restart_held or options.paused_held:
         variant += " across a database restart while held"
     print(f"PASS installed ordered PostgreSQL orders merge{variant}: {wheel}")
     return 0
