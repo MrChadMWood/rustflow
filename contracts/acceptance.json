@@ -641,7 +641,12 @@
         "R32-M4-05"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "RF_MAPPED_SENSOR_INSTALLED_PYTHON=\"$installed_python\" RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL=\"$installed_flow_local\" cargo test --offline --locked -p flow-store --lib workspace::dependency_tests::sparse_port_planner_tests::sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut -- --exact",
+        "inputs": "Linux, locked Cargo inputs, and the Python and flow-local from one exact installed preview wheel.",
+        "covers": "For one owner-pinned mapped input the installed sensor reports false in-flight, false current and unknown coverage. Two evaluators observe the same authenticated cut and native cursor; one intent is accepted, the contender is stale, and rediscovery while pending retains that intent. Replay returns original receipts after dispatch without evaluator Python or CAS.",
+        "limitations": "Local SQLite with one input and one scalar target. Request acceptance serializes on the native cursor; the producer evidence lives in a separate store. The scalar target cut does not identify a target slice, so general target in-flight or reservation suppression remains unqualified."
+      }
     },
     {
       "acceptance_id": "R32-S16",
