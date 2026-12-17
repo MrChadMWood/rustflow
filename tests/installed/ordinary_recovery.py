@@ -18,7 +18,7 @@ from ordinary_postgres_artifact import check_effects
 from ordinary_postgres_rerun import facts as pg_facts
 from ordinary_repair import snapshot as sqlite_snapshot
 from ordinary_rerun import check_plan, facts as sqlite_facts, install
-from ordinary_resume import lose_runner
+from ordinary_resume import lose_runner, wait_for
 from postgres_preview import Journey
 
 DAG = FIXTURES / "local_recovery.py"
@@ -467,6 +467,84 @@ def check_journey(case):
     check_effects(case.cwd, effects)
 
 
+def check_live_source_restore(case):
+    source, target = case.source, case.target
+    cwd = case.cwd
+    release = cwd / "release"
+
+    def held_attempt(db):
+        row = case.pg.sql(db, """
+            SELECT to_jsonb(a) FROM flow_native_v1.attempt a WHERE task = 'x_hold'
+        """)
+        return json.loads(row)
+
+    (cwd / "hold-mode").touch()
+    launch = [case.flow, "run", case.dag, "--postgres", "--workers", "1"]
+    with subprocess.Popen(
+        launch, cwd=cwd, env=case.env_for(source),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as incumbent:
+        try:
+            wait_for(cwd / "x_hold.effect", incumbent)
+            active = case.recovery("status", source)
+            old = active["incarnation"]
+            inactive = {**active, "active": False}
+            require(active["active"], "the original deployment was not active")
+            attempt = held_attempt(source)
+            require(attempt["state"] == "active", "the original attempt was not live")
+            require(case.recovery("deactivate", source, old) == inactive,
+                    "deactivation did not fence the admitted source")
+            held = {**attempt, "state": "held"}
+            require(held_attempt(source) == held, "deactivation replaced the original attempt")
+            fenced = case.inspect(source)
+            check_report(json.dumps(fenced), {
+                "a_accepted": ACCEPTED, "producer": ("succeeded", 9),
+                "x_hold": HELD, "z_consumer": PENDING,
+            })
+            source_before = case.snapshot(source)
+            original_facts = case.facts(source)
+            copy_postgres(case.pg, source, target)
+            require(case.recovery("validate", target, old) == inactive,
+                    "copy failed inactive validation")
+            require(case.facts(target) == original_facts and case.inspect(target) == fenced
+                    and held_attempt(target) == held,
+                    "inactive copy changed attempts or accepted receipts")
+            new = case.recovery("activate", target, old)
+            require(new["active"] and new["namespace"] == active["namespace"]
+                    and new["incarnation"] != old, "activation reused source authority")
+            require(held_attempt(target) == held, "activation changed the original attempt")
+            require(incumbent.poll() is None and not (cwd / "late_return.effect").exists(),
+                    "the original runner did not survive target activation")
+            target_before = case.snapshot(target)
+        finally:
+            release.touch()
+            try:
+                stdout, stderr = incumbent.communicate(timeout=12)
+            except subprocess.TimeoutExpired:
+                incumbent.kill()
+                incumbent.communicate()
+                raise
+        require(incumbent.returncode in (1, 2),
+                f"old runner unexpectedly succeeded: {stdout}\n{stderr}")
+
+    wait_for(cwd / "late_return.effect")
+    require(case.snapshot(source) == source_before and case.snapshot(target) == target_before,
+            "the old completion changed source or target metadata")
+    continued = case.resume(target, code=1)
+    check_report(json.dumps(continued), {
+        "a_accepted": ACCEPTED, "producer": ("succeeded", 9),
+        "x_hold": HELD, "z_consumer": CONSUMED,
+    })
+    receipts = original_facts[3]
+    final_receipts = case.facts(target)[3]
+    require(final_receipts.keys() == receipts.keys() | {"z_consumer"}
+            and all(final_receipts[task] == receipt for task, receipt in receipts.items()),
+            "target changed original receipts or accepted the held attempt")
+    require(held_attempt(target) == held, "continuation changed the held attempt")
+    check_effects(cwd, {name: 1 for name in
+                        ("a_accepted", "producer", "x_hold", "late_return", "z_consumer")})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -476,7 +554,11 @@ def main():
     parser.add_argument(
         "--image", default="postgres:16.4", help="cached image for --postgres"
     )
+    parser.add_argument("--live-source", action="store_true",
+                        help="keep a PostgreSQL source runner alive during restore")
     args = parser.parse_args()
+    if args.live_source and not args.postgres:
+        parser.error("--live-source requires --postgres")
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -500,8 +582,11 @@ def main():
                 pg = Journey(root, Path(docker).resolve())
                 flow, _ = install(root, wheel, pg.env)
                 with pg.server(args.image, persistent=True) as version:
-                    for linked in (False, True):
-                        check_journey(Case(root, flow, pg.env, pg, linked=linked))
+                    if args.live_source:
+                        check_live_source_restore(Case(root, flow, pg.env, pg, linked=False))
+                    else:
+                        for linked in (False, True):
+                            check_journey(Case(root, flow, pg.env, pg, linked=linked))
                 backend = f"PostgreSQL {version}"
             else:
                 env = {
@@ -523,7 +608,8 @@ def main():
     ) as error:
         print(f"FAIL installed ordinary recovery ({backend}): {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed ordinary recovery ({backend}): {wheel}")
+    lane = " live source" if args.live_source else ""
+    print(f"PASS installed ordinary recovery{lane} ({backend}): {wheel}")
     return 0
 
 

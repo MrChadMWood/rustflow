@@ -491,6 +491,8 @@ JOURNEYS = (
                     "ordinary_yaml_json",
                 ),
             ),
+            journey("ordinary_recovery", "--postgres", "--live-source",
+                    name="postgres-recovery-live-source"),
             *map(
                 journey,
                 (
