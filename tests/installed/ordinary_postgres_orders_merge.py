@@ -265,6 +265,16 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
                 empty_capture, None, (destination, other))
     selector = ("--attempt", new_attempt, "--hold-generation", str(held["hold_generation"]))
     if restart_held:
+        def original_reservation():
+            return native("""
+                SELECT a.id, a.state,
+                       a.deadline_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000),
+                       r.generation, r.released
+                FROM flow_native_v1.attempt a
+                JOIN flow_native_v1.write_reservation r USING (run, revision, task, epoch)
+                WHERE a.task = 'orders-3' AND a.epoch = 1 AND a.dispatch_gate = 'authorized'
+            """)
+
         def consumptions():
             return set(native("SELECT scope, materialization, commit_id FROM flow_native_v1.consumed_input")
                        .splitlines())
@@ -278,10 +288,14 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         held_progress = progress()
         held_consumptions = consumptions()
         held_reservations = reservations()
+        held_reservation = f"{new_attempt}|held|t|{held['hold_generation']}|f"
+        require(original_reservation() == held_reservation,
+                "lease expiry dropped or released the original reservation")
         successor_status = run("ordered-status", *changed_pins)
         pg.crash_and_reopen()
         require(run("ordered-status", *same_pins) == held
-                and progress() == held_progress and merge_snapshot() == (after, terminal),
+                and progress() == held_progress and merge_snapshot() == (after, terminal)
+                and original_reservation() == held_reservation,
                 "reopening PostgreSQL changed the original hold or destination receipt")
         run("ordered-reconcile", *same_pins, "--attempt", new_attempt,
             "--hold-generation", str(int(held["hold_generation"]) + 1), "--destination", destination, code=2)
@@ -339,6 +353,8 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         require(native(f"""
             SELECT hold_generation FROM flow_native_v1.consumption_reconciliation WHERE commit_id = '{commit}'
         """) == str(held["hold_generation"]), "the original receipt did not settle its original hold generation")
+        require(original_reservation() == f"{new_attempt}|complete|t|{held['hold_generation']}|t",
+                "exact reconciliation did not settle the original attempt and release its reservation")
         print("Restored destination: settled only the original fence, receipt, and consumed input; audit unchanged")
 
     offline_cas.rename(workspace / "cas")
