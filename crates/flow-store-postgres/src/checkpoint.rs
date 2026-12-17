@@ -379,11 +379,41 @@ pub(super) fn validate_preview_inline(
     completion: &Completion,
     bundle: Option<&ResultBundle>,
 ) -> Result<(), Error> {
-    use flow_store::native_task::local_preview::{NAMESPACE, RUN, matches_scalar_failure};
+    use flow_store::native_task::local_preview::RUN;
+    validate_inline_route(
+        deployment,
+        completion,
+        bundle,
+        completion.fence.invocation.run == RUN,
+    )
+}
+
+/// The same inline scalar evidence for an operator-approved run.
+#[cfg(all(unix, feature = "unix-control"))]
+pub(super) fn validate_approved_inline(
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+) -> Result<(), Error> {
+    validate_inline_route(
+        deployment,
+        completion,
+        bundle,
+        flow_model::preview_submission::is_approved_run(&completion.fence.invocation.run),
+    )
+}
+
+fn validate_inline_route(
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+    route: bool,
+) -> Result<(), Error> {
+    use flow_store::native_task::local_preview::{NAMESPACE, matches_scalar_failure};
     validate(
-        deployment.namespace == NAMESPACE
+        route
+            && deployment.namespace == NAMESPACE
             && completion.fence.deployment.namespace == NAMESPACE
-            && completion.fence.invocation.run == RUN
             && valid_fence(&completion.fence)
             && valid_key(&completion.commit)
             && match bundle {
@@ -411,6 +441,16 @@ pub(super) fn prepare_preview_inline<'a>(
     bundle: Option<&'a ResultBundle>,
 ) -> Result<PreparedAcceptance<'a>, Error> {
     validate_preview_inline(deployment, completion, bundle)?;
+    PreparedAcceptance::new(completion, None, bundle, None, Evidence::Standard, None)
+}
+
+#[cfg(all(unix, feature = "unix-control"))]
+pub(super) fn prepare_approved_inline<'a>(
+    deployment: &Deployment,
+    completion: &'a Completion,
+    bundle: Option<&'a ResultBundle>,
+) -> Result<PreparedAcceptance<'a>, Error> {
+    validate_approved_inline(deployment, completion, bundle)?;
     PreparedAcceptance::new(completion, None, bundle, None, Evidence::Standard, None)
 }
 
@@ -590,6 +630,30 @@ pub(super) fn lookup_preview_predecessor(
         .transpose()?;
     let accepted = receipt(row, &deployment.namespace);
     validate_preview_inline(deployment, &accepted.completion, bundle.as_ref())?;
+    lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?
+        .ok_or(Error::Invariant)?;
+    if with_bundle && bundle.is_none() {
+        return Err(Error::Invariant);
+    }
+    Ok(Some((accepted, bundle.filter(|_| with_bundle))))
+}
+
+#[cfg(all(unix, feature = "unix-control"))]
+pub(super) fn lookup_approved_predecessor(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    commit: &str,
+    with_bundle: bool,
+) -> Result<Option<(Receipt, Option<ResultBundle>)>, Error> {
+    let Some(row) = tx.query_opt(LOOKUP, &[&commit])? else {
+        return Ok(None);
+    };
+    let canonical: Option<&[u8]> = row.try_get(11)?;
+    let bundle = canonical
+        .map(|bytes| bundle::decode_bytes(bytes, row.try_get(9)?, &deployment.namespace))
+        .transpose()?;
+    let accepted = receipt(row, &deployment.namespace);
+    validate_approved_inline(deployment, &accepted.completion, bundle.as_ref())?;
     lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?
         .ok_or(Error::Invariant)?;
     if with_bundle && bundle.is_none() {

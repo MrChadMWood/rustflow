@@ -31,6 +31,8 @@ __all__ = [
     "LocalCommandError",
     "LocalRunIncomplete",
     "RetryTask",
+    "approve_run",
+    "approved_runs",
     "cancel",
     "defer",
     "discover_placement",
@@ -57,8 +59,11 @@ __all__ = [
     "resume_linked",
     "restore_artifact",
     "restore_materialization_artifact",
+    "revoke_run",
     "run",
+    "submit_run",
     "task",
+    "work_approved_runs",
 ]
 
 _SOURCE_LIMIT = 64 * 1024
@@ -4795,4 +4800,120 @@ def rerun(
         allow_artifacts=artifact_root is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
+    )
+
+
+# Operator-approved ordinary runs in one local PostgreSQL database.
+_APPROVED_RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
+_APPROVED_PLAN_LIMIT = 8
+_APPROVED_SCOPE_ERROR = (
+    "approved runs support ordinary inline scalar Python or YAML tasks with Hold or "
+    "retry_safe loss policy; no retry, deadline, checkpoint, hook, asset, object or placement"
+)
+
+
+def _approved_name(run):
+    if type(run) is not str or _APPROVED_RUN.fullmatch(run) is None:
+        raise ValueError("run must be 1-63 lowercase letters, digits, '_' or '-'")
+    return run
+
+
+def _approved_plan(source, yaml=None):
+    plan = _execution_plan(source, yaml=yaml)
+    tasks = plan["tasks"]
+    if any(
+        key in entry
+        for entry in tasks
+        for key in (
+            "retry", "deadline_at_ms", "deferral", "trigger_rule", "assets", "subsettable",
+            "output_codec", "named_outputs", "input_slots", "resources", "semantic_yield",
+        )
+    ):
+        raise ValueError(_APPROVED_SCOPE_ERROR)
+    return plan
+
+
+def _approved_request(operation, *, source=None, run=None, revision=None, yaml=None,
+                      plans=None, workers=1):
+    args = ["approved-runs", operation, "--postgres"]
+    frame = None
+    if operation in ("submit", "approve"):
+        args.extend(("--run", _approved_name(run)))
+        frame = _encode(_approved_plan(source, yaml))
+    elif operation == "revoke":
+        if not _digest(revision):
+            raise ValueError("revision must be the exact retained sha256 plan revision")
+        args.extend(("--run", _approved_name(run), "--revision", revision))
+    elif operation == "work":
+        if type(workers) is not int or workers not in (1, 2):
+            raise ValueError("workers must be 1 or 2")
+        if type(plans) is not dict or not 0 < len(plans) <= _APPROVED_PLAN_LIMIT:
+            raise ValueError(f"supply 1 to {_APPROVED_PLAN_LIMIT} run plans")
+        entries = []
+        for name, plan_source in plans.items():
+            plan_yaml = None
+            if isinstance(plan_source, tuple):
+                plan_source, plan_yaml = plan_source
+            entries.append({"run": _approved_name(name), "plan": _approved_plan(plan_source, plan_yaml)})
+        frame = json.dumps(
+            {"version": 1, "plans": entries}, ensure_ascii=False, separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        args.extend((*_python_args(), "--workers", str(workers)))
+    elif operation != "status":
+        raise ValueError("unknown approved-run operation")
+    return args, frame
+
+
+def _approved_call(request, *, incomplete_ok=False):
+    result = _native(request, capture=True, diagnostic=True)
+    if result.returncode == 0 or (incomplete_ok and result.returncode == 1):
+        try:
+            return json.loads(result.stdout)
+        except ValueError:
+            raise LocalCommandError("unreadable approved-run response") from None
+    message = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+    raise LocalCommandError(message or "approved-run command failed")
+
+
+def submit_run(source, run, *, yaml=None):
+    """Submit one exact plan as approved-route run ``run`` without approving it.
+
+    The database is selected by RUSTFLOW_POSTGRES_DSN (local Unix socket). A
+    fresh database is initialized for approved runs; such a database holds no
+    stock single-plan run. Resubmitting identical bytes is a no-op.
+    """
+    return _approved_call(_approved_request("submit", source=source, run=run, yaml=yaml))
+
+
+def approve_run(source, run, *, yaml=None):
+    """Deployment operator: submit if needed and approve the exact plan.
+
+    The approval is an immutable PostgreSQL record keyed by namespace, run and
+    revision that pins the exact invocation set. Workers claim the run's tasks
+    only while it is approved and unrevoked, checked in each claim transaction.
+    """
+    return _approved_call(_approved_request("approve", source=source, run=run, yaml=yaml))
+
+
+def revoke_run(run, revision):
+    """Deployment operator: revoke an approval. Later claims refuse without
+    creating an attempt; already admitted attempts keep their fence."""
+    return _approved_call(_approved_request("revoke", run=run, revision=revision))
+
+
+def approved_runs():
+    """Read retained approval and revocation records."""
+    return _approved_call(_approved_request("status"))
+
+
+def work_approved_runs(plans, *, workers=1):
+    """Run ready work across several approved runs with one worker cohort.
+
+    ``plans`` maps each run name to its exact source path (or a
+    ``(source, yaml)`` pair). Returns the report; a run that is not approved
+    is refused at claim with no attempt and reported with ``refused``.
+    """
+    return _approved_call(
+        _approved_request("work", plans=plans, workers=workers), incomplete_ok=True,
     )

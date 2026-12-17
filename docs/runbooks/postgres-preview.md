@@ -241,6 +241,33 @@ activation of that copy is refused.
 Configured scalar runs, unconfigured JSON, linked runs, and materialization
 retain their separate execution limits.
 
+## Run several approved runs in one database
+
+One deployment operator can keep several ordinary scalar runs in one
+dedicated database and serve them with one worker cohort. Each run is an
+exact plan; workers claim its tasks only while its approval is current.
+
+```sh
+export RUSTFLOW_POSTGRES_DSN="host=/run/rustflow dbname=flow_runs user=flow"
+flow runs approve nightly.py --run nightly --postgres   # submit + approve
+flow runs submit adhoc.py --run adhoc --postgres        # submitted, not approved
+flow runs status --postgres
+flow runs work --plan nightly nightly.py --plan adhoc adhoc.py --postgres --workers 2
+flow runs revoke --run nightly --revision sha256:... --postgres
+```
+
+The first command on a fresh database initializes it for approved runs;
+such a database cannot also hold a `flow run` plan. `work` needs each run's
+exact original source; a changed source does not match the approval. A run
+without a current approval is refused at claim, reported as `refused`, and
+gets no attempt. Revocation is final for that plan revision and does not
+stop an attempt admitted before it. Plans may use Hold or `retry_safe` loss
+policy and task inputs or `after` edges; retry, deadlines, checkpoints,
+hooks, assets, objects and placement are not supported here. The exit status
+is 0 only when every supplied run has succeeded. The SDK offers
+`flow_sdk.local.approve_run`, `submit_run`, `revoke_run`, `approved_runs`
+and `work_approved_runs`.
+
 ## Own fixed scalar scheduling domains
 
 On dedicated socket-only PostgreSQL, add `domains` to a scalar placement

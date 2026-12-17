@@ -291,7 +291,9 @@ impl PostgresTasks {
                 && !invocation
                     .id
                     .run
-                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
+                // Approved runs are submitted only as one complete plan.
+                && !flow_model::preview_submission::is_approved_run(&invocation.id.run),
         )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
