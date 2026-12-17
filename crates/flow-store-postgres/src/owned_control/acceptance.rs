@@ -120,6 +120,12 @@ impl Acceptance {
         Control::attach(path, config, deployment, until).map(Self)
     }
 
+    /// See [`Control::retain_after_stale_refusal`].
+    pub fn retain_after_stale_refusal(mut self) -> Self {
+        self.0.retain_on_stale = true;
+        self
+    }
+
     #[cfg(feature = "remote-pg-startup")]
     pub fn attach_tls(
         endpoint: &ProvisionedTls<'_>,

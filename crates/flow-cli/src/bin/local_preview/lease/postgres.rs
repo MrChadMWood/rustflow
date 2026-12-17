@@ -1,6 +1,6 @@
 //! Bounded PostgreSQL renewal owner shared by installed and provisioned workers.
 
-use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, exchange_budget, supervise_with};
+use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, exchange_budget, supervise_parts};
 use crate::runner::{admission::LocalAdmission, child::LEASE_MS};
 use flow_model::native_task::{Admission, Deployment, Rejection};
 use flow_store_postgres::{Error as PgError, owned_control::Control};
@@ -21,9 +21,31 @@ pub(in crate::runner) const CONTROL_FDS: u64 = 8;
 pub(in crate::runner) struct ReservedControl {
     control: Option<Control>,
     cutoff: Option<Instant>,
+    // Keep the owner object after a failed attempt; its session survives only
+    // acknowledged exchanges and opted-in stale refusals. Off by default:
+    // the owner retires on any failure.
+    retain_after_body: bool,
 }
 
 impl ReservedControl {
+    /// Keep this renewal owner for later claims after an attempt whose body
+    /// failed or was lost, or whose fence was definitively refused. The
+    /// control session survives only acknowledged exchanges and stale
+    /// refusals; any unacknowledged renewal still retires it (see `is_live`).
+    pub(in crate::runner) fn retain_after_body_failure(mut self) -> Self {
+        self.retain_after_body = true;
+        self.control = self.control.map(Control::retain_after_stale_refusal);
+        self
+    }
+
+    /// Whether the owner can still issue a renewal. A retired or
+    /// unacknowledged owner cannot supervise a further claim.
+    pub(in crate::runner) fn is_live(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|control| control.round_trips().is_some())
+    }
+
     pub(in crate::runner) fn attach_materialization(
         pool: &LocalAdmission,
         path: &Path,
@@ -36,6 +58,7 @@ impl ReservedControl {
         Ok(Self {
             control: Some(control),
             cutoff: None,
+            retain_after_body: false,
         })
     }
 
@@ -65,6 +88,7 @@ impl ReservedControl {
         Ok(Self {
             control: Some(control),
             cutoff,
+            retain_after_body: false,
         })
     }
 
@@ -86,6 +110,7 @@ impl ReservedControl {
         Ok(Self {
             control: Some(control),
             cutoff: Some(cutoff),
+            retain_after_body: false,
         })
     }
 
@@ -168,17 +193,25 @@ impl ReservedControl {
         // The shared loop joins after signalling stop. Only an in-flight
         // exchange can delay that join; it uses this absolute deadline and
         // retires locally without waiting for cleanup or a driver task.
-        let result = supervise_with(
+        let parts = supervise_parts(
             initial,
             started,
             stop,
             |window| renew(&mut control, claim, window),
             prepare,
         );
+        let result = parts.and_then(|(prepared, window)| {
+            let window = window?;
+            window.check()?;
+            Ok((prepared?, window))
+        });
         // A staging error surfaces only after the renewer joined with a live,
         // acknowledged window, so the owner stays usable for one retried
-        // materialization attempt. Any other failure retires it.
-        if matches!(result, Ok(_) | Err(Error::MaterializationStaging)) {
+        // materialization attempt. An opted-in owner keeps its control after
+        // any attempt failure; the session itself is gone unless every
+        // renewal was acknowledged or definitively refused as stale, and it
+        // never renews the ended attempt again. Otherwise the owner retires.
+        if matches!(result, Ok(_) | Err(Error::MaterializationStaging)) || self.retain_after_body {
             self.control = Some(control);
         }
         result

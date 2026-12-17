@@ -321,6 +321,11 @@ impl Cohort {
         })
     }
 
+    /// The unconfigured scalar route (not placement, objects or approvals).
+    pub(super) fn unconfigured_scalar(&self) -> bool {
+        self.route == Route::Scalar
+    }
+
     pub(super) fn report(&mut self, link: Option<&PreviewRerun>) -> Result<u8> {
         if let Some(snapshot) = self.completed.take() {
             return Ok(u8::from(!report(snapshot, link, None)?));
@@ -482,19 +487,23 @@ impl Worker {
         let attach = |name| {
             ReservedControl::attach_with(pool, None, |until| {
                 Acceptance::attach(socket, &config_for(name), deployment.clone(), until)
+                    .map(Acceptance::retain_after_stale_refusal)
             })
         };
         Ok(Self {
             commands: RefCell::new(ReservedControl::attach_with(pool, None, |until| {
                 Control::attach(socket, &config_for("commands"), deployment.clone(), until)
             })?),
-            renewal: RefCell::new(ReservedControl::attach_unix(
-                pool,
-                socket,
-                &config_for("renewal"),
-                deployment.clone(),
-                None,
-            )?),
+            renewal: RefCell::new(
+                ReservedControl::attach_unix(
+                    pool,
+                    socket,
+                    &config_for("renewal"),
+                    deployment.clone(),
+                    None,
+                )?
+                .retain_after_body_failure(),
+            ),
             acceptance: attach("acceptance")?,
             readback: RefCell::new(attach("readback")?),
             retired: false,
@@ -503,8 +512,10 @@ impl Worker {
         })
     }
 
+    /// Whether this worker can no longer claim: its acceptance owner retired
+    /// on an unconfirmed exchange, or its renewal owner cannot supervise.
     pub(super) fn retired(&self) -> bool {
-        self.retired
+        self.retired || !self.renewal.borrow().is_live()
     }
 
     pub(super) fn register_worker(&mut self, worker: &str) -> Result<String> {
@@ -815,13 +826,16 @@ impl Worker {
     }
 
     fn accepted_response<T>(&mut self, result: std::result::Result<T, PgError>) -> Result<T> {
-        result.map_err(|error| {
-            // A successful exact readback can confirm the result, but cannot
-            // make this worker's required acceptance owner usable again.
-            self.retired = true;
-            match error {
-                PgError::Rejected(Rejection::Stale) => Error::CompletionStale,
-                _ => Error::CompletionUnknown,
+        result.map_err(|error| match error {
+            // A definitive stale-fence refusal rolled back with an
+            // acknowledgement; the acceptance owner stays usable for this
+            // worker's later, separately fenced completions.
+            PgError::Rejected(Rejection::Stale) => Error::CompletionStale,
+            _ => {
+                // A successful exact readback can confirm the result, but cannot
+                // make this worker's required acceptance owner usable again.
+                self.retired = true;
+                Error::CompletionUnknown
             }
         })
     }

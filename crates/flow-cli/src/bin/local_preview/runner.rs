@@ -2673,8 +2673,12 @@ fn run_postgres_workers(
         },
         uncertain,
     ) {
-        if cas.is_none() && !uncertain(&error) {
+        if cas.is_none()
+            && (!uncertain(&error)
+                || (cohort.unconfigured_scalar() && graph.deferral_root().is_none()))
+        {
             // Preserve the scalar route's bounded report on definitive refusal.
+            // The unconfigured scalar route reports durable state like SQLite.
             cohort.report(link)?;
         }
         return Err(error);
@@ -3657,6 +3661,22 @@ where
                 }
             };
             if let Err(error) = result {
+                if postgres
+                    && named_acceptance.is_none()
+                    && revision.is_none()
+                    && deferral.is_none()
+                    && !managed
+                    && !store.retired()
+                {
+                    // Unconfigured scalar PostgreSQL, as on SQLite: no
+                    // completion is unconfirmed (a lost or failed body, or a
+                    // definitive stale refusal) and this worker's renewal and
+                    // acceptance owners are intact. Leave this fence alone;
+                    // under Hold, expiry cannot admit a repeat. Other ready
+                    // tasks still finish while native expiry settles it.
+                    exchange_error = Some(error);
+                    break;
+                }
                 if postgres || named_acceptance.is_some() {
                     // The bounded owner retires. The cohort only stops other
                     // workers when this was not a definitive stale refusal.
