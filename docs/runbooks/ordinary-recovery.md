@@ -299,6 +299,31 @@ python3 -EBs tests/installed/ordinary_recovery.py "$wheel" --postgres --live-sou
 
 This check does not establish physical stop or independent-host failover.
 
+The public CLI opens the deployment selected by its DSN; it cannot submit
+an old runner's worker identity or completion fence to the restored target.
+For the live P21 rehearsal, build the native integration test and pass its
+executable path (printed by Cargo) to the same installed fixture:
+
+```sh
+cargo test --offline --locked -j2 -p flow-store-postgres --features unix-control \
+  --test local_preview_postgres --no-run
+python3 -EBs tests/installed/ordinary_recovery.py "$wheel" --postgres --live-source \
+  --stale-fence-probe "$LOCAL_PREVIEW_POSTGRES_TEST"
+```
+
+While the original body still waits on the source, the probe presents its
+original deployment, worker and attempt fence to the activated target.
+Attachment with the old deployment returns `Inactive`. A fresh target
+attachment refuses the original worker's claim as `Stale`. The installed
+completion path refuses to retain the old envelope as `Invalid` because the
+deployment identities differ; the native final acceptance path independently
+returns `Stale` for the same fence and commit key. The probe constructs the
+fixture's expected `None` completion with that original fence. The installed
+runner itself stays on the source and returns only after the probe. The
+fixture verifies unchanged source and target metadata across both refusals
+and the late return, then resumes independent work on the target while
+preserving the original hold and receipts.
+
 ### Passive copy of settled PostgreSQL named JSON
 
 This route takes one unconfigured stock producer with two required JSON v1
