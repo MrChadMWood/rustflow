@@ -2170,7 +2170,7 @@
         "R32-M5-03",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --offline --locked -p flow-store --lib retained_packed_reader_reopens_its_exact_chain_after_managed_switch && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/managed_native_browser_test.py \"$INSTALLED_FLOW\" && RF_M503_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-store --lib wheel_installed_history_resumes_after_link_loss -- --ignored && RF_M503_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored",
         "covers": "The installed SQLite report verifies consecutive roots, sealed references and acknowledged batches. Stale pins and missing or corrupt published files refuse. Export interrupted at either immutable link preserves original membership; the report distinguishes absent, pinned and indeterminate evidence. Installed replay around loss immediately before and after the pack layout link preserves the pending export and previous catalog head while reusing exact packed files. The private packed-reader control reopens its retained generation after a managed switch.",
