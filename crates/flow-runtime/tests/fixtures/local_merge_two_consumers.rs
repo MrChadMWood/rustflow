@@ -1477,27 +1477,72 @@ pub(crate) fn check(engine: &Path) {
             assert_eq!(resolve(&b_first), b_initial);
 
             let correction_resolved = if correction_passes {
-                let b_corrected = accept(&b, 1, &b.wake(1, 1, 4));
+                let a_correction = a.wake(1, 1, 4);
+                let b_correction = b.wake(1, 1, 4);
+                let b_corrected = accept(&b, 1, &b_correction);
                 assert_eq!(a.pending(&original, 4), std::slice::from_ref(p3));
                 assert!(b.pending(&original, 4).is_empty());
                 assert_eq!(original.trigger_cursor(&a.trigger).unwrap().revision, 1);
                 assert_eq!(original.trigger_cursor(&b.trigger).unwrap().revision, 2);
                 assert_eq!(a.destination(namespace, 1, ORIGINAL_ROWS), a_confirmation);
-                let a_corrected = accept(&a, 1, &a.wake(1, 1, 4));
-                for (consumer, receipt, initial_confirmation) in [
-                    (&a, a_corrected, &a_confirmation[0]),
-                    (&b, b_corrected, &b_confirmation1),
-                ] {
+                let a_corrected = accept(&a, 1, &a_correction);
+                // The sidecar can register a worker before dispatch refuses a
+                // settled request. Count admissions and effects, not workers.
+                let native_counts = || {
+                    let db =
+                        Connection::open_with_flags(&native, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                            .unwrap();
+                    db.query_row(
+                        "SELECT json_array(
+                            (SELECT count(*) FROM trigger_request_intent),
+                            (SELECT count(*) FROM attempt),
+                            (SELECT count(*) FROM write_reservation),
+                            (SELECT count(*) FROM accepted),
+                            (SELECT count(*) FROM consumed_input),
+                            (SELECT count(*) FROM outcome_outbox)
+                        )",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .unwrap()
+                };
+                let native_after_apply = native_counts();
+                let destination_after_apply =
+                    [&a, &b].map(|consumer| fs::read(&consumer.target).unwrap());
+                let retained = [
+                    (&a, &a_correction, a_corrected, &a_confirmation[0]),
+                    (&b, &b_correction, b_corrected, &b_confirmation1),
+                ]
+                .map(|(consumer, observation, receipt, initial_confirmation)| {
                     let confirmations = consumer.destination(namespace, 2, CORRECTION_ROWS);
                     assert_eq!(&confirmations[0], initial_confirmation);
+                    let accepted = resolve(observation);
+                    assert_eq!(accepted["admission"]["request"], consumer.intent[1].operation());
+                    assert_eq!(accepted["receipt"], json!(receipt));
+                    assert!(accepted["hold"].is_null());
+
+                    let replay = json_reply(wake(observation));
+                    assert_eq!(replay["admission"], accepted["admission"]);
+                    assert_eq!(replay["delivery"]["status"], "not_admitted");
+                    assert_eq!(resolve(observation), accepted);
+                    assert_eq!(consumer.destination(namespace, 2, CORRECTION_ROWS), confirmations);
                     assert_eq!(
                         original
                             .read_consumed_input_confirmation(&consumer.scope, input3)
                             .unwrap(),
                         Some((receipt, confirmations[1].clone()))
                     );
-                }
-                Some([resolve(&a.wake(1, 1, 4)), resolve(&b.wake(1, 1, 4))])
+                    assert!(consumer.pending(&original, 4).is_empty());
+                    assert_eq!(original.trigger_cursor(&consumer.trigger).unwrap().revision, 2);
+                    accepted
+                });
+                assert_eq!(native_counts(), native_after_apply);
+                assert_eq!(
+                    [&a, &b].map(|consumer| fs::read(&consumer.target).unwrap()),
+                    destination_after_apply
+                );
+                eprintln!("Exact correction wake replay preserved both admissions and receipts without repeat");
+                Some(retained)
             } else {
                 for consumer in [&a, &b] {
                     assert_eq!(

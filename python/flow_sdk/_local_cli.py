@@ -318,7 +318,7 @@ def main(argv=None):
             operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
             if verb == "ordinary-receipt":
                 operation.add_argument("--landing-schema", action="store_true",
-                                       help="verify retained bytes and observe the exact stock SQLite landing schema")
+                                       help="verify retained bytes and observe the exact stock orders landing schema")
                 operation.add_argument("--commit", help="exact accepted commit from the receipt")
                 operation.add_argument("--materialization", help="exact landing materialization from the receipt")
             if verb in ("ordinary-poll", "scheduled-poll"):
@@ -1554,8 +1554,8 @@ def main(argv=None):
                 args.append(os.path.abspath(options.plan))
                 if options.operation == "ordinary-receipt":
                     if options.landing_schema:
-                        if options.postgres or not options.commit or not options.materialization:
-                            raise ValueError("--landing-schema requires SQLite, --commit and --materialization")
+                        if not options.commit or not options.materialization:
+                            raise ValueError("--landing-schema requires --commit and --materialization")
                         args.extend((options.commit, options.materialization))
                     elif options.commit is not None or options.materialization is not None:
                         raise ValueError("--commit and --materialization require --landing-schema")
