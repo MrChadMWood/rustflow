@@ -1234,17 +1234,47 @@ materialization together. The old source cut and receipts still resolve to
 their original inputs. Changing the plan at an already accepted position
 is refused; replaying the exact plan reopens the original receipt.
 
-This route accepts and selects the historical input. It provides no
-installed destination policy for deciding how that correction affects a
-settled target. The stock previous-nonempty policy orders by accepted
-capture revision, not business day, and the stock orders merge compares
-row contents without a monotonic source-version guard. That merge takes
-stock typed orders inputs; the typed reader projects only the forward
-interval from the current checkpoint.
-Applying corrections to sealed JSON business windows needs a destination
-route bound to an explicit logical-order or source-version policy that
-can consume the new identity while preserving settled receipts. Capture
-acceptance, selection, and replay grant no repeat or reset authority.
+#### Record an exact sealed JSON version in a destination inbox
+
+For a manual sealed JSON poll in a local SQLite workspace, choose the
+**append-once-per-materialization** policy by creating a fresh inbox in an
+owner-private directory. Keep its path and the returned `target_incarnation`.
+Use `consumer`, `target`, `target_incarnation`, `policy` and
+`--reader SCHEMA=READER` from the inbox report and capture schema when
+querying `capture pending` in this destination's scope.
+
+```sh
+flow capture append-inbox-init DIRECTORY --destination INBOX.sqlite
+flow capture append-inbox-record DIRECTORY --destination INBOX.sqlite \
+  --target-incarnation "$target_incarnation" --plan "$original_poll_plan" \
+  --commit "$capture_commit" --materialization "$materialization"
+```
+
+The record command authenticates the original accepted plan and its exact
+commit and materialization. It verifies the retained landing bytes before
+the protected dispatch. The inbox transaction records the materialization
+identity and a receipt; the capture workspace then confirms consumption
+against that original destination receipt. The append policy does not
+interpret the JSON field values or apply a row merge. The inbox records
+identities, while the immutable landing bytes stay in the capture CAS.
+
+A new correction for an older day can be recorded even after both business
+days have settled in the same scope. Prior destination records are immutable.
+The source revision selects an exact original landing; it does not establish
+a business-day prerequisite. A repeat of the same command after confirmed
+acceptance reads the original native and destination confirmation from native
+history even if the inbox, source file, and CAS are offline. Keep the original
+plan. A lost response or unconfirmed operation grants no repeat permission;
+the native reservation governs any attempted repeat. Use one authoritative
+file for the incarnation, and never replace or roll it back under that
+identity. This route does not expose reprocessing generations or a new
+reconciliation command.
+
+Updating a mutable business row from these historical windows still needs an
+explicit logical-order or source-version policy. The stock previous-nonempty
+policy orders capture acceptances, and the separate typed orders merge compares
+row contents without a monotonic source-version guard. Neither defines
+business-day ordering for sealed JSON.
 
 #### Schedule one sealed JSON capture
 
