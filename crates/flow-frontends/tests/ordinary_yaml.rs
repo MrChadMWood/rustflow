@@ -53,8 +53,16 @@ fn projects_stock_named_slots_with_distinct_limits_and_selected_input() {
             }}
         ])
     );
+    let custom = source.replace("id: pickle", "id: custom, module: example_codec.runtime");
+    let custom_report: Value =
+        serde_json::from_str(&validate_ordinary_yaml(&custom).unwrap()).unwrap();
+    assert_eq!(
+        custom_report["tasks"][1]["named_outputs"]["right"],
+        json!({"id":"custom","version":1,"max_bytes":48,"module":"example_codec.runtime"})
+    );
     for changed in [
-        source.replace("id: pickle", "id: custom, module: tasks.codec"),
+        source.replace("id: pickle", "id: custom"),
+        custom.replace("id: json", "id: custom, module: example_codec.other"),
         source.replace("version: 1, max_bytes", "version: 2, max_bytes"),
         source.replace("max_bytes: 48", "max_bytes: 67108864"),
         source.replace("left:", "result:"),
