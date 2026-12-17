@@ -117,7 +117,10 @@ mod once_recovery;
 #[cfg(target_os = "linux")]
 mod preview_once;
 #[cfg(target_os = "linux")]
-pub use preview_once::PreviewOnceScopes;
+pub use preview_once::{
+    OnceReconcileRequest, OnceReconciliationRecord, PreviewOnceScopes,
+    REPEAT_RUN as ONCE_REPEAT_RUN, replacement_id as once_replacement_id,
+};
 #[cfg(target_os = "linux")]
 mod ordinary_deferral;
 #[cfg(target_os = "linux")]
@@ -197,7 +200,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 71;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 97;
+const ORDINARY_FORMAT_VERSION: i32 = 98;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -299,6 +302,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(include_str!(
             "native_task/preview_materialization/staging.sql"
         ))?;
+        conn.execute_batch(include_str!("native_task/preview_once.sql"))?;
     }
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
