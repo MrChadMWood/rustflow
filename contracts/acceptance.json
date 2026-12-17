@@ -1358,7 +1358,12 @@
         "R32-M4-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::capture_order::tests::exact_completed_empty_day_gates_first_delivery_and_strict_suffix -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test s3_bundle_postgres ordered_capture::ordered_completed_empty::completed_empty_day_gates_strict_delivery_by_configured_predicate -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a private TMPDIR. The PostgreSQL step also needs a fresh disposable PostgreSQL 16 database in RUSTFLOW_TEST_POSTGRES, a disposable versioned loopback MinIO in RUSTFLOW_TEST_MINIO (fixture credentials) and a private empty RUSTFLOW_TEST_ORDERED_SCRATCH. See docs/development/scopes/store.md.",
+        "covers": "On SQLite and PostgreSQL, a scope bound to an exact accepted empty Wednesday capture and the pinned Thursday window gates the first nonempty delivery by its configured predicate: TaskSuccess admits it, Materialization keeps it and its strict successor at epoch zero under wait-for-repair. Another day's empty receipt, a generic success with the same outcome digest, a nonempty acceptance, ordinary Initial or After declarations, a swapped predicate and a wrong next window are refused. Friday waits after Thursday's destination commit until native confirmation in the same scope. Reopen or a fresh attachment preserves every receipt and exact consumed input. SQLite also covers the explicitly grouped variant.",
+        "limitations": "Native strict wait-for-repair for one explicit source-origin empty day. No dense-calendar activation, skip or fail-before-execution dispositions for the empty case, PostgreSQL grouped scopes or installed caller."
+      }
     },
     {
       "acceptance_id": "R32-W23",
@@ -1432,7 +1437,12 @@
         "R32-M4-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-core --test capture_order strict_units_preserve_edges_while_declared_groups_only_check_external_prior -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-core --test capture_order consumer_reads_back_split_unit_pins_and_waits_for_exact_predecessor -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::capture_order::tests::grouped_order_waits_across_runs_and_reconciles_only_the_original_group -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test s3_bundle_postgres ordered_capture::ordered_completed_empty::completed_empty_day_gates_strict_delivery_by_configured_predicate -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a private TMPDIR. The PostgreSQL step also needs a fresh disposable PostgreSQL 16 database in RUSTFLOW_TEST_POSTGRES, a disposable versioned loopback MinIO in RUSTFLOW_TEST_MINIO (fixture credentials) and a private empty RUSTFLOW_TEST_ORDERED_SCRATCH. See docs/development/scopes/store.md.",
+        "covers": "The planner splits a proposed strict multi-batch load into separate units with their own exact predecessor, selection and operation pins; the later unit waits while the earlier one is unexecuted, and a grouped receipt cannot confirm either strict unit. Only an explicitly bound AtomicGroupInSourceOrder scope admits one contiguous group, which checks only its external predecessor. On SQLite a strict scope refuses the group as one invocation; a grouped scope cannot switch mode, and while the first group is undispatched, and then held after its destination commit, later and overlapping groups stay at epoch zero across a new worker and process. No member is consumed until exact original-group reconciliation, after which the next group admits. On PostgreSQL a two-batch load is refused as one strict invocation under either boundary and leaves no invocation.",
+        "limitations": "Native SQLite for grouped scopes and native strict single-batch splitting on PostgreSQL. No PostgreSQL grouped execution, grouped sensors or installed caller."
+      }
     },
     {
       "acceptance_id": "R32-WP01",
@@ -2424,7 +2434,12 @@
         "R32-M4-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::capture_order::tests::exact_completed_empty_day_gates_first_delivery_and_strict_suffix -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test s3_bundle_postgres ordered_capture::ordered_completed_empty::completed_empty_day_gates_strict_delivery_by_configured_predicate -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a private TMPDIR. The PostgreSQL step also needs a fresh disposable PostgreSQL 16 database in RUSTFLOW_TEST_POSTGRES, a disposable versioned loopback MinIO in RUSTFLOW_TEST_MINIO (fixture credentials) and a private empty RUSTFLOW_TEST_ORDERED_SCRATCH. See docs/development/scopes/store.md.",
+        "covers": "On SQLite and PostgreSQL, a scope bound to an exact accepted empty Wednesday capture and the pinned Thursday window gates the first nonempty delivery by its configured predicate: TaskSuccess admits it, Materialization keeps it and its strict successor at epoch zero under wait-for-repair. Another day's empty receipt, a generic success with the same outcome digest, a nonempty acceptance, ordinary Initial or After declarations, a swapped predicate and a wrong next window are refused. Friday waits after Thursday's destination commit until native confirmation in the same scope. Reopen or a fresh attachment preserves every receipt and exact consumed input. SQLite also covers the explicitly grouped variant.",
+        "limitations": "Native strict wait-for-repair for one explicit source-origin empty day. No dense-calendar activation, skip or fail-before-execution dispositions for the empty case, PostgreSQL grouped scopes or installed caller."
+      }
     },
     {
       "acceptance_id": "R32-P29",
@@ -2527,7 +2542,12 @@
         "R32-M4-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-core --test capture_order strict_units_preserve_edges_while_declared_groups_only_check_external_prior -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-core --test capture_order consumer_reads_back_split_unit_pins_and_waits_for_exact_predecessor -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::capture_order::tests::grouped_order_waits_across_runs_and_reconciles_only_the_original_group -- --exact && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test s3_bundle_postgres ordered_capture::ordered_completed_empty::completed_empty_day_gates_strict_delivery_by_configured_predicate -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a private TMPDIR. The PostgreSQL step also needs a fresh disposable PostgreSQL 16 database in RUSTFLOW_TEST_POSTGRES, a disposable versioned loopback MinIO in RUSTFLOW_TEST_MINIO (fixture credentials) and a private empty RUSTFLOW_TEST_ORDERED_SCRATCH. See docs/development/scopes/store.md.",
+        "covers": "The planner splits a proposed strict multi-batch load into separate units with their own exact predecessor, selection and operation pins; the later unit waits while the earlier one is unexecuted, and a grouped receipt cannot confirm either strict unit. Only an explicitly bound AtomicGroupInSourceOrder scope admits one contiguous group, which checks only its external predecessor. On SQLite a strict scope refuses the group as one invocation; a grouped scope cannot switch mode, and while the first group is undispatched, and then held after its destination commit, later and overlapping groups stay at epoch zero across a new worker and process. No member is consumed until exact original-group reconciliation, after which the next group admits. On PostgreSQL a two-batch load is refused as one strict invocation under either boundary and leaves no invocation.",
+        "limitations": "Native SQLite for grouped scopes and native strict single-batch splitting on PostgreSQL. No PostgreSQL grouped execution, grouped sensors or installed caller."
+      }
     },
     {
       "acceptance_id": "R32-P35",

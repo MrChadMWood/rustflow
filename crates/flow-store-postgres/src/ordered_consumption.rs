@@ -9,10 +9,12 @@ use flow_model::{
     },
     native_hold::HoldDetails,
     native_selection::{CaptureSelection, ExactCaptureRequest},
-    native_task::AcceptedCaptureBatch,
+    native_task::{AcceptedCaptureBatch, EmptyCapture},
     protected_admission::{ProtectedAdmission, StableKey, WriteScope, WriteSet},
 };
-use flow_store::native_task::capture_order::{CaptureOrderSuffix, MAX_ORIGIN_CUT};
+use flow_store::native_task::capture_order::{
+    CaptureOrderSuffix, CompletedEmptyOrder, EmptyPredecessorCondition, MAX_ORIGIN_CUT,
+};
 use serde::{Deserialize, Serialize};
 
 mod sensor;
@@ -41,6 +43,10 @@ impl From<InitialBoundary<'_>> for Pin {
 struct Recipe {
     exact: String,
     edge: Option<(Pin, Pin)>,
+    /// Same retained shape as the SQLite recipe. Absent for `Initial` and
+    /// `After`, so those encodings stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_empty: Option<(CompletedEmptyOrder, Pin)>,
 }
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
@@ -102,12 +108,32 @@ impl Recipe {
         Ok(Self {
             exact: exact.canonical_json(),
             edge: match boundary {
-                OrderedCaptureBoundary::Initial => None,
                 OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
-                OrderedCaptureBoundary::AfterCompletedEmpty { .. } => {
-                    return Err(Rejection::Invalid.into());
-                }
+                _ => None,
             },
+            after_empty: match boundary {
+                OrderedCaptureBoundary::AfterCompletedEmpty { order, next } => {
+                    order.policy_digest().ok_or(Rejection::Invalid)?;
+                    Some(((*order).clone(), (*next).into()))
+                }
+                _ => None,
+            },
+        })
+    }
+
+    /// Exact retained boundary; a recipe never carries both pins.
+    fn boundary(&self) -> Result<OrderedCaptureBoundary<'_>, Error> {
+        Ok(match (&self.edge, &self.after_empty) {
+            (None, None) => OrderedCaptureBoundary::Initial,
+            (Some((prior, first)), None) => OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: prior.get(),
+                first: first.get(),
+            }),
+            (None, Some((order, next))) => OrderedCaptureBoundary::AfterCompletedEmpty {
+                order,
+                next: next.get(),
+            },
+            (Some(_), Some(_)) => return Err(Error::Invariant),
         })
     }
 
@@ -191,6 +217,33 @@ impl PostgresTasks {
         policy: &str,
         initial: InitialBoundary<'_>,
     ) -> Result<(), Error> {
+        self.bind_ordered_scope(authority, scope, source, policy, initial, None)
+    }
+
+    /// Bind an exact source-window policy to verified completed-empty source
+    /// evidence at `prior`, before any nonempty batch of the source. The scope
+    /// policy is the order's digest; no earlier nonempty work can be skipped.
+    pub fn bind_ordered_scope_after_completed_empty(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        prior: InitialBoundary<'_>,
+        order: &CompletedEmptyOrder,
+    ) -> Result<(), Error> {
+        let policy = order.policy_digest().ok_or(Rejection::Invalid)?;
+        self.bind_ordered_scope(authority, scope, source, &policy, prior, Some(order))
+    }
+
+    fn bind_ordered_scope(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        policy: &str,
+        initial: InitialBoundary<'_>,
+        empty: Option<&CompletedEmptyOrder>,
+    ) -> Result<(), Error> {
         let local = local_orders_kind(scope.target(), scope.consumer(), None)?.is_some();
         validate(
             valid_key(source)
@@ -209,6 +262,18 @@ impl PostgresTasks {
         // completions and transfers take the shared lock in `command` first.
         if !restore::lock_deployment(&mut tx, authority)? {
             return Err(Rejection::Inactive.into());
+        }
+        if let Some(empty) = empty
+            && completed_empty(
+                &mut tx,
+                &authority.namespace,
+                source,
+                initial,
+                &empty.prior_window,
+            )?
+            .is_none()
+        {
+            return Err(Rejection::Conflict.into());
         }
         if let Some(prior) = binding(&mut tx, scope)? {
             return if prior.source == source
@@ -233,9 +298,14 @@ impl PostgresTasks {
             1,
             local,
         )?;
-        if !matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
-            && first.commit == initial.commit && first.materializations.len() == 1)
-        {
+        let valid_origin = if empty.is_some() {
+            // Completed-empty origin: no nonempty batch exists through it.
+            page.batches.is_empty()
+        } else {
+            matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
+                && first.commit == initial.commit && first.materializations.len() == 1)
+        };
+        if !valid_origin {
             return Err(Rejection::Conflict.into());
         }
         let order = AuthorizedOrder {
@@ -560,16 +630,7 @@ impl PostgresTasks {
             revision: request.after.checked_add(1).ok_or(Error::Invariant)?,
             commit: producer_commit,
         };
-        let boundary =
-            recipe
-                .edge
-                .as_ref()
-                .map_or(OrderedCaptureBoundary::Initial, |(prior, first)| {
-                    OrderedCaptureBoundary::After(CaptureOrderSuffix {
-                        prior: prior.get(),
-                        first: first.get(),
-                    })
-                });
+        let boundary = recipe.boundary()?;
         let writes = WriteSet::new(
             StableKey::new(&deployment.namespace).map_err(Error::Selection)?,
             &[WriteScope::Resource(
@@ -751,7 +812,10 @@ impl PostgresTasks {
         }
         let (format, recipe): (&str, Recipe) =
             serde_json::from_str(&raw).map_err(|_| Error::Invariant)?;
-        if format != FORMAT || recipe.encode()? != raw {
+        if format != FORMAT
+            || (recipe.edge.is_some() && recipe.after_empty.is_some())
+            || recipe.encode()? != raw
+        {
             return Err(Error::Invariant);
         }
         let exact =
@@ -780,13 +844,35 @@ impl PostgresTasks {
         {
             return Err(Rejection::Conflict.into());
         }
+        // A completed-empty scope pins the accepted empty source revision.
+        // Its first nonempty successor is the planner's declared origin, and
+        // the empty evidence is rechecked in this same transaction.
+        let initial = if let Some((empty, next)) = &recipe.after_empty {
+            if recipe.edge.is_some()
+                || empty.policy_digest().as_deref() != Some(request.policy)
+                || active.initial.0.checked_add(1) != Some(next.0)
+                || completed_empty(
+                    tx,
+                    namespace,
+                    &active.source,
+                    active.initial.get(),
+                    &empty.prior_window,
+                )?
+                .is_none()
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            next.get()
+        } else {
+            active.initial.get()
+        };
         let order = AuthorizedOrder {
             namespace,
             scope: intent.scope(),
             source: &active.source,
             policy: &active.policy,
             cut: request.cut,
-            initial: Some(active.initial.get()),
+            initial: Some(initial),
             acceptance: AcceptancePolicy::StrictPerBatch,
             on_unsatisfied: UnsatisfiedAction::WaitForRepair,
         };
@@ -813,8 +899,97 @@ impl PostgresTasks {
         {
             return Err(Rejection::Conflict.into());
         }
+        if let Some((empty, _)) = &recipe.after_empty {
+            let Some(next) = unit.apply_in_order.first() else {
+                return Err(Rejection::Conflict.into());
+            };
+            if next.capture.window != empty.next_window {
+                return Err(Rejection::Conflict.into());
+            }
+            // The exact prior source coordinate succeeded but emitted no
+            // materialization, so a required-materialization policy waits.
+            if empty.condition == EmptyPredecessorCondition::Materialization {
+                return Ok(false);
+            }
+        }
         Ok(unit.decision == Decision::PredecessorSatisfied)
     }
+
+    /// Verify exact completed-empty source evidence in one passive snapshot.
+    /// A generic successful receipt, a missing capture, another window or a
+    /// nonempty capture is not this evidence. This grants no claim authority.
+    pub fn read_completed_empty_capture(
+        &self,
+        source: &str,
+        pin: InitialBoundary<'_>,
+        window: &str,
+    ) -> Result<Option<Receipt>, Error> {
+        validate(
+            valid_key(source) && valid_key(pin.commit) && pin.revision > 0 && valid_digest(window),
+        )?;
+        let namespace = self.deployment.namespace.clone();
+        self.inspect(|tx| completed_empty(tx, &namespace, source, pin, window))
+    }
+}
+
+/// Exact accepted empty capture of `source` at `pin` in `window`, or `None`.
+fn completed_empty(
+    tx: &mut impl TransactionSql,
+    namespace: &str,
+    source: &str,
+    pin: InitialBoundary<'_>,
+    window: &str,
+) -> Result<Option<Receipt>, Error> {
+    let Some(row) = tx.query_opt(
+        "SELECT c.source, c.revision, c.next_cursor, c.window_digest, c.schema_digest,
+                c.batch_digest IS NOT NULL, a.bundled, a.captured, a.succeeded, a.outcome
+         FROM flow_native_v1.source_capture c JOIN flow_native_v1.acceptance a USING (commit_id)
+         WHERE c.commit_id = $1",
+        &[&pin.commit],
+    )?
+    else {
+        return Ok(None);
+    };
+    let capture = EmptyCapture {
+        source: row.try_get(0)?,
+        expected_revision: row
+            .try_get::<_, i64>(1)?
+            .checked_sub(1)
+            .ok_or(Error::Invariant)?,
+        next_cursor: row.try_get(2)?,
+        window: row.try_get(3)?,
+        schema: row.try_get(4)?,
+    };
+    if capture.source != source
+        || capture.revision() != Some(pin.revision)
+        || capture.window != window
+    {
+        return Ok(None);
+    }
+    let (nonempty, bundled, captured): (bool, bool, bool) =
+        (row.try_get(5)?, row.try_get(6)?, row.try_get(7)?);
+    if !captured || nonempty != bundled {
+        return Err(Error::Invariant);
+    }
+    if nonempty {
+        return Ok(None);
+    }
+    if !row.try_get::<_, bool>(8)?
+        || capture.outcome_digest().as_deref() != Some(row.try_get::<_, &str>(9)?)
+    {
+        return Err(Error::Invariant);
+    }
+    let receipt = receipt(
+        tx.query_opt(LOOKUP, &[&pin.commit])?
+            .ok_or(Error::Invariant)?,
+        namespace,
+    );
+    if receipt.completion.status != OutcomeStatus::Succeeded
+        || receipt.completion.outcome != row.try_get::<_, &str>(9)?
+    {
+        return Err(Error::Invariant);
+    }
+    Ok(Some(receipt))
 }
 
 fn read_recipe(
