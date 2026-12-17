@@ -117,6 +117,54 @@ injected parameters retain their existing behavior; no annotation is used
 for inference. Output types and ordinary successful values, including false,
 null and empty collections, keep the existing handoff and codec semantics.
 
+### Generated asset fragments through native Definition construction (S19)
+
+Source-built `flow_sdk.prepare.prepare_yaml` uses the shared native
+AssetWorkflow fragment parser before reading task modules or writing a
+prepared project. On a YAML refusal, `YamlPreparationError` is a `ValueError`
+with `code` and a structured `diagnostic`. `python -m flow_sdk.prepare --yaml`
+prints the native refusal as JSON on stderr. Duplicate task keys and asset
+producers retain both original key locations. Conflicting predecessor-group
+pins retain both original value locations and both exact IDs, in declaration
+order. Preparation checks the diagnostic digest against the bytes it read
+before returning locations. If an empty fragment has no lexical span, the
+diagnostic gives the fragment's pointer and labels the enclosing `fragments`
+key as the anchor.
+
+`test_prepared_yaml_fragments.py` uses the source-built `flow` and the reviewed
+builder interpreter to compile a generated bundle after removing its original
+YAML and Python files. It checks the committed native Definition ID, producer
+ports, mapped DATA edge, predecessor-group pin and original YAML task-key
+anchors. Merge conflicts refuse before a bundle or workspace exists. A
+different mapped input pin can still pass passive validation and bundle
+preparation: the native Definition validator joins the actual resolved input
+and group pins and returns `PREDECESSOR_INPUT_CONTRACT_MISMATCH`. That refusal
+has no committed Definition, worker, or task admission. This source-build
+control uses the existing writer for supervised construction bookkeeping;
+the native mismatch currently returns the code without two YAML pin spans.
+The fixture performs no task execution and does not establish registered
+mapping resolution or mapped scheduling.
+
+Run the focused proof with the [reviewed builder interpreter](../../../contracts/python-builder-interpreter.json)
+and a private Btrfs fixture directory, without the installed wheel:
+
+```sh
+TMPDIR=/absolute/private/btrfs/scratch CARGO_BUILD_JOBS=2 \
+  CARGO_TARGET_DIR=/absolute/private/target \
+  /absolute/path/to/reviewed/python -B tools/project.py test-tools \
+  --module test_prepared_yaml_fragments.py
+```
+
+The stock wheel's [`validate-asset-yaml`](../../runbooks/ordinary-yaml.md#validate-generated-asset-declarations)
+remains passive. [`flow materialize --yaml`](../../runbooks/ordinary-yaml.md#materialize-one-required-asset-from-yaml-on-sqlite)
+joins AssetWorkflow authoring to the stock SQLite materializer for one required
+unpartitioned bytes output. Before opening a writer, the native materializer
+reparses the exact YAML frame, checks the Definition and verifies its port and
+coordinate against the publication contract. The ordinary source verifier
+independently checks the executable before the existing native claim. Installed
+mapped-input execution still needs the authored output and input ports to bind
+an owner-pinned mapping to the exact accepted input at admission.
+
 ### Ordinary object handoff: first implementation cut
 
 Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`

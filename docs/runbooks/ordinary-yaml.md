@@ -117,6 +117,50 @@ conflict the command exits nonzero, prints the diagnostic on stderr and
 emits no manifest. Locations are offsets into the original file, including
 its original line endings.
 
+### Materialize one required asset from YAML on SQLite
+
+Use the AssetWorkflow form to bind the required `result` of one unadorned,
+top-level Python function to an unpartitioned asset. For example, save
+`def produce(): return b"totals"` as `tasks.py` and this manifest as `assets.yaml`:
+
+```yaml
+schema_version: 1
+dag_id: generated
+fragments:
+  - producers:
+      produce:
+        callable: tasks.produce
+        assets:
+          result: {namespace: sales, path: [daily, totals]}
+```
+
+With a fresh SQLite database path and an existing private artifact directory:
+
+```sh
+flow materialize tasks.py --yaml assets.yaml --db totals.sqlite --artifact-root /absolute/private/cas
+flow inspect-materialization sales:daily/totals --db totals.sqlite
+```
+
+The equivalent SDK call is `local.materialize("tasks.py", "totals.sqlite",
+yaml="assets.yaml", artifact_root="/absolute/private/cas")`. The task returns up
+to 2 KiB of bytes under the existing materialization contract. The accepted
+receipt identifies the exact output and artifact. Inspection needs only the
+SQLite database and returns the same report.
+
+The engine checks the native Definition before opening the store. Its launch
+revision binds the exact YAML bytes, executable source, and checked output.
+Task-key, asset-producer and conflicting predecessor-group mapping declarations
+refuse before opening the database, creating artifact contents, or entering the
+task body. On a YAML refusal the command returns exit 2 and writes a JSON
+diagnostic to stderr; `local.AssetYamlError.diagnostic` carries the same data,
+including both original spans when the parser reports a conflict.
+
+This route supports one no-input producer on local SQLite with no explicit
+scope override, partition mapping, selection, or alternate completion mode.
+Mapping conflicts are reported during fragment merging, before the fixed
+unpartitioned shape is checked. A coherent mapped manifest is still outside
+this execution route.
+
 ### Infer input bindings by name
 
 Ordinary YAML can add `infer_inputs: true` at the top level. Each producer can

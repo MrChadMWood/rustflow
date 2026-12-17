@@ -1299,7 +1299,11 @@ def _yaml_projection(report, raw, digest):
         if not (set(task["inputs"].values()) | set(task.get("after", ()))) <= tasks.keys():
             raise invalid
 
-    origins = report["task_origins"]
+    return tasks, _yaml_locations(report["task_origins"], raw, tasks)
+
+
+def _yaml_locations(origins, raw, tasks):
+    invalid = LocalCommandError("invalid local YAML authoring response")
     if (
         type(origins) is not dict or origins.keys() != {"coverage", "paths"}
         or origins["coverage"] != "TASK_KEY_ANCHOR"
@@ -1331,10 +1335,10 @@ def _yaml_projection(report, raw, digest):
         if column != 1 + len(raw[line_starts[line - 1]:start].decode("utf-8")):
             raise invalid
         locations[name] = (line, column)
-    return tasks, locations
+    return locations
 
 
-def _authoring_yaml(path):
+def _read_authoring_yaml(path):
     try:
         raw = _read_regular_file(path, _SOURCE_LIMIT, "local YAML source")
         raw.decode("utf-8")
@@ -1344,7 +1348,11 @@ def _authoring_yaml(path):
         raise ValueError("YAML: cannot read local source") from None
     except ValueError as exc:
         raise ValueError(f"YAML: {exc}") from None
-    digest = f"sha256:{sha256(raw).hexdigest()}"
+    return raw, f"sha256:{sha256(raw).hexdigest()}"
+
+
+def _authoring_yaml(path):
+    raw, digest = _read_authoring_yaml(path)
     result = _native((["authoring-yaml"], raw), capture=True, diagnostic=True)
     if result.returncode == 2:
         raise ValueError(_yaml_diagnostic(result.stderr))
@@ -1389,6 +1397,51 @@ def _python_location(error, original_lines=None):
 
 def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
     digest, projected, locations = _authoring_yaml(yaml)
+    return _lower_yaml_tasks(source, digest, projected, locations, allow_deferral=allow_deferral)
+
+
+class AssetYamlError(ValueError):
+    """A native AssetWorkflow authoring refusal for the supplied YAML bytes."""
+
+    def __init__(self, diagnostic):
+        self.diagnostic = diagnostic
+        super().__init__(diagnostic["error"]["code"])
+
+
+def _asset_yaml_plan(source, yaml):
+    raw, digest = _read_authoring_yaml(yaml)
+    result = _native((["authoring-asset-yaml"], raw), capture=True, diagnostic=True)
+    invalid = LocalCommandError("invalid local AssetWorkflow authoring response")
+    if result.returncode not in (0, 2):
+        raise invalid
+    try:
+        report = _decode(result.stdout if result.returncode == 0 else result.stderr)
+    except (ValueError, RecursionError):
+        raise invalid from None
+    if type(report) is not dict or report.get("source_sha256") != digest:
+        raise invalid
+    if result.returncode == 2:
+        error = report.get("error")
+        if (
+            result.stdout or report.get("execution_authorized") is not False
+            or report.get("apply_authorized") is not False or type(error) is not dict
+            or type(error.get("code")) is not str
+            or not re.fullmatch(r"[A-Z][A-Z_0-9]{0,63}", error["code"])
+        ):
+            raise invalid
+        raise AssetYamlError(report)
+    if (
+        result.stderr or not _version_one(report)
+        or report.keys() != {"version", "source_sha256", "task", "asset", "task_origins"}
+        or not _yaml_name(report["task"]) or not _asset_key(report["asset"])
+    ):
+        raise invalid
+    tasks = {report["task"]: {"inputs": {}, "assets": [report["asset"]]}}
+    locations = _yaml_locations(report["task_origins"], raw, tasks)
+    return raw, _lower_yaml_tasks(source, digest, tasks, locations)
+
+
+def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=False):
     try:
         original = _read_source(source)
         tree, _ = _parse_source(original)
@@ -1452,6 +1505,8 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
                 arguments.append(f"output_codec={options['output_codec']!r}")
             if "named_outputs" in options:
                 arguments.append(f"outputs={options['named_outputs']!r}")
+            if "assets" in options:
+                arguments.append(f"assets={options['assets']!r}")
             if "deferral" in options:
                 arguments.append('deferral="checkpoint_v1"')
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
@@ -3677,7 +3732,7 @@ def preview_materialization(source, *, asset=None, assets=None):
 
 def materialize(
     source, db=None, *, postgres=False, artifact_root=None, asset=None, assets=None,
-    completed_empty=False, empty_asset=None,
+    completed_empty=False, empty_asset=None, yaml=None,
 ):
     """Materialize a producer's declared assets in a fresh local database.
 
@@ -3709,6 +3764,10 @@ def materialize(
     ``semantic_yield="bytes_v1"`` and yield each required ``(asset, bytes)``
     pair. The complete batch is published only after the generator exhausts
     normally. Effects performed by the user function are not rolled back.
+
+    With ``yaml=path``, use SQLite and one unadorned no-input function with
+    one required unpartitioned ``result`` asset in the AssetWorkflow manifest.
+    Fragment conflicts raise ``AssetYamlError`` before worker or store setup.
 
     With ``completed_empty=True``, use a fresh SQLite path or a precreated empty
     PostgreSQL database on the trusted local Unix socket. Omit the artifact root
@@ -3773,6 +3832,9 @@ def materialize(
             raise ValueError("empty_asset does not support selection or completed-empty mode")
     if completed_empty and (artifact_root is not None or asset is not None or assets is not None):
         raise ValueError("completed-empty does not support selection or an artifact store")
+    if yaml is not None and (postgres or completed_empty or
+                            any(value is not None for value in (asset, assets, empty_asset))):
+        raise ValueError("YAML materialization requires SQLite without output selection")
     parameter, selected = _materialization_selection(asset, assets)
     backend = _backend_args(db, postgres)
     if not completed_empty:
@@ -3780,9 +3842,10 @@ def materialize(
             artifact_root, "--artifact-root requires an absolute path", require_absolute=True
         )
         backend.extend(["--artifact-root", root])
-    plan = _execution_plan(
-        source, subset_parameter=parameter, allow_semantic_yield=True,
-    )
+    if yaml is None:
+        plan = _execution_plan(source, subset_parameter=parameter, allow_semantic_yield=True)
+    else:
+        yaml_bytes, plan = _asset_yaml_plan(source, yaml)
     if any("semantic_yield" in entry for entry in plan["tasks"]):
         if selected is not None or completed_empty or empty_asset is not None:
             raise ValueError("semantic_yield requires all-required materialization")
@@ -3815,6 +3878,9 @@ def materialize(
         plan["artifacts"] = True
     args = _execution_args("materialize", backend, 1)
     frame = _encode(plan)
+    if yaml is not None:
+        args.insert(1, "--asset-yaml-frame")
+        frame = len(yaml_bytes).to_bytes(4, "big") + yaml_bytes + frame
     try:
         result = _native((args, frame), capture=True, diagnostic=True)
     except LocalCommandError:
