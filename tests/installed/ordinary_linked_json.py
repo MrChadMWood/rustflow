@@ -989,6 +989,303 @@ def overlapping_consumers(root, flow, python, env):
     print("PASS R32-P14 SQLite: sibling rerun accepted while first retained JSON consumer was in dispatch")
 
 
+RECOMPUTE_SOURCE = '''"Installed selected-rerun fixture: import probe 86d71120."
+from pathlib import Path
+from time import monotonic, sleep
+from flow_sdk.local import task
+
+@task(output_codec={"id": "json", "max_bytes": 400000})
+def a():
+    with Path("a.effect").open("a") as effect:
+        effect.write("a\\n")
+    return {"key": Path("live").read_text(), "padding": "q" * 300000}
+
+@task(inputs={"upstream": "a"}, output_codec="json")
+def b(upstream):
+    if Path("hold-b").exists():
+        Path("b-entered").touch()
+        until = monotonic() + 60
+        while not Path("release-b").exists():
+            if monotonic() >= until:
+                raise TimeoutError("test failed to release the original consumer")
+            sleep(0.01)
+    assert upstream == {"key": "original", "padding": "q" * 300000}
+    with Path("b.effect").open("a") as effect:
+        effect.write("b\\n")
+    return {"key": upstream["key"], "count": len(upstream["padding"])}
+
+@task(inputs={"upstream": "b"})
+def c(upstream):
+    with Path("c.effect").open("a") as effect:
+        effect.write("c\\n")
+    return upstream["count"]
+
+@task(inputs={"upstream": "a"})
+def e(upstream):
+    with Path("e.effect").open("a") as effect:
+        effect.write("e\\n")
+    return len(upstream["key"])
+'''
+
+
+class _SqliteLane:
+    """Read-only native oracles and CLI addressing for a private SQLite file."""
+
+    name, live_state = "SQLite", "dispatch"
+
+    def __init__(self, cwd, env):
+        self.cwd, self.env = cwd, env
+
+    def database(self, label):
+        return self.cwd / f"{label}.db"
+
+    def invoke(self, label, argv, db, *, code=0, error=None):
+        return command(label, argv, self.cwd, self.env, code=code, error=error)
+
+    def popen(self, argv, db):
+        return subprocess.Popen(argv, cwd=self.cwd, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def address(self, db):
+        return ["--db", db]
+
+    def rerun_args(self, parent, target):
+        return ["--from-db", parent, *(["--db", target] if target else [])]
+
+    def catalog(self, db, task, attempt):
+        return ["catalog", "ordinary-upstream", db, task, attempt]
+
+    def started(self, db):
+        return db.exists()
+
+    def query(self, db, statement, *args):
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            return con.execute(statement, args).fetchall()
+
+    def facts(self, db):
+        return facts(db)
+
+    def attempts(self, db):
+        return {task: (attempt, epoch, state) for task, attempt, epoch, state in self.query(
+            db, "SELECT task, id, epoch, state FROM attempt")}
+
+    def bundle(self, db, task, commit):
+        [(bundle,)] = self.query(
+            db, "SELECT bundle FROM accepted WHERE task = ? AND commit_id = ? AND succeeded = 1",
+            task, commit)
+        return bundle
+
+    def plan(self, db):
+        [(plan,)] = self.query(db, "SELECT plan FROM preview_rerun_link")
+        return json.loads(plan)
+
+    def unchanged_target(self, db):
+        return lambda: not list(self.cwd.glob(f"{db.name}*"))
+
+
+class _PostgresLane(_SqliteLane):
+    """The same oracles over dedicated databases of one private server."""
+
+    name, live_state = "PostgreSQL", "active"
+
+    def __init__(self, cwd, pg):
+        super().__init__(cwd, pg.env)
+        self.pg = pg
+
+    def database(self, label):
+        db = f"recompute_overlap_{label}"
+        self.pg.sql("postgres", f"CREATE DATABASE {db}")
+        return db
+
+    def invoke(self, label, argv, db, *, code=0, error=None):
+        return self.pg.command(label, argv, cwd=self.cwd, env=self.pg.flow_env(db),
+                               code=code, error=error)
+
+    def popen(self, argv, db):
+        return subprocess.Popen(argv, cwd=self.cwd, env=self.pg.flow_env(db),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def address(self, db):
+        return ["--postgres"]
+
+    def rerun_args(self, parent, target):
+        return ["--postgres", *(["--target-database", target] if target else [])]
+
+    def catalog(self, db, task, attempt):
+        return ["catalog", "ordinary-upstream", "--postgres", task, attempt]
+
+    def started(self, db):
+        return self.pg.sql(db, "SELECT to_regclass('flow_native_v1.attempt') IS NOT NULL").strip() == "t"
+
+    def facts(self, db):
+        return postgres_facts(self.pg, db)
+
+    def rows(self, db, statement):
+        return [json.loads(line) for line in self.pg.sql(db, statement).splitlines()]
+
+    def attempts(self, db):
+        return {task: (attempt, epoch, state) for task, attempt, epoch, state in self.rows(
+            db, "SELECT json_build_array(task, id, epoch, state) FROM flow_native_v1.attempt")}
+
+    def bundle(self, db, task, commit):
+        [raw] = self.rows(db, "SELECT to_json(encode(bundle, 'hex')) FROM flow_native_v1.acceptance "
+                              f"WHERE succeeded AND task = '{task}' AND commit_id = '{commit}'")
+        return bytes.fromhex(raw)
+
+    def plan(self, db):
+        return json.loads(self.pg.sql(
+            db, "SELECT convert_from(plan, 'UTF8') FROM flow_native_v1.preview_rerun_link").strip())
+
+    def unchanged_target(self, db):
+        empty = self.pg.snapshot(db)
+        return lambda: self.pg.snapshot(db) == empty
+
+
+def producer_rerun_during_consumption(lane, flow):
+    """R32-P14: recompute a producer while the original run still consumes its result."""
+    cwd = lane.cwd
+    cwd.mkdir()
+    source, cas = cwd / "dag.py", cwd / "cas"
+    parent, target, refused = (lane.database(label) for label in ("parent", "target", "refused"))
+    cas.mkdir(mode=0o700)
+    source.write_text(RECOMPUTE_SOURCE)
+    live = cwd / "live"
+    live.write_text("original")
+    store = ["--artifact-root", cas]
+    target_untouched = lane.unchanged_target(refused)
+
+    def invoke(label, argv, db, *, code=0, error=None):
+        stdout = lane.invoke(label, argv, db, code=code, error=error)
+        require(code == 0 or not stdout, f"{label}: refusal returned a report")
+        return json.loads(stdout) if code == 0 else None
+
+    def accepted_bytes(db, name, receipt, ref):
+        bundle = lane.bundle(db, name, receipt["commit"])
+        require(receipt["outcome"] == "sha256:" + hashlib.sha256(bundle).hexdigest()
+                and json.loads(bundle)["returned"] == {"kind": "artifact", "artifact": ref},
+                f"{name}: receipt does not name the reported object")
+        data = blob(cas, ref).read_bytes()
+        require(ref["blob_digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+                and int(ref["byte_count"]) == len(data), f"{name}: wrong CAS bytes")
+        return json.loads(data), data
+
+    def ancestry(db, task):
+        argv = [flow, *lane.catalog(db, task, lane.attempts(db)[task][0])]
+        return invoke(f"{task} DATA ancestry", argv, db)["ancestry"]
+
+    # Two workers let independent consumer e accept while consumer b holds the
+    # decoded original a inside its body. The parent run stays live throughout.
+    (cwd / "hold-b").touch()
+    launch = [flow, "run", source, *lane.address(parent), "--workers", "2", *store]
+    with lane.popen(launch, parent) as process:
+        try:
+            until = time.monotonic() + 60
+            while not ((cwd / "b-entered").exists() and lane.started(parent)
+                       and set(lane.facts(parent)[3]) == {"a", "e"}):
+                require(process.poll() is None and time.monotonic() < until,
+                        "original b did not enter its body after a and e accepted")
+                time.sleep(0.02)
+            identity, run, revision, receipts = parent_facts = lane.facts(parent)
+            live_b = lane.attempts(parent)["b"]
+            require(live_b[1:] == (1, lane.live_state) and "c" not in lane.attempts(parent),
+                    "original consumer is not live with its descendant unclaimed")
+            during = invoke("inspect live original", [flow, "inspect", *lane.address(parent)], parent)
+            require({name: row["status"] for name, row in during["tasks"].items()}
+                    == {"a": "succeeded", "b": "pending", "c": "pending", "e": "succeeded"}
+                    and during["tasks"]["e"]["value"] == len("original"), "wrong live original state")
+            old_ref = during["tasks"]["a"]["object"]["artifact"]
+            old_value, old_bytes = accepted_bytes(parent, "a", receipts["a"], old_ref)
+            require(old_value == {"key": "original", "padding": "q" * 300000}, "wrong original a")
+            # Any reuse of the old object or an unaccepted value is now observable.
+            live.write_text("different")
+
+            # Closure over the producer would reselect the consumer still in flight.
+            rerun = [flow, "rerun", source, "--task", "a", *store]
+            live_consumer = "selected task b has no accepted outcome or permanent failure barrier"
+            invoke("refuse closure over a live consumer",
+                   [*rerun, "--include-downstream", *lane.rerun_args(parent, None), "--dry-run"],
+                   parent, code=2, error=live_consumer)
+            invoke("refuse launch over a live consumer",
+                   [*rerun, "--include-downstream", *lane.rerun_args(parent, refused)],
+                   parent, code=2, error=live_consumer)
+            require(target_untouched(), "refused selection created or changed a target")
+
+            selection = [*rerun, "--task", "e"]
+            dry = invoke("preview producer rerun during consumption",
+                         [*selection, *lane.rerun_args(parent, None), "--dry-run"], parent)["rerun"]
+            require(dry["parent"] == identity and dry["parent_revision"] == revision
+                    and dry["revision"] != revision and dry["selected"] == ["a", "e"]
+                    and dry["reused"] == {} and dry["recomputed"] == {"a": {**receipts["a"], "artifact": old_ref}},
+                    "preview did not pin the old a as history only")
+            newer = invoke("recompute a and e during original consumption",
+                           [*selection, *lane.rerun_args(parent, target)], parent)
+            require(newer["rerun"] == dry, "launch differs from preview")
+            require(process.poll() is None and lane.attempts(parent)["b"] == live_b
+                    and set(lane.facts(parent)[3]) == {"a", "e"},
+                    "original consumer did not stay live across the new revision")
+            require(lane.facts(parent) == parent_facts
+                    and accepted_bytes(parent, "a", receipts["a"], old_ref)[1] == old_bytes,
+                    "new revision changed the original a while it was consumed")
+        finally:
+            (cwd / "release-b").touch()
+            try:
+                stdout, stderr = process.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+    require(process.returncode == 0, f"original run failed after release: {stdout!r} {stderr!r}")
+    older = json.loads(stdout)
+
+    # The new revision accepted only its own a and its consumer saw only that a.
+    deployment, target_run, target_revision, accepted = lane.facts(target)
+    require(target_run == run and target_revision == dry["revision"]
+            and deployment["namespace"] == identity["namespace"]
+            and deployment["incarnation"] != identity["incarnation"]
+            and set(accepted) == set(newer["tasks"]) == {"a", "e"}
+            and accepted["a"]["commit"] != receipts["a"]["commit"], "wrong new revision receipts")
+    new_ref = newer["tasks"]["a"]["object"]["artifact"]
+    new_value, _ = accepted_bytes(target, "a", accepted["a"], new_ref)
+    require(new_value == {"key": "different", "padding": "q" * 300000}
+            and new_ref["blob_digest"] != old_ref["blob_digest"], "new revision did not recompute a")
+    require(newer["tasks"]["e"]["value"] == len("different"), "new consumer did not see only the new a")
+    plan = lane.plan(target)
+    require({task["name"]: (task["predecessors"], task["retained"]) for task in plan["tasks"]}
+            == {"a": ([], {}), "e": (["a"], {})}
+            and plan["supplied_inputs"]["parent_receipts"] == {}
+            and plan["recomputed"] == {"a": {**receipts["a"], "value": old_ref}},
+            "native link binds the old a as an input")
+    target_attempts = lane.attempts(target)
+    edges = ancestry(target, "e")
+    require(edges["edges"] == [dict(consumer="e", input="upstream", upstream="a", upstream_scope="target")]
+            and [(node["task"], node["attempt"], node["commit"]) for node in edges["nodes"]]
+            == [(name, target_attempts[name][0], accepted[name]["commit"]) for name in ("e", "a")]
+            and edges["parent"]["nodes"] == [], "new consumer ancestry reaches the original a")
+
+    # The original consumer finished from its pinned input, after the new revision.
+    final_identity, final_run, final_revision, final = lane.facts(parent)
+    require((final_identity, final_run, final_revision) == (identity, run, revision)
+            and {name: final[name] for name in receipts} == receipts and set(final) == {"a", "b", "c", "e"},
+            "original receipts changed after the new revision")
+    parent_attempts = lane.attempts(parent)
+    require(parent_attempts["b"][:2] == live_b[:2] and older["tasks"]["a"] == during["tasks"]["a"]
+            and older["tasks"]["e"] == during["tasks"]["e"] and older["tasks"]["c"]["value"] == 300000,
+            "original run did not finish its pinned consumption")
+    b_value, _ = accepted_bytes(parent, "b", final["b"], older["tasks"]["b"]["object"]["artifact"])
+    require(b_value == {"key": "original", "count": 300000}, "original b did not consume the original a")
+    edges = ancestry(parent, "c")
+    require(edges["edges"] == [dict(consumer="c", input="upstream", upstream="b"),
+                               dict(consumer="b", input="upstream", upstream="a")]
+            and [(node["task"], node["attempt"], node["commit"]) for node in edges["nodes"]]
+            == [(name, parent_attempts[name][0], final[name]["commit"]) for name in ("c", "b", "a")],
+            "original consumer ancestry does not pin the original a")
+    require(accepted_bytes(parent, "a", receipts["a"], old_ref)[1] == old_bytes
+            and target_untouched(), "original a bytes or refused target changed")
+    check_effects(cwd, dict(a=2, b=1, c=1, e=2))
+    print(f"PASS R32-P14 {lane.name}: producer recomputed in a new revision "
+          "while the original consumer was live")
+
+
 def stage_source(root, native, env):
     # Same package-relative native seam as the installed SDK, with no wheel,
     # network, dependencies or PYTHONPATH inherited by any ordinary worker.
@@ -1035,6 +1332,7 @@ def main():
                     postgres_journey(pg, flow, python, yaml=yaml)
                 if not options.yaml:
                     postgres_journey(pg, flow, python, repair=True)
+                    producer_rerun_during_consumption(_PostgresLane(pg.root / "recompute-overlap", pg), flow)
         elif options.yaml:
             flow, python = setup(root, package, env)
             for name, failed in (("accepted_parent", False), ("failed_parent", True)):
@@ -1047,6 +1345,7 @@ def main():
             blocked_input_does_not_stop_independent_work(root, flow, env)
             repaired_selection(root, flow, python, env)
             overlapping_consumers(root, flow, python, env)
+            producer_rerun_during_consumption(_SqliteLane(root / "recompute-overlap", env), flow)
         if not options.postgres:
             case = root / "pickle"
             case.mkdir()

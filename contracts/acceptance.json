@@ -2148,8 +2148,13 @@
       "task_ids": [
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4",
+        "inputs": "Matching Linux x86_64 CPython preview wheel built from the exact source cut, fresh private local storage, and a cached disposable PostgreSQL 16.4 image for the dedicated Unix-socket lane.",
+        "covers": "While an ordinary two-worker JSON run is still executing, its consumer b holds the decoded original a inside its body, the native attempt remains live and c is unclaimed. Selecting a with --include-downstream refuses the live b without creating a target. Selecting a and the independent consumer e previews and launches a new linked revision. It pins the old a only as recomputed history, binds no parent input, accepts a new a with new bytes, and e receives only that new result. Throughout, the original receipts, bundle and CAS bytes stay unchanged and b keeps the same live attempt. After release, the original b accepts the exact original value, and ancestry separates the original and new a attempts. SQLite also overlaps two sibling linked consumers of the same retained JSON.",
+        "limitations": "Same-host SQLite and dedicated Unix-socket PostgreSQL with private local CAS and built-in JSON. One original run with two local workers. Shared storage, cross-host workers, other codecs and reruns sourced from a linked target are outside this binding."
+      }
     },
     {
       "acceptance_id": "R32-P15",
