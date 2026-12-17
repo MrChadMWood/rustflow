@@ -684,7 +684,12 @@ def main(argv=None):
         "discover-placement", help="find retained placement selectors for a configured ordinary task",
         allow_abbrev=False,
     )
-    discover_placement.add_argument("task", metavar="TASK", help="exact retained task key")
+    discovery_selector = discover_placement.add_mutually_exclusive_group(required=True)
+    discovery_selector.add_argument("task", metavar="TASK", nargs="?", help="exact retained task key")
+    discovery_selector.add_argument(
+        "--worker", metavar="WORKER_INCARNATION",
+        help="list every retained task's policy result for one registered worker incarnation",
+    )
     _add_backend(discover_placement, db_help="existing SQLite database")
     inspect_placement = commands.add_parser(
         "inspect-placement", help="read current or originally admitted policy for an exact retained pair",
@@ -1430,9 +1435,14 @@ def main(argv=None):
             else:
                 inspect.error("specify exactly one retained name")
         elif options.command == "discover-placement":
-            request = local._discover_placement_request(
-                options.task, options.db, postgres=options.postgres,
-            )
+            if options.worker is not None:
+                request = local._discover_worker_placement_request(
+                    options.worker, options.db, postgres=options.postgres,
+                )
+            else:
+                request = local._discover_placement_request(
+                    options.task, options.db, postgres=options.postgres,
+                )
         elif options.command == "inspect-placement":
             request = local._inspect_placement_request(
                 options.run, options.revision, options.task, options.worker_incarnation, options.db,

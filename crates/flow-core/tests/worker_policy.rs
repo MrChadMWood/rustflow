@@ -224,6 +224,76 @@ fn retained_offline_support_can_be_partial_but_cannot_cross_graphs() {
 }
 
 #[test]
+fn retained_task_discovery_explains_every_registered_worker() {
+    use flow_core::worker_policy::prebound::{
+        CompatibilityReason, PolicySnapshot, RegisteredWorkerCompatibility, TaskPlacement,
+    };
+    use flow_model::identity::blob_digest;
+
+    let pin = blob_digest(b"configured graph");
+    let worker = |slot: &str, tasks: &[&str], capabilities: &[&str]| WorkerFacts {
+        slot: slot.into(),
+        supported: tasks.iter().map(|task| revision(task, &pin)).collect(),
+        capabilities: capabilities.iter().map(|label| (*label).into()).collect(),
+        ..WorkerFacts::default()
+    };
+    let policy = PolicySnapshot {
+        tasks: names(["extract", "load"]),
+        task_routes: BTreeMap::from([(
+            "load".into(),
+            Route {
+                slots: Some(names(["loader", "standby"])),
+                ..Route::default()
+            },
+        )]),
+        workers: BTreeMap::from([
+            (
+                "w-extract".into(),
+                worker("extractor", &["extract", "load"], &["warehouse"]),
+            ),
+            (
+                "w-load".into(),
+                worker("loader", &["extract", "load"], &["warehouse"]),
+            ),
+            ("w-standby".into(), worker("standby", &["extract"], &[])),
+        ]),
+        ..PolicySnapshot::default()
+    };
+    let decoded =
+        PolicySnapshot::decode_retained(&policy.encode_for_activation().unwrap()).unwrap();
+    let binding = TaskPlacement {
+        task: "load".into(),
+        capabilities: names(["warehouse"]),
+    }
+    .encode_for_submit()
+    .unwrap();
+    let report = decoded.discover_task("load", &pin, Some(&binding)).unwrap();
+    assert_eq!(report.compatible_registered_workers, ["w-load"]);
+    let explained =
+        |worker: &str, reasons: Vec<CompatibilityReason>| RegisteredWorkerCompatibility {
+            worker_incarnation: worker.into(),
+            compatible: reasons.is_empty(),
+            reasons,
+        };
+    assert_eq!(
+        report.registered_workers,
+        [
+            explained("w-extract", vec![CompatibilityReason::SlotMismatch]),
+            explained("w-load", vec![]),
+            explained(
+                "w-standby",
+                vec![
+                    CompatibilityReason::UnsupportedRevision,
+                    CompatibilityReason::MissingCapability {
+                        capability: "warehouse".into()
+                    },
+                ]
+            ),
+        ]
+    );
+}
+
+#[test]
 fn group_allow_union_is_narrowed_by_exclusion_routes_and_installed_support() {
     let policy = HardPolicy::compile(
         graph(),

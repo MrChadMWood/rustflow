@@ -34,6 +34,7 @@ __all__ = [
     "cancel",
     "defer",
     "discover_placement",
+    "discover_worker_placement",
     "drain_placement_domain",
     "environment",
     "explain",
@@ -1702,12 +1703,14 @@ def _check_placement(placement, command):
         raise ValueError("materialize placement does not support retain_offline or domains")
     if not fields(
         placement,
-        {"expected_revision", "groups", "group_routes", "requires", "prefer", "profiles",
-         "retain_offline", "domains"},
+        {"expected_revision", "groups", "group_routes", "task_routes", "strict_routes",
+         "requires", "prefer", "profiles", "retain_offline", "domains"},
     ):
         raise ValueError("placement must be an object with only supported fields")
     if type(placement.get("retain_offline", False)) is not bool:
         raise ValueError("placement retain_offline must be a boolean")
+    if type(placement.get("strict_routes", False)) is not bool:
+        raise ValueError("placement strict_routes must be a boolean")
     if command == "resume":
         if not _positive_i64(placement.get("expected_revision")):
             raise ValueError(
@@ -1730,6 +1733,13 @@ def _check_placement(placement, command):
         lambda value: names(value, _PLACEMENT_PROFILE_LIMIT),
     ):
         raise ValueError("invalid placement group_routes")
+    if not mapping(
+        placement.get("task_routes", {}),
+        _TASK_LIMIT,
+        _identifier,
+        lambda value: names(value, _PLACEMENT_PROFILE_LIMIT),
+    ):
+        raise ValueError("invalid placement task_routes")
     if not mapping(
         placement.get("requires", {}),
         _TASK_LIMIT,
@@ -2537,6 +2547,12 @@ def _discover_placement_request(task, db, *, postgres=False):
     return ["discover-placement", task, *_backend_args(db, postgres)], None
 
 
+def _discover_worker_placement_request(worker_incarnation, db, *, postgres=False):
+    if not _native_key(worker_incarnation):
+        raise ValueError("expected an exact registered worker incarnation")
+    return ["discover-placement", "--worker", worker_incarnation, *_backend_args(db, postgres)], None
+
+
 def _placement_domain_request(operation, domain, token=None, worker_incarnation=None, *,
                               worker_slot=None, retain_active=False):
     if not _native_key(domain):
@@ -2736,7 +2752,13 @@ def explain(source, *, placement, task=None, worker=None, yaml=None):
         for slot, profile in profiles.items()
     }
     plan["placement"] = placement
-    result = _native((["explain", *_python_args(), *selector], _encode(plan)), capture=True)
+    result = _native(
+        (["explain", *_python_args(), *selector], _encode(plan)), capture=True, diagnostic=True,
+    )
+    # Expose only an exact bundled placement diagnostic, never child or OS details.
+    refusal = _placement_refusal(result)
+    if refusal is not None:
+        raise LocalCommandError(refusal)
     return _explain_report(result, expected)
 
 
@@ -3278,6 +3300,34 @@ def discover_placement(task, db=None, *, postgres=False):
     )
 
 
+def discover_worker_placement(worker_incarnation, db=None, *, postgres=False):
+    """List which retained tasks one registered worker incarnation can execute.
+
+    From one read-only snapshot, each ``tasks`` row has the exact
+    ``invocation``, ``definition`` and this worker's admitted ``attempts``.
+    When the current policy accepts the incarnation (``accepted``), rows also
+    carry ``compatible`` and the hard-policy ``reasons``. A replaced
+    incarnation reports ``accepted: False`` and only its own attempts. The
+    report requires no source or placement file and does not assess liveness.
+    """
+    result = _native(
+        _discover_worker_placement_request(worker_incarnation, db, postgres=postgres),
+        capture=True,
+    )
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; no usable placement report"
+        )
+    try:
+        report = _decode(result.stdout)
+        if (not _version_one(report) or report.get("worker_incarnation") != worker_incarnation
+                or type(report.get("accepted")) is not bool or type(report.get("tasks")) is not list):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid placement report") from None
+    return report
+
+
 def inspect_placement(run, revision, task, worker_incarnation, db=None, *,
                       postgres=False, attempt_epoch=None):
     """Explain the current or originally admitted policy for an exact retained pair."""
@@ -3718,6 +3768,11 @@ _PLACEMENT_CAPACITY = (
     "impossible configuration: no compatible profile for ",
     "offline capacity: no online compatible profile for ",
 )
+_PLACEMENT_EXPLAINED = (
+    "invalid ordinary placement configuration: ",
+    "impossible configuration: owned domain ",
+)
+_PLACEMENT_EXPLANATION_LIMIT = 1 << 16
 
 
 def _placement_refusal(result):
@@ -3734,6 +3789,14 @@ def _placement_refusal(result):
     if message in _PLACEMENT_REFUSALS or any(
         message.startswith(start) and _identifier(message[len(start):])
         for start in _PLACEMENT_CAPACITY
+    ):
+        return message
+    # Route, coverage and owned-domain explanations name only validated
+    # configuration keys and reason codes on one printable ASCII line.
+    if (
+        message.startswith(_PLACEMENT_EXPLAINED)
+        and len(message) <= _PLACEMENT_EXPLANATION_LIMIT
+        and all(" " <= character <= "~" for character in message)
     ):
         return message
     return None
