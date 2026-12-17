@@ -3309,7 +3309,8 @@ def _check_staging_observation(observation, task):
         or not _native_key(fence["worker_incarnation"])
         or not _native_key(fence["attempt"])
         or type(fence["epoch"]) is not int
-        or fence["epoch"] != 1
+        # Epoch 2 is the attempt after one pinned staging retry.
+        or fence["epoch"] not in (1, 2)
     ):
         raise ValueError
     deployment, invocation = fence["deployment"], fence["invocation"]

@@ -229,8 +229,9 @@ def check_journey(root, flow, env, pg=None):
                 len(attempts) == 1 and not audit and not observed,
                 "a definitive failure spent the staging retry",
             )
+            # A failed receipt retains the whole-batch reservation, as without retry.
             require(
-                reservations == [("producer", 1, True)]
+                reservations == [("producer", 1, False)]
                 and receipts == [(f"local:{attempts[0][1]}", False)],
                 "a definitive failure was not accepted once",
             )
