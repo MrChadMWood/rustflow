@@ -1762,7 +1762,7 @@
         "R32-M1-04",
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres",
         "covers": "Ordinary configured Python and YAML placement on SQLite and local PostgreSQL uses direct and recursive group selectors, deduplicated allow unions, explicit exclusions, and existing routing and capability intersections. Prospective explain agrees with actual claims. A group-only revision changes queued admissions without altering an active claim or accepted receipt. Malformed selectors, conflicting routes, stale revisions and YAML source or manifest drift refuse without advancing retained placement.",
