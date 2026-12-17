@@ -1779,7 +1779,12 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "python3.14 -B tools/ordinary_placement_measurement.py --wheel \"$wheel\" --wheel-sha256 \"$wheel_sha256\" --source-commit \"$commit\" --temp-parent \"$private_scratch\" --rounds 3",
+        "covers": "One installed wheel runs the same skewed 16-task scalar DAG (hot group with three times the tasks and about six times the body time of the cold group) on fresh SQLite and dedicated-socket PostgreSQL 16.4 stores with synchronous commit on both. It compares one-worker, shared, affinity (prefer) and owned-domain placement, a live shared same-slot replacement, and owned drain then fresh-owner handoff then resume after four hot bodies. Every sample requires exact values, one accepted epoch-1 attempt and receipt per task, one body per task, the configured slot/owner and domain-generation constraints, and an identical source-free inspection. It retains raw body spans, makespan, ready-to-body p50/p95/p99, per-slot busy share, per-group completion, takeover gaps, PostgreSQL commit/tuple/WAL/cgroup CPU deltas, sampled lock waits, startup probes and host load.",
+        "limitations": "One shared, concurrently loaded host with two online profiles and unflushed caches; no timing threshold is enforced. Owned domains are scalar-only, so payload size, codecs and managed-artifact traffic are not varied here. Takeover is operator-initiated drain/replacement, not process loss or lease expiry. No independent hosts, PostgreSQL crash, capacity, scaling or tail-latency qualification.",
+        "inputs": "A matching Linux CPython 3.14 preview wheel with its SHA-256 and source commit, cached postgres:16.4 image (ID sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412) on the local Docker socket, and an owner-private scratch directory outside the checkout on a non-memory filesystem. See benchmarks/ordinary-placement-modes.md."
+      },
       "adjustments": [
         "Use real execution and equal durability for representative variable task durations, payload sizes and graph shapes; include startup/import, codecs, managed-artifact traffic, commit costs, cold/warm tails, queue age/fairness and recovery under bounded mixed load. Compare conservative and optimized settings of the same lifecycle when the old preview cannot run equivalent work. Preserve per-task logical identities and outcomes during physical grouping; virtual-time throughput and scalar-only/tiny-cap workloads are not general performance evidence."
       ]
