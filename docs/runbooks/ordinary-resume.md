@@ -53,6 +53,25 @@ flow inspect --db run.sqlite
   dispatch, even if its static declarations match. Do not use `resume` for a
   code fix or a new revision.
 
+### What a runner crash cannot lose
+
+The local runner keeps no progress only in memory, on SQLite or PostgreSQL.
+Each worker reads a bounded page of ready tasks from the store, claims one task
+at a time and reads readiness again after every attempt. It does not prefetch
+claims or batch results. A body starts only after its claim has been committed.
+A success is reported, passed to a consumer or shown by `inspect` only after its
+acceptance has been committed.
+
+- Ready tasks waiting behind a running body have no attempt. After a crash
+  they are still `pending` and `resume` runs each of them once.
+- Accepted results keep their original receipts.
+- A result that is not yet accepted is lost with the runner, even if the body
+  had already returned it. It is never reported or passed to a consumer. By
+  default its attempt is held after the lease expires, and its consumers are
+  blocked; with an explicit
+  [`retry_safe` loss policy](ordinary-recovery.md#resume-after-ordinary-runner-loss)
+  the task runs again under a new committed attempt.
+
 For a linked target created by `flow rerun`, use
 [`flow resume-linked`](ordinary-rerun.md#continue-a-linked-target-after-runner-exit)
 instead. Ordinary `resume` deliberately refuses linked targets.
@@ -181,3 +200,20 @@ or task mutations, exact predecessor inputs, and once-only markers. Both the
 never-started consumer and an unrelated queued root succeed on resume; the
 held and failed branches stay blocked where they require success. The test
 does not inject any graph, claim, hold, or completion records into the database.
+
+To check [crash durability](#what-a-runner-crash-cannot-lose) on both backends:
+
+```sh
+python3 -B tests/installed/ordinary_durable_progress.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_durable_progress.py /absolute/path/to/preview.whl --postgres
+```
+
+A one-worker run accepts a root, gates a second body and leaves two
+independent ready tasks queued behind it. On SQLite every body first reads its
+own committed attempt through an independent read-only connection; on
+PostgreSQL the test observes the committed attempt while the gated body waits.
+The test then suspends the native coordinator, lets the gated body return into
+it and kills it. Before restart, the store and report are unchanged: the root's
+receipt is retained, the returned result is not accepted, and the queued tasks
+have no attempt. On resume, each queued task is admitted and accepted once.
+The gated attempt is held at its original epoch and its consumer is blocked.
