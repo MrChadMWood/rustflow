@@ -150,6 +150,34 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --st
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
 ```
 
+#### Held work against retry, rerun and new backfills (R32-W15)
+
+`tests/installed/manual_policy_bypass.py "$INSTALLED_WHEEL"` installs one exact
+wheel and checks two installed holds. First, an ordinary SQLite task with a
+classified `retry` policy exits after its effect. Past the retry delay, CLI and
+SDK resume return the original `held` report without running the body. Selected
+reruns that name the held task or its blocked descendant, or expand through them
+with `--include-downstream`/`--include-upstream`, are refused before creating a
+target store. A held outcome is neither accepted nor a permanent failure barrier.
+A rerun of the unaffected predecessor still runs.
+
+Second, the campaign journey runs in `--held-bypass` mode. The apply for day 0
+is held after its destination commit. Repeated and concurrent `apply 0` calls
+from fresh processes return the original hold. A new campaign name, an edited
+admission policy or day range, and a different target generation for the same
+destination are all refused. These refusals cover provisioning and every
+operation. Native invocations, attempts, write reservations, acceptances,
+consumption, campaign rows and the destination stay unchanged. Only the original
+destination receipt then settles the day, and later days apply in order.
+
+On this route a backfill is refused by campaign ownership of the target scope
+(one campaign per scope and one bound destination scope), not by the hold.
+Retry policies remain limited to ordinary routes without declared writes;
+protected and scoped routes refuse them, so no RetryPolicy can attach to a held
+write scope. Fresh ordinary `flow run` stores are separate deployments. Native
+once-only new-run and backfill exclusion over a held scope is R32-P30. This
+journey covers neither independent hosts nor physical stop of a lost process.
+
 ### Stock named-slot selection (R32-M3-02)
 
 `prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1

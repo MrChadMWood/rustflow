@@ -369,6 +369,7 @@ JOURNEYS = (
             journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_registered_membership"),
+            journey("manual_policy_bypass"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_landing_schema"),
             journey("ordinary_capture_link"),
