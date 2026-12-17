@@ -685,7 +685,7 @@ installed operator qualification. Run:
 cargo test --offline --locked --jobs 1 -p flow-store --lib native_task::capture_order::tests
 ```
 
-For P28, a trusted SQLite caller can use `bind_ordered_scope_after_completed_empty`
+For P28, a trusted SQLite caller (or PostgreSQL, see below) can use `bind_ordered_scope_after_completed_empty`
 to start a fresh scope at an exact accepted empty source revision and commit,
 before any nonempty batch in that source. `CompletedEmptyOrder` pins the
 expected prior and next source windows and the predecessor predicate in the
@@ -832,6 +832,54 @@ RUSTFLOW_TEST_ORDERED_SCRATCH="$private_scratch" \
   cargo test --locked --offline -p flow-store-postgres --test s3_bundle_postgres \
   ordered_capture::strict_order_checks_scoped_confirmation_and_native_write_anchors -- --ignored --exact
 ```
+
+#### PostgreSQL completed-empty ordered boundary (R32-P28 / W22)
+
+`PostgresTasks::bind_ordered_scope_after_completed_empty` provides the strict
+SQLite convention above on PostgreSQL. Under the exclusive provisioning lock
+it requires exact completed-empty evidence for the declared prior window at
+the pinned source revision and commit, and no nonempty batch through that
+revision. The scope policy is the `CompletedEmptyOrder` digest, so a later
+declaration cannot swap the predicate. `AfterCompletedEmpty` retains the order
+and the first nonempty successor's pin in the ordered recipe; `Initial` and
+`After` recipes keep their previous bytes. Every submission, match and claim
+rechecks the empty receipt in its own transaction, requires the successor at
+the next revision and in the declared next window, and then applies the
+predicate. `TaskSuccess` is satisfied by the explicit empty receipt;
+`Materialization` leaves the successor at epoch zero under wait-for-repair.
+Later units use ordinary strict `After` edges and need the previous nonempty
+unit's native confirmation in the same scope; a committed destination effect
+is not enough. `read_completed_empty_capture` returns the original receipt
+from a passive snapshot only for exact empty evidence. PostgreSQL ordered
+declarations stay single-batch: a proposed multi-batch load is refused as one
+strict invocation and must be planned into separate strict units (R32-P34 /
+W26 strict half). Grouped scopes remain SQLite-only.
+
+The focused fixture uses the same services as the check above, in its own
+fresh database:
+
+```sh
+RUSTFLOW_TEST_POSTGRES="$fresh_disposable_pg_url" \
+RUSTFLOW_TEST_MINIO="$disposable_minio_loopback_url" \
+RUSTFLOW_TEST_ORDERED_SCRATCH="$private_scratch" \
+  cargo test --locked --offline -p flow-store-postgres --test s3_bundle_postgres \
+  ordered_capture::ordered_completed_empty::completed_empty_day_gates_strict_delivery_by_configured_predicate \
+  -- --ignored --exact
+```
+
+It accepts an empty Tuesday, an empty Wednesday, and nonempty Thursday and
+Friday captures. Tuesday's empty receipt, a generic success with Wednesday's
+outcome digest, and Thursday's nonempty acceptance cannot provision the
+boundary, and a nonempty-origin scope cannot start at Wednesday. Ordinary
+`Initial` and `After` declarations, a swapped predicate, a wrong next window
+and a Thursday-plus-Friday strict load are refused with no invocation.
+Through a separate connection and worker, the materialization and
+wrong-window scopes and Friday wait with no attempt. Friday still waits after
+Thursday's inbox commit, then reserves only after native confirmation. A
+fresh attachment reads every original receipt, the exact consumed inputs and
+Friday's confirmed predecessor evidence. Installed callers, dense-calendar
+activation, skip or fail-before-execution, and PostgreSQL grouped scopes are
+not covered.
 
 `artifact_verification::read_configured_s3_version_into` is a trusted store
 primitive for future sealed file staging. It uses the deployment-configured

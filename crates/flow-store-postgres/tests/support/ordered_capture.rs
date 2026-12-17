@@ -21,6 +21,8 @@ use flow_store::{destination_inbox::Inbox, native_task::capture_order::CaptureOr
 use flow_store_postgres::OrderedCaptureBoundary;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+#[path = "ordered_completed_empty.rs"]
+mod ordered_completed_empty;
 #[path = "ordered_s3_handoff.rs"]
 mod ordered_s3_handoff;
 
