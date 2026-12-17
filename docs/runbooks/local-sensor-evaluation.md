@@ -128,21 +128,31 @@ requests = [] if request is None else [request]
 ```
 
 The evaluator can omit the request. Native acceptance collapses identical
-copies of the permitted proposal and rejects any other key or cut. False or
-unknown conditions permit no request. A successful response adds `condition`,
-the exact report also available through `mapped explain`. Separate occurrences
-can rediscover the same update for that trigger; the same key and cut link the
-original intent, and a changed cut conflicts. Browse and dispatch through the
-same `sensor requests` and `sensor dispatch` commands, with the original
-ordinary scalar target.
+copies of the permitted proposal and rejects any other key or cut. A successful
+response adds `condition`, the exact report also available through `mapped
+explain`. Inspect each candidate's `decision` for reasons such as
+`false_in_flight`, `false_current`, and `unknown_coverage`. False or unknown
+decisions permit no request for that candidate.
+
+When two distinct occurrences evaluate the same update at the same native
+cursor, only one can advance that cursor and accept the intent. The other
+gets `SENSOR_CURSOR_OR_FENCE_STALE` without an accepted evaluation or another
+intent. A fresh occurrence at the new cursor can rediscover the exact update.
+The same key and target cut link the original intent while pending or after
+delivery; a different target cut for that key conflicts. Browse and dispatch
+through the same `sensor requests` and `sensor dispatch` commands, with the
+original ordinary scalar target.
 
 Keep the original profile selectors, plan files, source input and target inputs
 to replay an accepted occurrence. Exact replay returns the original condition,
 requests and receipt after both heads advance without executing Python or
 opening evaluator CAS. Replay requires the original authenticated workspace
 evidence to remain readable. This route covers one authored mapped input and
-its exact original producer child in local SQLite. It does not cover
-cross-input or cross-trigger suppression.
+its exact original producer child in local SQLite. The producer's activity
+is evidence at the pinned workspace cut. Cursor comparison and exact request
+deduplication happen in the native store's own transaction. This does not
+reserve a target slice across stores, suppress activity under another trigger,
+or treat pending target delivery as a producer observation.
 
 Acceptance is not delivery or task execution. After evaluator exit or restart,
 the existing native dispatcher scans pending intents, creates or finds the
@@ -182,7 +192,10 @@ cargo test --locked --offline -j 2 -p flow-store --lib \
 ```
 
 The Rust fixture provisions genuine workspace evidence and invokes the
-installed sensor, request inspection and dispatch commands.
+installed sensor, request inspection and dispatch commands. It holds one
+evaluator after it has read the eligible proposal, accepts another at the
+same cut and cursor, and checks that the contender is stale. It also checks
+pending rediscovery, original delivery and post-delivery replay.
 
 ## Dispatch one accepted request
 
