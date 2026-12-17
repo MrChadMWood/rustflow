@@ -633,10 +633,7 @@ pub(super) fn replay_s3_return(
 }
 
 impl<'a> PreparedAcceptance<'a> {
-    #[cfg(all(
-        unix,
-        any(test, feature = "unix-control", feature = "remote-pg-startup")
-    ))]
+    #[cfg(all(unix, feature = "unix-control"))]
     pub(super) fn retain_preview(
         &self,
         tx: &mut impl TransactionSql,
