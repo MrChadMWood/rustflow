@@ -1797,7 +1797,12 @@
         "R32-M6-01"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_durable_progress.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_durable_progress.py /absolute/path/to/preview.whl --postgres --image postgres:16.4",
+        "covers": "Ordinary scalar Python run on local SQLite and dedicated-socket PostgreSQL with one installed worker. A root is accepted, a gated body runs and two independent ready tasks wait behind it in the runner's local readiness page. Every SQLite body reads its own committed attempt through an independent read-only connection before its effect; on PostgreSQL an independent reader sees the gated body's committed attempt while it waits, and the queued tasks have no attempt or effect. The native coordinator is suspended, the gated body returns its result into it and exits, and the coordinator is killed. The store and source-free report are unchanged by the return and the crash. On restart the root's receipt is unchanged, each queued task is admitted and accepted once at epoch 1, the returned uncommitted result is never accepted or passed to its consumer, the original attempt is held at epoch 1, and the consumer is blocked; repeat inspect and resume are unchanged.",
+        "limitations": "One local cohort with one worker and the default Hold loss policy; the runner has no claim prefetch or result batching, so no batch path exists to exercise. The suspended coordinator holds the returned result only in its local channel, not after it has read it. PostgreSQL admission before execution is observed by the harness while the body waits, not by the body. No independent-host workers, owned domains or protected dispatch.",
+        "inputs": "Exact Linux CPython preview wheel, Linux procfs and PID file descriptors, and a disposable cached PostgreSQL 16.4 Unix-socket fixture."
+      }
     },
     {
       "acceptance_id": "R32-WP16",
