@@ -456,6 +456,8 @@ JOURNEYS = (
                     "manual_orders_capture_recovery",
                     "protected_once_inbox",
                     "grouped_inbox_delivery",
+                    "competing_target_writers",
+                    "noop_merge_consumption",
                     "asset_yaml_fragments",
                     "asset_yaml_materialization",
                     "ordinary_keyed_children",
