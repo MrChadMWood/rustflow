@@ -5,6 +5,7 @@ use flow_model::{
     identity::{blob_digest, hex, is_event_id},
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
+    native_task::TaskCommands,
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
 use flow_runtime::{
