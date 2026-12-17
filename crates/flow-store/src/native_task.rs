@@ -411,17 +411,22 @@ impl SqliteTaskStore {
     }
 
     fn load_existing_schema(conn: Connection, schema: NativeSchema) -> Result<Self> {
-        let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if (app, version) != (APPLICATION_ID, schema.version()?) {
-            return Err(CommandError::Format);
-        }
         check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
         let tx = conn.unchecked_transaction()?;
+        let app: i32 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let supported = version == schema.version()?;
+        #[cfg(target_os = "linux")]
+        let supported = supported
+            || (matches!(schema, NativeSchema::Configured) && version == keyed_children::VERSION);
+        if app != APPLICATION_ID || !supported {
+            return Err(CommandError::Format);
+        }
         restore::validate_schema_for(&tx, schema)?;
         #[cfg(target_os = "linux")]
         if matches!(schema, NativeSchema::Configured) {
             mapped_admission::validate_attachment(&tx)?;
+            keyed_children::attachment(&tx)?;
         }
         tx.commit()?;
         Self::load(conn, schema)
@@ -457,6 +462,8 @@ impl SqliteTaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_active(&tx, &self.deployment)?;
+        #[cfg(target_os = "linux")]
+        keyed_children::attachment(&tx)?;
         #[cfg(not(target_os = "linux"))]
         if predecessors::object_graph(&tx)? {
             return Err(Rejection::Conflict.into());

@@ -59,14 +59,32 @@ fn deadline() -> Instant {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_keyed_plan(true)
+    }
+
+    fn with_keyed_plan(keyed: bool) -> Self {
         let scratch = Scratch::new("keyed-child-seal");
         let db = scratch.path().join("native.sqlite");
         let cas = LocalArtifacts::initialize(scratch.path(), local_preview::NAMESPACE).unwrap();
         let mut store = SqliteTaskStore::initialize(&db, local_preview::NAMESPACE).unwrap();
         let (root, objects, template) = authored();
-        let digest = store
-            .submit_local_keyed_child_plan(&root, &objects, &template)
-            .unwrap();
+        let digest = if keyed {
+            store
+                .submit_local_keyed_child_plan(&root, &objects, &template)
+                .unwrap()
+        } else {
+            store
+                .submit_local_object_plan(
+                    &[PreviewSubmission {
+                        invocation: &root,
+                        predecessors: &[],
+                        retry: None,
+                    }],
+                    &objects,
+                )
+                .unwrap();
+            String::new()
+        };
         let worker = store.register_worker("worker").unwrap();
         Self {
             scratch,
@@ -452,6 +470,206 @@ fn keyed_children_rollback_then_serialize_two_prepared_writers() {
 }
 
 #[test]
+fn keyed_children_claim_rejects_divergent_inputs_and_dependency_without_a_fence() {
+    let mut fixture = Fixture::new();
+    let receipt = fixture.accept(BATCH);
+    let seal = fixture.expand(&receipt).unwrap();
+    let child = &seal.children[0].invocation;
+    let stored = read_invocation(&fixture.store.conn, child)
+        .unwrap()
+        .unwrap();
+
+    // Keep the entire keyed attachment and its binding fences intact. Alter
+    // only mutable invocation columns while the child is still ready.
+    for column in ["inputs", "predecessors"] {
+        let (original, divergent) = match column {
+            "inputs" => (
+                stored.invocation.inputs.clone(),
+                blob_digest(b"crossed row"),
+            ),
+            _ => (stored.predecessors.clone(), "[]".into()),
+        };
+        let change = format!("UPDATE invocation SET {column} = ?1 WHERE task = ?2");
+        fixture
+            .store
+            .conn
+            .execute(&change, params![divergent, child.task])
+            .unwrap();
+        let mut peer = SqliteTaskStore::open(&fixture.db).unwrap();
+        assert!(peer.ready(None, 10).unwrap().ready.contains(child));
+        assert!(matches!(
+            peer.claim(child, &fixture.worker, MAX_LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        let after = read_invocation(&peer.conn, child).unwrap().unwrap();
+        assert_eq!((after.state.as_str(), after.epoch), ("ready", 0));
+        assert!(
+            !peer
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM attempt WHERE task = ?1)",
+                    [&child.task],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        );
+        fixture
+            .store
+            .conn
+            .execute(&change, params![original, child.task])
+            .unwrap();
+    }
+
+    fs::remove_file(fixture.artifact_path(&seal.artifact)).unwrap();
+    let admission = fixture
+        .store
+        .claim(child, &fixture.worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admission.invocation, stored.invocation);
+    assert_eq!(
+        admission.predecessors,
+        [PredecessorEvidence {
+            task: fixture.root.id.task.clone(),
+            commit: receipt.completion.commit,
+            outcome: receipt.completion.outcome,
+        }]
+    );
+}
+
+#[test]
+fn keyed_child_format_refuses_lost_attachment_even_without_child_rows() {
+    let stock = Connection::open_in_memory().unwrap();
+    NativeSchema::Configured.install(&stock).unwrap();
+    let trigger: String = stock
+        .query_row(
+            "SELECT sql FROM main.sqlite_schema WHERE name = 'preview_object_plan_closed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    for phase in ["pending", "unsealed", "empty", "children"] {
+        let mut fixture = Fixture::new();
+        let receipt = (phase != "pending")
+            .then(|| fixture.accept(if phase == "children" { BATCH } else { b"[]" }));
+        if matches!(phase, "empty" | "children") {
+            fixture.expand(receipt.as_ref().unwrap()).unwrap();
+        }
+        let read = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+        assert_eq!(
+            read.local_preview_snapshot().unwrap().len(),
+            if phase == "children" { 3 } else { 1 }
+        );
+        fixture
+            .store
+            .conn
+            .execute_batch(&format!(
+                "DROP TRIGGER preview_object_plan_closed;
+             DROP TABLE keyed_child_binding;
+             DROP TABLE keyed_child_seal;
+             DROP TABLE keyed_child_declaration;
+             {trigger};"
+            ))
+            .unwrap();
+        assert!(present(&fixture.store.conn).unwrap());
+        assert!(matches!(
+            SqliteTaskStore::open(&fixture.db),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            SqliteTaskStore::open_read_only(&fixture.db),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            read.local_preview_snapshot(),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            fixture
+                .store
+                .claim(&fixture.root.id, &fixture.worker, MAX_LEASE_MS),
+            Err(CommandError::Format)
+        ));
+    }
+}
+
+#[test]
+fn keyed_child_original_stores_refuse_exact_linked_rerun_and_inactive_restore() {
+    let (root, objects, template) = authored();
+    let graph = [PreviewSubmission {
+        invocation: &root,
+        predecessors: &[],
+        retry: None,
+    }];
+    let select = |read: &SqliteTaskStore| {
+        read.prepare_local_preview_selection(
+            &graph,
+            std::slice::from_ref(&root.id.task),
+            false,
+            false,
+            Some(&objects),
+        )
+    };
+    let mut ordinary = Fixture::with_keyed_plan(false);
+    ordinary.accept(b"[]");
+    select(&SqliteTaskStore::open_read_only(&ordinary.db).unwrap()).unwrap();
+
+    for sealed in [false, true] {
+        let mut fixture = Fixture::new();
+        let receipt = fixture.accept(b"[]");
+        if sealed {
+            fixture.expand(&receipt).unwrap();
+        }
+        // An exact ordinary request could otherwise mistake this single
+        // successful invocation for the complete graph.
+        let read = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+        assert_eq!(
+            read.verify_local_keyed_child_plan(&root, &objects, &template)
+                .unwrap(),
+            fixture.digest
+        );
+        assert!(matches!(
+            select(&read),
+            Err(local_preview::PreviewRerunError::Mismatch)
+        ));
+        assert!(matches!(
+            read.verify_local_preview_linked_resume(&root.id.revision),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+
+        fixture.store.deactivate().unwrap();
+        let incarnation = fixture.store.deployment().incarnation.clone();
+        let copy = fixture.scratch.path().join("copy.db");
+        assert!(matches!(
+            SqliteTaskStore::copy_local_preview(
+                &fixture.db,
+                &copy,
+                &incarnation,
+                Some(&fixture.cas)
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            SqliteTaskStore::restore_inactive(&fixture.db, &copy),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(!copy.exists());
+        assert!(matches!(
+            fixture
+                .store
+                .validate_local_preview_restore(&incarnation, Some(&fixture.cas)),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(
+            read.lookup_local_keyed_children(&fixture.digest, &receipt)
+                .unwrap()
+                .is_some(),
+            sealed
+        );
+    }
+}
+
+#[test]
 fn keyed_child_declaration_cannot_attach_to_unpinned_or_fixture_graphs() {
     let scratch = Scratch::new("keyed-authority");
     let (mut root, mut objects, template) = authored();
@@ -501,4 +719,14 @@ fn keyed_child_declaration_cannot_attach_to_unpinned_or_fixture_graphs() {
             .is_err()
     );
     assert!(!present(&stock.conn).unwrap());
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    read.verify_local_object_plan(
+        &[PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        }],
+        &objects,
+    )
+    .unwrap();
 }

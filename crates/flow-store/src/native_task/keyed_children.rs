@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Instant};
 
 pub(super) const SCHEMA: &str = include_str!("keyed_children.sql");
+// Route bit above the ordinary SQLite format number. Stock files keep their
+// original marker; a keyed file requires both this marker and the attachment.
+pub(super) const VERSION: i32 = (1 << 16) | FORMAT_VERSION;
 pub(super) const TASK_PREFIX: &str = "map-v1:";
 const MAX_ROWS: usize = local_preview::MAX_TASKS as usize - 1;
 const KEY_BYTES: usize = 256;
@@ -121,6 +124,7 @@ impl SqliteTaskStore {
                 "INSERT INTO keyed_child_declaration VALUES (1, ?1, ?2)",
                 params![digest, bytes],
             )?;
+            tx.pragma_update(None, "user_version", VERSION)?;
             Ok(digest)
         })
     }
@@ -253,12 +257,72 @@ impl Declaration {
 }
 
 pub(super) fn present(tx: &Connection) -> Result<bool> {
-    Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'table'
-         AND name = 'keyed_child_declaration')",
+    Ok(tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == VERSION)
+}
+
+pub(super) fn attachment(tx: &Connection) -> Result<Option<String>> {
+    if !present(tx)? {
+        return Ok(None);
+    }
+    let complete: bool = tx.query_row(
+        "SELECT count(*) = 3 FROM main.sqlite_schema WHERE type = 'table'
+         AND name IN ('keyed_child_declaration', 'keyed_child_binding', 'keyed_child_seal')",
         [],
         |row| row.get(0),
-    )?)
+    )?;
+    if !complete {
+        return Err(CommandError::Format);
+    }
+    let digest: Option<String> = tx
+        .query_row(
+            "SELECT digest FROM main.keyed_child_declaration WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    digest
+        .filter(|digest| valid_digest(digest))
+        .map(Some)
+        .ok_or(CommandError::Format)
+}
+
+/// Claim reuses the bounded, metadata-only seal replay inside the writer. The
+/// caller compares the resolved ordinary dependency to this original evidence
+/// before beginning the attempt.
+pub(super) fn claim_predecessor(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<Option<PredecessorEvidence>> {
+    let Some(digest) = attachment(tx)? else {
+        if id.run == local_preview::RUN && id.task.starts_with(TASK_PREFIX) {
+            return Err(CommandError::Format);
+        }
+        return Ok(None);
+    };
+    let (declaration, objects) = read_authority(tx, &digest)?;
+    if declaration.producer.id == *id {
+        return Ok(None);
+    }
+    let commit: String = tx
+        .query_row(
+            "SELECT commit_id FROM keyed_child_seal WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    let receipt = lookup(tx, &deployment.namespace, &commit)?.ok_or(CommandError::Format)?;
+    let source = Source::from_authority(tx, deployment, &digest, &receipt, declaration, objects)?;
+    let seal = source.replay(tx)?.ok_or(CommandError::Format)?;
+    if !seal.children.iter().any(|child| child.invocation == *id) {
+        return Err(CommandError::Format);
+    }
+    Ok(Some(PredecessorEvidence {
+        task: source.declaration.producer.id.task,
+        commit,
+        outcome: receipt.completion.outcome,
+    }))
 }
 
 fn read_authority(
@@ -266,7 +330,9 @@ fn read_authority(
     template_digest: &str,
 ) -> Result<(Declaration, ordinary_object::RetainedPlan)> {
     require(valid_digest(template_digest))?;
-    if !present(tx)? || !preview_retry::unconfigured_route(tx)? {
+    if attachment(tx)?.as_deref() != Some(template_digest)
+        || !preview_retry::unconfigured_route(tx)?
+    {
         return Err(Rejection::Conflict.into());
     }
     let (digest, bytes): (String, Vec<u8>) = tx.query_row(
@@ -310,6 +376,24 @@ impl Source {
         expected: &Receipt,
     ) -> Result<Self> {
         let (declaration, objects) = read_authority(tx, template_digest)?;
+        Self::from_authority(
+            tx,
+            deployment,
+            template_digest,
+            expected,
+            declaration,
+            objects,
+        )
+    }
+
+    fn from_authority(
+        tx: &Connection,
+        deployment: &Deployment,
+        template_digest: &str,
+        expected: &Receipt,
+        declaration: Declaration,
+        objects: ordinary_object::RetainedPlan,
+    ) -> Result<Self> {
         let fence = &expected.completion.fence;
         let commit = &expected.completion.commit;
         require(valid_key(commit) && valid_fence(fence))?;

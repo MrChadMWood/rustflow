@@ -40,10 +40,18 @@ held results cannot publish a prefix.
 
 `lookup_local_keyed_children` reopens the same seal and verifies the exact
 producer, artifact, child invocations and bindings without reading CAS bytes.
-The keyed schema is installed only with this fresh stock graph. The ordinary
-preview graph remains closed to other submissions. This native boundary has no
-installed authoring or runner integration, selected rerun, inactive restore,
-configured placement or PostgreSQL route. Full installed S18 remains open.
+Before issuing a child fence, native claim replays the bounded seal in its
+writer transaction and checks the resolved dependency against the original
+producer's successful receipt. Replay trusts retained metadata from the SQLite
+writer; it does not establish integrity against arbitrary database rewrites.
+
+Submitting the keyed graph atomically marks its SQLite format in `user_version`
+and installs the keyed attachment. Open requires the marked format and its
+matching schema, including before sealing and for a sealed empty result. The
+ordinary preview format is unchanged. Exact selected rerun and inactive restore
+refuse keyed sources. This native boundary has no installed authoring or runner
+integration, configured placement or PostgreSQL route. Full installed S18
+remains open.
 
 ```sh
 CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/keyed-child-store.XXXXXX)" \
