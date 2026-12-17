@@ -62,6 +62,14 @@ refused. Do not use rerun to resolve uncertainty or assume a failed ordinary
 task had no external effects. Only repeat work whose effects you can safely
 repeat.
 
+The original run may still be executing. Planning reads one consistent native
+snapshot and never writes the original. Accepted work can be selected while
+other tasks are live, but a live task is not selectable, including through
+`--include-downstream`. A consumer already running in the original keeps the
+exact accepted input it was given. A recomputed producer's earlier success
+appears in `rerun.recomputed` as history only and is never an input to the new
+revision; selected consumers there see only the new revision's accepted results.
+
 ### Recover one failed named-slot consumer
 
 On SQLite, a stock JSON v1 fanout with two consumers can select the one whose
@@ -558,6 +566,51 @@ The installed SDK and native binary are from `2e7c1480984ca4fd1da5db9a60d8159b8f
 The test-only overlay is based on `f878c2d41b6453c4381f5bdac7403668f1d037bb`;
 it does not qualify that newer production tree. This case covers a completed
 original parent, two distinct linked SQLite targets, and one private local CAS
-with built-in JSON. It does not exercise a rerun sourced from a still-running
-original, concurrent recomputation of the producer, PostgreSQL, shared storage,
-cross-host access, other codecs, or other wheel/interpreter variants.
+with built-in JSON. It does not exercise shared storage, cross-host access,
+other codecs, or other wheel/interpreter variants. The next check covers a rerun
+sourced from a still-running original that recomputes the producer, on SQLite
+and PostgreSQL.
+
+### R32-P14: recompute a producer while the original still consumes it
+
+`ordinary_linked_json.py` also starts an ordinary JSON run of `a → b → c` plus
+`a → e` with `--workers 2`. Consumer `b` receives the decoded original `a`,
+writes an entry marker inside its body and waits for a release marker. The
+driver waits until `a` and `e` have accepted success receipts and reads the
+native attempt row to establish that `b` is still live (`dispatch` on SQLite,
+`active` on PostgreSQL) and `c` is unclaimed. It then changes the external input
+that `a` reads, so reuse of the old object would be observable.
+
+While `b` stays live, the check:
+
+- refuses `--task a --include-downstream` in both preview and launch, naming
+  the live `b`, without creating or changing the refused target;
+- previews and launches `--task a --task e` into a fresh target. The preview
+  equals the launch lineage, `reused` is empty, and `recomputed.a` is the
+  original receipt and JSON reference;
+- confirms after the target finishes that the original process is still
+  running, `b` has the same live attempt, and the original `a` receipt,
+  native bundle and CAS bytes are unchanged.
+
+After release, the original `b` asserts in its body that it consumed the
+exact original value. It accepts, then `c` accepts. The new revision has a distinct
+incarnation and revision in the same logical run. Its `a` has a new commit and
+new bytes, and `e` returns the length of the new key. Its native link binds no
+parent receipt and pins the old `a` only under `recomputed`. Its DATA ancestry
+for `e` reaches only the target `a`. The original ancestry for `c` reaches the
+original `b` and the original `a` attempt. Task effects show `a` and `e` ran
+twice and `b` and `c` once.
+
+The SQLite lane uses the private CAS and database files. The PostgreSQL lane
+uses separate parent, target and refusal databases on the dedicated Unix-socket
+server:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
+```
+
+The markers are private fixture files, not a coordination API. This covers one
+same-host original run with two local workers, one built-in JSON producer and
+private local storage. It does not cover shared storage, cross-host workers,
+other codecs, or a rerun sourced from a linked target.
