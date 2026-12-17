@@ -453,6 +453,12 @@ consumption, `bind` requires `"order":{"kind":"initial","first":PIN}`
 on a fresh consumption domain; a `PIN` is `{"revision":N,"commit":"KEY"}`.
 For each successor, retain `"order":{"kind":"after","prior":PIN,"first":PIN}`
 with the exact adjacent nonempty acceptances. Submit each plan before `run`.
+For a [dense-calendar scope](store.md#native-dense-calendar-gate-r32-w23),
+add the same `"calendar":{"windows":[...]}` to the `initial` and every
+`after` order. `bind` then requires the selection `policy` to be that
+calendar's digest. A dense successor returns `not_admitted` until each
+calendar slot between it and its prior batch has an exact completed-empty
+capture (see `capture` below).
 An ordered run lacking predecessor confirmation returns `not_admitted`
 without spending a native attempt or application key. The ordered reservation
 does not grant dispatch; the common dispatch gate still must acknowledge a
