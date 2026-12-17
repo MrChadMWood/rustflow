@@ -1231,7 +1231,7 @@
         "R32-M3-01",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -EBs tests/installed/manual_policy_bypass.py \"$wheel\"",
         "inputs": "An exact Linux CPython 3.14 preview wheel and matching GIL-enabled CPython. The journey installs the wheel offline into a fresh isolated environment and uses owner-private SQLite native and destination databases.",
@@ -1254,7 +1254,7 @@
         "R32-M3-01",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -EBs tests/installed/manual_policy_bypass.py \"$wheel\"",
         "inputs": "An exact Linux CPython 3.14 preview wheel and matching GIL-enabled CPython. The journey installs the wheel offline into a fresh isolated environment and uses owner-private SQLite native databases.",
