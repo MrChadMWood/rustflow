@@ -1,6 +1,8 @@
 //! One trusted operator invocation, no clock discovery, scheduler or worker.
 #[path = "schedule_orders.rs"]
 pub(crate) mod orders_capture;
+#[path = "schedule_landing.rs"]
+mod schedule_landing;
 #[path = "schedule_profile.rs"]
 mod schedule_profile;
 use flow_core::schedule::{
@@ -21,8 +23,8 @@ use flow_store::{
     },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
-pub(crate) use schedule_profile::Config;
 use schedule_profile::INVALID;
+pub(crate) use schedule_profile::{Config, RegisteredLanding};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
@@ -79,6 +81,7 @@ type AdmissionReader<'a> = dyn FnOnce(
         Option<RetainedWakeAdmission>,
     ) -> Result<Value, Error>
     + 'a;
+type LandingRegistry = fn(&RegisteredLanding, i64) -> Result<(), Error>;
 
 /// Internal consumer of the same read-only, original handoff resolution.
 #[allow(dead_code, reason = "used by flow-local, not the legacy flow binary")]
@@ -87,7 +90,7 @@ pub(crate) fn with_retained_admission(
     ordinary_cut: Option<CatalogTaskCut>,
     read: Box<AdmissionReader<'_>>,
 ) -> Result<Value, Error> {
-    execute_operation(config, Operation::Resolve(Some(read)), ordinary_cut)
+    execute_operation(config, Operation::Resolve(Some(read)), ordinary_cut, None)
 }
 
 #[allow(
@@ -95,12 +98,13 @@ pub(crate) fn with_retained_admission(
     reason = "the legacy flow binary has no ordinary root loader"
 )]
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
-    execute_with_cut(args, |_| Ok(None))
+    execute_with_cut(args, |_| Ok(None), None)
 }
 
 pub(crate) fn execute_with_cut(
     args: &[OsString],
     ordinary_cut: impl FnOnce(&Config) -> Result<Option<CatalogTaskCut>, Error>,
+    landing_registry: Option<LandingRegistry>,
 ) -> Result<Value, Error> {
     let (operation, path) = match args {
         [mode, path] if mode == "provision-empty" => (Operation::Provision { batch: false }, path),
@@ -181,7 +185,7 @@ pub(crate) fn execute_with_cut(
     } else {
         ordinary_cut(&config)?
     };
-    execute_operation(config, operation, cut)
+    execute_operation(config, operation, cut, landing_registry)
 }
 
 pub(crate) fn read_profile(path: &Path) -> Result<Config, Error> {
@@ -190,7 +194,7 @@ pub(crate) fn read_profile(path: &Path) -> Result<Config, Error> {
 
 #[allow(dead_code, reason = "used only by the stock flow-local binary")]
 pub(crate) fn provision_root(config: Config, cut: CatalogTaskCut) -> Result<Value, Error> {
-    execute_operation(config, Operation::ProvisionRoot, Some(cut))
+    execute_operation(config, Operation::ProvisionRoot, Some(cut), None)
 }
 
 /// Shared owner operation for direct and selection-scoped ordinary skips.
@@ -224,6 +228,7 @@ fn execute_operation(
     config: Config,
     operation: Operation<'_>,
     ordinary_cut: Option<CatalogTaskCut>,
+    landing_registry: Option<LandingRegistry>,
 ) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake { .. });
     let evaluate_only = matches!(
@@ -254,9 +259,25 @@ fn execute_operation(
         return Err(INVALID);
     }
     let deployment = config.deployment();
+    let mut budget = 1_000_000usize;
+    let mut meter = |n| {
+        budget = budget.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
+        Ok(())
+    };
+    let calendar = config.calendar(&mut meter)?;
+    let landing = config.registered_landing();
+    let slot = if let Some((landing, day)) = landing {
+        let midnight = day.checked_mul(86_400).ok_or(INVALID)?;
+        if calendar.resolve_local(midnight, &mut meter)? != [midnight] {
+            return Err(INVALID);
+        }
+        Some(landing.slot(&deployment, day)?)
+    } else {
+        None
+    };
     let typed = config
         .orders()
-        .map(|orders| orders.prepare(&deployment.namespace))
+        .map(|orders| orders.prepare(&deployment.namespace, slot))
         .transpose()?;
     let derived = if let Some(key) = request_key {
         let typed = typed.as_ref().ok_or(INVALID)?;
@@ -271,13 +292,13 @@ fn execute_operation(
         }
         ordinary_cut
     };
-    let mut budget = 1_000_000usize;
-    let mut meter = |n| {
-        budget = budget.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
-        Ok(())
-    };
-    let calendar = config.calendar(&mut meter)?;
     let schedule = config.schedule(&calendar, derived, &mut meter)?;
+    if let Some((landing, day)) = landing {
+        let verify = landing_registry.ok_or(INVALID)?;
+        if provision || wake {
+            verify(landing, day)?;
+        }
+    }
     config.validate_database(uid)?;
     if let Operation::Skip {
         evaluation_id,

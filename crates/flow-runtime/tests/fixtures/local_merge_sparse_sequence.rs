@@ -23,7 +23,7 @@ use flow_runtime::{
 use flow_store::native_task::{
     DailyPredecessorPolicy, DailySchedulePoint, OrderedCapturePass, ordered_sensor_run_id,
 };
-use std::os::unix::fs::MetadataExt;
+use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
 
 const TARGET: &str = "warehouse";
 const SENSOR: &str = "ordered-capture-sensor:sparse-orders";
@@ -328,6 +328,102 @@ enum CaptureMode<'a> {
     Ordinary(&'a Path),
 }
 
+struct LandingRegistry {
+    path: PathBuf,
+    pin: Value,
+    crossed_space: String,
+    p3_only: String,
+}
+
+impl LandingRegistry {
+    fn register(engine: &Path, private: &Path) -> Self {
+        let path = private.join("partition-registry");
+        let mapped = |verb: &str, args: &[&str]| {
+            json_reply(
+                command_as(engine, private, Some(OPERATOR))
+                    .args(["mapped", verb])
+                    .arg(&path)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap(),
+            )
+        };
+        let workspace = mapped(
+            "init-partitions",
+            &["command:r128:00000000000000000000000000000001"],
+        );
+        let register = |sequence: u32, days: &[i64]| {
+            let declaration = private.join(format!("partition-space-{sequence}.json"));
+            let members: Vec<_> = days
+                .iter()
+                .map(|&day| json!({"utc_day": day_value(day)}))
+                .collect();
+            write_config(
+                &declaration,
+                &json!({"kind": "partition_space", "payload": {"axes": ["utc_day"], "members": members}}),
+            );
+            assign_role(&declaration, OPERATOR);
+            mapped(
+                "register-partition",
+                &[
+                    declaration.to_str().unwrap(),
+                    &format!("command:r128:{sequence:032x}"),
+                ],
+            )["record_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let space = register(2, &[1, 3]);
+        let crossed_space = register(3, &[1, 3, 5]);
+        let p3_only = register(4, &[3]);
+        let pin = json!({
+            "registry": path,
+            "workspace_id": workspace["workspace_id"],
+            "space_revision": space,
+        });
+        Self {
+            path,
+            pin,
+            crossed_space,
+            p3_only,
+        }
+    }
+
+    fn coordinate(&self, deployment: &Deployment, day: i64) -> String {
+        let limits = Limits {
+            bytes: 4096,
+            depth: 16,
+            nodes: 256,
+            integer_digits: 20,
+        };
+        let asset = AssetPayload::Key(
+            AssetKey::new(&deployment.namespace, &["orders-landing".into()], limits).unwrap(),
+        )
+        .record(limits)
+        .unwrap();
+        AssetCoordinate {
+            asset_key_id: asset["record_id"].as_str().unwrap().into(),
+            scope: DeploymentScope {
+                name: vec!["scheduled-orders".into()],
+                account_scope: deployment.namespace.clone(),
+                resource_scope: deployment.incarnation.clone(),
+            },
+            partition: Some(PartitionCoordinate {
+                space_revision_id: self.pin["space_revision"].as_str().unwrap().into(),
+                values: [("utc_day".into(), day_value(day))].into(),
+            }),
+        }
+        .id(limits)
+        .unwrap()
+    }
+}
+
+fn day_value(day: i64) -> Value {
+    json!({"tag": "int", "decimal": day.to_string()})
+}
+
 enum CaptureReadback {
     Direct(Value),
     Backfill {
@@ -464,7 +560,7 @@ fn capture_sequence<const N: usize>(
     };
     const DAY: i64 = 86_400;
     let tzif = utc_calendar();
-    let schedule = |action: &str, profile: &Path, args: &[&str]| {
+    let schedule_command = |action: &str, profile: &Path, args: &[&str]| {
         let mut command = match console {
             None => {
                 let mut command = command_as(engine, private, Some(OPERATOR));
@@ -478,16 +574,35 @@ fn capture_sequence<const N: usize>(
                 command
             }
         };
-        json_reply(
-            command
-                .arg(action)
-                .arg(profile)
-                .args(args)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap(),
-        )
+        command
+            .arg(action)
+            .arg(profile)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
     };
+    let schedule = |action: &str, profile: &Path, args: &[&str]| {
+        json_reply(schedule_command(action, profile, args))
+    };
+    let registry = std::env::var_os("RUSTFLOW_TEST_REGISTERED_LANDING").map(|_| {
+        assert!(matches!(mode, CaptureMode::Direct));
+        LandingRegistry::register(engine, private)
+    });
+    // Observe physical files only as a fixture oracle. Selection below uses
+    // exclusively the accepted native materialization records.
+    let objects = workspace.join("cas").join(&deployment.namespace);
+    let inventory = || {
+        fs::read_dir(&objects)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                assert!(entry.file_type().unwrap().is_file());
+                entry.file_name()
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let mut expected_objects = inventory();
 
     struct Occurrence {
         capture: EmptyCapture,
@@ -548,10 +663,40 @@ fn capture_sequence<const N: usize>(
                      "evaluation_limit": 2, "expected_cursor_revision": 0},
         });
         config[field] = orders;
+        if let Some(registry) = registry.as_ref().filter(|_| rows.is_some()) {
+            config["registered_landing"] = registry.pin.clone();
+        }
         let profile = private.join(format!("{trigger}.json"));
         write_config(&profile, &config);
         assign_role(&profile, OPERATOR);
 
+        if let Some(registry) = registry.as_ref().filter(|_| day == 1) {
+            let wrong_profile = profile.with_extension("wrong.json");
+            let write_wrong = |space: &str| {
+                let mut wrong = config.clone();
+                wrong["registered_landing"]["space_revision"] = json!(space);
+                write_config(&wrong_profile, &wrong);
+                assign_role(&wrong_profile, OPERATOR);
+            };
+            let absent = format!("partition_space:{}", blob_digest(b"unregistered space"));
+            for space in [&absent, &registry.p3_only] {
+                write_wrong(space);
+                refused(
+                    schedule_command(action, &wrong_profile, &[]),
+                    "DAILY_OPERATOR_REGISTERED_LANDING_REFUSED",
+                );
+            }
+            assert!(inventory().is_empty());
+            assert!(fs::read_dir(&handoff).unwrap().next().is_none());
+            let original = schedule(action, &profile, &[]);
+            assert_eq!(original["status"], "provisioned");
+            write_wrong(&registry.crossed_space);
+            refused(
+                schedule_command(action, &wrong_profile, &[]),
+                "DAILY_OPERATOR_PROVISION_REFUSED",
+            );
+            eprintln!("registered_landing unregistered_space=refused missing_day=refused crossed_space=refused");
+        }
         let provisioned = schedule(action, &profile, &[]);
         assert_eq!(provisioned["status"], "provisioned");
         assert_eq!(provisioned["request_key"], request_key);
@@ -637,16 +782,38 @@ fn capture_sequence<const N: usize>(
         assert_eq!(&receipt.completion.fence.deployment, store.deployment());
         let commit = &receipt.completion.commit;
         assert_eq!(store.lookup(commit).unwrap().as_ref(), Some(&receipt));
-        assert_eq!(
-            store.materializations(commit).unwrap().len(),
-            usize::from(rows.is_some())
-        );
-        if rows.is_none() {
+        let items = store.materializations(commit).unwrap();
+        assert_eq!(items.len(), usize::from(rows.is_some()));
+        if let Some(rows) = rows {
+            let artifact = ArtifactRef::local(
+                &deployment.namespace,
+                &blob_digest(rows.as_bytes()),
+                rows.len() as u64,
+            )
+            .unwrap();
+            assert_eq!(items[0].artifact, artifact);
+            if let Some(registry) = &registry {
+                assert_eq!(items[0].coordinate, registry.coordinate(&deployment, day));
+                eprintln!(
+                    "registered_landing revision={day} materialization={} coordinate={}",
+                    items[0].id, items[0].coordinate
+                );
+            }
+            let name = artifact.local_blob_name().unwrap();
+            assert_eq!(fs::read(objects.join(&name)).unwrap(), rows.as_bytes());
+            expected_objects.insert(name.into());
+        } else {
             assert_eq!(
                 receipt.completion.outcome,
                 capture.outcome_digest().unwrap()
             );
         }
+        assert_eq!(inventory(), expected_objects, "CAS files after poll {day}");
+        eprintln!(
+            "scheduled_capture revision={day} materializations={} cas_files={}",
+            items.len(),
+            expected_objects.len()
+        );
         let checkpoint = store.checkpoint(STREAM).unwrap();
         assert_eq!(checkpoint.revision, capture.revision().unwrap());
         assert_eq!(
@@ -662,6 +829,38 @@ fn capture_sequence<const N: usize>(
             readback,
         }
     });
+    if let Some(registry) = &registry {
+        let path = private.join("stale-registration.json");
+        let handoff = workspace.join("stale-registration");
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        assign_role(&handoff, OPERATOR);
+        let mut stale: Value =
+            serde_json::from_slice(&fs::read(&occurrences[0].profile).unwrap()).unwrap();
+        stale["trigger"] = json!("stale-registration");
+        stale["commands_dir"] = json!(handoff);
+        write_config(&path, &stale);
+        assign_role(&path, OPERATOR);
+        let store = SqliteTaskStore::open_read_only(native).unwrap();
+        let checkpoint = store.checkpoint(STREAM).unwrap();
+        assert_eq!(
+            schedule("provision-batch", &path, &[])["status"],
+            "provisioned"
+        );
+        refused(
+            schedule_command("wake-once", &path, &[]),
+            "DAILY_OPERATOR_ADMISSION_UNCONFIRMED",
+        );
+        assert_eq!(store.checkpoint(STREAM).unwrap(), checkpoint);
+        assert!(
+            store
+                .lookup_trigger_run("stale-registration", "schedule-tick-v1:86400")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(inventory(), expected_objects);
+        fs::rename(&registry.path, registry.path.with_extension("offline")).unwrap();
+        eprintln!("registered_landing stale_predecessor=refused replay_registry=offline");
+    }
     // Recover the original receipts without their source exports.
     for occurrence in &occurrences {
         fs::remove_file(&occurrence.snapshot).unwrap();
@@ -669,6 +868,35 @@ fn capture_sequence<const N: usize>(
     for occurrence in &occurrences {
         match &occurrence.readback {
             CaptureReadback::Direct(wake) => {
+                if occurrence.capture.revision() == Some(3) {
+                    let args = [
+                        wake["evaluation"]["id"].as_str().unwrap(),
+                        wake["selected"]["request_key"].as_str().unwrap(),
+                    ];
+                    let original = schedule("inspect", &occurrence.profile, &args);
+                    let mut pinned: Value =
+                        serde_json::from_slice(&fs::read(&occurrence.profile).unwrap()).unwrap();
+                    pinned["inputs"] = original["target"]["inputs"].clone();
+                    pinned["output_contract"] = original["target"]["output_contract"].clone();
+                    let pin_profile = occurrence.profile.with_extension("pinned.json");
+                    let write_pin = |profile: &Value| {
+                        write_config(&pin_profile, profile);
+                        assign_role(&pin_profile, OPERATOR);
+                    };
+                    write_pin(&pinned);
+                    assert_eq!(schedule("inspect", &pin_profile, &args), original);
+                    let partition = MaterializedOutputContract::new(vec![sparse_slot("P3")])
+                        .unwrap()
+                        .digest();
+                    assert_ne!(pinned["output_contract"], partition);
+                    pinned["output_contract"] = json!(partition);
+                    write_pin(&pinned);
+                    let output = schedule_command("provision-batch", &pin_profile, &[]);
+                    refused(output, "INVALID_DAILY_OPERATOR_CONFIG");
+                    eprintln!(
+                        "scheduled_capture revision=3 alternate_output_pin=INVALID_DAILY_OPERATOR_CONFIG"
+                    );
+                }
                 let commands = || {
                     ["wake.command", "occurrence.command"]
                         .map(|name| fs::read(occurrence.handoff.join(name)).unwrap())
@@ -708,6 +936,11 @@ fn capture_sequence<const N: usize>(
             }
         }
     }
+    assert_eq!(
+        inventory(),
+        expected_objects,
+        "CAS files after capture replay"
+    );
     occurrences.map(|occurrence| (occurrence.capture, occurrence.receipt))
 }
 
@@ -1037,6 +1270,7 @@ fn check_pair_with_policy(
     } else {
         [BODY, P3_BODY]
     };
+    let registered_landing = std::env::var_os("RUSTFLOW_TEST_REGISTERED_LANDING").is_some();
     let ([first, empty, third], [first_commit, third_commit], empty_receipt, native_capture) =
         if let Some(engine) = capture_engine {
             assign_role(&private, OPERATOR);
@@ -1228,9 +1462,10 @@ fn check_pair_with_policy(
         }
     });
     assert_ne!(input1.id, input3.id);
+    assert_ne!(input1.artifact, input3.artifact);
     assert_eq!(
         input1.coordinate == input3.coordinate,
-        capture_engine.is_some()
+        capture_engine.is_some() && !registered_landing
     );
     let [b1, b3] = [&p1.batch, &p3.batch];
     let [original, successor] =
@@ -3079,6 +3314,7 @@ fn check_pair_with_policy(
             .unwrap();
         let exact3 = ConsumptionConfirmation::parse_retained(&raw3, namespace).unwrap();
         assert!(successor.intent.matches_confirmation(&exact3));
+        assert_eq!(exact3.applied(), successor.intent.inputs());
         assert_eq!(exact3.changed_rows(), 1);
         let native3 = store.lookup(commit3).unwrap().unwrap();
         assert_eq!(native3.completion.fence.invocation, successor.id);
@@ -3141,6 +3377,22 @@ fn check_pair_with_policy(
         assert_eq!(applied, 2);
         assert_eq!(count, 2);
         assert_eq!(actual, third_body.as_bytes());
+        let applied_in_order = db
+            .prepare("SELECT operation, confirmation FROM receipts ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            applied_in_order,
+            [
+                (original.intent.operation().to_owned(), raw),
+                (successor.intent.operation().to_owned(), raw3)
+            ]
+        );
         assert_eq!(fs::read(&pair_path).unwrap(), unchanged_pair);
         let final_db = fs::read(&dest).unwrap();
         if sensor {
@@ -3209,6 +3461,15 @@ fn check_pair_with_policy(
             "not_admitted"
         );
         assert_eq!(fs::read(&dest).unwrap(), final_db);
+        let replay = SqliteTaskStore::open_read_only(&native).unwrap();
+        assert_eq!(replay.lookup(commit).unwrap().as_ref(), Some(&receipt));
+        assert_eq!(replay.lookup(commit3).unwrap().as_ref(), Some(&native3));
+        eprintln!(
+            "sparse_owner_pair distinct_coordinates={} p1_blob={} p3_blob={} receipt_order=1,3 replay=exact",
+            input1.coordinate != input3.coordinate,
+            input1.artifact.blob_digest(),
+            input3.artifact.blob_digest(),
+        );
         if let Some(checked) = &checked {
             checked.verify_after_ordered_binding(&native);
             let (_, later) = sensor_cut.as_ref().unwrap();

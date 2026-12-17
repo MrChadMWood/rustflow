@@ -53,7 +53,16 @@ pub(crate) struct Config {
     pub(super) wake: Option<Wake>,
     empty_orders: Option<Orders>,
     batch_orders: Option<Orders>,
+    registered_landing: Option<RegisteredLanding>,
     pub(crate) ordinary_root: Option<OrdinaryRoot>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegisteredLanding {
+    pub(crate) registry: PathBuf,
+    pub(crate) workspace_id: String,
+    pub(crate) space_revision: String,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +163,14 @@ impl Config {
             })
             || (config.request_key().is_some() && first != last)
             || (config.empty_orders.is_some() && config.batch_orders.is_some())
+            || config.registered_landing.as_ref().is_some_and(|landing| {
+                config.batch_orders.is_none()
+                    || config.second_of_day != Some(0)
+                    || !landing.registry.is_absolute()
+                    || !flow_model::identity::is_event_id("workspace", &landing.workspace_id)
+                    || flow_model::asset::content_ref(&landing.space_revision, "partition_space")
+                        .is_err()
+            })
             || config
                 .empty_orders
                 .as_ref()
@@ -213,6 +230,14 @@ impl Config {
 
     pub(crate) fn orders(&self) -> Option<&Orders> {
         self.empty_orders.as_ref().or(self.batch_orders.as_ref())
+    }
+
+    #[allow(
+        dead_code,
+        reason = "the private provisioner refuses all typed orders profiles"
+    )]
+    pub(crate) fn registered_landing(&self) -> Option<(&RegisteredLanding, i64)> {
+        self.registered_landing.as_ref().zip(self.first_day)
     }
 
     pub(crate) fn validate_database(&self, uid: u32) -> Result<(), Error> {

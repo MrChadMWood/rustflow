@@ -225,7 +225,8 @@ def run(detached):
     fresh = reconcile or (len(sys.argv) == 4 and sys.argv[2] == "--sensor-fresh-writer")
     checked = len(sys.argv) == 5 and sys.argv[2] == "--sensor-pass-runtime"
     runtime = checked or (len(sys.argv) == 5 and sys.argv[2] == "--sensor-runtime")
-    installed_capture = len(sys.argv) == 6 and sys.argv[3:5] == [
+    registered_landing = len(sys.argv) == 7 and sys.argv[6] == "--registered-landing"
+    installed_capture = (len(sys.argv) == 6 or registered_landing) and sys.argv[3:5] == [
         "--sparse-associated", "--installed-capture",
     ]
     pass_catalog = len(sys.argv) == 6 and sys.argv[3] == "--exact-pass-static"
@@ -268,7 +269,7 @@ def run(detached):
     check(
         len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
-        "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
+        "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL [--registered-landing]] "
         "| [--ordered-sensor | --checked-ordered-sensor | --exact-pass-sensor] FLOW_LOCAL "
         "| --two-ordered-consumers FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| --two-ordered-held-passive FLOW (or FLOW_LOCAL for the direct-daily control) "
@@ -448,6 +449,8 @@ def run(detached):
         }
         if installed_capture or cross_run or ordered_sensor:
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
+        if installed_capture and registered_landing:
+            env["RUSTFLOW_TEST_REGISTERED_LANDING"] = "1"
         if checked_ordered or checked_catalog:
             env["RUSTFLOW_TEST_CHECKED_ORDERED"] = "1"
         if managed_capture:
