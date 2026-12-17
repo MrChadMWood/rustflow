@@ -400,6 +400,7 @@ JOURNEYS = (
             journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
+            journey("daily_backfill_campaign", "--prior-day-policy", name="daily_backfill_prior_day_policy"),
             journey("daily_backfill_registered_membership"),
             journey("manual_policy_bypass"),
             journey("ordinary_capture_declaration"),
@@ -486,6 +487,8 @@ JOURNEYS = (
                     "local_preview",
                     "ordinary_hold",
                     "control_dag",
+                    "ordinary_familiar_tasks",
+                    "ordinary_failure_reexecution",
                 ),
             )
         ),
@@ -528,6 +531,8 @@ JOURNEYS = (
                     "ordinary_placement",
                     "ordinary_worker_registration",
                     "ordinary_yaml_json",
+                    "ordinary_familiar_tasks",
+                    "ordinary_failure_reexecution",
                 ),
             ),
             journey("ordinary_recovery", "--postgres", "--live-source",
@@ -558,6 +563,8 @@ JOURNEYS = (
             ),
             journey("ordinary_postgres_preprovision", "--pairs", "1"),
             journey("ordinary_postgres_independent_hosts", name="postgres-independent-hosts"),
+            journey("backend_parity"),
+            journey("backend_parity", "--concurrent-kill", name="postgres-concurrent-kill"),
             journey("ordinary_fault_boundaries", "--cancel-race", name="fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--cancel-race", "--postgres", name="postgres-fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--run-cancel-race", name="fault-run-cancel-race"),
@@ -591,6 +598,7 @@ JOURNEYS = (
             journey("ordered_pending_postgres", "--case", "load-failure", name="postgres-ordered-load-failure"),
             journey("ordered_pending_postgres", "--case", "correction", name="postgres-ordered-correction"),
             journey("load_failure_pending"),
+            journey("ordinary_postgres_remote_destination", name="postgres-remote-destination"),
             journey("ordinary_shared_join"),
             journey("ordinary_route_claim_race"),
             postgres("ordinary_route_claim_race"),
@@ -999,7 +1007,7 @@ class Gate:
         if script == "ordinary_postgres_preprovision.py":
             # This journey is pinned to the measured stock 16.4 fixture.
             args.extend(("--wheel-sha256", wheel_digest))
-        elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
+        elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
             args.extend(("--image", self.args.pg_image))
         log = lane / f"{spec.name}.log"
         with timed(f"{lane.name}/{spec.name} ({log})"):

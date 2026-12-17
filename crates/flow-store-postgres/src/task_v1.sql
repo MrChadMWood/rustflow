@@ -10,7 +10,12 @@ CREATE TABLE flow_native_v1.deployment (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     namespace text COLLATE "C" NOT NULL,
     incarnation text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
-    active boolean NOT NULL
+    active boolean NOT NULL,
+    -- Physical database identity captured whenever authority is installed:
+    -- cluster system identifier, database OID and this table's OID. A logical
+    -- restore (new database, other cluster or pg_restore --clean) copies the
+    -- old value and therefore comes up inactive until deliberately activated.
+    physical_binding text COLLATE "C" NOT NULL CHECK (physical_binding ~ '^[0-9]+:[0-9]+:[0-9]+$')
 );
 
 CREATE TABLE flow_native_v1.worker (

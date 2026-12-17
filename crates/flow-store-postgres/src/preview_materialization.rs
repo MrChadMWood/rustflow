@@ -643,9 +643,13 @@ fn inspect_snapshot<T>(
     check_format(&mut tx)?;
     let row = tx
         .query_opt(
-            "SELECT d.incarnation, d.active FROM flow_native_v1.deployment d
-             JOIN flow_native_v1.preview_materialization_v1 m USING (singleton, incarnation)
-             WHERE d.singleton AND d.namespace = $1",
+            concat!(
+                "SELECT d.incarnation, d.active AND d.physical_binding = ",
+                physical_binding!(),
+                " FROM flow_native_v1.deployment d
+                 JOIN flow_native_v1.preview_materialization_v1 m USING (singleton, incarnation)
+                 WHERE d.singleton AND d.namespace = $1"
+            ),
             &[&NAMESPACE],
         )?
         .ok_or(Rejection::Conflict)?;

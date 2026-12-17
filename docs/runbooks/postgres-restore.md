@@ -32,9 +32,19 @@ with an untrusted dump, or for failover.
    ```
 
    Set owner-private file permissions for the dump and profile. A freshly
-   loaded dump can still say `active=true`; only quarantine prevents a worker
-   from reaching it at this point. Never publish the destination socket or
-   credentials just because `pg_restore` succeeded.
+   loaded dump can still store `active=true`, but native commands treat it as
+   inactive: authority is bound to the physical database that installed it
+   (cluster system identifier, database OID and the deployment table's OID),
+   so every claim, renewal, completion and registration from the copied
+   incarnation is refused until `activate`. Keep the quarantine anyway; it
+   protects the dump's data and the physical-clone case below. Never publish
+   the destination socket or credentials just because `pg_restore` succeeded.
+
+   The binding covers logical restores (a new database, another cluster, or
+   `pg_restore --clean` into the original database). A physical clone (base
+   backup, PITR, storage snapshot or promoted replica) keeps the same physical
+   identity and therefore its stored authority; fence it externally and use
+   this staged route before exposing it.
 
 Create an absolute, owner-private JSON profile (mode `0600`, trusted path
 without symlinks). Substitute the actual target socket path, socket UID, port,

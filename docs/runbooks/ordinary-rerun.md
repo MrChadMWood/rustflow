@@ -321,6 +321,28 @@ input contracts are not accepted through this operation. The same eligibility, h
 before target creation. Diagnostic reports do not include either source file.
 Do not put secrets in either file.
 
+A fix that changes any task declaration, such as an input binding, codec,
+retry policy or asset key, changes the contract under which the retained
+results were accepted. Both dry-run and execution refuse it before creating a
+target, importing either file or dispatching work, with `repair changes a task
+declaration or input/output contract`. Other refused edits (helpers, imports,
+signatures, comments or unselected bodies) keep the message `repair requires
+distinct explicitly selected tasks and changes confined to exactly those
+bodies`. Neither refusal reuses or recomputes anything. To apply a changed
+contract, run the changed source as a new run with a fresh store; it executes
+every task under the new declarations and leaves the original history intact.
+
+### Walk the whole failure and re-execution story
+
+`tests/installed/ordinary_failure_reexecution.py WHEEL [--postgres]` runs one
+artifact-enabled branching DAG through this page in a clean venv: an interior
+failure, `resume`, a missing and restored output artifact, a compatible body
+repair, a refused contract change recomputed as a new run, from-failure
+downstream selection, a selected task alone, `--include-upstream` from the
+final join, an arbitrary succeeded node with both expansions, and explicit
+producer recomputation without a backup. Each linked revision is read back
+without the source, repair files or artifact store.
+
 ## Continue a linked target after runner exit
 
 Use the existing target database and the exact original source. If the target

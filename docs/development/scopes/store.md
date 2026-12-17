@@ -184,7 +184,31 @@ Replay of the same authorization is exact. Another authorization, a
 crossed commit or day, a successful stage, or cancellation refuses before
 any write. A repaired campaign is outside the inactive copy boundary below.
 
-Partial, failed, repaired, unresolved or mixed execution histories are outside this
+A campaign can declare a prior-day `predecessor` policy (format 100
+`daily_campaign_disposition`): `satisfied_by` is `task_success` (the previous
+member's stage succeeded and its day settled, including completed empty) or
+`materialization` (its stage accepted a materialization of the day slot that
+settled through a confirmed apply). `on_unsatisfied` is `wait_for_repair`,
+`skip` or `fail_before_execution`; the decision is the shared single-day
+`partition::predecessor::condition::decide` over the settled predecessor.
+The first selected member is the scope origin. Because a day reaches the
+frontier only after its predecessor settles, a running, held or unaccepted
+predecessor always waits. `gate_daily_campaign_day` decides the frontier day
+in one write: wait-for-repair reports the exact unsatisfied evidence and
+leaves the prefix; skip or failure before execution inserts the disposition
+and advances the prefix without preparing, reserving or dispatching an apply.
+Without wait-for-repair, a day whose own stage failed definitively (and has no
+issued repair) settles as `stage_failed`, so later days see a failed
+predecessor; a settled failure can no longer be repaired. A skip or failure
+before execution is not success, so it leaves the next day unsatisfied too.
+Apply preparation, claim and dispatch gating, and settlement recompute the
+same decision; a completed-empty day cannot settle past an unsatisfied
+materialization condition. Each retained disposition is recomputed from the
+immutable predecessor evidence on read; a crossed outcome or reason is a
+format error. Concurrent writers in separate processes return the one retained
+decision. An absent policy keeps the original declaration bytes and behavior.
+
+Partial, failed, repaired, disposed, unresolved or mixed execution histories are outside this
 passive boundary. Both the original's deactivation and the new identity fence
 native writes; neither establishes physical stop. Activation remains refused
 until there is supported old-side fencing and an exact destination handoff.
@@ -195,6 +219,7 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --la
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-repair
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --prior-day-policy
 ```
 
 #### Held work against retry, rerun and new backfills (R32-W15)
@@ -734,6 +759,32 @@ This is a native local entry point tested with the atomic SQLite destination
 inbox. It does not enable grouped sensors, checked-sensor scopes, the stock
 singleton orders merge, passive copies of grouped history, or PostgreSQL
 grouped execution.
+
+#### Stock PostgreSQL ordered destination
+
+`flow capture ordered-* --destination-postgres` replaces the local inbox file
+with an external PostgreSQL destination for strict plain delivery. The native
+side is unchanged: the same consumption kind, scope binding, ordered gate,
+dispatch authorization, hold and audited reconciliation. The adapter
+(`flow-cli` `ordinary_capture/remote_postgres.rs`) implements
+`LandingDestination` for `flow_runtime::capture_inbox::dispatch_ordered_local_landing`,
+which verifies the exact local landing bytes before reservation. Its
+`apply_once` writes those bytes and a receipt keyed by the stable operation in
+one destination transaction; `DestinationLookup` and
+`DestinationReconciliation` read them back through a separate, verified
+read-only lookup role. An ambiguous reply permits one lookup and never a
+second apply. Repeat delivery of a settled or held attempt returns before any
+destination connection. The destination schema and receipt are specified in
+[the destination format](../../formats/postgres-ordered-destination.md).
+
+Native cases: `cargo test -p flow-cli --bin flow-local remote_postgres --
+--include-ignored` with `RUSTFLOW_TEST_DESTINATION_POSTGRES` set to a
+disposable PostgreSQL 16 superuser keyword DSN over a private Unix socket
+(trust authentication). The ignored case drops the COMMIT reply through an
+in-test TCP proxy, reattaches by operation, refuses a second submission and
+an unavailable, denied or writable lookup role, and detects changed effect
+bytes. The installed journey is
+`tests/installed/ordinary_postgres_remote_destination.py WHEEL`.
 
 #### Retained capture freshness evidence
 
@@ -1656,7 +1707,7 @@ backfill plan reads refuse `once` declarations.
 
 ##### Manual resolution of a held ordinary once task
 
-Format 100 adds `once_reconciliation` (`preview_once.sql`,
+Format 101 adds `once_reconciliation` (`preview_once.sql`,
 `preview_once/resolution.rs`). `reconcile_preview_once` records an
 operator-confirmed scalar result (`null`, boolean or integer) for the exact
 held attempt and hold generation of an unresolved or cancelled ordinary once

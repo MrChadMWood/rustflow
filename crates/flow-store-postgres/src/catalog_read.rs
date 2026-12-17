@@ -458,8 +458,13 @@ fn pin_deployment(
     check_format(tx)?;
     if tx
         .query_opt(
-            "SELECT 1 FROM flow_native_v1.deployment
-        WHERE singleton AND namespace = $1 AND incarnation = $2 AND active = $3",
+            concat!(
+                "SELECT 1 FROM flow_native_v1.deployment
+                 WHERE singleton AND namespace = $1 AND incarnation = $2
+                   AND (active AND physical_binding = ",
+                physical_binding!(),
+                ") = $3"
+            ),
             &[&deployment.namespace, &deployment.incarnation, &active],
         )?
         .is_none()

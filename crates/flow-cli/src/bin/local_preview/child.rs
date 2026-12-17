@@ -495,33 +495,46 @@ pub fn verify_repair(
     repaired: &str,
     tasks: &[String],
 ) -> Result<()> {
-    verify_static(
+    repair_verdict(static_reply(
         python,
         serde_json::json!({
             "version": 1, "original": original.source, "tasks": original.tasks,
             "repaired": repaired, "repair_tasks": tasks,
         }),
-    )
-    .map_err(|_| Error::RepairMismatch)
+    ))
+}
+
+/// The verifier's fixed replies carry no source text. A declaration or
+/// input/output contract change is reported apart from other refused edits.
+fn repair_verdict(reply: Result<Vec<u8>>) -> Result<()> {
+    match reply.as_deref() {
+        Ok(b"OK") => Ok(()),
+        Ok(b"CONTRACT") => Err(Error::RepairContract),
+        _ => Err(Error::RepairMismatch),
+    }
 }
 
 fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
+    match static_reply(python, request) {
+        Ok(reply) if reply == b"OK" => Ok(()),
+        _ => Err(Error::Contract),
+    }
+}
+
+fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
     let frame = serde_json::to_vec(&request).map_err(|_| Error::Contract)?;
     let deadline = Deadline {
         local: Instant::now() + Duration::from_secs(5),
         unix_ms: i64::MAX,
     };
-    match exchange(
+    exchange(
         Launch::Direct(python),
         "flow_sdk._local_repair",
         &frame,
         Vec::new(),
         || deadline.live(),
         None,
-    ) {
-        Ok(reply) if reply == b"OK" => Ok(()),
-        _ => Err(Error::Contract),
-    }
+    )
 }
 
 enum RequestWriter {
@@ -890,6 +903,23 @@ fn exchange_frames(
 mod tests {
     use super::*;
     use std::{collections::BTreeMap, fs, os::unix::fs::OpenOptionsExt};
+
+    #[test]
+    fn repair_contract_change_is_distinct_from_other_refusals() {
+        assert!(repair_verdict(Ok(b"OK".to_vec())).is_ok());
+        assert!(matches!(
+            repair_verdict(Ok(b"CONTRACT".to_vec())),
+            Err(Error::RepairContract)
+        ));
+        for reply in [
+            Ok(Vec::new()),
+            Ok(b"OK\n".to_vec()),
+            Ok(b"CONTRACT\n".to_vec()),
+            Err(Error::Child),
+        ] {
+            assert!(matches!(repair_verdict(reply), Err(Error::RepairMismatch)));
+        }
+    }
 
     #[test]
     #[ignore = "requires already-provisioned Linux roles; use tools/probe_ordinary_trusted_exchange.py"]

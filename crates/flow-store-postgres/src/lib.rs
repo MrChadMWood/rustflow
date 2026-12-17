@@ -13,6 +13,21 @@ use flow_model::preview_submission::PreviewSubmission;
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 use transaction_sql::{TransactionSql, Verified};
 
+/// The current physical database identity, compared with the binding stored
+/// when deployment authority was installed. Only an exact match is active, so
+/// a logically restored copy (another database, another cluster or a dump
+/// reloaded with `pg_restore --clean`) is inactive until recovery activation.
+/// Physical clones (base backup, PITR, storage snapshot) keep this identity.
+macro_rules! physical_binding {
+    () => {
+        "(SELECT c.system_identifier::text || ':' || db.oid::text || ':'
+                 || pg_catalog.to_regclass('flow_native_v1.deployment')::oid::text
+            FROM pg_catalog.pg_control_system() c
+            CROSS JOIN pg_catalog.pg_database db
+           WHERE db.datname = pg_catalog.current_database())"
+    };
+}
+
 mod bundle;
 #[cfg(target_os = "linux")]
 mod catalog_read;
@@ -208,7 +223,12 @@ impl PostgresTasks {
             &[&deployment.incarnation],
         )?;
         tx.execute(
-            "INSERT INTO flow_native_v1.deployment (namespace, incarnation, active) VALUES ($1, $2, true)",
+            concat!(
+                "INSERT INTO flow_native_v1.deployment (namespace, incarnation, active, physical_binding)
+                 VALUES ($1, $2, true, ",
+                physical_binding!(),
+                ")"
+            ),
             &[&deployment.namespace, &deployment.incarnation],
         )?;
         Ok(())
@@ -314,8 +334,14 @@ fn expired_in(tx: &mut impl TransactionSql, limit: u32) -> Result<Vec<Invocation
 
 const INSPECT_DEPLOYMENT: &str = "SELECT 1 FROM flow_native_v1.deployment
          WHERE singleton AND namespace = $1 AND incarnation = $2";
-const LOCK_ACTIVE_DEPLOYMENT: &str = "SELECT 1 FROM flow_native_v1.deployment
-         WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE";
+// Authority counts only on the physical database that installed it.
+const LOCK_ACTIVE_DEPLOYMENT: &str = concat!(
+    "SELECT 1 FROM flow_native_v1.deployment
+     WHERE singleton AND namespace = $1 AND incarnation = $2 AND active
+       AND physical_binding = ",
+    physical_binding!(),
+    " FOR SHARE"
+);
 
 fn inspect_deployment(tx: &mut impl TransactionSql, deployment: &Deployment) -> Result<(), Error> {
     tx.query_opt(
@@ -349,11 +375,29 @@ fn verify_attach_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
     Ok(())
 }
 
+/// Effective authority: the active flag only counts on the physical database
+/// that installed it. Returns `(active flag, physically bound)`.
+fn deployment_activity(tx: &mut impl TransactionSql) -> Result<(bool, bool), Error> {
+    let row = tx.query_one(
+        concat!(
+            "SELECT active, physical_binding = ",
+            physical_binding!(),
+            " FROM flow_native_v1.deployment WHERE singleton"
+        ),
+        &[],
+    )?;
+    Ok((row.try_get(0)?, row.try_get(1)?))
+}
+
 // Call inside inspect, which checks the exact deployment in this snapshot.
 fn require_active_snapshot(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if tx
         .query_opt(
-            "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND active",
+            concat!(
+                "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND active
+                   AND physical_binding = ",
+                physical_binding!()
+            ),
             &[],
         )?
         .is_none()
@@ -388,6 +432,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                     AND tgfoid = to_regprocedure('flow_native_v1.protect_absolute_cutoff()'))
                    OR (tgrelid = to_regclass('flow_native_v1.preview_object_plan') AND tgname = 'protect_object_plan'
                     AND tgfoid = to_regprocedure('flow_native_v1.protect_object_plan()'))))
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+                  WHERE attrelid = to_regclass('flow_native_v1.deployment')
+                    AND attname = 'physical_binding' AND attnotnull AND NOT attisdropped)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                   WHERE attrelid = to_regclass('flow_native_v1.placement_head')
                     AND attname = 'installed_preview' AND NOT attisdropped)

@@ -25,7 +25,9 @@ impl PostgresTasks {
         verify: bool,
     ) -> Result<(), Error> {
         let mut tx = transaction(client)?;
-        let active = lock_deployment(&mut tx, copied)?;
+        // Clear the copied flag even when the physical binding already makes
+        // this copy inactive, so activation is the only way to restore authority.
+        let active = lock_deployment_flag(&mut tx, copied)?;
         require_supported_restore(&mut tx, copied)?;
         if verify {
             validate_history(&mut tx, copied)?;
@@ -45,8 +47,12 @@ impl PostgresTasks {
         check_format(&mut tx)?;
         let active = tx
             .query_opt(
-                "SELECT active FROM flow_native_v1.deployment
-                 WHERE singleton AND namespace = $1 AND incarnation = $2",
+                concat!(
+                    "SELECT active AND physical_binding = ",
+                    physical_binding!(),
+                    " FROM flow_native_v1.deployment
+                     WHERE singleton AND namespace = $1 AND incarnation = $2"
+                ),
                 &[&expected.namespace, &expected.incarnation],
             )?
             .ok_or(Rejection::Inactive)?
@@ -99,7 +105,11 @@ impl PostgresTasks {
              WHERE state IN ('active', 'retry_waiting') OR (state = 'ready' AND epoch > 0);",
         )?;
         tx.execute(
-            "UPDATE flow_native_v1.deployment SET incarnation = $1, active = true",
+            concat!(
+                "UPDATE flow_native_v1.deployment
+                    SET incarnation = $1, active = true, physical_binding = ",
+                physical_binding!()
+            ),
             &[&fresh.incarnation],
         )?;
         tx.commit()?;
@@ -107,25 +117,49 @@ impl PostgresTasks {
     }
 }
 
+/// Lock the expected deployment and return its effective authority: the
+/// active flag on the physical database that installed it.
 pub(super) fn lock_deployment(
     tx: &mut Transaction<'_>,
     copied: &Deployment,
 ) -> Result<bool, Error> {
+    let (active, bound) = lock_deployment_state(tx, copied)?;
+    Ok(active && bound)
+}
+
+/// Lock the expected deployment and return its stored active flag. A
+/// restored copy can carry `true` while physically unbound; recovery must
+/// clear (fence) that flag before validation or activation.
+pub(super) fn lock_deployment_flag(
+    tx: &mut Transaction<'_>,
+    copied: &Deployment,
+) -> Result<bool, Error> {
+    Ok(lock_deployment_state(tx, copied)?.0)
+}
+
+fn lock_deployment_state(
+    tx: &mut Transaction<'_>,
+    copied: &Deployment,
+) -> Result<(bool, bool), Error> {
     validate(valid_deployment(copied))?;
     check_format(tx)?;
     // Exclusive against every ordinary writer, not passive snapshot reads.
-    Ok(tx
+    let row = tx
         .query_opt(
-            "SELECT active FROM flow_native_v1.deployment
-         WHERE singleton AND namespace = $1 AND incarnation = $2 FOR UPDATE",
+            concat!(
+                "SELECT active, physical_binding = ",
+                physical_binding!(),
+                " FROM flow_native_v1.deployment
+                 WHERE singleton AND namespace = $1 AND incarnation = $2 FOR UPDATE"
+            ),
             &[&copied.namespace, &copied.incarnation],
         )?
-        .ok_or(Rejection::Inactive)?
-        .try_get(0)?)
+        .ok_or(Rejection::Inactive)?;
+    Ok((row.try_get(0)?, row.try_get(1)?))
 }
 
 fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
-    let active = lock_deployment(tx, copied)?;
+    let active = lock_deployment_flag(tx, copied)?;
     require_supported_restore(tx, copied)?;
     if active {
         return Err(Rejection::Conflict.into());

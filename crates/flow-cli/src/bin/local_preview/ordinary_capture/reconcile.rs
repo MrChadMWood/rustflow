@@ -1,4 +1,5 @@
-//! Read-only verification of a fixed inbox's original terminal delivery.
+//! Read-only verification of a fixed inbox's, or the stock PostgreSQL
+//! destination's, original terminal delivery.
 
 use super::*;
 use flow_model::native_consumption::{
@@ -7,12 +8,20 @@ use flow_model::native_consumption::{
 use flow_runtime::{
     destination_inbox::InboxRecovery,
     protected_consumption::{
-        HeldLookup, lookup_held, protected_consumption_commit, reconcile_held,
+        DestinationLookup, DestinationReconciliation, HeldLookup, lookup_held,
+        protected_consumption_commit, reconcile_held,
     },
 };
 
+/// Where the original receipt is looked up: the local inbox file, or the
+/// stock PostgreSQL destination through its separate read-only lookup role.
+pub(super) enum Source<'a> {
+    Inbox(&'a str),
+    RemotePostgres,
+}
+
 pub(super) struct Selector<'a> {
-    path: &'a Path,
+    source: Source<'a>,
     attempt: &'a str,
     generation: i64,
     uid: u32,
@@ -21,7 +30,7 @@ pub(super) struct Selector<'a> {
 
 impl<'a> Selector<'a> {
     pub(super) fn new(
-        path: &'a str,
+        source: Source<'a>,
         attempt: &'a str,
         generation: &str,
         uid: u32,
@@ -32,7 +41,7 @@ impl<'a> Selector<'a> {
             return Err(Error::InboxConfig);
         }
         Ok(Self {
-            path: Path::new(path),
+            source,
             attempt,
             generation,
             uid,
@@ -82,16 +91,68 @@ pub(super) fn original(
     }
     let mut writer = PostgresTasks::attach(endpoint.connect(false)?, authority.clone())?;
     writer.check_reconciliation_authority()?;
-    validate_file(selector.path, selector.uid)?;
+    let path = match selector.source {
+        Source::Inbox(path) => Path::new(path),
+        Source::RemotePostgres => {
+            if selector.orders.is_some() {
+                return Err(Error::InboxConfig);
+            }
+            let endpoint =
+                super::remote_postgres::Endpoint::from_env(super::remote_postgres::LOOKUP_DSN)?;
+            let mut lookup =
+                super::remote_postgres::Lookup::new(Some(endpoint), scope, &hold.writes);
+            return settle(
+                reader,
+                &mut writer,
+                &mut lookup,
+                id,
+                scope,
+                hold,
+                fence,
+                actor,
+                reason,
+            );
+        }
+    };
+    validate_file(path, selector.uid)?;
     let scope_digest = scope.digest();
     let mut inbox = match selector.orders {
         Some(orders) => {
-            InboxRecovery::open_orders(selector.path, &scope_digest, hold.writes.clone(), orders)
+            InboxRecovery::open_orders(path, &scope_digest, hold.writes.clone(), orders)
         }
-        None => InboxRecovery::open(selector.path, &scope_digest, hold.writes.clone()),
+        None => InboxRecovery::open(path, &scope_digest, hold.writes.clone()),
     }
     .map_err(|_| Error::InboxUnconfirmed)?;
-    let HeldLookup::Confirmed { held, confirmation } = lookup_held(&writer, &mut inbox, id)? else {
+    settle(
+        reader,
+        &mut writer,
+        &mut inbox,
+        id,
+        scope,
+        hold,
+        fence,
+        actor,
+        reason,
+    )
+}
+
+/// Look up the exact original operation read-only and, only on a verified
+/// receipt, record the audited reconciliation of the same held attempt.
+#[allow(clippy::too_many_arguments)]
+fn settle<D: DestinationLookup + DestinationReconciliation>(
+    reader: &PostgresTasks,
+    writer: &mut PostgresTasks,
+    destination: &mut D,
+    id: &InvocationId,
+    scope: &ConsumptionScope,
+    hold: flow_model::native_hold::HoldDetails,
+    fence: Fence,
+    actor: StableKey,
+    reason: StableKey,
+) -> Result<OrderedConsumptionStatus> {
+    let authority = reader.deployment();
+    let HeldLookup::Confirmed { held, confirmation } = lookup_held(&*writer, destination, id)?
+    else {
         return Err(Error::InboxUnconfirmed);
     };
     if held.hold != hold || held.intent.scope() != scope {
@@ -102,10 +163,11 @@ pub(super) fn original(
         held: *held,
         actor,
         reason,
-        commit: key(&protected_consumption_commit(&fence))?,
+        commit: StableKey::new(&protected_consumption_commit(&fence))
+            .map_err(|_| Error::InboxConfig)?,
         confirmation: *confirmation,
     };
-    let result = reconcile_held(&mut writer, &mut inbox, &request, |candidate| {
+    let result = reconcile_held(writer, destination, &request, |candidate| {
         &candidate.authority == authority && candidate.held.hold == hold
     })?;
     if result.receipt.completion.fence != fence {
