@@ -420,6 +420,24 @@ impl SqliteTaskStore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) fn prepare_scoped_sensor_submission<'a>(
+        invocation: &'a Invocation,
+        placement: &'a [u8],
+        writes: &'a flow_model::protected_admission::WriteSet,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
+        Self::prepare_submission(
+            invocation,
+            Some(placement),
+            &[],
+            Some(writes),
+            None,
+            None,
+            true,
+            false,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn prepare_campaign_stage_submission(
         invocation: &Invocation,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {

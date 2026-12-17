@@ -19,7 +19,8 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, SqliteTaskStore,
+        CommandError, MAX_CATALOG_SENSOR_TARGETS, MappedSensorTarget, SensorEvaluationOrigin,
+        SensorTargetSlice, SqliteTaskStore,
     },
 };
 use serde::Deserialize;
@@ -57,6 +58,14 @@ struct Config {
     target_inputs: Option<PathBuf>,
     targets: Option<Vec<TargetConfig>>,
     mapped_condition: Option<PathBuf>,
+    target_slice: Option<TargetSliceConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetSliceConfig {
+    asset: String,
+    partition: String,
 }
 
 #[derive(Deserialize)]
@@ -147,12 +156,14 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
         config.target_inputs,
         config.targets,
         config.mapped_condition.as_ref(),
+        config.target_slice.as_ref(),
     ) {
-        (1, Some(plan), Some(task), Some(inputs), None, None)
-        | (3, Some(plan), Some(task), Some(inputs), None, Some(_)) => {
+        (1, Some(plan), Some(task), Some(inputs), None, None, None)
+        | (3, Some(plan), Some(task), Some(inputs), None, Some(_), None)
+        | (4, Some(plan), Some(task), Some(inputs), None, Some(_), Some(_)) => {
             vec![TargetConfig { plan, task, inputs }]
         }
-        (2, None, None, None, Some(targets), None)
+        (2, None, None, None, Some(targets), None, None)
             if (2..=MAX_CATALOG_SENSOR_TARGETS).contains(&targets.len()) =>
         {
             targets
@@ -211,6 +222,12 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
     let source = read(&config.source, 2048)?;
     let source = std::str::from_utf8(&source).map_err(|_| CONFIG)?;
     let source_pin = blob_digest(source.as_bytes());
+    let scope = config
+        .target_slice
+        .as_ref()
+        .map(|scope| SensorTargetSlice::new(&scope.asset, &scope.partition))
+        .transpose()
+        .map_err(|_| CONFIG)?;
 
     let selection = config
         .mapped_condition
@@ -231,7 +248,11 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
                 let [target] = cuts.as_slice() else {
                     return Err(CONFIG);
                 };
-                Ok((selection.open(uid, profile)?, selection.query()?, *target))
+                let target = scope.as_ref().map_or_else(
+                    || MappedSensorTarget::from(*target),
+                    |scope| MappedSensorTarget::from((*target, scope)),
+                );
+                Ok((selection.open(uid, profile)?, selection.query()?, target))
             })
             .transpose()
     };

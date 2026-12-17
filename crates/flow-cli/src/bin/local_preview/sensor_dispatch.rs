@@ -134,7 +134,7 @@ pub(super) fn execute(profile: &Path, python: &Path) -> Result<Value, Error> {
         return Err(BINDING);
     }
     let run = store
-        .create_or_get_trigger_run(&config.trigger, &request)
+        .prepare_catalog_sensor_dispatch(&config.trigger, &request)
         .map_err(|_| NATIVE)?;
     let planned = store.plan_catalog_trigger_task(&run).map_err(|_| NATIVE)?;
     if planned.as_ref() != Some(&invocation) {

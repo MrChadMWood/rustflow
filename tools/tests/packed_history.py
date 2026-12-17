@@ -1,12 +1,12 @@
 """Exercise installed bounded packs and their retained original batches."""
 
+import argparse
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
@@ -25,7 +25,7 @@ def pin_bytes(root, pin):
     return data
 
 
-def journey(flow, root):
+def journey(flow, root, inactive_reader=None):
     work = root / "workspace"
     archive, catalog, control = (work / name for name in ("archive", "catalog", "control"))
     detached = root / "detached"
@@ -36,9 +36,9 @@ def journey(flow, root):
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
 
-    def invoke(*args, error=None):
+    def invoke(*args, error=None, console=flow):
         result = subprocess.run(
-            [flow, *args], cwd=root, env=env, capture_output=True, timeout=30,
+            [console, *args], cwd=root, env=env, capture_output=True, timeout=30,
         )
         if error:
             assert result.returncode and not result.stdout, result
@@ -230,6 +230,79 @@ def journey(flow, root):
     for pin, manifest in old_batches:
         for reference in [pin, manifest["parquet"]]:
             (detached_originals / reference["path"]).write_bytes(pin_bytes(archive, reference))
+
+    if inactive_reader is not None:
+        # The stock producer's old reader still pins the original archive
+        # directory. The inactive check never opens the enrollment or source.
+        inactive_pin = root / "inactive-ack-pin.json"
+        unavailable = "HISTORY_BATCH_UNAVAILABLE"
+
+        def inspect_inactive(db, directory=archive, run=None, error=None):
+            args = [] if run is None else ["--run", run]
+            return invoke("history", "inspect-batch", directory, inactive_pin, "--inactive-db", db,
+                          *args, console=inactive_reader, error=error)
+
+        private_json(inactive_pin, old_batches[0][0])
+        inspect_inactive(native, error=unavailable)
+        target_dir = root / "inactive"
+        target_dir.mkdir(mode=0o700)
+        target = target_dir / "native.sqlite"
+        recovery_source = ["--db", native, "--expect-incarnation", incarnation]
+        assert not invoke("recovery-deactivate", *recovery_source)["active"]
+        copy = invoke("recovery-copy", *recovery_source, "--target-db", target)
+        assert (copy["namespace"], copy["incarnation"], copy["active"]) == (namespace, incarnation, False)
+        assert target.stat().st_ino != native.stat().st_ino
+        native.rename(root / "offline-native.sqlite")
+        source.rename(root / "offline-tasks.py")
+        control.rename(root / "offline-control")
+        assert not native.exists() and not source.exists() and not control.exists()
+
+        initial_target = target.read_bytes()
+        for index, (pin, manifest) in enumerate(old_batches):
+            private_json(inactive_pin, pin)
+            expected = invoke("history", "inspect-batch", archive, inactive_pin)
+            expected["ack_evidence"] = "inactive_sqlite_ack_and_caller_retained_manifest_pin"
+            result = inspect_inactive(target)
+            assert result == expected == inspect_inactive(target, detached_originals)
+            assert result["events"] == [events[event] for event in manifest["member_ids"]]
+            assert inspect_inactive(target, run=run) == dict(expected, run=run)
+            assert inspect_inactive(target, run="unmatched-run") == dict(
+                expected, run="unmatched-run", status="no_match", events=[],
+            )
+            private_json(root / f"inactive-batch-{index}.json", result)
+
+        pin, manifest = old_batches[0]
+        private_json(inactive_pin, pin)
+        damaged = target_dir / "damaged.sqlite"
+        for statement, params in (
+            ("UPDATE history_batch SET manifest_hash = NULL, manifest_size = NULL WHERE id = ?",
+             (manifest["batch_id"],)),
+            ("UPDATE accepted SET digest = ? WHERE commit_id = ?",
+             ("sha256:" + "0" * 64, manifest["member_ids"][0])),
+        ):
+            shutil.copyfile(target, damaged)
+            damaged.chmod(0o600)
+            with closing(sqlite3.connect(damaged)) as db:
+                assert db.execute(statement, params).rowcount == 1
+                db.commit()
+            inspect_inactive(damaged, run="unmatched-run", error=unavailable)
+            damaged.unlink()
+
+        # The successor head and newer packs cannot fill a missing original.
+        path = archive / manifest["parquet"]["path"]
+        withheld = root / "withheld-original"
+        path.rename(withheld)
+        try:
+            inspect_inactive(target, error=unavailable)
+            assert not path.exists()
+        finally:
+            withheld.rename(path)
+        assert inspect_inactive(target)["manifest"] == pin
+        assert target.read_bytes() == initial_target
+        assert snapshot(archive) == final_archive
+        assert snapshot(old_generation) == old_generation_files
+        assert (catalog / "catalog-v1.json").read_bytes() == pin_bytes(catalog, successor)
+
     # Take the entire enrolled workspace offline together. Leave its original
     # files intact; detached reads below are separate processes with just pins.
     work.rename(root / "offline-workspace")
@@ -332,8 +405,15 @@ def journey(flow, root):
 
 
 if __name__ == "__main__":
-    flow = Path(sys.argv[1]).resolve(strict=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("flow", type=Path, help="stock producer console")
+    parser.add_argument("--inactive-reader", type=Path, help="also verify inactive ACKs with this console")
+    args = parser.parse_args()
+    flow = args.flow.resolve(strict=True)
     assert flow.is_file() and flow.name == "flow"
+    reader = args.inactive_reader.resolve(strict=True) if args.inactive_reader is not None else None
     with tempfile.TemporaryDirectory(prefix="rf-packed-history-") as temp:
-        journey(flow, Path(temp).resolve())
+        journey(flow, Path(temp).resolve(), reader)
     print("Stock history pack: pending export replay, detached original and packed rows, and fault refusals verified.")
+    if reader is not None:
+        print("Inactive copy: original SQL ACKs and rows verified against retained archive paths; invalid evidence refused.")

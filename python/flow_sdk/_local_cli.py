@@ -920,6 +920,9 @@ def main(argv=None):
     inspect_batch.add_argument(
         "ack_pin", metavar="ACK_PIN", help="absolute owner-private manifest pin file"
     )
+    inspect_batch.add_argument(
+        "--inactive-db", metavar="SQLITE", help="also verify the original ACK and rows in this inactive SQLite database"
+    )
     inspect_batch.add_argument("--run", metavar="RUN", help="show only events for one exact run")
     inspect_pack = history_commands.add_parser(
         "inspect-pack", help="verify a detached pack and inspect one exact run", allow_abbrev=False
@@ -1277,6 +1280,8 @@ def main(argv=None):
             request = args, None
         elif options.command == "history" and options.operation == "inspect-batch":
             args = ["history", "inspect-batch", options.archive, options.ack_pin]
+            if options.inactive_db is not None:
+                args.extend(("--inactive-db", options.inactive_db))
             if options.run is not None:
                 args.extend(("--run", options.run))
             request = args, None

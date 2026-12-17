@@ -2,8 +2,12 @@
 
 use crate::{
     MappedConditionQuery,
-    native_task::{SqliteTaskStore, TriggerCursor},
+    native_task::{CatalogRecoveryHold, CommandError, SqliteTaskStore, TriggerCursor},
     test_scratch::Scratch,
+};
+use flow_model::{
+    native_task::{Rejection, TaskCommands},
+    protected_admission::WriteScope,
 };
 use serde_json::{Value, json};
 use std::{
@@ -17,6 +21,7 @@ use std::{
 };
 
 const TRIGGER: &str = "ordinary-sensor-v1:mapped-condition-v1:installed";
+const SCOPED_TRIGGER: &str = "ordinary-sensor-v1:mapped-slice-v1:";
 const EVALUATOR: &str = r#"from flow_sdk.local import task
 
 @task
@@ -199,6 +204,258 @@ impl Journey {
         })
     }
 
+    fn scoped(&self, trigger: &str, occurrence: &str, partition: &str) -> Value {
+        let mut profile = self.config.clone();
+        profile["version"] = json!(4);
+        profile["trigger"] = json!(format!("{SCOPED_TRIGGER}{trigger}"));
+        profile["occurrence"] = json!(occurrence);
+        profile["target_slice"] = json!({"asset":"load-output","partition":partition});
+        profile
+    }
+
+    fn scoped_dispatch(&self, profile: &Value, key: &Value) -> Value {
+        let mut dispatch = self.base();
+        for field in ["trigger", "target_plan", "target_task", "target_inputs"] {
+            dispatch[field] = profile[field].clone();
+        }
+        dispatch["request"] = key.clone();
+        dispatch
+    }
+
+    fn scope_refusal(&self, profile: &Value, output: Output, error: &str) {
+        assert!(
+            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(error),
+            "{output:?}"
+        );
+        let store = SqliteTaskStore::open_read_only(&self.file("native.db")).unwrap();
+        let trigger = profile["trigger"].as_str().unwrap();
+        let occurrence = profile["occurrence"].as_str().unwrap();
+        assert_eq!(
+            store.trigger_cursor(trigger).unwrap(),
+            TriggerCursor::default()
+        );
+        assert!(
+            store
+                .lookup_trigger_evaluation(trigger, occurrence)
+                .unwrap()
+                .is_none()
+        );
+        let requests = store.catalog_sensor_requests(trigger, None, 2).unwrap();
+        assert!(requests.requests.is_empty());
+    }
+
+    fn scoped_journey(&self, suppressed: [(MappedConditionQuery<'_>, &str); 3]) {
+        self.select(&self.original_selector);
+        // Different trigger/cursor and a different cut, but the same durable target.
+        fs::remove_file(self.file("same-cut-ready")).unwrap();
+        fs::remove_file(self.file("same-cut-commit")).unwrap();
+        let first = self.scoped("first", "original", "day-1");
+        let mut other = self.scoped("other", "racing", "day-1");
+        other["target_plan"] = json!(self.file("crossed.json"));
+        other["source"] = json!(self.file("waiting-source"));
+        let original = thread::scope(|scope| {
+            let loser = scope.spawn(|| {
+                self.command_at("evaluate", &other, Some(&self.python), "scoped-racing.json")
+            });
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !self.file("same-cut-ready").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "other scoped trigger did not start"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            let winner = self.evaluate(&first);
+            write(&self.file("same-cut-commit"), b"");
+            let winner = accepted(winner);
+            let proposed: Value =
+                serde_json::from_slice(&fs::read(self.file("same-cut-ready")).unwrap()).unwrap();
+            assert_eq!(proposed["revision"], 0);
+            assert_ne!(
+                winner["requests"][0]["catalog_cut"],
+                proposed["request"]["catalog_cut"]
+            );
+            self.scope_refusal(&other, loser.join().unwrap(), "SENSOR_TARGET_IN_FLIGHT");
+            winner
+        });
+        for (query, decision) in suppressed {
+            self.select(&self.selection(query));
+            let reply = accepted(self.evaluate(&self.scoped("quiet", decision, "day-1")));
+            assert_eq!(reply["condition"]["candidates"][0]["decision"], decision);
+            assert_eq!(reply["requests"], json!([]));
+        }
+        self.select(&self.original_selector);
+        let key = original["requests"][0]["key"].as_str().unwrap();
+        let trigger = first["trigger"].as_str().unwrap();
+        let mut store = SqliteTaskStore::open(&self.file("native.db")).unwrap();
+        assert_eq!(
+            store
+                .trigger_cursor(&format!("{SCOPED_TRIGGER}quiet"))
+                .unwrap(),
+            TriggerCursor {
+                revision: 3,
+                value: vec![3]
+            },
+        );
+        let request = store
+            .lookup_catalog_sensor_request(trigger, key)
+            .unwrap()
+            .unwrap();
+        assert!(store.lookup_trigger_run(trigger, key).unwrap().is_none());
+        assert!(store.create_or_get_trigger_run(trigger, &request).is_err());
+        assert!(store.lookup_trigger_run(trigger, key).unwrap().is_none());
+        assert!(store.pending_trigger_requests(4).unwrap().is_empty());
+        drop(store);
+
+        let mut crossed = first.clone();
+        crossed["target_slice"]["partition"] = json!("day-2");
+        let crossed_replay = self.evaluate(&crossed);
+        assert!(!crossed_replay.status.success());
+        assert!(String::from_utf8_lossy(&crossed_replay.stderr).contains("SENSOR_CONFLICT"));
+        crossed["occurrence"] = json!("crossed-new-occurrence");
+        let crossed_request = self.evaluate(&crossed);
+        assert!(!crossed_request.status.success());
+        assert!(String::from_utf8_lossy(&crossed_request.stderr).contains("SENSOR_CONFLICT"));
+        let rediscovered = accepted(self.evaluate(&self.scoped("first", "again", "day-1")));
+        assert_eq!(rediscovered["requests"], original["requests"]);
+
+        let dispatch = self.scoped_dispatch(&first, &original["requests"][0]["key"]);
+        let mut crossed_dispatch = dispatch.clone();
+        crossed_dispatch["target_plan"] = json!(self.file("crossed.json"));
+        let refused = self.command("dispatch", &crossed_dispatch, Some(&self.python));
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("SENSOR_DISPATCH_BINDING_MISMATCH")
+        );
+        let mut store = SqliteTaskStore::open(&self.file("native.db")).unwrap();
+        assert!(store.lookup_trigger_run(trigger, key).unwrap().is_none());
+        let run = store
+            .prepare_catalog_sensor_dispatch(trigger, &request)
+            .unwrap();
+        drop(store); // lose run-creation reply before ACK
+
+        other["occurrence"] = json!("queued");
+        other["source"] = self.config["source"].clone();
+        self.scope_refusal(&other, self.evaluate(&other), "SENSOR_TARGET_IN_FLIGHT");
+
+        // Same exact scalar cut and request key as the first trigger, different slice.
+        let independent = self.scoped("independent", "original", "day-2");
+        let independent = accepted(self.evaluate(&independent));
+        assert_eq!(independent["requests"], original["requests"]);
+        let independent_dispatch = self.scoped_dispatch(
+            &self.scoped("independent", "original", "day-2"),
+            &independent["requests"][0]["key"],
+        );
+        let independent =
+            accepted(self.command("dispatch", &independent_dispatch, Some(&self.python)));
+        assert_eq!(independent["value"], false);
+        let delivered = accepted(self.command("dispatch", &dispatch, Some(&self.python)));
+        assert_eq!(delivered["value"], false);
+        assert_eq!(
+            delivered["receipt"]["completion"]["fence"]["invocation"]["run"],
+            run.id
+        );
+        assert_ne!(delivered["receipt"], independent["receipt"]);
+
+        // A fresh evaluation can reserve the first scope after native success.
+        other["occurrence"] = json!("after-native-success");
+        let other_reply = accepted(self.evaluate(&other));
+        let other_request = &other_reply["requests"][0]["key"];
+        let held_dispatch = self.scoped_dispatch(&other, other_request);
+        let mut store = SqliteTaskStore::open(&self.file("native.db")).unwrap();
+        let other_trigger = other["trigger"].as_str().unwrap();
+        let other_request = store
+            .lookup_catalog_sensor_request(other_trigger, other_request.as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let held_run = store
+            .prepare_catalog_sensor_dispatch(other_trigger, &other_request)
+            .unwrap();
+        let held_invocation = store.plan_catalog_trigger_task(&held_run).unwrap().unwrap();
+        let worker = store
+            .register_worker("scoped-sensor-expired-dispatch")
+            .unwrap();
+        let claim = store
+            .claim(&held_invocation.id, &worker, 1)
+            .unwrap()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !store.expired(64).unwrap().contains(&held_invocation.id) {
+            assert!(Instant::now() < deadline, "scoped claim did not expire");
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(store);
+        for _ in 0..2 {
+            let held = self.command("dispatch", &held_dispatch, Some(&self.python));
+            assert!(held.status.success(), "{held:?}");
+            let held: Value = serde_json::from_slice(&held.stdout).unwrap();
+            assert_eq!(
+                held,
+                json!({"status":"held","invocation":claim.fence.invocation})
+            );
+        }
+        let reader = SqliteTaskStore::open_read_only(&self.file("native.db")).unwrap();
+        let evidence = reader
+            .read_catalog_invocation(&held_invocation.id)
+            .unwrap()
+            .unwrap();
+        let Some(CatalogRecoveryHold::Scoped(hold)) = evidence.recovery_hold else {
+            panic!("expected original scoped native hold");
+        };
+        assert!(evidence.accepted.is_none());
+        assert_eq!(hold.summary.attempt, claim.fence.attempt);
+        assert_eq!(hold.summary.epoch, 1);
+        let [
+            WriteScope::Asset {
+                asset,
+                partition: Some(partition),
+            },
+        ] = hold.writes.scopes()
+        else {
+            panic!("expected one explicit native asset slice");
+        };
+        assert_eq!(
+            (asset.as_str(), partition.as_str()),
+            ("load-output", "day-1")
+        );
+        drop(reader);
+        let blocked = self.scoped("held-contender", "original", "day-1");
+        self.scope_refusal(&blocked, self.evaluate(&blocked), "SENSOR_TARGET_IN_FLIGHT");
+        let independent_later = self.scoped("after-independent-success", "original", "day-2");
+        let independent_later_reply = accepted(self.evaluate(&independent_later));
+        assert_eq!(independent_later_reply["requests"], original["requests"]);
+        let independent_later_dispatch = self.scoped_dispatch(
+            &independent_later,
+            &independent_later_reply["requests"][0]["key"],
+        );
+        assert_eq!(
+            accepted(self.command("dispatch", &independent_later_dispatch, Some(&self.python)))["value"],
+            false
+        );
+        let same = accepted(self.evaluate(&self.scoped("first", "after-peer-hold", "day-1")));
+        assert_eq!(same["requests"], original["requests"]);
+        let unavailable = self.file("missing-python");
+        let cas = self.file("cas");
+        let offline = self.file("unavailable-cas");
+        fs::rename(&cas, &offline).unwrap();
+        let replay = accepted(self.command("evaluate", &first, Some(&unavailable)));
+        assert_eq!(replay, original);
+        assert_eq!(
+            accepted(self.command("dispatch", &dispatch, Some(&unavailable))),
+            delivered
+        );
+        assert!(!cas.exists());
+        fs::rename(offline, cas).unwrap();
+        let store = SqliteTaskStore::open_read_only(&self.file("native.db")).unwrap();
+        assert_eq!(
+            store.trigger_cursor(trigger).unwrap(),
+            TriggerCursor {
+                revision: 3,
+                value: vec![3]
+            }
+        );
+    }
+
     pub(super) fn run(
         flow: OsString,
         workspace: &Path,
@@ -379,6 +636,7 @@ impl Journey {
                 value: vec![6]
             }
         );
+        journey.scoped_journey(suppressed);
         journey
     }
 
@@ -417,5 +675,19 @@ impl Journey {
             ),
             before
         );
+
+        let db = self.file("native.db");
+        let copy = self.file("copied.db");
+        let mut store = SqliteTaskStore::open(&db).unwrap();
+        store.deactivate().unwrap();
+        assert!(matches!(
+            SqliteTaskStore::restore_inactive(&db, &copy),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(!copy.exists());
+        assert!(matches!(
+            store.activate_restored(),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
     }
 }
