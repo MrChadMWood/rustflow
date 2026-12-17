@@ -326,13 +326,13 @@ def main(argv=None):
         ("append-inbox-init", "create a private SQLite materialization inbox"),
         ("append-inbox-record", "record an exact sealed JSON landing (or a declared group) once in the inbox"),
         ("append-inbox-recover", "hold an expired inbox delivery without reapplying it"),
-        ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
+        ("ordered-init", "bind a fixed local inbox or PostgreSQL destination to the first PostgreSQL orders landing"),
         ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
         ("ordered-placement", "activate one placement revision for the PostgreSQL ordered destinations"),
-        ("ordered-deliver", "deliver one exact PostgreSQL orders landing (or a declared group) to the bound inbox"),
+        ("ordered-deliver", "deliver one exact PostgreSQL orders landing (or a declared group) to the bound inbox or PostgreSQL destination"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
-        ("ordered-reconcile", "confirm an authorized held delivery from its original local inbox receipt"),
+        ("ordered-reconcile", "confirm an authorized held delivery from its original inbox or destination receipt"),
         ("run-linked", "run an ordinary DAG with an exact accepted capture as input"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
@@ -404,7 +404,13 @@ def main(argv=None):
                 help="declare (init) or use an atomic source-order group contract on the plain inbox",
             )
             if verb in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
-                operation.add_argument("--destination", metavar="INBOX", required=True)
+                target = operation.add_mutually_exclusive_group(required=True)
+                target.add_argument("--destination", metavar="INBOX")
+                target.add_argument(
+                    "--destination-postgres", action="store_true",
+                    help="stock PostgreSQL destination: writer via RUSTFLOW_DESTINATION_POSTGRES_DSN, "
+                         "read-only lookup via RUSTFLOW_DESTINATION_LOOKUP_DSN",
+                )
             if verb != "ordered-init":
                 operation.add_argument("--target-incarnation", required=True)
                 operation.add_argument("--cut", type=int, required=True)
@@ -1762,6 +1768,13 @@ def main(argv=None):
                 args.extend((os.path.abspath(options.plan), os.path.abspath(options.placement)))
             elif options.operation.startswith("ordered-"):
                 reader = getattr(options, "reader", None)
+                remote = getattr(options, "destination_postgres", False)
+                if remote:
+                    if (options.normalize_orders or options.merge_orders or options.grouped
+                            or getattr(options, "sensor_evaluation", None)
+                            or getattr(options, "worker_incarnation", None)):
+                        raise ValueError("--destination-postgres supports strict plain delivery only")
+                    args.append("remote-postgres")
                 if options.normalize_orders or options.merge_orders:
                     if options.operation != "ordered-init" and reader is None:
                         raise ValueError("orders normalization or merge requires the exact historical --reader")
@@ -1786,7 +1799,7 @@ def main(argv=None):
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),
                                  os.path.abspath(options.prior_plan) if options.prior_plan else ""))
-                if options.operation in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
+                if options.operation in ("ordered-init", "ordered-deliver", "ordered-reconcile") and not remote:
                     args.append(os.path.abspath(options.destination))
                 if options.operation == "ordered-reconcile":
                     args.extend((options.attempt, str(options.hold_generation)))
