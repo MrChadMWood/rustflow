@@ -1533,11 +1533,19 @@ authorized gated routes through the trusted `run_gated_once` and
   decision. A risk-labelled deliberate repeat is separate history. It runs
   only through an explicit `run_once_replacement`, which runs once.
 
-The SQLite check uses `release_without_repeat`. PostgreSQL has only
-`release_stopped_and_assessed`, which refuses a gated original with
-`Conflict` and leaves the hold unchanged. A gated PostgreSQL hold stays held
-until once recovery or held resolution handles it. `ready_gated_once` is a hint and can list a guard-blocked
-candidate. Reservation refuses it.
+Both stores use `release_without_repeat` on both routes. It records no
+assessment and no repeat decision, and it replays the exact decision. A
+different decision for the same hold is `Conflict`. The assessed
+`release_stopped_and_assessed` still refuses a gated original with `Conflict`
+and leaves the hold unchanged. On PostgreSQL,
+`exclusion_release_race_and_inactive_restore_keep_one_decision` also checks
+the following. Two operators race on one hold and the later one is refused.
+Queued repeats stay blocked while the winner is uncommitted. A plain scoped
+write is refused the exclusion-only kind. A staged inactive copy reads and
+validates the history and rejects an altered kind, reason or guard set. After
+activation the new incarnation keeps the original authority's record and
+cannot re-record it. `ready_gated_once` is a hint and can list a
+guard-blocked candidate. Reservation refuses it.
 
 #### Regrouping checks (R32-P33/W25)
 

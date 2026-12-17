@@ -9,11 +9,18 @@
 //! `lease_loss_keeps_admission_and_hold_and_new_runs_cannot_bypass_it` used,
 //! after a hard PostgreSQL server restart.
 
-use std::{convert::Infallible, thread, time::Duration};
+use std::{
+    convert::Infallible,
+    thread,
+    time::{Duration, Instant},
+};
 
 use flow_model::{
     identity::blob_digest,
-    native_hold::{HoldDetails, HoldReason, StoppedAndAssessed},
+    native_hold::{
+        ExclusionReleaseRecord, ExclusionReleaseSelection, HoldDetails, HoldReason,
+        StoppedAndAssessed,
+    },
     native_repeat::RepeatRisk,
     native_task::{
         Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
@@ -242,6 +249,17 @@ fn admit_and_lose_lease(
     let hold = assert_held(store, &original.id, scopes);
     assert_eq!(hold.summary.attempt, fence.attempt);
     (fence, hold)
+}
+
+fn release_selection(store: &PostgresTasks, hold: &HoldDetails) -> ExclusionReleaseSelection {
+    ExclusionReleaseSelection {
+        authority: store.deployment().clone(),
+        invocation: hold.summary.invocation.clone(),
+        attempt: key(&hold.summary.attempt),
+        hold_generation: hold.summary.generation,
+        actor: key("operator"),
+        reason: key("retire-without-repeat"),
+    }
 }
 
 fn assert_held(store: &PostgresTasks, id: &InvocationId, scopes: &WriteSet) -> HoldDetails {
@@ -655,8 +673,11 @@ fn completed_once_scope_is_not_repeated_but_new_logical_operations_follow_policy
     }
 }
 
-/// P32 and W20 on PostgreSQL. The operator release is the assessed exclusion
-/// release; it grants no repeat permission.
+/// P32 and W20 on PostgreSQL: after lease loss, the operator releases exclusion
+/// with `release_without_repeat` on both routes. It records no assessment and
+/// grants no repeat. Queued repeats do not start and the original stays
+/// unrepeatable. A deliberate override is separate recorded history that
+/// labels possible duplicate effects and still needs explicit dispatch.
 #[test]
 #[ignore = "run on a disposable PostgreSQL fixture"]
 fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
@@ -683,8 +704,8 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
         let ordinary = edited(&route.run("ordinary-after-release"));
         store.submit_scoped(&ordinary, &route.today()).unwrap();
 
-        // Nothing in the fixture runs external work; the callback stands in
-        // for a trusted adapter's exact stop and effect assessment.
+        // Nothing in the fixture runs external work. An assessed release needs
+        // a trusted stop/effect assessment and never covers a gated original.
         let assessment = StoppedAndAssessed {
             deployment: store.deployment().clone(),
             hold: hold.clone(),
@@ -693,9 +714,6 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
             evidence: blob_digest(b"fixture assessment"),
         };
         if matches!(route, Route::GatedAuthorized) {
-            // PostgreSQL has no exclusion-only release for a gated original
-            // (SQLite `release_without_repeat` does). The refusal changes
-            // nothing: the hold stays and queued repeats still cannot start.
             assert!(matches!(
                 store.release_stopped_and_assessed(&assessment, |_| true),
                 Err(Error::Rejected(Rejection::Conflict))
@@ -705,77 +723,99 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
                 store.inspect_hold(&original.id).unwrap(),
                 Some(hold.clone())
             );
-            original_not_redispatched(&mut store, route, &original, &scopes, Some(&fence), &worker);
-            gated_worker_refuses(&mut store, &queued_replacement, &scopes, &worker);
-            assert!(
-                store
-                    .claim_once(&queued_rerun.id, &worker, LEASE_MS)
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                store
-                    .claim(&ordinary.id, &worker, LEASE_MS)
-                    .unwrap()
-                    .is_none()
-            );
         }
-        let release_generation = if matches!(route, Route::Ungated) {
-            let receipt = store
-                .release_stopped_and_assessed(&assessment, |given| given == &assessment)
-                .unwrap();
-            assert_eq!(receipt.hold_generation, hold.summary.generation);
-            assert!(receipt.release_generation > hold.summary.generation);
-
-            let after_release = |store: &mut PostgresTasks, worker: &str| {
-                assert!(store.inspect_hold(&original.id).unwrap().is_none());
-                let record = store.lookup_hold_release(&original.id).unwrap().unwrap();
-                assert_eq!(record.hold, hold);
-                assert_eq!(record.receipt, receipt);
-                assert_eq!(store.lookup_once_recovery(&original.id).unwrap(), None);
-                assert_eq!(
-                    store.recover_expired(&original.id).unwrap(),
-                    Recovery::ExclusionReleased
-                );
-                original_not_redispatched(store, route, &original, &scopes, Some(&fence), worker);
-                gated_worker_refuses(store, &queued_replacement, &scopes, worker);
-                assert!(
-                    store
-                        .claim_once(&queued_rerun.id, worker, LEASE_MS)
-                        .unwrap()
-                        .is_none()
-                );
-                not_discovered(store, &[&queued_replacement.id, &queued_rerun.id]);
-                assert!(
-                    store
-                        .claim(&ordinary.id, worker, LEASE_MS)
-                        .unwrap()
-                        .is_none()
-                );
-            };
-            after_release(&mut store, &worker);
-            let export_only = edited(&route.run("export-after-release"));
-            store
-                .submit_scoped(&export_only, &writes(&[export(&route.run("export"))]))
-                .unwrap();
-            let export_fence = store
-                .claim(&export_only.id, &worker, LEASE_MS)
-                .unwrap()
-                .unwrap()
-                .fence;
-            succeed(
-                &mut store,
-                export_fence,
-                &route.run("export-after-release"),
-                b"export",
-            );
-            let mut reader = attach();
-            let reader_worker = reader.register_worker("reader-worker").unwrap();
-            after_release(&mut reader, &reader_worker);
-            Some(receipt.release_generation)
-        } else {
-            None
+        // The exclusion-only release needs no assessment because the retained
+        // once guards already cover the original possible dispatch.
+        let selection = release_selection(&store, &hold);
+        let stale = ExclusionReleaseSelection {
+            hold_generation: hold.summary.generation + 1_000,
+            ..selection.clone()
         };
+        assert!(matches!(
+            store.release_without_repeat(&stale),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+        assert_eq!(
+            store.inspect_hold(&original.id).unwrap(),
+            Some(hold.clone())
+        );
+        let record = store.release_without_repeat(&selection).unwrap();
+        assert_eq!(record.hold, hold);
+        assert_eq!(&record.authority, store.deployment());
+        assert_eq!(
+            (record.actor.as_str(), record.reason.as_str()),
+            ("operator", "retire-without-repeat")
+        );
+        assert_eq!(record.receipt.hold_generation, hold.summary.generation);
+        assert!(record.receipt.release_generation > hold.summary.generation);
+        assert_eq!(store.release_without_repeat(&selection).unwrap(), record);
+        // One retained decision per hold: a different envelope or the other
+        // release kind is refused and changes nothing.
+        let different = ExclusionReleaseSelection {
+            reason: key("different-reason"),
+            ..selection.clone()
+        };
+        assert!(matches!(
+            store.release_without_repeat(&different),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            store.release_stopped_and_assessed(&assessment, |_| true),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+
+        let after_release = |store: &mut PostgresTasks, worker: &str| {
+            assert!(store.inspect_hold(&original.id).unwrap().is_none());
+            assert_eq!(
+                store.lookup_exclusion_release(&original.id).unwrap(),
+                Some(record.clone())
+            );
+            // Release is not an assessment or a repeat authorization.
+            assert_eq!(store.lookup_hold_release(&original.id).unwrap(), None);
+            assert_eq!(store.lookup_once_recovery(&original.id).unwrap(), None);
+            assert_eq!(
+                store.recover_expired(&original.id).unwrap(),
+                Recovery::ExclusionReleased
+            );
+            assert_eq!(store.release_without_repeat(&selection).unwrap(), record);
+            original_not_redispatched(store, route, &original, &scopes, Some(&fence), worker);
+            gated_worker_refuses(store, &queued_replacement, &scopes, worker);
+            assert!(
+                store
+                    .claim_once(&queued_rerun.id, worker, LEASE_MS)
+                    .unwrap()
+                    .is_none()
+            );
+            not_discovered(store, &[&queued_replacement.id, &queued_rerun.id]);
+            // Asset guards remain for ordinary writers, too.
+            assert!(
+                store
+                    .claim(&ordinary.id, worker, LEASE_MS)
+                    .unwrap()
+                    .is_none()
+            );
+        };
+        after_release(&mut store, &worker);
+        // The released resource is usable by independent work.
+        let export_only = edited(&route.run("export-after-release"));
+        store
+            .submit_scoped(&export_only, &writes(&[export(&route.run("export"))]))
+            .unwrap();
+        let export_fence = store
+            .claim(&export_only.id, &worker, LEASE_MS)
+            .unwrap()
+            .unwrap()
+            .fence;
+        succeed(
+            &mut store,
+            export_fence,
+            &route.run("export-after-release"),
+            b"export",
+        );
+        let mut reader = attach();
+        let reader_worker = reader.register_worker("reader-worker").unwrap();
+        after_release(&mut reader, &reader_worker);
+        let release_generation = record.receipt.release_generation;
         let mut peer = attach();
         let peer_worker = peer.register_worker("peer-worker").unwrap();
 
@@ -839,4 +879,252 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
             })
         );
     }
+}
+
+fn pid(client: &mut Client) -> i32 {
+    client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+fn wait_for_lock(observer: &mut Client, blocked: i32, blocker: i32) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !observer
+        .query_one(
+            "SELECT $1 = ANY(pg_blocking_pids($2))",
+            &[&blocker, &blocked],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "expected {blocked} to wait for {blocker}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// P32 on PostgreSQL across concurrent operators and inactive restore. Two
+/// different exclusion-only decisions race on one gated hold: the second
+/// waits on the invocation, then sees the committed decision and is refused.
+/// While the winner is uncommitted, queued repeats still cannot start. A
+/// staged inactive copy reads and validates the retained exclusion-only
+/// history, rejects altered kind or envelope, and a fresh activation keeps
+/// the original authority's decision without letting it be re-recorded.
+#[test]
+#[ignore = "run on a disposable PostgreSQL fixture"]
+fn exclusion_release_race_and_inactive_restore_keep_one_decision() {
+    let mut store = initialize();
+    let lost = store.register_worker("lost-worker").unwrap();
+    let worker = store.register_worker("queued-worker").unwrap();
+    let mut released: Vec<(InvocationId, ExclusionReleaseRecord)> = Vec::new();
+    for route in ROUTES {
+        let original = invocation(&route.run("race-original"));
+        let scopes = route.original_writes();
+        let (_, hold) = admit_and_lose_lease(&mut store, route, &original, &scopes, &lost);
+        let queued_rerun = edited(&route.run("race-queued-rerun"));
+        store.submit_once(&queued_rerun, &scopes).unwrap();
+
+        let mut admin = client();
+        let admin_pid = pid(&mut admin);
+        let mut left_connection = client();
+        let left_pid = pid(&mut left_connection);
+        let mut left = PostgresTasks::attach(left_connection, deployment()).unwrap();
+        let mut right_connection = client();
+        let right_pid = pid(&mut right_connection);
+        let mut right = PostgresTasks::attach(right_connection, deployment()).unwrap();
+        let mut observer = client();
+        let winner = release_selection(&store, &hold);
+        let loser = ExclusionReleaseSelection {
+            actor: key("second-operator"),
+            reason: key("competing-release"),
+            ..winner.clone()
+        };
+        // Stall the first release between append and commit.
+        admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_release_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            PERFORM pg_advisory_xact_lock(324403); RETURN NEW; END $$;
+            CREATE TRIGGER fixture_release_wait AFTER INSERT ON flow_native_v1.write_exclusion_release
+            FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_release_wait(); SELECT pg_advisory_lock(324403)").unwrap();
+        let (won, lost_race) = thread::scope(|scope| {
+            let first = scope.spawn(|| left.release_without_repeat(&winner));
+            wait_for_lock(&mut observer, left_pid, admin_pid);
+            let second = scope.spawn(|| right.release_without_repeat(&loser));
+            wait_for_lock(&mut observer, right_pid, left_pid);
+            // Uncommitted: the hold is still visible and nothing can start.
+            assert_eq!(
+                store.inspect_hold(&original.id).unwrap(),
+                Some(hold.clone())
+            );
+            assert_eq!(store.lookup_exclusion_release(&original.id).unwrap(), None);
+            assert!(
+                store
+                    .claim_once(&queued_rerun.id, &worker, LEASE_MS)
+                    .unwrap()
+                    .is_none()
+            );
+            admin
+                .batch_execute("SELECT pg_advisory_unlock(324403)")
+                .unwrap();
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        admin
+            .batch_execute(
+                "DROP TRIGGER fixture_release_wait ON flow_native_v1.write_exclusion_release;
+                 DROP FUNCTION flow_native_v1.fixture_release_wait()",
+            )
+            .unwrap();
+        let record = won.unwrap();
+        assert!(matches!(
+            lost_race,
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(record.actor, winner.actor);
+        assert_eq!(
+            store.lookup_exclusion_release(&original.id).unwrap(),
+            Some(record.clone())
+        );
+        assert!(
+            store
+                .claim_once(&queued_rerun.id, &worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+        released.push((original.id.clone(), record));
+    }
+    // An ungated scoped write without protected keys or once guards has no
+    // retained admission to cover its possible dispatch: exclusion-only
+    // release is refused there; only an assessed release applies.
+    let plain = edited("plain-scoped");
+    let plain_scopes = writes(&[export("plain-export")]);
+    store.submit_scoped(&plain, &plain_scopes).unwrap();
+    store
+        .claim(&plain.id, &lost, LOST_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    expire();
+    assert_eq!(store.recover_expired(&plain.id).unwrap(), Recovery::Held);
+    let plain_hold = store.inspect_hold(&plain.id).unwrap().unwrap();
+    assert!(matches!(
+        store.release_without_repeat(&release_selection(&store, &plain_hold)),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let assessed = StoppedAndAssessed {
+        deployment: deployment(),
+        hold: plain_hold.clone(),
+        actor: key("operator"),
+        reason: key("assessed"),
+        evidence: blob_digest(b"plain assessment"),
+    };
+    store
+        .release_stopped_and_assessed(&assessed, |given| given == &assessed)
+        .unwrap();
+    assert_eq!(store.lookup_exclusion_release(&plain.id).unwrap(), None);
+    let assessed_record = store.lookup_hold_release(&plain.id).unwrap().unwrap();
+
+    // Inactive restore of this database as the copied deployment.
+    let mut admin = client();
+    PostgresTasks::stage_restore_verified(&mut admin, &deployment()).unwrap();
+    let staged = attach();
+    for (id, record) in &released {
+        assert_eq!(
+            staged.lookup_exclusion_release(id).unwrap(),
+            Some(record.clone())
+        );
+        assert_eq!(staged.lookup_hold_release(id).unwrap(), None);
+    }
+    assert_eq!(
+        staged.lookup_hold_release(&plain.id).unwrap(),
+        Some(assessed_record.clone())
+    );
+    let selection = release_selection(&store, &released[0].1.hold);
+    assert!(matches!(
+        store.release_without_repeat(&selection),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    for (id, record) in &released {
+        let generation = record.receipt.hold_generation;
+        for (corrupt, undo) in [
+            (
+                "UPDATE flow_native_v1.write_exclusion_release SET evidence = 'sha256:' || repeat('a', 64) WHERE hold_generation = $1",
+                "UPDATE flow_native_v1.write_exclusion_release SET evidence = NULL WHERE hold_generation = $1",
+            ),
+            (
+                "UPDATE flow_native_v1.write_exclusion_release SET reason = 'forged-reason' WHERE hold_generation = $1",
+                "UPDATE flow_native_v1.write_exclusion_release SET reason = 'retire-without-repeat' WHERE hold_generation = $1",
+            ),
+            (
+                "UPDATE flow_native_v1.once_guard SET slice = slice || '-x' WHERE attempt = (SELECT attempt FROM flow_native_v1.write_exclusion_release WHERE hold_generation = $1) AND slice <> ''",
+                "UPDATE flow_native_v1.once_guard SET slice = left(slice, length(slice) - 2) WHERE attempt = (SELECT attempt FROM flow_native_v1.write_exclusion_release WHERE hold_generation = $1) AND slice <> ''",
+            ),
+        ] {
+            assert_eq!(
+                admin.execute(corrupt, &[&generation]).unwrap(),
+                1,
+                "{corrupt}"
+            );
+            assert!(
+                matches!(staged.lookup_exclusion_release(id), Err(Error::Invariant)),
+                "corruption read: {corrupt}"
+            );
+            assert!(
+                matches!(
+                    PostgresTasks::validate_restore(&mut admin, &deployment()),
+                    Err(Error::Invariant)
+                ),
+                "corruption accepted: {corrupt}"
+            );
+            assert_eq!(admin.execute(undo, &[&generation]).unwrap(), 1, "{undo}");
+        }
+    }
+    PostgresTasks::validate_restore(&mut admin, &deployment()).unwrap();
+    let fresh = Deployment {
+        incarnation: "once-only-cases-restored".into(),
+        ..deployment()
+    };
+    PostgresTasks::activate_restore(&mut admin, &deployment(), &fresh).unwrap();
+    let mut restored = PostgresTasks::attach(client(), fresh.clone()).unwrap();
+    assert!(matches!(
+        staged.lookup_exclusion_release(&released[0].0),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let restored_worker = restored.register_worker("restored-worker").unwrap();
+    for (id, record) in &released {
+        // History keeps the original authority, not the reader's identity.
+        assert_eq!(
+            restored.lookup_exclusion_release(id).unwrap(),
+            Some(record.clone())
+        );
+        assert_eq!(
+            restored.recover_expired(id).unwrap(),
+            Recovery::ExclusionReleased
+        );
+        assert!(
+            restored
+                .claim_once(id, &restored_worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+        let rebound = ExclusionReleaseSelection {
+            authority: fresh.clone(),
+            ..release_selection(&restored, &record.hold)
+        };
+        assert!(matches!(
+            restored.release_without_repeat(&rebound),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert_eq!(
+        restored.lookup_hold_release(&plain.id).unwrap(),
+        Some(assessed_record)
+    );
+    println!(
+        "{}",
+        serde_json::json!({
+            "case": "R32-P32", "backend": "postgresql", "check": "race+inactive-restore",
+            "exclusion_only_releases": released.len(), "competing_release_refused": true,
+            "corruptions_rejected": 3 * released.len(), "restored_authority": fresh.incarnation,
+        })
+    );
 }

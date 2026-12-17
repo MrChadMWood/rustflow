@@ -129,6 +129,11 @@ CREATE TABLE flow_native_v1.write_exclusion_release (
     authority text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
     actor text COLLATE "C" NOT NULL CHECK (actor ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
     reason text COLLATE "C" NOT NULL CHECK (reason ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
-    evidence text COLLATE "C" NOT NULL CHECK (evidence ~ '^sha256:[a-f0-9]{64}$'),
-    fingerprint text COLLATE "C" NOT NULL CHECK (fingerprint ~ '^sha256:[a-f0-9]{64}$')
+    -- An assessed release binds the adapter's assessment digest. NULL is an
+    -- exclusion-only release whose retained admission keys or once guards
+    -- already cover the original possible dispatch; neither kind permits repeat.
+    evidence text COLLATE "C",
+    fingerprint text COLLATE "C" NOT NULL CHECK (fingerprint ~ '^sha256:[a-f0-9]{64}$'),
+    CONSTRAINT write_exclusion_release_kind_v2
+        CHECK (evidence IS NULL OR evidence ~ '^sha256:[a-f0-9]{64}$')
 );

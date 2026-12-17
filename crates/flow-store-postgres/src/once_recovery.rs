@@ -3,7 +3,7 @@ use super::*;
 use flow_model::{
     identity::blob_digest,
     native_dispatch_gate::DispatchGate,
-    native_hold::HoldReason,
+    native_hold::{HoldDetails, HoldReason},
     native_repeat::RepeatRisk,
     once_admission::OnceTarget,
     once_recovery::{
@@ -237,23 +237,7 @@ fn check_binding(
         (true, Some(gate), None) => OnceDispatch::Gated(gate),
         _ => return Err(Error::Invariant),
     };
-    let mut guards = Vec::new();
-    for row in tx.query(
-        "SELECT asset,slice FROM flow_native_v1.once_guard WHERE attempt = $1 LIMIT $2",
-        &[&hold.attempt, &((MAX_WRITE_SCOPES + 1) as i64)],
-    )? {
-        let asset = key(row.try_get(0)?)?;
-        let slice: &str = row.try_get(1)?;
-        guards.push(if slice.is_empty() {
-            OnceTarget::Asset { asset }
-        } else {
-            OnceTarget::Partition {
-                asset,
-                partition: key(slice)?,
-            }
-        });
-    }
-    guards.sort_unstable();
+    let guards = owned_guards(tx, &hold.attempt)?;
     let other_guard_overlap = tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
         JOIN flow_native_v1.once_guard g ON g.asset = d.name AND (g.slice = d.slice OR g.slice = '' OR d.slice = '')
         WHERE (d.run,d.revision,d.task) = ($1,$2,$3) AND d.kind = 'asset' AND g.attempt <> $4)",
@@ -283,6 +267,88 @@ fn check_binding(
     )
     .map_err(|_| Rejection::Conflict)?;
     binding_digest(request, &original.invocation, &authority)
+}
+
+/// The exact original attempt's retained once guards, in canonical order.
+fn owned_guards(tx: &mut Transaction<'_>, attempt: &str) -> Result<Vec<OnceTarget>, Error> {
+    let mut guards = Vec::new();
+    for row in tx.query(
+        "SELECT asset,slice FROM flow_native_v1.once_guard WHERE attempt = $1 LIMIT $2",
+        &[&attempt, &((MAX_WRITE_SCOPES + 1) as i64)],
+    )? {
+        let asset = key(row.try_get(0)?)?;
+        let slice: &str = row.try_get(1)?;
+        guards.push(if slice.is_empty() {
+            OnceTarget::Asset { asset }
+        } else {
+            OnceTarget::Partition {
+                asset,
+                partition: key(slice)?,
+            }
+        });
+    }
+    guards.sort_unstable();
+    Ok(guards)
+}
+
+/// Exclusion can be released without an assessment only when separate
+/// immutable admission keys already cover the original possible dispatch:
+/// the complete once-guard set of an ungated or authorized once-only attempt,
+/// or the owned operation/application keys of an ungated protected binding.
+/// Reserved and sealed gates, destination-confirmation consumption and plain
+/// scoped writes are refused. Works on the passive history snapshot, too.
+pub(super) fn can_release_without_repeat(
+    tx: &mut Transaction<'_>,
+    hold: &HoldDetails,
+) -> Result<bool, Error> {
+    use flow_model::once_admission::OnceAdmission;
+    let summary = &hold.summary;
+    let id = &summary.invocation;
+    let namespace = hold.writes.namespace().as_str();
+    let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
+    let gate = tx
+        .query_opt(
+            "SELECT dispatch_gate FROM flow_native_v1.attempt
+             WHERE id = $1 AND (run,revision,task,epoch) = ($2,$3,$4,$5)",
+            &[
+                &summary.attempt,
+                &id.run,
+                &id.revision,
+                &id.task,
+                &summary.epoch,
+            ],
+        )?
+        .ok_or(Error::Invariant)?
+        .try_get::<_, Option<&str>>(0)?
+        .map(DispatchGate::parse)
+        .transpose()
+        .map_err(|_| Error::Invariant)?;
+    let sealed = dispatch_gate::read_seal(tx, namespace, id)?.is_some();
+    let ungated = match (invocation.gated_dispatch, gate, sealed) {
+        (false, None, false) => true,
+        (true, Some(DispatchGate::Authorized), false) => false,
+        (true, Some(_), _) => return Ok(false),
+        _ => return Err(Error::Invariant),
+    };
+    if invocation.once_only {
+        let targets = OnceAdmission::for_writes(&hold.writes).map_err(|_| Error::Invariant)?;
+        return Ok(targets.targets() == owned_guards(tx, &summary.attempt)?.as_slice());
+    }
+    if !ungated {
+        return Ok(false);
+    }
+    let binding: Option<String> = tx
+        .query_one(
+            "SELECT CASE WHEN protected_consumption IS NULL THEN protected_binding END
+             FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)",
+            &params(id),
+        )?
+        .try_get(0)?;
+    let Some(binding) = binding else {
+        return Ok(false);
+    };
+    protected::validate_attempt_keys(tx, id, summary.epoch, &binding, namespace)?;
+    Ok(true)
 }
 
 fn use_link(tx: &mut Transaction<'_>, generation: i64) -> Result<Option<(String, i64)>, Error> {
