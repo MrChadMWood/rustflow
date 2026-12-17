@@ -1355,8 +1355,10 @@ flow recovery seal DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION 
 ```
 
 A seal records that the original never started. It keeps the hold and the
-inbox's write scope, and it does not authorize another attempt; an
-authorized attempt is refused as `STALE_RECOVERY_SELECTION`. Each listener
+inbox's write scope, and it does not authorize another attempt. The service
+reports any native refusal, such as for an authorized attempt, as
+`DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY`; then `flow recovery seal` shows
+whether a seal exists. Each listener
 serves one connection and removes its socket. After a lost reply or an
 `..._UNKNOWN_CHECK_HISTORY` code, read the passive history instead of
 retrying. In Python use `reconcile_inbox`, `seal_non_start`,

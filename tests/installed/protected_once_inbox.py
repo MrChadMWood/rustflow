@@ -386,8 +386,8 @@ def resolve_held(root, flow, env, capture, deployment, native_db, recovery, atte
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         deadline = time.monotonic() + 30
         while not socket.is_socket() and time.monotonic() < deadline:
-            require(listener.poll() is None,
-                    f"{service} exited before listening: {listener.communicate()}")
+            if listener.poll() is not None:
+                require(False, f"{service} exited before listening: {listener.communicate()}")
             time.sleep(0.02)
         require(socket.is_socket(), f"{service} did not listen")
         return listener
@@ -435,6 +435,9 @@ print(json.dumps({"outcome": outcome,
         require(result.returncode == 0, f"SDK {call} failed: {result.stdout!r} {result.stderr!r}")
         return json.loads(result.stdout)
 
+    def ids(held_report):
+        return [held_report["invocation"][key] for key in ("run", "revision", "task")]
+
     def held_unchanged(label, inbox, plan_report_hold, rows):
         plan, report, held_report = plan_report_hold
         require(inbox.recover(plan, report) == held_report, f"{label}: the hold changed")
@@ -442,6 +445,8 @@ print(json.dumps({"outcome": outcome,
 
     # The authorized, undelivered B3 cannot be sealed as non-start (its gate
     # was authorized) and cannot be reconciled (the inbox holds no delivery).
+    # The seal service reports any native refusal as unconfirmed by design;
+    # the documented follow-up is a passive seal read, which shows no seal.
     held_report = held.recover(*b3)
     require(held_report == hold and "destination_scope" in held_report,
             f"held B3 did not report its hold and destination scope: {held_report}")
@@ -449,25 +454,26 @@ print(json.dumps({"outcome": outcome,
                      "hold_generation": held_report["hold_generation"], "epoch": 1,
                      "hold_reason": "prior_dispatch_unresolved"}}
     listener = serve("serve-seal-once", grant(held, held_report, "seal-b3", seal))
-    recovery("seal-non-start", *selector(held_report), refused="STALE_RECOVERY_SELECTION")
+    recovery("seal-non-start", *selector(held_report),
+             refused="DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY")
     served(listener)
     listener = serve("serve-seal-once", grant(held, held_report, "seal-b3", seal))
     result = sdk("seal", held_report, "seal")
-    require(result == {"outcome": "STALE_RECOVERY_SELECTION", "history": None},
+    require(result == {"outcome": "unknown", "history": None},
             f"SDK sealed an authorized gate or reported history: {result}")
     served(listener)
     listener = serve("serve-inbox-once", grant(held, held_report, "reconcile-b3"))
     recovery("reconcile-inbox", *selector(held_report), refused="UNRESOLVED_DESTINATION")
     served(listener)
     held_unchanged("refused B3 resolution", held, (*b3, held_report), [])
-    identity = list(held_report["invocation"].values())
+    identity = ids(held_report)
     require(recovery("seal", native_db, *identity)["found"] is False
             and recovery("reconciliation", native_db, *identity)["found"] is False,
             "a refused resolution left a seal or reconciliation record")
     held.record(*b3, code=2)
     held.record(*b4, code=2)
-    print("Installed resolution: authorized undelivered B3 refuses seal-non-start (CLI and SDK)"
-          " and reconcile-inbox; hold, scope and inbox unchanged")
+    print("Installed resolution: authorized undelivered B3: seal-non-start (CLI and SDK) leaves"
+          " no seal, reconcile-inbox refused UNRESOLVED_DESTINATION; hold, scope, inbox unchanged")
 
     # The SIGKILLed B6 whose inbox application committed: after lease expiry
     # it is held, then reconciliation proves the original application and
@@ -493,9 +499,9 @@ print(json.dumps({"outcome": outcome,
             and audit["original"]["summary"]["attempt"] == applied_hold["hold"]["attempt"]
             and audit["actor"] == "inbox-operator" and audit["reason"] == "reconcile-b6",
             f"SDK reconciliation did not settle the original attempt: {result}")
-    require(recovery("reconciliation", native_db, *applied_hold["invocation"].values())
-            == {"invocation": applied_hold["invocation"], "found": True, "record": audit},
-            "flow recovery reconciliation did not read the SDK-recorded audit")
+    read = recovery("reconciliation", native_db, *ids(applied_hold))
+    require(read == {"invocation": applied_hold["invocation"], "found": True, "record": audit},
+            f"flow recovery reconciliation did not read the SDK-recorded audit: {read} {audit}")
     receipt = applied.record(*b6)
     fence = receipt["receipt"]["completion"]["fence"]
     require(fence["attempt"] == applied_hold["hold"]["attempt"] and fence["epoch"] == 1
@@ -503,7 +509,7 @@ print(json.dumps({"outcome": outcome,
             f"B6 did not replay the original attempt's receipt: {receipt}")
     require(applied.recover(*b6) == receipt and applied.record(*b6) == receipt,
             "recovery or a repeated record did not return the original receipt")
-    require(recovery("hold", native_db, *applied_hold["invocation"].values())["found"] is False,
+    require(recovery("hold", native_db, *ids(applied_hold))["found"] is False,
             "the reconciled hold is still reported")
     # The scope now admits distinct work; the reconciled operation stays once-only.
     distinct = applied.record(*b7)
