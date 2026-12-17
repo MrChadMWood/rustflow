@@ -155,13 +155,10 @@ fn merge_receipt_reopens_original_zero_after_business_row_changes() {
     let equal = batch(2, 2);
     let receipt = writer.apply_orders(&noop, &writes, &equal).unwrap();
     assert_eq!(receipt.changed_rows(), 0);
-    assert_eq!(
-        writer
-            .apply_orders(&changed, &writes, &batch(3, 3))
-            .unwrap()
-            .changed_rows(),
-        1
-    );
+    let changed_receipt = writer
+        .apply_orders(&changed, &writes, &batch(3, 3))
+        .unwrap();
+    assert_eq!(changed_receipt.changed_rows(), 1);
     let reader = Inbox::open_orders(&path, &scope, &writes, orders::Target::Merge, false).unwrap();
     assert_eq!(
         reader.lookup_orders(&noop, &equal.pins).unwrap(),
@@ -173,6 +170,22 @@ fn merge_receipt_reopens_original_zero_after_business_row_changes() {
         receipt
     );
     assert_eq!(writer.conn.total_changes(), changes);
+    writer.conn.execute_batch("DROP TABLE orders").unwrap();
+    let historical = |confirmation| {
+        Inbox::read_orders_merge_observation(&path, &writes, &equal.pins, confirmation)
+    };
+    let original = historical(&receipt).unwrap();
+    let successor = historical(&changed_receipt).unwrap();
+    assert_eq!(original.target_schema, orders::merge::target_schema());
+    assert_eq!(original.target_schema, successor.target_schema);
+    assert_eq!(
+        original.target_version,
+        blob_digest(br#"{"order_id":"A-17","units":2,"currency":null}"#)
+    );
+    assert_ne!(original.target_version, successor.target_version);
+    let crossed =
+        ConsumptionConfirmation::for_intent(&noop, changed_receipt.receipt_digest(), 0).unwrap();
+    assert_eq!(historical(&crossed), Err(InboxError::InconsistentTerminal));
     writer
         .conn
         .execute(
@@ -180,10 +193,7 @@ fn merge_receipt_reopens_original_zero_after_business_row_changes() {
             [],
         )
         .unwrap();
-    assert_eq!(
-        reader.lookup_orders(&noop, &equal.pins),
-        Err(InboxError::InconsistentTerminal)
-    );
+    assert_eq!(historical(&receipt), Err(InboxError::InconsistentTerminal));
     assert_eq!(reader.effect_count(), Ok(3));
 }
 

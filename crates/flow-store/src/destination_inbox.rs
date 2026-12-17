@@ -286,14 +286,7 @@ impl Inbox {
     }
 
     fn open(path: &Path, binding: Binding, writable: bool) -> Result<Self> {
-        let conn = connect(path, writable)?;
-        let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if (app, version) != (APPLICATION_ID, binding.format()) {
-            return Err(InboxError::Format);
-        }
-        check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
-        binding.check(&conn)?;
+        let conn = connect_bound(path, &binding, writable)?;
         match binding.orders {
             Some(orders::Target::Audit) => {
                 orders::observe_schema(&conn)?;
@@ -308,6 +301,53 @@ impl Inbox {
             binding,
             writable,
         })
+    }
+
+    /// Project one historical stock merge effect from a trusted destination
+    /// file. The caller must supply the original accepted native confirmation
+    /// and reader pins from its exact selection. Current business DDL and rows
+    /// are unnecessary, including after a subsequent merge or schema change.
+    pub fn read_orders_merge_observation(
+        path: &Path,
+        writes: &WriteSet,
+        pins: &orders::ReaderPins,
+        confirmation: &ConsumptionConfirmation,
+    ) -> Result<orders::merge::TargetObservation> {
+        let [input] = confirmation.applied() else {
+            return Err(InboxError::InvalidIntent);
+        };
+        let intent = ProtectedConsumptionIntent::for_staged_materialization(
+            confirmation.scope(),
+            confirmation.operation(),
+            confirmation.selection_digest(),
+            input,
+        )
+        .map_err(|_| InboxError::InvalidIntent)?;
+        let binding = Binding::new(&intent.scope_digest(), writes, Some(orders::Target::Merge))?;
+        let raw = binding.intent_json(&intent)?;
+        let conn = connect_bound(path, &binding, false)?;
+        let tx = conn.unchecked_transaction()?;
+        binding.check(&tx)?;
+        let found = verify_terminal(
+            &tx,
+            &binding,
+            &intent,
+            &raw,
+            Some(pins),
+            orders::merge::retained_effect,
+        )?;
+        let Some(VerifiedTerminal {
+            terminal: InboxTerminal::Delivered(expected),
+            merge: Some(observation),
+        }) = found
+        else {
+            return Err(InboxError::InconsistentTerminal);
+        };
+        if &expected != confirmation {
+            return Err(InboxError::InconsistentTerminal);
+        }
+        tx.commit()?;
+        Ok(observation)
     }
 
     /// Arbitrate the stable operation, then append one delivery per exact input.
@@ -505,6 +545,18 @@ impl Inbox {
     }
 }
 
+fn connect_bound(path: &Path, binding: &Binding, writable: bool) -> Result<Connection> {
+    let conn = connect(path, writable)?;
+    let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if (app, version) != (APPLICATION_ID, binding.format()) {
+        return Err(InboxError::Format);
+    }
+    check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
+    binding.check(&conn)?;
+    Ok(conn)
+}
+
 fn connect(path: &Path, writable: bool) -> Result<Connection> {
     let access = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -538,6 +590,30 @@ fn lookup_terminal(
     raw_intent: &str,
     pins: Option<&orders::ReaderPins>,
 ) -> Result<Option<InboxTerminal>> {
+    Ok(verify_terminal(
+        conn,
+        binding,
+        intent,
+        raw_intent,
+        pins,
+        orders::merge::verified_effect,
+    )?
+    .map(|found| found.terminal))
+}
+
+struct VerifiedTerminal {
+    terminal: InboxTerminal,
+    merge: Option<orders::merge::TargetObservation>,
+}
+
+fn verify_terminal(
+    conn: &Connection,
+    binding: &Binding,
+    intent: &ProtectedConsumptionIntent,
+    raw_intent: &str,
+    pins: Option<&orders::ReaderPins>,
+    read_merge: fn(&Connection, &str, &orders::ReaderPins) -> Result<orders::merge::Effect>,
+) -> Result<Option<VerifiedTerminal>> {
     if binding.orders.is_some() != pins.is_some() {
         return Err(InboxError::BindingMismatch);
     }
@@ -567,18 +643,24 @@ fn lookup_terminal(
         (None, Some(assessment_digest))
             if assessment_digest == stop_digest(binding, raw_intent) && rows.next()?.is_none() =>
         {
-            return Ok(Some(InboxTerminal::Stopped { assessment_digest }));
+            return Ok(Some(VerifiedTerminal {
+                terminal: InboxTerminal::Stopped { assessment_digest },
+                merge: None,
+            }));
         }
         _ => return Err(InboxError::InconsistentTerminal),
     };
+    let mut merge = None;
     let expected = match binding.orders.zip(pins) {
         Some((orders::Target::Audit, pins)) => {
             let (version, count) = orders::verified_version(conn, intent.operation(), pins)?;
             binding.confirmation(intent, raw_intent, Some((&version, count)))?
         }
         Some((orders::Target::Merge, pins)) => {
-            let effect = orders::merge::verified_effect(conn, intent.operation(), pins)?;
-            binding.confirmation(intent, raw_intent, Some(effect.proof()))?
+            let effect = read_merge(conn, intent.operation(), pins)?;
+            let expected = binding.confirmation(intent, raw_intent, Some(effect.proof()))?;
+            merge = Some(effect.into_observation());
+            expected
         }
         None => binding.confirmation(intent, raw_intent, None)?,
     };
@@ -594,7 +676,10 @@ fn lookup_terminal(
     if rows.next()?.is_some() {
         return Err(InboxError::InconsistentTerminal);
     }
-    Ok(Some(InboxTerminal::Delivered(expected)))
+    Ok(Some(VerifiedTerminal {
+        terminal: InboxTerminal::Delivered(expected),
+        merge,
+    }))
 }
 
 #[cfg(all(test, target_os = "linux"))]

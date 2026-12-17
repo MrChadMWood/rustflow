@@ -467,6 +467,7 @@ JOURNEYS = (
                     "ordinary_scalar_batch_materialization",
                     "ordinary_scalar_materialization",
                     "ordinary_placement",
+                    "ordinary_worker_registration",
                     "ordinary_retry",
                     "ordinary_cancel",
                     "ordinary_placed_json_cancel",
@@ -486,9 +487,12 @@ JOURNEYS = (
                     "ordinary_multi_repair",
                     "ordinary_recovery",
                     "ordinary_placement",
+                    "ordinary_worker_registration",
                     "ordinary_yaml_json",
                 ),
             ),
+            journey("ordinary_recovery", "--postgres", "--live-source",
+                    name="postgres-recovery-live-source"),
             *map(
                 journey,
                 (

@@ -268,7 +268,8 @@
         "tests/installed/ordinary_postgres_capture.py verifies the owner-issued stock reader's nonempty local CAS landing, explicit empty poll, exact predecessor and original source-free receipts on dedicated socket-only PostgreSQL. Changed evidence cannot replace a held attempt. This is a focused producer check; it does not qualify PostgreSQL capture-to-DAG or shared versioned storage.",
         "tests/installed/ordinary_postgres_ordered_inbox.py joins original stock capture to a separately provisioned fixed local inbox: explicit empty preserves backlog, a required predecessor gates protected admission, durable destination confirmation advances the exact input, and interruption retains the original receipt or hold.",
         "The same fixture with --reconcile uses the fixed inbox's original durable delivery to settle that authorized hold without reapplying it, enabling the exact successor. Absent, crossed, wrong-version and damaged results, stale owners and passive copies refuse. This does not qualify other destination types, physical stop or independent hosts.",
-        "The --mixed-schemas variant exercises the local W07 slice: historical v1 and v2 nonempty captures around an explicit empty, exact per-batch readers, declared nullable-currency normalization, and an independently observed fixed SQLite target schema. The original target effect survives interruption and reconciliation; crossed pins and damaged results refuse. No catalog, general schema migration, or shared-storage claim.",
+         "The --mixed-schemas variant exercises the local W07 slice: historical v1 and v2 nonempty captures around an explicit empty, exact per-batch readers, declared nullable-currency normalization, and an independently observed fixed SQLite target schema. The original target effect survives interruption and reconciliation; crossed pins and damaged results refuse. No catalog, general schema migration, or shared-storage claim.",
+         "The maintained web/catalog/postgres_ordered_browser_test.py selector also exports the historical SQLite target schema digest and row version from the original accepted native merge receipt. The stopped browser reads distinct original no-op and changed successor versions using only static GETs. Held, missing, damaged or crossed destination evidence cannot advance the serving snapshot. This is exact local destination evidence; it does not connect reported SQL or transformation lineage to the native execution.",
         "tests/installed/ordinary_postgres_orders_merge.py --scheduled joins a bounded owner-issued PostgreSQL schedule occurrence to exact stock capture and the fixed local SQLite merge. Replayed wake/poll retains the original capture, explicit empty advances source but not the merge, and a held merge delays the successor until original reconciliation.",
         "The --sensor-paged variant binds one durable sensor request at an exact accepted cut to the existing protected merge invocation. The 39-revision journey confirms older backlog first, resumes the original exact continuation, and refuses crossed pins. Empty coverage creates no request and a held predecessor blocks its successor. Both routes use explicit owner wakes on a dedicated local deployment, with the existing 4,096-revision per-merge predecessor proof limit; autonomous services, shared artifacts and independent workers are not covered."
       ]
@@ -1683,8 +1684,13 @@
         "R32-M2-01",
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -EBs tests/installed/local_preview.py \"$wheel\" && RF_M405_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-cli --test schedule_operator installed_public_batch_capture::wheel_installed_scheduled_capture_named_check -- --exact --ignored && python3 -EBs tests/installed/ordinary_sensor_atomic.py \"$wheel\" --dispatch && RF_M405_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-cli --test schedule_operator ordinary_catchup::wheel_installed_ordinary_daily_evaluation_only_replays_and_launches -- --exact --ignored && python3 -EBs tests/installed/ordinary_postgres_ordered_inbox.py \"$wheel\" --image postgres:16.4 --reconcile",
+        "inputs": "Linux, an exact stock preview wheel and its installed flow console, locked Cargo dependencies, private scratch, and a cached PostgreSQL 16.4 image. See docs/runbooks/ordinary-placement.md for the control profiles and complete fixture commands.",
+        "covers": "Default workers run an ordinary no-asset DAG. The stock control routes evaluate an exact owner-pinned check, accept and dispatch a sensor request, evaluate and launch one daily schedule occurrence, and reconcile one original held PostgreSQL delivery without repeating its effect. The documented profiles and grants are task- or operation-scoped.",
+        "limitations": "Local SQLite and dedicated socket-only PostgreSQL. Autonomous or shared triggers, general checks and reconciliation contracts, and cross-host placement are outside this binding."
+      }
     },
     {
       "acceptance_id": "R32-WP14",
@@ -1702,11 +1708,11 @@
         "R32-M3-03",
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-store --lib configured_preview_serializes_replacement_heads_and_winner_controls_claim && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres && python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_postgres_json.py /absolute/path/to/preview.whl",
-        "covers": "Configured SQLite and local PostgreSQL replacement installs fresh worker incarnations and preserves an already admitted fence; stale profiles cannot take new work. Source-free placement inspection compares current policy with the attempt's original admitted policy and refuses crossed workers or absent epochs. Configured built-in JSON and trusted SQLite pickle verify retained bytes and task cut before replacement and dispatch the successor without repeating the producer. A passive inactive SQLite copy of a settled configured pickle run preserves the original receipts, codec references and worker admissions without decoding. Stale revisions and input faults preserve authority.",
-        "limitations": "Bounded local preview; the settled pickle copy cannot activate or resume. No independently provisioned host or general live slot ownership, liveness, or revocation protocol coverage.",
+        "command": "python3 -EBs tests/installed/ordinary_worker_registration.py \"$wheel\" && python3 -EBs tests/installed/ordinary_worker_registration.py \"$wheel\" --postgres && cargo test --offline --locked -p flow-store --lib configured_preview_serializes_replacement_heads_and_winner_controls_claim && python3 -B tests/installed/ordinary_placement.py \"$wheel\" && python3 -B tests/installed/ordinary_placement.py \"$wheel\" --postgres && python3 -B tests/installed/ordinary_objects.py \"$wheel\" && python3 -B tests/installed/ordinary_postgres_json.py \"$wheel\"",
+        "covers": "Duplicate fresh launches and stale replacement requests preserve the roster, attempts and receipts. Explicit same-slot replacement installs fresh incarnations and preserves an admitted fence. Capability-denied work remains unclaimed until a compatible worker restarts. On PostgreSQL an incumbent that already read a ready task cannot claim it after replacement commits. The successor makes the sole claim. Source-free inspection distinguishes original admission from current eligibility. Installed object recovery preserves the original inputs and receipts.",
+        "limitations": "Bounded local SQLite and dedicated PostgreSQL. No independent-host registration, general liveness, or revocation protocol coverage.",
         "inputs": "Matching Linux preview wheel, locked Rust dependencies, private SQLite/CAS fixtures and cached PostgreSQL 16.4 for the Unix-socket lane."
       }
     },
@@ -2252,8 +2258,11 @@
         "command": "cargo test --offline --locked -p flow-store-postgres --features unix-control --test local_preview_postgres --no-run && python3 -EBs tests/installed/ordinary_postgres_owned_domains.py \"$wheel\" --image postgres:16.4 --stale-fence-probe \"$LOCAL_PREVIEW_POSTGRES_TEST\"",
         "inputs": "Linux, locked Cargo inputs, the local_preview_postgres test executable from the selected source, an exact stock preview wheel and a cached disposable PostgreSQL 16.4 image.",
         "covers": "Stock restore assigns a fresh inactive incarnation and preserves settled worker, attempt, grant and receipt evidence. The native probe takes the original worker identity, fence and grant from the source. Old attachment, claim and late acceptance refuse, and stock activation refuses both supplied incarnations. Source and copy histories remain unchanged.",
-        "limitations": "Same-host private PostgreSQL with settled owned-scalar history and a native stale-authority probe. Restore with live attempts or independently running hosts and subsequent activation are unqualified."
-      }
+        "limitations": "The owned-scalar binding uses settled history on same-host private PostgreSQL and a native stale-authority probe. It does not support activation or establish independent-host restore."
+      },
+      "adjustments": [
+        "The maintained postgres-recovery-live-source selector separately verifies the installed unconfigured scalar route. The source runner remains alive through deactivation, inactive dump/load and target activation under a fresh incarnation. The late body return leaves source and target unchanged. The target retains the original held attempt and old receipts, and exact resume accepts only independent work. One private PostgreSQL server; no stale target attach by a live remote worker or shared failover claim."
+      ]
     },
     {
       "acceptance_id": "R32-P22",

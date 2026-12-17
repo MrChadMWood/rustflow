@@ -286,6 +286,19 @@ not expose it to workers until validation and activation succeed. Leave the
 original database inactive. Stop before activation for the passive routes
 below.
 
+For the unconfigured scalar route, deactivation turns a live admitted attempt
+into a durable hold. The body can still return after the copy activates; the
+original worker cannot publish to the inactive source. The restored graph
+retains the same held attempt and accepted receipts. An exact resume on the
+new incarnation can run independent work without retrying the held body.
+The installed check uses one private PostgreSQL server and two databases:
+
+```sh
+python3 -EBs tests/installed/ordinary_recovery.py "$wheel" --postgres --live-source
+```
+
+This check does not establish physical stop or independent-host failover.
+
 ### Passive copy of settled PostgreSQL named JSON
 
 This route takes one unconfigured stock producer with two required JSON v1

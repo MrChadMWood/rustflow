@@ -873,12 +873,20 @@ async function postgresOrdered(v, run, root) {
         if (effect === null) {
             if (input.retained_confirmation !== null
                 || !decimal(point.hold_generation) || point.hold_generation === "0") return false;
-        } else if (!(point.hold_generation === null && input.retained_confirmation
-            && shape(effect, "receipt_digest", "changed_rows", "output_materialization")
-            && digest(effect.receipt_digest) && uint(effect.changed_rows)
-            && effect.output_materialization === null
-            && input.retained_confirmation.outcome_digest
-                === await confirmationOutcome(root, point.scope, input, effect.receipt_digest, effect.changed_rows))) return false;
+        } else {
+            const hasObservation = Object.hasOwn(effect, "target_observation");
+            const fields = hasObservation ? ["target_observation"] : [];
+            if (!(point.hold_generation === null && input.retained_confirmation
+                && shape(effect, "receipt_digest", "changed_rows", "output_materialization", ...fields)
+                && digest(effect.receipt_digest) && uint(effect.changed_rows)
+                && effect.output_materialization === null
+                && input.retained_confirmation.outcome_digest
+                    === await confirmationOutcome(root, point.scope, input, effect.receipt_digest, effect.changed_rows))) return false;
+            const observed = effect.target_observation;
+            if (hasObservation && (point === audit
+                || !shape(observed, "target_schema", "target_version")
+                || !digest(observed.target_schema) || !digest(observed.target_version))) return false;
+        }
     }
     const input = original.input;
     return original.scope.target === run && (!original.effect || original.effect.changed_rows === 0)
@@ -887,7 +895,8 @@ async function postgresOrdered(v, run, root) {
         && ["source", "producer_commit", "materialization", "binding", "coordinate"].every(key => input[key] === audit.input[key])
         && (changed === null || (original.effect !== null && changed.scope.digest === original.scope.digest
             && changed.input.source === input.source && changed.input.materialization !== input.materialization
-            && changed.input.producer_commit !== input.producer_commit && changed.effect?.changed_rows === 1))
+            && changed.input.producer_commit !== input.producer_commit && changed.effect?.changed_rows === 1
+            && !!original.effect.target_observation === !!changed.effect.target_observation))
         && (empty === null || (shape(empty, "revision", "commit", "window", "schema")
             && positiveI64(empty.revision) && nativeKey(empty.commit) && empty.commit !== input.producer_commit
             && digest(empty.window) && digest(empty.schema)));

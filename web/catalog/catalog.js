@@ -652,6 +652,10 @@ function showPostgresOrdered(parent, point) {
             field(dl, "Changed rows", effect.changed_rows);
             field(dl, "Destination receipt digest", effect.receipt_digest);
             field(dl, "Output materialization", "None recorded");
+            if (effect.target_observation) {
+                field(dl, "Historical target schema digest", effect.target_observation.target_schema);
+                field(dl, "Historical target row version", effect.target_observation.target_version);
+            }
         }
         showConsumption(entry, delivery.input);
     }

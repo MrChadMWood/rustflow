@@ -301,7 +301,7 @@ def check_preflight(journey, postgres):
         help_text = case.cli(f"{action} help", action, "--help")
         require("--yaml" in help_text, f"{action} does not advertise scalar YAML")
     help_text = case.cli("materialize help", "materialize", "--help")
-    require("--yaml" not in help_text, "materialize advertises YAML")
+    require("--yaml" in help_text, "materialize does not advertise the AssetWorkflow YAML route")
 
 
 def check_python_substitute_refusal(case, retained):
