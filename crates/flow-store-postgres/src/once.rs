@@ -31,6 +31,31 @@ impl PostgresTasks {
         self.submit_once_route(invocation, predecessors, writes, true)
     }
 
+    /// Pin the write-once route with trusted task placement. Claims and gated
+    /// reservations validate the active placement revision in the claim
+    /// transaction; the write-once guards and holds are unchanged.
+    pub fn submit_once_placed(
+        &mut self,
+        invocation: &Invocation,
+        writes: &WriteSet,
+        placement: &TaskPlacement,
+    ) -> Result<(), Error> {
+        let bytes = placement.encode_for_submit()?;
+        self.submit_once_route_at(invocation, &[], writes, false, Some(&bytes))
+    }
+
+    /// Placed form of [`Self::submit_planned_gated_once`].
+    pub fn submit_planned_gated_once_placed(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+        placement: &TaskPlacement,
+    ) -> Result<(), Error> {
+        let bytes = placement.encode_for_submit()?;
+        self.submit_once_route_at(invocation, predecessors, writes, true, Some(&bytes))
+    }
+
     /// Match expected planner pins in one active, read-only snapshot. This
     /// neither checks readiness nor grants reservation or dispatch authority.
     pub fn recover_planned_gated_once(
@@ -89,10 +114,21 @@ impl PostgresTasks {
         writes: &WriteSet,
         gated: bool,
     ) -> Result<(), Error> {
+        self.submit_once_route_at(invocation, predecessors, writes, gated, None)
+    }
+
+    fn submit_once_route_at(
+        &mut self,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+        gated: bool,
+        placement: Option<&[u8]>,
+    ) -> Result<(), Error> {
         OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
-            None,
+            placement,
             predecessors,
             Some(writes),
             None,

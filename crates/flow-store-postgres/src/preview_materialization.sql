@@ -4,7 +4,10 @@ ALTER TABLE flow_native_v1.invocation
     DROP CONSTRAINT invocation_no_preview_materialization,
     ADD CONSTRAINT invocation_preview_materialization CHECK (
         run = 'local-materialization-v1' AND epoch <= 1 AND NOT retry_safe
-        AND placement IS NULL AND capture_contract IS NULL
+        -- Only the standalone producer may carry a placement binding.
+        AND (placement IS NULL OR (required_outputs IS NOT NULL
+             AND cardinality(predecessors) = 0))
+        AND capture_contract IS NULL
         AND ((definition = revision AND cardinality(predecessors) <= 2
               AND scope_count BETWEEN 1 AND 4 AND required_outputs IS NOT NULL)
              OR (cardinality(predecessors) <= 3

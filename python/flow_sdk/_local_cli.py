@@ -294,6 +294,7 @@ def main(argv=None):
         ("append-inbox-recover", "hold an expired inbox delivery without reapplying it"),
         ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
         ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
+        ("ordered-placement", "activate one placement revision for the PostgreSQL ordered destinations"),
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
@@ -345,6 +346,10 @@ def main(argv=None):
             operation.add_argument("--cut", type=int, required=True, help="exact accepted source revision")
             operation.add_argument("--expected-revision", type=int, required=True, help="original sensor cursor revision")
             operation.add_argument("--reader", choices=("orders-v1", "orders-v2"), required=True)
+        elif verb == "ordered-placement":
+            operation.add_argument("--plan", metavar="FILE", required=True, help="any issued plan of this workspace")
+            operation.add_argument("--placement", metavar="FILE", required=True,
+                                   help="private complete placement configuration")
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
             destination_mode = operation.add_mutually_exclusive_group()
@@ -361,6 +366,9 @@ def main(argv=None):
                 operation.add_argument("--reader", metavar="VERSION",
                                        help="exact historical reader: orders-v1 or orders-v2")
                 operation.add_argument("--sensor-evaluation", help="require this retained merge sensor handoff")
+            if verb == "ordered-deliver":
+                operation.add_argument("--worker-incarnation",
+                                       help="placed delivery as this worker approved by ordered-placement")
             if verb == "ordered-reconcile":
                 operation.add_argument("--attempt", required=True)
                 operation.add_argument("--hold-generation", type=int, required=True)
@@ -496,6 +504,13 @@ def main(argv=None):
     materialize.add_argument(
         "--asset", metavar="KEY", action="append",
         help="exact declared key (repeat once to select a pair)",
+    )
+    materialize.add_argument(
+        "--placement", metavar="FILE",
+        help=(
+            "fresh UTF-8 JSON placement for one standalone all-required producer: the whole "
+            "invocation runs on one eligible worker; the report adds placement"
+        ),
     )
     materialize.add_argument(
         "--dry-run", action="store_true", help="preview impact without execution"
@@ -982,7 +997,8 @@ def main(argv=None):
         "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
     )
     backfill_commands = backfill.add_subparsers(dest="operation", required=True)
-    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "cancel"):
+    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "repair",
+                 "cancel"):
         operation = backfill_commands.add_parser(verb, allow_abbrev=False)
         operation.add_argument("profile", metavar="TARGET" if verb == "init-target" else "PROFILE")
         if verb in ("stage", "apply", "hold", "recover"):
@@ -991,6 +1007,10 @@ def main(argv=None):
             operation.add_argument("index", nargs="?", type=int)
         elif verb == "cancel":
             operation.add_argument("reason")
+        elif verb == "repair":
+            operation.add_argument("index", type=int)
+            operation.add_argument("authorization", metavar="AUTHORIZATION")
+            operation.add_argument("replacement", metavar="REPLACEMENT")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -1113,6 +1133,14 @@ def main(argv=None):
                 materialize.error("dry-run requires an asset and no backend or store")
         elif (options.db is None and not options.postgres) or options.artifact_root is None:
             materialize.error("execution requires a backend and artifact store")
+        if options.placement is not None and (
+            options.yaml is not None or options.asset is not None
+            or options.empty_asset is not None or options.completed_empty or options.dry_run
+        ):
+            materialize.error(
+                "--placement requires all-required execution without selection, "
+                "alternate completion, YAML or dry run"
+            )
     if options.command == "rerun" and not (options.task or options.asset):
         rerun.print_usage(sys.stderr)
         rerun.exit(
@@ -1174,6 +1202,8 @@ def main(argv=None):
                     yaml=options.yaml,
                     completed_empty=options.completed_empty,
                     empty_asset=None if options.empty_asset is None else options.empty_asset[0],
+                    placement=None if options.placement is None
+                    else local._read_placement(options.placement),
                     **selection,
                 )
                 status = 0
@@ -1425,6 +1455,8 @@ def main(argv=None):
                 args.append(str(options.index))
             elif options.operation == "cancel":
                 args.append(options.reason)
+            elif options.operation == "repair":
+                args.extend((str(options.index), options.authorization, options.replacement))
             request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
@@ -1616,6 +1648,8 @@ def main(argv=None):
             elif options.operation == "ordered-sensor-wake":
                 args.extend(("merge-orders", options.reader, os.path.abspath(options.plan),
                              options.target_incarnation, str(options.cut), str(options.expected_revision)))
+            elif options.operation == "ordered-placement":
+                args.extend((os.path.abspath(options.plan), os.path.abspath(options.placement)))
             elif options.operation.startswith("ordered-"):
                 reader = getattr(options, "reader", None)
                 if options.normalize_orders or options.merge_orders:
@@ -1628,6 +1662,10 @@ def main(argv=None):
                     if not options.merge_orders:
                         raise ValueError("--sensor-evaluation requires --merge-orders")
                     args.extend(("sensor-handoff", evaluation))
+                if worker := getattr(options, "worker_incarnation", None):
+                    if getattr(options, "sensor_evaluation", None):
+                        raise ValueError("--worker-incarnation cannot be combined with --sensor-evaluation")
+                    args.extend(("placed-worker", worker))
                 args.append(os.path.abspath(options.plan))
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),

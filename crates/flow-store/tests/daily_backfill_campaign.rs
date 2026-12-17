@@ -18,7 +18,7 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         CommandError, SqliteTaskStore,
-        backfill_campaign::{CampaignApplyTarget, StagedDay},
+        backfill_campaign::{CampaignApplyTarget, CampaignStageRepair, StagedDay},
     },
 };
 use std::{
@@ -152,9 +152,9 @@ fn campaign_store_refuses_previous_ordinary_sqlite_format() {
     assert_eq!(
         raw.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
             .unwrap(),
-        95
+        96
     );
-    raw.pragma_update(None, "user_version", 94).unwrap();
+    raw.pragma_update(None, "user_version", 95).unwrap();
     drop(raw);
     assert!(matches!(
         SqliteTaskStore::open_read_only(&db),
@@ -827,5 +827,305 @@ fn retry_safe_fetch_reopens_one_reservation_and_rejects_stale_acceptance() {
         !reopened
             .settle_daily_campaign_day(key, 1, "no-success")
             .unwrap()
+    );
+}
+
+/// R32-W24: a later selected day cannot bypass a definitively failed day; an
+/// explicit owner repair of exactly that failure re-enables the ordered apply
+/// without rewriting the failed receipt or refetching unaffected days.
+#[test]
+fn authorized_stage_repair_keeps_failure_and_reopens_only_the_failed_day() {
+    let scratch = Scratch::new("stage-repair");
+    let db = scratch.0.join("campaign.sqlite");
+    let namespace = "workspace:r128:f408e4db11eeed42cbbef7db64882fba";
+    let mut store = SqliteTaskStore::initialize(&db, namespace).unwrap();
+    let cas_path = scratch.0.join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
+    let cas = LocalArtifacts::initialize(&cas_path, namespace).unwrap();
+    let target = CampaignApplyTarget {
+        scope: ConsumptionScope::new(namespace, "merge", "target", "origin", NonZeroU64::MIN)
+            .unwrap(),
+        definition: blob_digest(b"protected destination"),
+        destination_identity: blob_digest(b"exact destination"),
+    };
+    let campaign = campaign(&target);
+    let key = campaign.trigger();
+    store.register_daily_campaign(&campaign, &target).unwrap();
+    let first = store
+        .queue_daily_campaign_page(key, &Default::default())
+        .unwrap()
+        .unwrap();
+    store
+        .queue_daily_campaign_page(key, &first)
+        .unwrap()
+        .unwrap();
+    let worker = store.register_worker("fetch").unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let stage = |bytes: &'static [u8]| StagedDay::Artifact {
+        reference: cas.install(bytes, 8192, deadline()).unwrap(),
+    };
+    let fetch = |store: &mut SqliteTaskStore, index| {
+        let invocation = store
+            .issue_daily_campaign_stage(key, index)
+            .unwrap()
+            .unwrap();
+        store
+            .claim_daily_campaign_stage(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+    };
+    let day0 = fetch(&mut store, 0);
+    let day0_value = stage(br#"[{"key":"a","value":1}]"#);
+    let day0_receipt = store
+        .complete_daily_campaign_stage(&day0.fence, &day0_value, &cas, deadline())
+        .unwrap();
+    let day1 = fetch(&mut store, 1);
+    let failed = store.reject_daily_campaign_stage_rows(&day1.fence).unwrap();
+    let day2 = fetch(&mut store, 2);
+    let day2_value = stage(br#"[{"key":"a","value":3}]"#);
+    let day2_receipt = store
+        .complete_daily_campaign_stage(&day2.fence, &day2_value, &cas, deadline())
+        .unwrap();
+    let apply_day = |store: &mut SqliteTaskStore, index: i64, commit: &str| {
+        let plan = store
+            .prepare_daily_campaign_apply(key, index, commit)
+            .unwrap()
+            .unwrap();
+        let worker = store.register_worker("dest").unwrap();
+        let fence = store
+            .reserve_daily_campaign_apply(&plan, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        let confirmation = ConsumptionConfirmation::for_intent(
+            &plan.intent,
+            &blob_digest(format!("destination receipt {index}").as_bytes()),
+            1,
+        )
+        .unwrap();
+        store
+            .confirm_daily_campaign_apply(&fence, &confirmation, |_| true)
+            .unwrap();
+        assert!(store.settle_daily_campaign_day(key, index, commit).unwrap());
+        plan
+    };
+    let day0_plan = apply_day(&mut store, 0, &day0_receipt.completion.commit);
+
+    // The failed day blocks itself and every later selected day.
+    let blocked = |store: &mut SqliteTaskStore| {
+        assert!(store.daily_campaign_stage_result(key, 1).unwrap().is_none());
+        for (index, commit) in [
+            (1, &failed.completion.commit),
+            (2, &day2_receipt.completion.commit),
+        ] {
+            assert!(
+                store
+                    .prepare_daily_campaign_apply(key, index, commit)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(!store.settle_daily_campaign_day(key, index, commit).unwrap());
+        }
+        assert_eq!(
+            store.inspect_daily_campaign(key).unwrap().1.settled_through,
+            1
+        );
+    };
+    blocked(&mut store);
+    let replacement = br#"[{"key":"a","value":2},{"key":"b","value":5}]"#;
+    let authorization = CampaignStageRepair {
+        failed_stage_commit: failed.completion.commit.clone(),
+        replacement: blob_digest(replacement),
+        actor: "owner".into(),
+        reason: "corrected-export".into(),
+    };
+    // Only the exact failed commit of the same day can be repaired.
+    for (index, commit) in [
+        (1, day0_receipt.completion.commit.clone()),
+        (1, day2_receipt.completion.commit.clone()),
+        (2, day2_receipt.completion.commit.clone()),
+        (2, failed.completion.commit.clone()),
+        (0, failed.completion.commit.clone()),
+        (3, failed.completion.commit.clone()),
+    ] {
+        let crossed = CampaignStageRepair {
+            failed_stage_commit: commit,
+            ..authorization.clone()
+        };
+        assert!(
+            store
+                .issue_daily_campaign_stage_repair(key, index, &crossed)
+                .is_err(),
+            "{index}"
+        );
+    }
+    let malformed = CampaignStageRepair {
+        replacement: "not-a-digest".into(),
+        ..authorization.clone()
+    };
+    assert!(
+        store
+            .issue_daily_campaign_stage_repair(key, 1, &malformed)
+            .is_err()
+    );
+    blocked(&mut store);
+
+    let repair = store
+        .issue_daily_campaign_stage_repair(key, 1, &authorization)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .issue_daily_campaign_stage_repair(key, 1, &authorization)
+            .unwrap()
+            .as_ref(),
+        Some(&repair)
+    );
+    let different = CampaignStageRepair {
+        reason: "other-export".into(),
+        ..authorization.clone()
+    };
+    assert!(
+        store
+            .issue_daily_campaign_stage_repair(key, 1, &different)
+            .is_err()
+    );
+    assert_eq!(repair.loss_policy, LossPolicy::RetrySafe);
+    assert_ne!(repair.id, day1.fence.invocation);
+    assert!(store.claim(&repair.id, &worker, 60_000).unwrap().is_none());
+    let admitted = store
+        .claim_daily_campaign_stage(&repair.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .inspect_daily_campaign(key)
+            .unwrap()
+            .1
+            .active_fetch_reservations,
+        1
+    );
+    blocked(&mut store);
+    // A repair cannot record another failure or any value but the authorized bytes.
+    assert!(
+        store
+            .reject_daily_campaign_stage_rows(&admitted.fence)
+            .is_err()
+    );
+    for wrong in [
+        stage(br#"[{"key":"a","value":9}]"#),
+        StagedDay::CompletedEmpty,
+    ] {
+        assert!(
+            store
+                .complete_daily_campaign_stage(&admitted.fence, &wrong, &cas, deadline())
+                .is_err()
+        );
+    }
+    blocked(&mut store);
+    let repaired_value = stage(replacement);
+    let repaired = store
+        .complete_daily_campaign_stage(&admitted.fence, &repaired_value, &cas, deadline())
+        .unwrap();
+    assert_eq!(repaired.completion.fence.invocation, repair.id);
+    assert_ne!(repaired.completion.commit, failed.completion.commit);
+    drop(store);
+
+    // Resume from a fresh process view: the repaired day is now the first
+    // unsettled day; the later day still waits until it settles.
+    let mut store = SqliteTaskStore::open(&db).unwrap();
+    assert_eq!(
+        store.daily_campaign_stage_result(key, 1).unwrap(),
+        Some((repaired.clone(), repaired_value.clone()))
+    );
+    assert_eq!(
+        store.daily_campaign_stage_repair(key, 1).unwrap(),
+        Some((
+            failed.clone(),
+            authorization.clone(),
+            Some(repaired.clone())
+        ))
+    );
+    assert!(
+        store
+            .daily_campaign_stage_failure(key, 1)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .prepare_daily_campaign_apply(key, 1, &failed.completion.commit)
+            .is_err()
+    );
+    assert!(
+        store
+            .prepare_daily_campaign_apply(key, 2, &day2_receipt.completion.commit)
+            .unwrap()
+            .is_none()
+    );
+    let (_, position, members, _) = store.inspect_daily_campaign_members(key, 0).unwrap();
+    assert_eq!(position.active_fetch_reservations, 0);
+    let member = &members[1];
+    assert_eq!(
+        (member.stage_commit.as_deref(), member.stage_succeeded),
+        (Some(failed.completion.commit.as_str()), Some(false))
+    );
+    let progress = member.repair.as_ref().unwrap();
+    assert_eq!(
+        (
+            &progress.authorization,
+            progress.state.as_str(),
+            progress.stage_commit.as_deref()
+        ),
+        (
+            &authorization,
+            "accepted",
+            Some(repaired.completion.commit.as_str())
+        )
+    );
+    assert!(members[0].repair.is_none());
+    let (_, _, later, _) = store.inspect_daily_campaign_members(key, 2).unwrap();
+    assert!(later[0].repair.is_none() && later[0].stage_succeeded == Some(true));
+    let repaired_plan = apply_day(&mut store, 1, &repaired.completion.commit);
+    assert_eq!(repaired_plan.stage_receipt, repaired);
+    apply_day(&mut store, 2, &day2_receipt.completion.commit);
+    // Unaffected accepted days keep their original receipts and apply.
+    assert_eq!(
+        store.daily_campaign_stage_result(key, 0).unwrap(),
+        Some((day0_receipt, day0_value))
+    );
+    assert_eq!(
+        store.daily_campaign_stage_result(key, 2).unwrap(),
+        Some((day2_receipt, day2_value))
+    );
+    assert_eq!(
+        store
+            .reopen_daily_campaign_apply(key, 0, &day0_plan.stage_receipt.completion.commit)
+            .unwrap()
+            .unwrap()
+            .invocation,
+        day0_plan.invocation
+    );
+    assert_eq!(
+        store.inspect_daily_campaign(key).unwrap().1.settled_through,
+        3
+    );
+    // Exact replay after acceptance; no fresh fetch, no second repair.
+    assert_eq!(
+        store
+            .issue_daily_campaign_stage_repair(key, 1, &authorization)
+            .unwrap(),
+        Some(repair.clone())
+    );
+    assert!(
+        store
+            .claim_daily_campaign_stage(&repair.id, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .issue_daily_campaign_stage_repair(key, 1, &different)
+            .is_err()
     );
 }

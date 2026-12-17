@@ -42,8 +42,21 @@ OBSERVATION_MODULES = (
 )
 DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
+
+
+def stock_sqlite_format(root=ROOT):
+    # The paired resume journey asserts the installed store's user_version;
+    # derive it from the source so a format change cannot leave the gate stale.
+    text = (root / "crates/flow-store/src/native_task.rs").read_text()
+    match = re.search(r"^const ORDINARY_FORMAT_VERSION: i32 = (\d+);$", text, re.M)
+    if match is None:
+        raise SystemExit("cannot read ORDINARY_FORMAT_VERSION from flow-store")
+    return match.group(1)
+
+
 PAIRED_RESUME_ARGS = (
-    "--sqlite-format", "95", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
+    "--sqlite-format", stock_sqlite_format(), "--json-objects", "--json-width", "4", "--smoke",
+    "--exact-resume",
 )
 
 
@@ -132,6 +145,8 @@ def preview_databases():
         ("PREVIEW_MATERIALIZATION_LOST", "materialization_lost"),
         ("PREVIEW_MATERIALIZATION_BATCH", "materialization_batch"),
         ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
+        ("PREVIEW_MATERIALIZATION_PARTIAL", "materialization_partial"),
+        ("PREVIEW_MATERIALIZATION_PLACED", "materialization_placed"),
         ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
         *(
             (f"PREVIEW_{family}{suffix}", f"{family.lower()}{suffix.lower()}")
@@ -383,6 +398,7 @@ JOURNEYS = (
             journey("ordinary_dynamic_membership"),
             journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),
+            journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
             journey("daily_backfill_registered_membership"),
             journey("manual_policy_bypass"),
             journey("ordinary_capture_declaration"),
@@ -554,6 +570,7 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
+            journey("ordinary_postgres_placed_orders_merge", name="postgres-ordered-placed-hold"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

@@ -748,5 +748,45 @@ test result: ok. 0 passed; 0 failed; 0 ignored;
                 self.gate.check("workspace", qualify.WORKSPACE)
 
 
+class PostgresFixtureInventoryTests(unittest.TestCase):
+    def test_unfiltered_postgres_checks_provision_every_fixture_their_tests_read(self):
+        import re
+
+        tests = qualify.ROOT / "crates/flow-store-postgres/tests"
+        checks = [
+            check
+            for _, phase in qualify.NATIVE
+            for check in phase
+            if check.databases and "flow-store-postgres" in check.args
+        ]
+        self.assertTrue(checks)
+        for check in checks:
+            args = list(check.args)
+            target = args[args.index("--test") + 1]
+            selection = args[args.index("--test") + 2 : args.index("--")]
+            if any(not arg.startswith("-") for arg in selection):
+                continue
+            sources = [tests / f"{target}.rs", *sorted((tests / target).rglob("*.rs"))]
+            used = set()
+            for source in sources:
+                if source.exists():
+                    used |= set(re.findall(r"RUSTFLOW_TEST_POSTGRES_([A-Z0-9_]+)", source.read_text()))
+            provided = {key for key, _ in check.databases}
+            if check.completion_fixture:
+                provided.add("COMPLETION_ADDR")
+            with self.subTest(check=check.name):
+                self.assertEqual(set(), used - provided)
+
+
+class StockFormatTests(unittest.TestCase):
+    def test_paired_resume_expects_the_source_sqlite_format(self):
+        import re
+
+        text = (qualify.ROOT / "crates/flow-store/src/native_task.rs").read_text()
+        version = re.search(r"^const ORDINARY_FORMAT_VERSION: i32 = (\d+);$", text, re.M).group(1)
+        args = qualify.PAIRED_RESUME_ARGS
+        self.assertEqual(version, args[args.index("--sqlite-format") + 1])
+
+
 if __name__ == "__main__":
     unittest.main()

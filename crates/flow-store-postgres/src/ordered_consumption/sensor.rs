@@ -459,6 +459,7 @@ impl PostgresTasks {
                     exact: &exact,
                     boundary,
                     writes: &merge_writes(namespace)?,
+                    placed: false,
                 },
             )?)?;
             return Ok(PageDecision {

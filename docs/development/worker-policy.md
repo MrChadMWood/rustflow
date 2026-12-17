@@ -45,7 +45,9 @@ In the policy model, executable tasks use shared mode by default, subject to
 their pinned definitions and capabilities. These rules also apply to checks,
 evaluators and reconciliation tasks when an execution route exposes placement.
 An indivisible MultiAsset function is one task, routed once; there are no
-selectors for its outputs. Consumers take their own route regardless of which
+selectors for its outputs. The installed `flow materialize --placement` route
+binds a standalone all-required producer once and enforces it at native claim
+([runbook](../runbooks/ordinary-placement.md#materialize-several-assets-as-one-placed-executable-unit-wp04)). Consumers take their own route regardless of which
 worker produced their inputs. Routing recovery work never authorizes repeating
 the protected business operation. Non-execution control commands and task
 readiness/recovery remain separate from these predicates. See the
@@ -238,8 +240,9 @@ replacement still requires a fresh gate grant; the original attempt retains
 its admission guard and original placement revision even after the replacement
 finishes. This fixture exercises a deliberate repeat with recorded possible
 overlap and duplicate effects, not proof of non-start or safe redispatch.
-It does not enable installed or public protected dispatch, or cover PostgreSQL
-or optional task-domain ownership.
+This SQLite fixture uses no installed or public protected dispatch and does not
+cover optional task-domain ownership; for placed protected work on PostgreSQL,
+including the installed route, see the WP11 sections below.
 
 ### PostgreSQL worker, route and regrouping changes over held writes (WP11)
 
@@ -258,10 +261,54 @@ refused. After a reopened session, the attempt, reservation and acceptance rows
 for the originals and both holds are unchanged.
 
 On PostgreSQL, unplaced protected and write-once invocations have no route once
-a placement policy is active: a new claim is `PlacementDenied`, while the held
-originals return no permit before any route is evaluated. Placed protected
-dispatch is not a public PostgreSQL route, and this test does not cover
-task-domain ownership, operator recovery or physical stop.
+a placement policy is active: a new claim is `PlacementDenied`
+(`UnboundInvocation`), while the held originals return no permit before any
+route is evaluated.
+
+### Placed protected and write-once claims on PostgreSQL (WP11)
+
+`PostgresTasks::submit_protected_placed`, `submit_once_placed` and
+`submit_planned_gated_once_placed` pin a trusted `TaskPlacement` together with
+the protected binding or write-once route; the stock local ordered destinations
+use `submit_placed_ordered_gated_consumption`, which binds the fixed
+`local_orders_placement` for its kind (`orders-merge` requiring
+`destination:orders-merge`, `orders-inbox` requiring
+`destination:orders-inbox`). Exact replay is idempotent and a different
+placement binding for the same invocation conflicts. Protected, gated and
+write-once claims share the ordinary claim transaction: once the invocation is
+ready and its route matches, the active revision is checked under the shared
+placement-head lock before operation keys, once guards, write reservations or
+the attempt are created. A denial returns every hard reason and rolls the whole
+claim back, so it consumes no epoch, key, guard or reservation; the attempt of
+an admitted claim records the revision it validated. Held invocations are
+refused before any route is evaluated, so no policy edit, worker replacement or
+regrouping can turn a held original into a claimable one, and placement never
+grants the once-recovery audit or a repeat.
+
+`no_repeat_recovery_postgres::placed_protected_claims_obey_placement_and_keep_holds_across_policy_changes`
+activates a revision routing group `loading` to pool `loaders` with a
+`warehouse` capability requirement. A worker without the capability
+(`MissingCapability`), a worker outside the group and pool (`OutsideAllowList`,
+`PoolMismatch`) and an unlisted worker (`WorkerNotAccepted`) are refused for a
+placed gated write-once and a placed operation-keyed protected claim, twice,
+with no change to attempts, reservations, keys or guards. The compatible worker
+is admitted under revision 1; both attempts lose their lease and are held. A
+second revision regroups the task into `recovery-loading`, routes it to pool
+`recovery`, approves a newly registered replacement there and keeps the
+original outside the route. Neither held original, a regrouped `B2+B1`
+operation nor a backfill of the held partition is admitted to any worker; a
+disjoint placed protected `B2`, a placed write-once of another partition and
+ordinary placed work complete on the replacement; and all retained protected
+rows are unchanged, including after reopening. Removing the placement check
+for protected and write-once claims (mutation) makes this test fail.
+
+The installed route is
+[`flow capture ordered-placement`](../runbooks/postgres-preview.md#place-the-ordered-destinations)
+with `ordered-deliver --worker-incarnation`;
+`tests/installed/ordinary_postgres_placed_orders_merge.py` runs the same
+no-repeat journey on the stock ordered merge with the exact wheel. Neither
+covers task-domain ownership of protected work, operator recovery under
+placement, independent hosts or physical stop.
 
 ### Excluded capabilities and route changes during a claim (P35, P36)
 
