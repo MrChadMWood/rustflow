@@ -92,11 +92,13 @@ def consumer(value):
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let cas = LocalArtifacts::initialize(&path, NAMESPACE).unwrap();
         let mut store = endpoint.initialize().unwrap();
-        // No native mutations for a non-JSON descriptor, even with an otherwise
-        // well-formed graph and the exact matching invocation output pins.
+        // No native mutations for an invalid descriptor (trusted pickle has
+        // only version 1), even with an otherwise well-formed graph and the
+        // exact matching invocation output pins.
         let mut excluded = objects.clone();
-        excluded.outputs.get_mut("producer").unwrap().id =
-            flow_model::ordinary_object::CodecId::Pickle;
+        let producer = excluded.outputs.get_mut("producer").unwrap();
+        producer.id = flow_model::ordinary_object::CodecId::Pickle;
+        producer.version = 2;
         let mut excluded_invocations: Vec<_> = graph
             .entries
             .iter()

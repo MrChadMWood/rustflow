@@ -128,9 +128,9 @@ _PLACED_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom
 _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
-    "PostgreSQL output_codec requires run/resume with --artifact-root; the unconfigured "
-    "route accepts built-in JSON v1 without retries, and placement also accepts trusted "
-    "pickle v1 or a packaged custom codec with only a fixed one-retry policy and no --max-attempts"
+    "PostgreSQL output_codec requires run/resume with --artifact-root and built-in JSON v1, "
+    "trusted pickle v1 or a packaged custom codec; only configured placement also accepts "
+    "a fixed one-retry policy, and there is no --max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
@@ -1854,7 +1854,7 @@ def _reject_extended_retry(tasks):
     # The parser omits default-valued fields; only delay_ms is present for the baseline.
     if any(len(entry.get("retry", ())) > 1 for entry in tasks):
         raise ValueError(
-            "extended retry requires unconfigured scalar SQLite run or resume, "
+            "extended retry requires unconfigured scalar SQLite or PostgreSQL run or resume, "
             "or supported SQLite object execution"
         )
 
@@ -2277,11 +2277,10 @@ def _execution_request(
                 plan["tasks"], json_only=postgres or repair_source is not None,
             )
         elif object_postgres and not named:
-            # Configured placement accepts the same trusted codecs on both
-            # local backends; unconfigured PostgreSQL objects stay JSON.
+            # Both local backends accept the same trusted codecs, configured
+            # or not; PostgreSQL object retry still requires placement.
             if any(
-                (not placed_objects and entry.get("output_codec", {}).get("id", "json") != "json")
-                or ("retry" in entry and (not placed_objects or len(entry["retry"]) > 1))
+                "retry" in entry and (not placed_objects or len(entry["retry"]) > 1)
                 for entry in plan["tasks"]
             ):
                 raise ValueError(_PG_OBJECT_SCOPE_ERROR)
@@ -2302,7 +2301,8 @@ def _execution_request(
         _reject_once(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
-            plan["tasks"], extended_retry=placed_objects and not object_postgres,
+            plan["tasks"],
+            extended_retry=(placed_objects and not object_postgres) or unconfigured_scalar_postgres,
             scalar_postgres=unconfigured_scalar_postgres,
             allow_all_done=(
                 unconfigured_scalar_postgres
@@ -2313,7 +2313,8 @@ def _execution_request(
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
-    if (placed_objects or (named and not postgres)) and (modules := _pinned_codec_modules(plan["tasks"])):
+    if ((placed_objects or object_postgres or (named and not postgres))
+            and (modules := _pinned_codec_modules(plan["tasks"]))):
         plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True

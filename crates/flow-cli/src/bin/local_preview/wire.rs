@@ -981,9 +981,12 @@ impl Plan {
                 .iter()
                 .flat_map(|task| {
                     task.named_outputs.values().chain(
-                        task.output_codec
-                            .iter()
-                            .filter(|_| self.placement.is_some()),
+                        // PostgreSQL pins custom codec origins on both its
+                        // configured and unconfigured object routes.
+                        task.output_codec.iter().filter(|_| {
+                            self.placement.is_some()
+                                || matches!(execution, Some(OrdinaryExecution::Postgres))
+                        }),
                     )
                 })
                 .filter_map(|codec| codec.module.as_deref())

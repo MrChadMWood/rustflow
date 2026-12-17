@@ -225,17 +225,16 @@ def check_scope(case):
         assert case.snapshot() == before and not list(case.cas.iterdir())
         case.effects()
     if case.pg:
-        for codec in ("pickle", "{id: custom, module: should_not_import}"):
-            case.manifest.write_text(
-                MANIFEST.replace("{id: json, version: 1, max_bytes: 1048576}", codec),
-                encoding="utf-8",
-            )
-            assert not case.cli(
-                "PostgreSQL refuses non-JSON codecs", "run", *case.execution,
-                code=2, error="the unconfigured route accepts built-in JSON v1",
-            ).strip()
-            assert case.snapshot() == before and not list(case.cas.iterdir())
-            case.effects()
+        # Unconfigured PostgreSQL pins custom codec origins as placement does:
+        # a module outside an installed package is refused before any state.
+        case.manifest.write_text(
+            MANIFEST.replace("{id: json, version: 1, max_bytes: 1048576}",
+                             "{id: custom, module: should_not_import}"),
+            encoding="utf-8",
+        )
+        assert not case.cli("unpinned custom codec", "run", *case.execution, code=2).strip()
+        assert case.snapshot() == before and not list(case.cas.iterdir())
+        case.effects()
     case.manifest.write_text(MANIFEST, encoding="utf-8")
 
 

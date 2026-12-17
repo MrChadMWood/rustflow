@@ -1514,8 +1514,9 @@ fn command() -> Result<u8> {
                         || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
-                        || !(plan.is_json_object_plan()
-                            || (plan.placement.is_some() && plan.is_placed_object_plan()))
+                        // Built-in JSON, trusted pickle or a pinned custom
+                        // codec, configured or unconfigured.
+                        || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
                         || plan.has_extended_retry()
                         || (plan.placement.is_none()
                             && plan.tasks.iter().any(|task| task.retry.is_some()))))
@@ -1528,12 +1529,11 @@ fn command() -> Result<u8> {
                     || artifact_root.is_some()
                     || (matches!(backend, Backend::Postgres)
                         && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
+                // An extended scalar budget runs on the unconfigured route of
+                // either local store; objects keep their own retry checks.
                 || (plan.has_extended_retry()
                     && !plan.has_objects()
-                    && (!matches!(backend, Backend::Sqlite(_))
-                        || plan.placement.is_some()
-                        || plan.artifacts
-                        || artifact_root.is_some()))
+                    && (plan.placement.is_some() || plan.artifacts || artifact_root.is_some()))
             {
                 return Err(Error::Contract);
             }

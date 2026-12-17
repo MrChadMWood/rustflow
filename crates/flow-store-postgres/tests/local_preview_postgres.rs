@@ -963,8 +963,9 @@ fn local_preview_activation_preserves_retry_receipt_and_hold() {
     let prior = original.deployment().clone();
     let expected = &prior.incarnation;
     let [done, unresolved, pending, retry] = ["done", "unresolved", "pending", "retry"].map(task);
+    // An extended budget is pinned on a fresh plan; one beyond the bound is not.
     let extended = RetryPolicy {
-        max_retries: 2,
+        max_retries: 4,
         ..RetryPolicy::fixed(1)
     };
     assert!(matches!(
@@ -2402,6 +2403,186 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         PostgresTasks::attach(connect(url), fresh),
         Err(Error::UnsupportedFormat)
     ));
+}
+
+/// An extended classified-retry budget with exponential backoff, as on SQLite:
+/// attempt `n` spends retry ordinal `n`, each delay doubles, the budget ends
+/// in a terminal failure, and success on a later epoch feeds its dependent.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn extended_retry_spends_pinned_budget_with_backoff() {
+    use flow_model::ordinary_retry::RetryBackoff;
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_EXTENDED_RETRY")
+        .expect("fresh extended retry fixture");
+    let mut admin = connect(url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let exhaust = task("exhaust");
+    let flaky = task("flaky");
+    let tail = task("tail");
+    let backoff = RetryPolicy {
+        delay_ms: 40,
+        max_retries: 2,
+        backoff: RetryBackoff::Exponential,
+    };
+    let budget = RetryPolicy {
+        max_retries: 3,
+        ..RetryPolicy::fixed(30)
+    };
+    let tail_parents = [flaky.id.task.clone()];
+    let plan = [
+        PreviewSubmission {
+            invocation: &exhaust,
+            predecessors: &[],
+            retry: Some(backoff),
+        },
+        PreviewSubmission {
+            invocation: &flaky,
+            predecessors: &[],
+            retry: Some(budget),
+        },
+        PreviewSubmission {
+            invocation: &tail,
+            predecessors: &tail_parents,
+            retry: None,
+        },
+    ];
+    // The per-task route keeps only the fixed one-retry policy.
+    assert!(matches!(
+        store.submit_preview_retry(&task("single"), &[], Some(backoff)),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    call(store.submit_local_preview_plan(&plan));
+    call(store.verify_local_preview_plan(&plan));
+    let mut edited = plan.clone();
+    edited[0].retry = Some(RetryPolicy {
+        backoff: RetryBackoff::Fixed,
+        ..backoff
+    });
+    assert!(matches!(
+        store.verify_local_preview_plan(&edited),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let worker = call(store.register_worker("extended"));
+    let audit = |admin: &mut Client, task: &str| -> Vec<(i64, String, i64)> {
+        admin
+            .query(
+                "SELECT epoch, state, coalesce(retry_eligible_ms - retry_recorded_ms, 0)
+                 FROM flow_native_v1.attempt WHERE task = $1 ORDER BY epoch",
+                &[&task],
+            )
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect()
+    };
+    let mut fences = Vec::new();
+    for (ordinal, delay) in [(1, 40), (2, 80)] {
+        let fence = call(store.claim(&exhaust.id, &worker, 60_000))
+            .unwrap()
+            .fence;
+        assert_eq!(fence.epoch, ordinal);
+        assert!(call(store.record_preview_retry(&fence)));
+        let eligible = match state(&call(store.local_preview_snapshot()), "exhaust") {
+            TaskState::RetryWaiting { eligible_at_ms } => *eligible_at_ms,
+            _ => panic!("expected a waiting retry"),
+        };
+        // Early discovery and claim cannot spend the delay.
+        assert!(call(store.claim(&exhaust.id, &worker, 60_000)).is_none());
+        assert_eq!(audit(&mut admin, "exhaust").last().unwrap().2, delay);
+        let now: i64 = admin
+            .query_one(
+                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        thread::sleep(Duration::from_millis((eligible - now + 5).max(0) as u64));
+        fences.push(fence);
+    }
+    let last = call(store.claim(&exhaust.id, &worker, 60_000))
+        .unwrap()
+        .fence;
+    assert_eq!(last.epoch, 3);
+    // The budget is spent: the classified failure is terminal.
+    assert!(!call(store.record_preview_retry(&last)));
+    let terminal = Completion {
+        commit: format!("local:{}", last.attempt),
+        fence: last.clone(),
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    call(store.complete(&terminal));
+    assert!(matches!(
+        state(&call(store.local_preview_snapshot()), "exhaust"),
+        TaskState::Failed { .. }
+    ));
+    assert_eq!(
+        audit(&mut admin, "exhaust"),
+        vec![
+            (1, "retry_scheduled".into(), 40),
+            (2, "retry_scheduled".into(), 80),
+            (3, "complete".into(), 0),
+        ]
+    );
+    // Exact historical replay acknowledges each audit; it is not dispatch.
+    for fence in &fences {
+        assert!(call(store.record_preview_retry(fence)));
+    }
+    assert!(matches!(
+        store.record_preview_retry(&last),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(call(store.claim(&exhaust.id, &worker, 60_000)).is_none());
+
+    // Success on a later epoch feeds the strict dependent exactly once.
+    let first = call(store.claim(&flaky.id, &worker, 60_000)).unwrap().fence;
+    assert!(call(store.record_preview_retry(&first)));
+    thread::sleep(Duration::from_millis(40));
+    let second = call(store.claim(&flaky.id, &worker, 60_000)).unwrap().fence;
+    assert!(call(store.record_preview_retry(&second)));
+    thread::sleep(Duration::from_millis(40));
+    let third = call(store.claim(&flaky.id, &worker, 60_000)).unwrap();
+    assert_eq!(third.fence.epoch, 3);
+    assert!(call(store.claim(&tail.id, &worker, 60_000)).is_none());
+    let bundle = succeed(&mut store, third, ReturnValue::Bool(true));
+    let child = call(store.claim(&tail.id, &worker, 60_000)).unwrap();
+    assert_eq!(child.predecessors.len(), 1);
+    assert_eq!(child.predecessors[0].outcome, bundle.outcome_digest());
+    succeed(&mut store, child, ReturnValue::Null);
+    assert!(!call(store.local_preview_has_work()));
+
+    // The schema bounds the pinned budget and the epoch sequence.
+    for edit in [
+        "UPDATE flow_native_v1.invocation SET ordinary_retry_max = 4 WHERE task = 'flaky'",
+        "UPDATE flow_native_v1.invocation SET epoch = 4 WHERE task = 'exhaust'",
+        "UPDATE flow_native_v1.invocation SET ordinary_retry_delay_ms = NULL WHERE task = 'flaky'",
+    ] {
+        assert!(admin.execute(edit, &[]).is_err(), "{edit}");
+    }
+
+    // Inactive restore verifies every ordinal's audit against the policy.
+    let copied = store.deployment().clone();
+    drop(store);
+    call(PostgresTasks::stage_restore(&mut admin, &copied));
+    call(PostgresTasks::validate_restore(&mut admin, &copied));
+    for (damage, repair) in [
+        (
+            "UPDATE flow_native_v1.attempt SET retry_eligible_ms = retry_eligible_ms - 40 WHERE task = 'exhaust' AND epoch = 2",
+            "UPDATE flow_native_v1.attempt SET retry_eligible_ms = retry_eligible_ms + 40 WHERE task = 'exhaust' AND epoch = 2",
+        ),
+        (
+            "UPDATE flow_native_v1.invocation SET ordinary_retry_exponential = false WHERE task = 'exhaust'",
+            "UPDATE flow_native_v1.invocation SET ordinary_retry_exponential = true WHERE task = 'exhaust'",
+        ),
+    ] {
+        admin.execute(damage, &[]).unwrap();
+        assert!(matches!(
+            PostgresTasks::validate_restore(&mut admin, &copied),
+            Err(Error::Invariant)
+        ));
+        admin.execute(repair, &[]).unwrap();
+    }
+    call(PostgresTasks::validate_restore(&mut admin, &copied));
 }
 
 fn retry_refuses_lease_lost_during_lock(

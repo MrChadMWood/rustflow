@@ -426,9 +426,6 @@ pub(super) fn validate_control_plan(
     let empty = empty_control_input_pin()?;
     validate(
         rules.len() <= tasks.len()
-            && !tasks
-                .iter()
-                .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
             && rules.keys().all(|join| {
                 tasks.iter().any(|task| {
                     task.invocation.id.task == *join
@@ -868,7 +865,11 @@ fn read_tasks_at(
         let attempt: Option<&str> = row.try_get("attempt_state")?;
         let commit: Option<&str> = row.try_get("commit_id")?;
         let has_prepared: bool = row.try_get("prepared_completion")?;
-        let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
+        let policy = ordinary_retry::decode_policy(
+            row.try_get("ordinary_retry_delay_ms")?,
+            row.try_get("ordinary_retry_max")?,
+            row.try_get("ordinary_retry_exponential")?,
+        )?;
         let retry_safe: bool = row.try_get("retry_safe")?;
         let terminal_rule = row
             .try_get::<_, Option<i32>>("terminal_rule")?
@@ -899,28 +900,36 @@ fn read_tasks_at(
         {
             return Err(Error::Invariant);
         }
-        let scheduled = row
-            .try_get::<_, Option<bool>>("scheduled")?
-            .unwrap_or(false);
-        let eligible = if scheduled {
-            let recorded = row.try_get("retry_recorded_ms")?;
-            let eligible = row.try_get("retry_eligible_ms")?;
-            if policy.and_then(|p| p.eligible_after(recorded)) != Some(eligible) {
+        // Each retry audit is checked against the pinned policy for its own
+        // ordinal (the epoch of the failed attempt).
+        let audit = |scheduled: &str, recorded: &str, eligible: &str, ordinal: i64| {
+            if !row.try_get::<_, Option<bool>>(scheduled)?.unwrap_or(false) {
+                return Ok::<_, Error>(None);
+            }
+            let recorded = row.try_get(recorded)?;
+            let eligible = row.try_get(eligible)?;
+            if policy.and_then(|p| p.eligible_for_retry(recorded, ordinal)) != Some(eligible) {
                 return Err(Error::Invariant);
             }
-            Some(eligible)
-        } else {
-            None
+            Ok(Some(eligible))
         };
-        if epoch == 2 && !retry_safe && !checkpoint {
+        let eligible = audit("scheduled", "retry_recorded_ms", "retry_eligible_ms", epoch)?;
+        if epoch >= 2 && !retry_safe && !checkpoint {
+            let prior = audit(
+                "prior_scheduled",
+                "prior_recorded_ms",
+                "prior_eligible_ms",
+                epoch - 1,
+            )?;
             let deadline: i64 = row.try_get("deadline_ms")?;
-            if eligible.is_none_or(|at| deadline <= at) {
+            if prior.is_none_or(|at| deadline <= at) {
                 return Err(Error::Invariant);
             }
         }
-        // Classified retry has a fixed bound. Loss recovery can fence several
-        // expired dispatches under the same invocation without spending it.
-        let attempted = epoch == 1 || epoch == 2 || (retry_safe && epoch > 0);
+        // Classified retry has the pinned bound. Loss recovery can fence
+        // several expired dispatches under the same invocation without spending it.
+        let budget = policy.map_or(1, |p| i64::from(p.max_retries));
+        let attempted = (1..=budget.max(1) + 1).contains(&epoch) || (retry_safe && epoch > 0);
         let state = match (epoch, invocation, attempt, commit) {
             (0, "ready", None, None)
                 if let Some(deadline_at_ms) =
@@ -944,10 +953,14 @@ fn read_tasks_at(
             (1, "deferral_waiting", Some("deferred"), None) => TaskState::Deferred {
                 eligible_at_ms: wake.ok_or(Error::Invariant)?,
             },
-            (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
-                eligible_at_ms: eligible.ok_or(Error::Invariant)?,
-            },
-            (1, "held" | "cancel_held", Some("retry_scheduled"), None) => TaskState::Held,
+            (1.., "retry_waiting", Some("retry_scheduled"), None) if epoch <= budget => {
+                TaskState::RetryWaiting {
+                    eligible_at_ms: eligible.ok_or(Error::Invariant)?,
+                }
+            }
+            (1.., "held" | "cancel_held", Some("retry_scheduled"), None) if epoch <= budget => {
+                TaskState::Held
+            }
             (_, "active", Some("active"), None)
                 if attempted && row.try_get::<_, i64>("deadline_ms")? > now =>
             {

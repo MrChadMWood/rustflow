@@ -1,6 +1,7 @@
 -- Bound queued candidates before checking their predecessor evidence.
 WITH candidates AS MATERIALIZED (
-    SELECT i.run, i.revision, i.task, i.predecessors, i.state, i.epoch, i.ordinary_retry_delay_ms, i.deadline_at_ms
+    SELECT i.run, i.revision, i.task, i.predecessors, i.state, i.epoch, i.ordinary_retry_delay_ms,
+           i.ordinary_retry_exponential, i.deadline_at_ms
     FROM flow_native_v1.invocation i
     WHERE i.state IN ('ready', 'retry_waiting') AND i.protected_binding IS NULL AND NOT i.once_only
       AND i.run <> 'local-materialization-v1'
@@ -14,7 +15,7 @@ SELECT i.run, i.revision, i.task,
     SELECT 1 FROM flow_native_v1.attempt a
     WHERE (a.run, a.revision, a.task, a.epoch) = (i.run, i.revision, i.task, i.epoch)
       AND a.state = 'retry_scheduled'
-      AND a.retry_eligible_ms - i.ordinary_retry_delay_ms = a.retry_recorded_ms
+      AND a.retry_eligible_ms - CASE WHEN i.ordinary_retry_exponential THEN least(i.ordinary_retry_delay_ms::bigint << (a.epoch - 1)::integer, 60000) ELSE i.ordinary_retry_delay_ms END = a.retry_recorded_ms
       AND a.retry_eligible_ms <= floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint
  )) AND (i.deadline_at_ms IS NULL OR (
     i.deadline_at_ms > floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint

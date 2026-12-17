@@ -1,7 +1,10 @@
-SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_retry_delay_ms, i.placement,
+SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_retry_delay_ms,
+       i.ordinary_retry_max, i.ordinary_retry_exponential, i.placement,
        i.state AS invocation_state, t.id AS attempt_id, t.state AS attempt_state,
        t.worker, t.deadline_ms, i.deadline_at_ms, i.retry_safe, a.commit_id, a.succeeded, a.outcome,
-       f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
+       t.state = 'retry_scheduled' AS scheduled, t.retry_recorded_ms, t.retry_eligible_ms,
+       r.state = 'retry_scheduled' AS prior_scheduled, r.retry_recorded_ms AS prior_recorded_ms,
+       r.retry_eligible_ms AS prior_eligible_ms,
        CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL AND NOT a.named_bundle THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
        i.output_contract = $5 AS artifacts, i.checkpoint_v1, j.rule AS terminal_rule,
@@ -65,6 +68,8 @@ LEFT JOIN flow_native_v1.attempt t
     ON (t.run, t.revision, t.task, t.epoch) = (i.run, i.revision, i.task, i.epoch)
 LEFT JOIN flow_native_v1.attempt f
     ON (f.run, f.revision, f.task, f.epoch) = (i.run, i.revision, i.task, 1)
+LEFT JOIN flow_native_v1.attempt r
+    ON (r.run, r.revision, r.task, r.epoch) = (i.run, i.revision, i.task, i.epoch - 1)
 LEFT JOIN flow_native_v1.acceptance a
     ON (a.run, a.revision, a.task) = (i.run, i.revision, i.task)
 ORDER BY i.run, i.revision, i.task LIMIT $2
