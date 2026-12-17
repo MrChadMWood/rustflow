@@ -23,11 +23,16 @@ use std::time::Instant;
 mod apply;
 #[path = "backfill_campaign_history.rs"]
 pub(super) mod history;
+#[path = "backfill_campaign_predecessor.rs"]
+mod predecessor;
 #[path = "backfill_campaign_repair.rs"]
 mod repair;
 pub use apply::CampaignApply;
 pub(super) use apply::apply_allowed;
 pub use history::SettledCampaignEvidence;
+pub use predecessor::{
+    CampaignDayDisposition, CampaignDayGate, DayOutcome, PredecessorBasis, UnsatisfiedPredecessor,
+};
 pub(super) use repair::REPAIR_RUN_PREFIX;
 pub use repair::{CampaignRepairProgress, CampaignStageRepair};
 pub(super) const APPLY_RUN_PREFIX: &str = "daily-backfill-apply-v1:";
@@ -60,6 +65,9 @@ pub struct CampaignMemberProgress {
     pub repair: Option<CampaignRepairProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settled_evidence: Option<SettledCampaignEvidence>,
+    /// The day settled without an apply under the declared predecessor policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<CampaignDayDisposition>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
@@ -220,11 +228,8 @@ impl SqliteTaskStore {
             [],
             |row| row.get(0),
         )?;
-        let inactive_registration = if active {
-            None
-        } else {
-            Some(registration(&tx, key)?.ok_or(CommandError::Format)?)
-        };
+        let current = registration(&tx, key)?.ok_or(CommandError::Format)?;
+        let inactive_registration = (!active).then_some(&current);
         require((0..=position.requested).contains(&start))?;
         let end = (start + i64::from(campaign.spec().admission.request_page_days))
             .min(position.requested);
@@ -256,6 +261,7 @@ impl SqliteTaskStore {
                     apply_commit: None,
                     repair: None,
                     settled_evidence: None,
+                    disposition: None,
                 };
                 if let Some(row) = next
                     && row.get::<_, i64>(0)? == index
@@ -279,8 +285,15 @@ impl SqliteTaskStore {
                         stage_commit: binding.stage_commit,
                     });
                 }
+                member.disposition = predecessor::verified_disposition(
+                    &tx,
+                    &self.deployment.namespace,
+                    &current,
+                    index,
+                )?;
                 if member.settled
-                    && let Some(registration) = &inactive_registration
+                    && member.disposition.is_none()
+                    && let Some(registration) = inactive_registration
                 {
                     member.settled_evidence = Some(
                         history::settled_evidence(

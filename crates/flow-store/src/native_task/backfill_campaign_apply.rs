@@ -106,7 +106,10 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let registration = registration(tx, key)?.ok_or(Rejection::Stale)?;
-            if index != registration.settled || registration.cancellation.is_some() {
+            if index != registration.settled
+                || registration.cancellation.is_some()
+                || !predecessor::day_proceeds(tx, &deployment.namespace, &registration, index)?
+            {
                 return Ok(None);
             }
             let Some(plan) = apply_plan(tx, &deployment.namespace, &registration, index)? else {
@@ -206,7 +209,11 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let registration = registration(tx, key)?.ok_or(Rejection::Stale)?;
-            if index > registration.settled {
+            // A disposition settles without an apply; it is not a settlement
+            // of the stage. The frontier settles only a proceeding day.
+            if index > registration.settled
+                || !predecessor::day_proceeds(tx, &deployment.namespace, &registration, index)?
+            {
                 return Ok(false);
             }
             let Some((receipt, value, _)) =
@@ -453,7 +460,10 @@ pub(in crate::native_task) fn apply_allowed(
     };
     let registration = registration(tx, &key)?.ok_or(CommandError::Format)?;
     if id != &stored
-        || (!settle_only && (registration.cancellation.is_some() || index != registration.settled))
+        || (!settle_only
+            && (registration.cancellation.is_some()
+                || index != registration.settled
+                || !predecessor::day_proceeds(tx, &deployment.namespace, &registration, index)?))
     {
         return Ok(false);
     }
