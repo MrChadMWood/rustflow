@@ -612,6 +612,10 @@ JOURNEYS = (
                 name="postgres-scheduled-orders-merge",
             ),
             journey(
+                "ordinary_postgres_orders_merge", "--scheduled", "--once-cases",
+                name="postgres-worked-case-orders-merge",
+            ),
+            journey(
                 "ordinary_postgres_orders_merge", "--sensor-paged",
                 name="postgres-paged-ordered-merge-sensor",
             ),
@@ -1381,6 +1385,10 @@ class Gate:
                         )
                         self.command(
                             (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel),
+                            log,
+                        )
+                        self.command(
+                            (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel, "--worked-case"),
                             log,
                         )
                         self.command(
