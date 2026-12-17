@@ -895,8 +895,11 @@ For the two-scope correction, run the same mapped fixture with
 `--two-ordered-fail-correction-static`) in place of `--exact-pass-static`.
 Then browse the detached views with `--published-ordered-correction "$detached"`.
 The fixture exports each confirmed run's real archive batch and reselects
-the first delivery after the correction. Missing or FAIL correction
-evidence cannot produce a correction view.
+the first delivery after the correction. With PASS, it also repeats each
+destination's exact correction wake after both applications. Replay returns
+the original admission and resolves to the same native and destination
+receipts, with no additional apply or change to either destination. Missing
+or FAIL correction evidence cannot produce a correction view.
 
 ### Opt in to acknowledged native history
 
