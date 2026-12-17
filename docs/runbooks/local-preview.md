@@ -983,6 +983,15 @@ Unsupported declarations such as
 `@task(protected=True)` are rejected before run creation or task execution.
 The preview makes no non-Linux platform claim.
 
+`tests/installed/ordinary_familiar_tasks.py WHEEL [--postgres]` installs only
+the wheel in a fresh venv and runs the familiar task story on SQLite or a
+disposable socket-only PostgreSQL 16: integer, `False` and `None` returns, one
+classified retry inside the run, a control-only `after` edge, a compaction
+task that declares no asset and records no write, an `all_done` join after a
+definitive branch failure, and a declared asset task through `flow
+materialize`. Each reaches ordinary success with that one command; no check,
+publication or approval command is involved.
+
 ### Capture the installed environment
 
 Run `flow environment` or call `flow_sdk.local.environment()` to get the same
