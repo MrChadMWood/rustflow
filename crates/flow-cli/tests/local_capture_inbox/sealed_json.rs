@@ -5,6 +5,8 @@ use std::process::Stdio;
 const SOURCE: &str = "sealed-json:inventory";
 const DECLARATION: &[u8] = b"from flow_sdk.capture import sealed_json_rows\nfrom flow_sdk.local import task\n\n@task\ndef capture_rows():\n    return sealed_json_rows()\n";
 
+#[path = "sealed_json_recovery.rs"]
+mod recovery;
 #[path = "sealed_json_stopped.rs"]
 mod stopped;
 

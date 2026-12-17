@@ -1605,8 +1605,13 @@ def _check_placement(placement, command):
             and mapping(value.get("supported", {}), _TASK_LIMIT, _identifier, _digest)
         )
 
-    if command not in ("run", "resume", "explain"):
-        raise ValueError("placement is supported only with run, resume and explain")
+    if command not in ("run", "resume", "explain", "materialize"):
+        raise ValueError("placement is supported only with run, resume, explain and materialize")
+    if command == "materialize" and (
+        type(placement) is dict
+        and (placement.get("retain_offline", False) is not False or "domains" in placement)
+    ):
+        raise ValueError("materialize placement does not support retain_offline or domains")
     if not fields(
         placement,
         {"expected_revision", "groups", "group_routes", "requires", "prefer", "profiles",
@@ -3527,6 +3532,7 @@ def _materialization_report(
     empty_asset=None,
     inspect_mixed=False,
     inspect_staging=False,
+    placement=None,
 ):
     expected = _MATERIALIZATION_STATUSES
     if inspect_subset:
@@ -3542,6 +3548,12 @@ def _materialization_report(
         )
     try:
         report = _decode(result.stdout)
+        placed = None
+        if placement is not None:
+            if type(report) is not dict or "placement" not in report:
+                raise ValueError
+            placed = report.pop("placement")
+            _check_materialization_placement(placed, placement["profiles"], task)
         if ordinary is None:
             _check_materialization_report(
                 report,
@@ -3562,6 +3574,8 @@ def _materialization_report(
                 report, task, declared_assets, ordinary, prerequisites, result.returncode,
                 artifact_prerequisite=artifact_prerequisite,
             )
+        if placed is not None:
+            report["placement"] = placed
     except (ValueError, RecursionError):
         raise LocalCommandError(
             f"local engine returned an invalid materialization report{unknown}"
@@ -3569,6 +3583,82 @@ def _materialization_report(
     if task is not None and result.returncode == 1:
         raise LocalRunIncomplete(report)
     return report
+
+
+# Fixed engine refusals that precede any store or artifact store write, or
+# whose single create-only transaction wrote nothing.
+_PLACEMENT_REFUSALS = (
+    "invalid ordinary placement configuration",
+    "could not confirm placement activation; inspect the current revision and check "
+    "the exact source and capability requirements",
+    "configured placement supports ordinary scalar/control, built-in JSON and stock named "
+    "JSON on local SQLite or dedicated-socket PostgreSQL, trusted pickle on local SQLite, "
+    "and fresh all-required materialization of one standalone producer",
+)
+_PLACEMENT_CAPACITY = (
+    "impossible configuration: no compatible profile for ",
+    "offline capacity: no online compatible profile for ",
+)
+
+
+def _placement_refusal(result):
+    if result.returncode != 2 or result.stdout:
+        return None
+    try:
+        text = result.stderr.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    prefix = "flow-local: "
+    if not text.startswith(prefix) or not text.endswith("\n") or text.count("\n") != 1:
+        return None
+    message = text[len(prefix):-1]
+    if message in _PLACEMENT_REFUSALS or any(
+        message.startswith(start) and _identifier(message[len(start):])
+        for start in _PLACEMENT_CAPACITY
+    ):
+        return message
+    return None
+
+
+def _check_materialization_placement(placed, profiles, task):
+    if (
+        type(placed) is not dict
+        or placed.keys() != {"placement_revision", "invocation", "workers"}
+        or placed["placement_revision"] != 1
+        or type(placed["placement_revision"]) is not int
+        or type(placed["invocation"]) is not dict
+        or placed["invocation"].keys() != {"run", "revision", "task"}
+        or placed["invocation"]["task"] != task
+        or not all(_native_key(value) for value in placed["invocation"].values())
+        or type(placed["workers"]) is not list
+    ):
+        raise ValueError
+    seen, admitted = set(), 0
+    for row in placed["workers"]:
+        if type(row) is not dict or type(row.get("worker")) is not str:
+            raise ValueError
+        online = profiles.get(row["worker"], {}).get("online", True)
+        fields = {"worker", "online", "compatible", "reasons", "admitted"}
+        if online:
+            fields.add("worker_incarnation")
+        if (
+            row.keys() != fields
+            or row["worker"] not in profiles
+            or row["worker"] in seen
+            or row["online"] is not online
+            or type(row["compatible"]) is not bool
+            or type(row["admitted"]) is not bool
+            or (online and not _native_key(row["worker_incarnation"]))
+            or (row["admitted"] and not (online and row["compatible"]))
+        ):
+            raise ValueError
+        _check_explain_reasons(row["reasons"])
+        if row["compatible"] != (not row["reasons"]):
+            raise ValueError
+        seen.add(row["worker"])
+        admitted += row["admitted"]
+    if seen != profiles.keys() or admitted != 1:
+        raise ValueError
 
 
 def _completed_empty_producer(tasks):
@@ -3751,7 +3841,7 @@ def preview_materialization(source, *, asset=None, assets=None):
 
 def materialize(
     source, db=None, *, postgres=False, artifact_root=None, asset=None, assets=None,
-    completed_empty=False, empty_asset=None, yaml=None,
+    completed_empty=False, empty_asset=None, yaml=None, placement=None,
 ):
     """Materialize a producer's declared assets in a fresh local database.
 
@@ -3841,6 +3931,21 @@ def materialize(
     If a submitted command has no usable report, inspect before taking further
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
+
+    Pass ``placement`` (the fresh run placement dict, without
+    ``expected_revision``, ``retain_offline`` or ``domains``) for one
+    standalone all-required producer on either backend, without selection,
+    alternate completion, YAML or ``semantic_yield``. The producer is one task
+    invocation, so policy applies to the whole executable unit; outputs have no
+    routes of their own. Its derived ``artifact:managed`` requirement can be
+    withheld with a profile's ``object_access``. Up to two online slots
+    register; each incompatible slot offers the native claim first and is
+    refused without an attempt, then one compatible slot claims and the batch
+    is accepted atomically as usual. The report adds ``placement`` with
+    ``placement_revision``, ``invocation`` and one ``workers`` row per profile
+    (``worker``, ``online``, ``compatible``, ``reasons``, ``admitted`` and,
+    for online slots, ``worker_incarnation``). An impossible or offline-only
+    configuration is refused before any store or artifact setup.
     """
     if type(completed_empty) is not bool:
         raise ValueError("completed_empty must be True or False")
@@ -3854,6 +3959,14 @@ def materialize(
     if yaml is not None and (postgres or completed_empty or
                             any(value is not None for value in (asset, assets, empty_asset))):
         raise ValueError("YAML materialization requires SQLite without output selection")
+    if placement is not None:
+        _check_placement(placement, "materialize")
+        if (completed_empty or yaml is not None
+                or any(value is not None for value in (asset, assets, empty_asset))):
+            raise ValueError(
+                "placement requires all-required materialization without selection, "
+                "alternate completion or YAML"
+            )
     parameter, selected = _materialization_selection(asset, assets)
     backend = _backend_args(db, postgres)
     if not completed_empty:
@@ -3889,6 +4002,12 @@ def materialize(
         plan["requested_asset"] = asset
     else:
         entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
+    if placement is not None:
+        if ordinary is not None or prerequisites or "semantic_yield" in entry:
+            raise ValueError(
+                "placement requires one standalone producer without semantic_yield"
+            )
+        plan["placement"] = placement
     declared = entry["assets"]
     artifact_prerequisite = (
         prerequisites[0] if len(prerequisites) == 1 and len(entry["inputs"]) == 1 else None
@@ -3908,6 +4027,9 @@ def materialize(
             f"cannot obtain a materialization report from the local engine{_MATERIALIZATION_UNKNOWN}"
         ) from None
     # Expose only the exact bundled engine diagnostic, never child or OS details.
+    refusal = _placement_refusal(result) if placement is not None else None
+    if refusal is not None:
+        raise LocalCommandError(refusal)
     if (
         result.returncode == 2
         and not result.stdout
@@ -3928,6 +4050,7 @@ def materialize(
         selected=selected,
         completed_empty=completed_empty,
         empty_asset=empty_asset,
+        placement=placement,
     )
 
 

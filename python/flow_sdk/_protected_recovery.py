@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -40,6 +41,42 @@ def _recovery_path(value: str | os.PathLike[str]) -> str:
     if not isinstance(path, str) or not path or "\0" in path or path.startswith("-"):
         raise ValueError("INVALID_ARGUMENTS")
     return path
+
+
+@dataclass(frozen=True)
+class PostgresRecoverySocket:
+    """Explicit local PostgreSQL Unix-socket endpoint for protected recovery.
+
+    No DSN, password, libpq environment or TCP fallback is used. Releases need
+    an owner-private socket directory (mode 0700, owned by the caller).
+    """
+
+    socket_dir: str | os.PathLike[str]
+    port: int
+    database: str
+    role: str
+
+    def _argv(self) -> list[str]:
+        directory = _recovery_path(self.socket_dir)
+        if (
+            not os.path.isabs(directory)
+            or type(self.port) is not int
+            or not 0 < self.port < 65536
+        ):
+            raise ValueError("INVALID_ARGUMENTS")
+        return [
+            "--postgres-socket", directory, str(self.port),
+            _recovery_key(self.database), _recovery_key(self.role),
+        ]
+
+
+def _target(native_db: "str | os.PathLike[str] | PostgresRecoverySocket") -> list[str]:
+    if isinstance(native_db, PostgresRecoverySocket):
+        return native_db._argv()
+    path = _recovery_path(native_db)
+    if not os.path.isabs(path):
+        raise ValueError("INVALID_ARGUMENTS")
+    return [path]
 
 
 def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -192,7 +229,7 @@ def _hold_details_generation(
 
 
 def release_without_repeat(
-    native_db: str | os.PathLike[str],
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     *,
     namespace: str,
     incarnation: str,
@@ -205,19 +242,21 @@ def release_without_repeat(
     reason: str,
     native_executable: str | os.PathLike[str] = "flow",
 ) -> dict[str, Any]:
-    """Release only native exclusion on an exact protected hold (owner-private Linux SQLite).
+    """Release only native exclusion on an exact protected hold.
 
-    No stop, non-start, or repeat is established. An exact replay returns the
-    original record. On ExclusionReleaseUnknown, inspect history before acting.
+    ``native_db`` is an owner-private Linux SQLite path or a
+    ``PostgresRecoverySocket``. No stop, non-start, or repeat is established.
+    An exact replay returns the original record. On ExclusionReleaseUnknown,
+    inspect history before acting.
     """
-    path = _recovery_path(native_db)
-    if not os.path.isabs(path) or type(hold_generation) is not int or not 0 < hold_generation < 2**63:
+    target = _target(native_db)
+    if type(hold_generation) is not int or not 0 < hold_generation < 2**63:
         raise ValueError("INVALID_ARGUMENTS")
     invocation = {"run": _recovery_key(run), "revision": _recovery_key(revision), "task": _recovery_key(task)}
     authority = {"namespace": _recovery_key(namespace), "incarnation": _recovery_key(incarnation)}
     data = _protected_response(
         _recovery_path(native_executable), "release-without-repeat",
-        [path, *authority.values(), *invocation.values(), _recovery_key(attempt),
+        [*target, *authority.values(), *invocation.values(), _recovery_key(attempt),
          str(hold_generation), _recovery_key(actor), _recovery_key(reason)],
     )
     if (
@@ -232,40 +271,64 @@ def release_without_repeat(
 
 
 def exclusion_release_history(
-    native_db: str | os.PathLike[str],
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     run: str,
     revision: str,
     task: str,
     *,
+    namespace: str | None = None,
+    incarnation: str | None = None,
     native_executable: str | os.PathLike[str] = "flow",
 ) -> dict[str, Any] | None:
-    """Inspect the exact exclusion-only release, not an assessed stop or repeat audit."""
-    return _history("exclusion-release", native_db, run, revision, task, native_executable)
+    """Inspect the exact exclusion-only release, not an assessed stop or repeat audit.
+
+    A ``PostgresRecoverySocket`` also needs the expected deployment
+    ``namespace`` and ``incarnation``.
+    """
+    return _history(
+        "exclusion-release", native_db, run, revision, task, namespace, incarnation, native_executable
+    )
 
 
 def inspect_recovery_hold(
-    native_db: str | os.PathLike[str],
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     run: str,
     revision: str,
     task: str,
     *,
+    namespace: str | None = None,
+    incarnation: str | None = None,
     native_executable: str | os.PathLike[str] = "flow",
 ) -> dict[str, Any] | None:
-    """Read the exact live SQLite hold and full write scopes, or a confirmed miss."""
-    return _history("hold", native_db, run, revision, task, native_executable)
+    """Read the exact live hold and full write scopes, or a confirmed miss.
+
+    A ``PostgresRecoverySocket`` also needs the expected deployment
+    ``namespace`` and ``incarnation``.
+    """
+    return _history("hold", native_db, run, revision, task, namespace, incarnation, native_executable)
 
 
 def _history(
     action: str,
-    native_db: str | os.PathLike[str],
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     run: str,
     revision: str,
     task: str,
+    namespace: str | None,
+    incarnation: str | None,
     native_executable: str | os.PathLike[str],
 ) -> dict[str, Any] | None:
     invocation = {"run": _recovery_key(run), "revision": _recovery_key(revision), "task": _recovery_key(task)}
+    if isinstance(native_db, PostgresRecoverySocket):
+        if namespace is None or incarnation is None:
+            raise ValueError("INVALID_ARGUMENTS")
+        target = [*native_db._argv(), _recovery_key(namespace), _recovery_key(incarnation)]
+    elif namespace is not None or incarnation is not None:
+        raise ValueError("INVALID_ARGUMENTS")
+    else:
+        target = [_recovery_path(native_db)]
     data = _protected_response(
-        _recovery_path(native_executable), action, [_recovery_path(native_db), *invocation.values()]
+        _recovery_path(native_executable), action, [*target, *invocation.values()]
     )
     if _has_fields(data, "invocation", "found", "record") and data["invocation"] == invocation:
         record = data["record"]

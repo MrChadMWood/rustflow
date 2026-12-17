@@ -853,6 +853,66 @@ preceding nonempty capture as `--prior-plan` when the request has a
 request or outcome; it does not grant a second dispatch. Audit retains its
 own scope and can progress while the merge is held.
 
+#### Place the ordered destinations
+
+Placement for this workspace selects which worker may deliver to each stock
+ordered destination. Take every capture first: a stock poll is unplaced
+ordinary work and, as for all unplaced work on PostgreSQL, is refused once a
+placement revision is active. Then activate one complete revision from a
+private file with any issued plan of the workspace:
+
+```json
+{
+  "groups": {"merging": {"tasks": ["orders-merge"]}, "auditing": {"tasks": ["orders-inbox"]}},
+  "group_routes": {"merging": {"pools": ["merge"]}, "auditing": {"pools": ["audit"]}},
+  "profiles": {
+    "merge-a": {"pools": ["merge"], "capabilities": ["destination:orders-merge"],
+                "allow": {"groups": ["merging"]}},
+    "audit-a": {"pools": ["audit"], "capabilities": ["destination:orders-inbox"],
+                "allow": {"groups": ["auditing"]}}
+  }
+}
+```
+
+```sh
+flow capture ordered-placement ./orders-capture --plan first.json --placement placement.json
+flow capture ordered-deliver ./orders-capture --plan first.json --cut 2 \
+  --target-incarnation "$target_incarnation" --merge-orders --reader orders-v1 \
+  --worker-incarnation "$merge_a" --destination ./destination/merge.sqlite
+```
+
+The catalog has two fixed tasks: `orders-merge` (the merge, requiring
+`destination:orders-merge`) and `orders-inbox` (the append and audit inboxes,
+requiring `destination:orders-inbox`). Each profile is a logical slot with
+optional `pools`, `queues` and `capabilities`; `allow` and `exclude` take
+`tasks` and recursive `groups` (omit `allow` to allow every task).
+`group_routes` and `task_routes` take `slots`, `pools` and `queues`. The
+response reports `placement_revision` and the worker incarnation registered
+for each profile. Every slot supports the exact stock definitions; capability
+labels are trusted declarations. To change policy, supply a complete
+replacement with `"expected_revision"` set to the current revision. Keep a
+worker by giving its profile `"worker_incarnation"`; other profiles get fresh
+incarnations, and a worker missing from the revision is no longer accepted.
+A stale revision refuses without activating (workers it registered stay
+unapproved).
+
+`--worker-incarnation` makes the delivery's native declaration carry the fixed
+placement of its kind. Its reservation checks the current revision in the claim
+transaction, as for ordinary placed tasks. An incompatible or unapproved worker
+gets `not_admitted` with `placement_denial` (`incompatible` with every hard
+reason, or `worker_not_accepted`, which includes a delivery without
+`--worker-incarnation` because its fresh worker is in no revision) and
+consumes no attempt, operation key or reservation. Status, recovery and reconciliation use the same pins as before.
+
+Placement never authorizes a repeat. A held delivery returns its original
+hold to every worker, before any route is evaluated; neither a route or pool
+change, regrouping, a replacement worker nor a new revision admits it or its
+ordered successor. Independent eligible work, such as the audit consumer on
+its own resource, continues under the current revision. Sensor handoffs are
+not placed and are refused under an active revision. The installed regression
+is `tests/installed/ordinary_postgres_placed_orders_merge.py WHEEL`
+(`postgres-ordered-placed-hold`).
+
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)

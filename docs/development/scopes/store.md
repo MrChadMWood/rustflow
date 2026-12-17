@@ -150,6 +150,34 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --st
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
 ```
 
+#### Held work against retry, rerun and new backfills (R32-W15)
+
+`tests/installed/manual_policy_bypass.py "$INSTALLED_WHEEL"` installs one exact
+wheel and checks two installed holds. First, an ordinary SQLite task with a
+classified `retry` policy exits after its effect. Past the retry delay, CLI and
+SDK resume return the original `held` report without running the body. Selected
+reruns that name the held task or its blocked descendant, or expand through them
+with `--include-downstream`/`--include-upstream`, are refused before creating a
+target store. A held outcome is neither accepted nor a permanent failure barrier.
+A rerun of the unaffected predecessor still runs.
+
+Second, the campaign journey runs in `--held-bypass` mode. The apply for day 0
+is held after its destination commit. Repeated and concurrent `apply 0` calls
+from fresh processes return the original hold. A new campaign name, an edited
+admission policy or day range, and a different target generation for the same
+destination are all refused. These refusals cover provisioning and every
+operation. Native invocations, attempts, write reservations, acceptances,
+consumption, campaign rows and the destination stay unchanged. Only the original
+destination receipt then settles the day, and later days apply in order.
+
+On this route a backfill is refused by campaign ownership of the target scope
+(one campaign per scope and one bound destination scope), not by the hold.
+Retry policies remain limited to ordinary routes without declared writes;
+protected and scoped routes refuse them, so no RetryPolicy can attach to a held
+write scope. Fresh ordinary `flow run` stores are separate deployments. Native
+once-only new-run and backfill exclusion over a held scope is R32-P30. This
+journey covers neither independent hosts nor physical stop of a lost process.
+
 ### Stock named-slot selection (R32-M3-02)
 
 `prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1
@@ -1547,6 +1575,23 @@ activation the new incarnation keeps the original authority's record and
 cannot re-record it. `ready_gated_once` is a hint and can list a
 guard-blocked candidate. Reservation refuses it.
 
+The public `flow recovery release-without-repeat` command and the SDK
+`release_without_repeat` use the same store call on both backends: an
+owner-private SQLite path, or `--postgres-socket DIR PORT DB ROLE` for a local
+PostgreSQL socket in an owner-private (mode 0700) directory owned by the
+caller. `flow-cli/tests/exclusion_release.rs` runs one journey on both
+backends through the native CLI, and with
+`tests/installed/protected_exclusion_release.sh WHEEL` through the exact
+installed console script and SDK. It queues a gated replacement or a rerun of
+the same operation before release and checks after release that neither is
+offered or admitted while independent work on the released resource completes.
+On the gated route a risk-labelled once-recovery decision recorded before the
+release survives as separate history, cannot be reserved, and the release
+does not dispatch it. Stale selectors, an unauthorized reservation, a sealed
+non-start, a changed actor or reason and, on PostgreSQL, a socket directory
+that is not owner-private are denied without a record; exact replay and two
+concurrent CLI calls return one record.
+
 #### Regrouping checks (R32-P33/W25)
 
 `flow-runtime/tests/regroup_cases_sqlite.rs` and
@@ -1616,8 +1661,14 @@ python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-c
   blocked, and then its process group is killed. Before and after the
   60-second lease expires, these are refused: B3 again, never-consumed B4 on
   the same write scope, and B3 through another target incarnation. The
-  original attempt keeps epoch 1 and its unreleased reservation. Independent
-  B5 is admitted on a nonoverlapping target.
+  original attempt keeps epoch 1 and its unreleased reservation. Before
+  expiry, `flow capture append-inbox-recover` reports `unconfirmed` and
+  changes nothing. After expiry it holds the original attempt as
+  `PriorDispatchUnresolved` with epoch 1 and the reservation retained.
+  Repeating it returns the same hold. `flow recovery hold` and
+  `flow recovery list` report that hold, and the same three requests stay
+  refused. Independent B5 is admitted on a nonoverlapping target. An empty
+  store lists no holds.
 - PostgreSQL 16.4, `flow capture ordered-deliver --merge-orders`: the
   existing `--restart-held` journey also checks that completed B1 requested
   again replays its receipt, and that a fresh target incarnation returns
@@ -1627,15 +1678,31 @@ python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-c
   no attempt is added. After reconciliation, B1, B3 and the admitted
   successor B4 all replay their original receipts.
 
-The SQLite append route has no public lease-expiry recovery command. After
-expiry, the attempt remains an expired dispatch, and `flow recovery hold`
-reports `found: false`. The inbox reconciliation and stop services, which need
-a hold, cannot address it. Therefore this binding does not show an
-inspectable `PriorDispatchUnresolved` hold on SQLite. The public routes also
-cannot express edited-definition reruns, whole-asset or scoped backfills,
-or caller-chosen operation keys. These remain native checks. PostgreSQL
-successor refusal also follows from ordered delivery, not only from the held
-write scope.
+`append-inbox-recover` mirrors PostgreSQL `ordered-recover`. It derives the
+invocation from the same pins as the record command, checks the retained
+planned gated consumption, and calls `recover_expired`. It does not read the
+inbox or CAS. A confirmed landing reports its original receipt.
+`lost_append_inbox_delivery_recovers_to_a_resolvable_hold` in
+`crates/flow-cli/tests/local_capture_inbox` drives the same command against
+admitted deliveries whose 1.5-second leases expire. The existing operator
+paths then work on these holds. `reconcile-inbox` accepts an original that
+the inbox applied, and the public record then replays that receipt with
+epoch 1. `seal-non-start` seals an attempt that was reserved but never
+authorized; the hold and scope remain. `release-without-repeat` refuses this
+route, which is a dedicated destination-confirmation recipe
+(`can_release_without_repeat`). `release_stopped_and_assessed` refuses
+gated originals, so `stop-and-release-inbox` cannot release them. Its service
+writes the inbox stop record before the native refusal. It then reports
+`INBOX_RELEASE_UNKNOWN_CHECK_HISTORY`. Therefore an authorized, undelivered,
+lost append delivery stays held. Only the separate held-resolution and
+deliberate-repeat decisions address it. The installed wheel exposes hold
+inspection, listing and exclusion-only release, but not the socket operator
+services.
+
+The public routes cannot express edited-definition reruns, whole-asset or
+scoped backfills, or caller-chosen operation keys. These remain native checks.
+PostgreSQL successor refusal also follows from ordered delivery, not only from
+the held write scope.
 
 ### Protected required materializations
 
@@ -3386,7 +3453,22 @@ trusted catch-up writer while a newer same-task cut is already published. Each
 dispatcher observes only waits followed by the exact accepted root, and the run
 has one task. The PostgreSQL `catalog_task_postgres` fixture separately covers
 the wait, reconnection and exact-cut planning under the per-intent lock; it has
-no catch-up command from a retained evaluation. Neither is installed evidence.
+no catch-up command from a retained evaluation.
+
+The installed stock route cannot produce that lag: `flow-local sensor
+evaluate` stages the owner-selected cut in its acceptance transaction, and
+`sensor dispatch` plans only the cut pinned by the accepted request. The
+installed `ordinary_sensor_atomic.py --exact-cut` oracle checks this with the
+exact wheel. A dispatcher started while the evaluator is held before
+acceptance reports `SENSOR_REQUEST_NOT_FOUND` and changes nothing. Repeated
+dispatchers racing the acceptance commit only wait or plan the exact
+accepted root. A continuous read-only observer verifies that every accepted
+intent's exact cut is in the same snapshot, and that every planned root uses
+it. A later evaluation publishes a different same-task cut. That cut cannot
+be linked to the earlier key or used to dispatch it, and replay returns the
+original receipt. The PostgreSQL public sensor route (`flow capture
+ordered-sensor-wake`) declares its fixed merge invocation directly and has no
+catalog projection.
 
 Two evaluations that read one cursor revision (**R32-P09**) cannot both
 advance it. SQLite serializes acceptance with `BEGIN IMMEDIATE` and compares
@@ -3399,6 +3481,17 @@ Each round admits one winner: its cursor, catalog cut, intent, sensor binding,
 receipt and outbox event commit together and plan one logical run. The loser is
 stale; its own cut, evaluation, receipt and differing payload for the same
 request key are absent, and its retry stays stale.
+
+The installed `ordinary_sensor_atomic.py` default mode races two wheel-installed
+evaluators held after both read revision 0. `--rounds` repeats the race for
+three rounds, on a new and then an established head, with a shared request key
+and different target cuts. Each round admits one winner. The loser gets
+`SENSOR_CURSOR_OR_FENCE_STALE` and leaves no evaluation. Its retry is refused,
+and each key dispatches only the winner's cut. On PostgreSQL,
+`ordinary_postgres_orders_merge.py --sensor-race` holds the deployment row
+until two public `ordered-sensor-wake` transactions with different cuts for one
+revision wait behind it. This is tested on a new and an established head. One
+wake advances the head; the other exits 2 and leaves no evaluation or intent.
 
 ```sh
 cargo test --offline --locked -j 1 -p flow-store --lib native_task::trigger
@@ -3436,6 +3529,9 @@ separate trusted deliberate-repeat route uses this reservation port.
 Use `flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
 read the decision by the original invocation. For PostgreSQL on Unix, use the
 same trusted `--postgres-socket` read-only connection as other recovery reads.
+The read revalidates both pinned consumption scopes against strict ordered
+capture, so the reader role also needs `SELECT` on `ordered_capture_scope`;
+without it the command reports `READ_FAILED`, never a miss.
 The response includes the original hold and scopes, recording authority, actor,
 reason, named replacement, and `possible_overlap_and_duplicate_effects` risk.
 `found` reports whether the audit exists, not whether any work can claim.

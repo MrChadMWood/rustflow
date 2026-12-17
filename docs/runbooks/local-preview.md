@@ -1275,11 +1275,34 @@ inbox does not reset that reservation: the same landing is refused in every
 target incarnation of this consumer once it has been admitted. If a record
 process is lost after admission, its attempt keeps the write scope reserved.
 Later records for that landing and other landings into the same inbox are
-then refused, even after the lease expires. This route has no public
-lease-expiry recovery or hold-resolution command. Use one authoritative
+then refused, before and after the 60-second lease expires.
+
+```sh
+flow capture append-inbox-recover DIRECTORY \
+  --target-incarnation "$target_incarnation" --plan "$original_poll_plan" \
+  --commit "$capture_commit" --materialization "$materialization"
+flow recovery hold DIRECTORY/native.sqlite sealed-json-append-inbox-v1 "$revision" record --json
+```
+
+`append-inbox-recover` takes the same pins as the record command, without the
+inbox. It reports `accepted` with the original receipt, `unissued` when the
+landing was never admitted to this target, or `unconfirmed` while the lease is
+live. After expiry it converts the original attempt to its durable
+`PriorDispatchUnresolved` hold and reports `held` with the original attempt,
+epoch and `hold_generation`. It keeps the write reservation, does not read
+the inbox or CAS, and never dispatches. Repeating it returns the same hold.
+`flow recovery hold` (with `revision` from the reported invocation) and
+`flow recovery list DIRECTORY/native.sqlite --limit N --json` show the hold.
+The hold keeps the scope blocked; records for that landing and other
+landings into the inbox stay refused. The installed wheel has no command that
+releases it. The `flow recovery release-without-repeat` route refuses this
+dedicated destination-confirmation route. A source-built operator can use
+the [inbox reconciliation and seal commands](../development/scopes/runtime.md#non-start-seal-authorization).
+If the inbox applied the original operation, reconciliation accepts it, and
+`append-inbox-record` then replays that original receipt. A seal records
+non-start only when the attempt was never authorized. Use one authoritative
 file for the incarnation, and never replace or roll it back under that
-identity. This route does not expose reprocessing generations or a new
-reconciliation command.
+identity. This route does not expose reprocessing generations.
 
 Updating a mutable business row from these historical windows still needs an
 explicit logical-order or source-version policy. The stock previous-nonempty

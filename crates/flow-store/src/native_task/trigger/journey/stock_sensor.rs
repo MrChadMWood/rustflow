@@ -16,6 +16,8 @@ const TRIGGER: &str = "ordinary-sensor-v1:orders";
 
 #[path = "stock_sensor_dispatch.rs"]
 mod dispatcher;
+#[path = "stock_sensor_installed_cut.rs"]
+mod installed_cut;
 #[path = "stock_sensor_race.rs"]
 mod race;
 
@@ -344,12 +346,12 @@ def evaluate(poll):
     if "barrier" in choice:
         Path(choice["barrier"]).write_text(str(data["revision"]))
         for _ in range(600):
-            if Path("release").exists():
+            if Path(choice.get("release", "release")).exists():
                 break
             sleep(0.025)
         else:
             raise RuntimeError("barrier not released")
-    elif data["cursor"] != choice["prior"]:
+    if "prior" in choice and data["cursor"] != choice["prior"]:
         raise RuntimeError("wrong original cursor bytes")
     if "catalog_cuts" in data:
         cuts = data["catalog_cuts"]

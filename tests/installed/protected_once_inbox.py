@@ -1,7 +1,8 @@
 """Retained once-only admission through the stock SQLite sealed-JSON append inbox.
 
 Covers the installed part of R32-P29, R32-P30, R32-P31 and R32-W19 on Linux
-SQLite. Each delivery is the public `flow capture append-inbox-record` command;
+SQLite. Each delivery is the public `flow capture append-inbox-record` command,
+and a lost delivery is held through `flow capture append-inbox-recover`;
 the append-once-per-materialization policy derives the protected operation from
 the destination scope and the exact accepted materialization. Native state is
 read only, through a separate read-only SQLite connection.
@@ -43,6 +44,13 @@ class Inbox:
             "--target-incarnation", self.binding["target_incarnation"],
             "--commit", report["commit"], "--materialization", materialization,
         ]
+
+    def recover(self, plan, report):
+        [materialization] = report["materializations"]
+        return self.capture.invoke(
+            "append-inbox-recover", "--plan", plan, "--commit", report["commit"],
+            "--materialization", materialization,
+            "--target-incarnation", self.binding["target_incarnation"])
 
     def record(self, plan, report, *, code=0):
         _, _, verb, _, *operands = self.argv(plan, report)
@@ -86,6 +94,9 @@ def journey(root, flow, env):
         return native("""SELECT generation, revision, epoch, released FROM write_reservation
                           WHERE run = 'sealed-json-append-inbox-v1' ORDER BY generation""")
 
+    def invocation_id(revision):
+        return {"run": INBOX_RUN, "revision": revision, "task": "record"}
+
     def invocations():
         return native("""SELECT revision, state, epoch FROM invocation
                           WHERE run = 'sealed-json-append-inbox-v1' ORDER BY revision""")
@@ -93,7 +104,15 @@ def journey(root, flow, env):
     def recovery(*args):
         result = subprocess.run([flow, "recovery", *args, "--json"], cwd=root, env=env,
                                 capture_output=True, timeout=120, check=False)
-        return result.returncode, result.stdout.decode(), result.stderr.decode()
+        require(result.returncode == 0 and not result.stderr,
+                f"flow recovery {args[0]} failed: {result.stdout!r} {result.stderr!r}")
+        envelope = json.loads(result.stdout)
+        require(envelope["operation_status"] == "OK", f"flow recovery {args[0]}: {envelope}")
+        return envelope["data"]
+
+    # Public hold discovery works on a store without holds.
+    require(recovery("list", native_db, "--limit", "8") == {"holds": [], "scanned": 0, "next": None},
+            "flow recovery list did not report an empty page")
 
     cursor = None
     revision = 0
@@ -168,10 +187,9 @@ def journey(root, flow, env):
 
     # R32-P29: lose the worker of an admitted protected delivery. Keep the
     # destination write blocked so the attempt is admitted but unresolved, then
-    # SIGKILL its process group. The stock SQLite append route has no public
-    # lease-expiry recovery command, so the expired attempt keeps its original
-    # admission and unreleased write reservation rather than becoming an
-    # inspectable PriorDispatchUnresolved hold (reported below).
+    # SIGKILL its process group. After the lease expires, the public
+    # `append-inbox-recover` converts the original attempt to its durable
+    # PriorDispatchUnresolved hold, which `flow recovery` can inspect and list.
     held = Inbox(capture, "held")
     before = attempts()
     blocker = sqlite3.connect(held.destination, isolation_level=None, timeout=0)
@@ -213,6 +231,12 @@ def journey(root, flow, env):
                 f"{label}: a held-scope request dispatched, applied, or released exclusion")
 
     refuse_held("before lease expiry")
+    require(held.recover(*b3) == {"version": 1, "status": "unconfirmed",
+                                  "invocation": invocation_id(original[0])}
+            and (attempts(), reservations()) == lost_state[:2],
+            "recovery before lease expiry converted or released the lost attempt")
+    require(recovery("hold", native_db, INBOX_RUN, original[0], "record")["found"] is False,
+            "a live lease was reported as a recovery hold")
     # Independent B5 progresses on a nonoverlapping target while B3 is unresolved.
     independent = Inbox(capture, "independent")
     independent.record(*b5)
@@ -224,14 +248,42 @@ def journey(root, flow, env):
     refuse_held("after lease expiry")
     [still] = [row for row in attempts() if row[0] == original[0]]
     require(still == original, "lease expiry changed the original attempt or added an epoch")
-    print("P29 lost B3 lease: one admitted attempt, reservation retained, no second dispatch")
+
+    # Public lease-expiry recovery: the original attempt becomes its durable
+    # hold with the original fence epoch and reservation. Repeating recovery,
+    # also in a fresh process, returns the same hold and changes nothing.
+    hold = held.recover(*b3)
+    require(hold["status"] == "held" and hold["invocation"] == invocation_id(original[0])
+            and hold["hold"]["epoch"] == 1 and hold["hold"]["reason"] == "prior_dispatch_unresolved"
+            and hold["hold"]["generation"] == hold["hold_generation"],
+            f"lease-expiry recovery did not report the original hold: {hold}")
+    [recovered] = [row for row in attempts() if row[0] == original[0]]
+    require(recovered == (original[0], 1, "held", "authorized", "held"),
+            f"recovery did not hold the original attempt: {recovered}")
+    require([row for row in reservations() if row[1] == original[0]] == [
+        row for row in lost_state[1] if row[1] == original[0]],
+        "recovery released or replaced the original write reservation")
+    held_state = (attempts(), reservations(), invocations())
+    require(held.recover(*b3) == hold and (attempts(), reservations(), invocations()) == held_state,
+            "repeated recovery changed the hold")
+    inspected = recovery("hold", native_db, INBOX_RUN, original[0], "record")
+    summary = inspected["record"]["summary"] if inspected["found"] else {}
+    require(inspected["found"] is True and summary["attempt"] == hold["hold"]["attempt"]
+            and summary["epoch"] == 1 and summary["generation"] == str(hold["hold_generation"])
+            and summary["reason"] == {"kind": "prior_dispatch_unresolved"}
+            and inspected["record"]["scopes"] == [
+                {"kind": "resource", "name": held.binding["target_incarnation"]}],
+            f"flow recovery hold did not report the PriorDispatchUnresolved hold: {inspected}")
+    listed = recovery("list", native_db, "--limit", "64")
+    require([entry for entry in listed["holds"] if entry["invocation"]["revision"] == original[0]]
+            == [summary], f"flow recovery list did not list the hold exactly once: {listed}")
+    lost_state = held_state
+    refuse_held("after recovery")
+    require(held.recover(*b3) == hold, "a refused request changed the recovered hold")
+    print("P29 lost B3 lease: one admitted attempt held as PriorDispatchUnresolved after expiry"
+          " (epoch 1, reservation retained, listed), recovery idempotent, no second dispatch")
     print("P30 held scope: repeat, new B4 operation and B3 via a fresh target refused before and"
-          " after expiry; independent B5 admitted")
-    code, stdout, _ = recovery("hold", native_db, INBOX_RUN, original[0], "record")
-    inspected = json.loads(stdout)["data"] if code == 0 else None
-    print("Public hold inspection of the expired B3 attempt:",
-          "not listed (no SQLite append-route recovery transition)"
-          if inspected and inspected["found"] is False else inspected)
+          " after expiry and after recovery; independent B5 admitted")
 
 
 def main():

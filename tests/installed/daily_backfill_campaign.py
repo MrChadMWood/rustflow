@@ -61,7 +61,8 @@ def wait_for(query, description):
     raise AssertionError(description)
 
 
-def installed_journey(flow, env, root, count, *, stage_restart=False, restore=False):
+def installed_journey(flow, env, root, count, *, stage_restart=False, restore=False,
+                      held_bypass=False):
     workspace = root / "campaign"
     destination = root / "target.sqlite"
     profile = root / "profile.json"
@@ -204,6 +205,8 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
     require(call("stage", 3)["status"] == "waiting", "staging backlog limit was not honored")
     require(call("apply", 1)["status"] == "waiting", "held earlier apply let its successor dispatch")
     require(call("apply", 2)["status"] == "waiting", "empty day advanced the ordered prefix")
+    if held_bypass:
+        check_held_bypass(flow, env, root, run, call, options, db_path, destination, hold)
     source_offline = root / "offline-source"
     source.rename(source_offline)
     cas = workspace / "cas"
@@ -258,6 +261,77 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
     if restore:
         restore_and_inspect(run, root, options, count, applied)
     print(f"installed campaign settled {count} days; original hold and receipts verified")
+
+
+def held_state(db_path, destination):
+    """Every native admission and destination fact a bypass could change."""
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as native:
+        tables = {
+            table: native.execute(f"SELECT * FROM {table} ORDER BY 1, 2, 3").fetchall()
+            for table in ("invocation", "attempt", "write_reservation", "daily_campaign",
+                          "daily_campaign_apply", "accepted", "consumed_input")
+        }
+    with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as target:
+        tables["target_receipt"] = target.execute("SELECT * FROM target_receipt ORDER BY 1").fetchall()
+        tables["target_rows"] = target.execute(
+            "SELECT count(*), sum(value) FROM target_rows").fetchall()
+        tables["target_binding"] = target.execute("SELECT * FROM target_binding").fetchall()
+    return tables
+
+
+def check_held_bypass(flow, env, root, run, call, options, db_path, destination, hold):
+    """R32-W15 on the installed campaign: no rerun or new backfill repeats the held apply."""
+    retained = held_state(db_path, destination)
+    held = {"status": "held", "invocation": hold["invocation"]}
+
+    # Rerun the same held day from fresh processes, sequentially and concurrently.
+    require(call("apply", 0) == held and call("apply", 0) == held,
+            "a repeated apply did not return the original hold")
+    racers = [
+        subprocess.Popen([flow, "backfill", "apply", root / "profile.json", "0"], cwd=root,
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for _ in range(3)
+    ]
+    for racer in racers:
+        out, err = racer.communicate(timeout=30)
+        require(racer.returncode == 0 and json.loads(out) == held,
+                f"a concurrent apply bypassed the hold: {out!r} {err!r}")
+    require(held_state(db_path, destination) == retained,
+            "a rerun of the held apply changed admission or the destination")
+
+    # A new backfill over the same target scope is a new campaign and run
+    # identity. Edited definitions and a different scope alias are new runs too.
+    def profile(label, **campaign):
+        path = root / f"{label}.json"
+        private(path, json.dumps({
+            **options, "campaign": {**options["campaign"], **campaign},
+        }).encode())
+        return path
+
+    scope = options["target_scope"]
+    alias = root / "alias.json"
+    private(alias, json.dumps({
+        **options, "campaign": {**options["campaign"], "name": "orders-history-alias"},
+        "target_scope": {**scope, "generation": scope["generation"] + 1},
+    }).encode())
+    attempts = {
+        "new campaign": profile("new-campaign", name="orders-history-repeat"),
+        "edited admission": profile("edited-admission", admission={
+            **options["campaign"]["admission"], "request_page_days": 1}),
+        "edited range": profile("edited-range", last_day=options["campaign"]["first_day"]),
+        "scope alias": alias,
+    }
+    for label, path in attempts.items():
+        run("backfill", "provision", path, refused=True)
+        for operation, operands in (("queue", []), ("stage", [0]), ("apply", [0]), ("recover", [0])):
+            run("backfill", operation, path, *operands, refused=True)
+        require(held_state(db_path, destination) == retained,
+                f"{label}: a new backfill changed admission or the destination")
+
+    # Replaying the explicit operator hold returns the original attempt.
+    require(call("hold", 0) == hold, "an explicit hold replay changed the original attempt")
+    require(held_state(db_path, destination) == retained, "hold replay changed admission")
+    print("held apply: rerun, concurrent rerun, new and edited backfills refused; hold unchanged")
 
 
 def restore_and_inspect(run, root, options, count, applied):
@@ -368,13 +442,16 @@ def main():
     treatment = parser.add_mutually_exclusive_group()
     treatment.add_argument("--stage-restart", action="store_true", help="kill a fetch and wait for its real lease")
     treatment.add_argument("--restore", action="store_true", help="copy and inspect the settled campaign offline")
+    treatment.add_argument("--held-bypass", action="store_true",
+                           help="rerun and provision new backfills over the held apply")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-daily-campaign-") as directory:
         root = Path(directory)
         flow, env = install_sqlite_venv(root, wheel)
         installed_journey(flow, env, root, 1_000 if args.large else 5,
-                          stage_restart=args.stage_restart, restore=args.restore)
+                          stage_restart=args.stage_restart, restore=args.restore,
+                          held_bypass=args.held_bypass)
 
 
 if __name__ == "__main__":

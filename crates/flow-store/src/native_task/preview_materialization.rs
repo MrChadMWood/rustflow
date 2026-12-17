@@ -658,7 +658,41 @@ impl SqliteTaskStore {
     /// Create-only publication of the preview graph, contract and write
     /// declaration. Use ordinary native claim and verified local completion.
     pub fn submit_preview_materialization(&mut self, plan: &PreviewMaterialization) -> Result<()> {
-        self.submit_materialization_graph(plan, None)
+        self.submit_materialization_graph(plan, None, None)
+            .map(|_| ())
+    }
+
+    /// Create-only publication of one standalone all-required producer bound
+    /// to a fresh placement policy. The producer is one indivisible task:
+    /// its binding covers every output and the snapshot names logical slots,
+    /// which this transaction registers as fresh worker incarnations before
+    /// activating revision 1. Ordinary native claim then enforces the policy;
+    /// a denied worker takes no attempt. Returns the revision and incarnations.
+    /// Placement replacement, selection, mixed, completed-empty and graph
+    /// routes are not supported.
+    pub fn submit_placed_preview_materialization(
+        &mut self,
+        plan: &PreviewMaterialization,
+        binding: &TaskPlacement,
+        snapshot: &PolicySnapshot,
+    ) -> Result<(i64, BTreeMap<String, String>)> {
+        let id = &plan.invocation.id;
+        require(
+            !plan.is_completed_empty()
+                && plan.selection().is_none()
+                && plan.mixed.is_none()
+                && binding.task == id.task
+                && snapshot.tasks.len() == 1
+                && snapshot.tasks.contains(&id.task)
+                && snapshot
+                    .workers
+                    .iter()
+                    .all(|(slot, facts)| slot == &facts.slot),
+        )?;
+        snapshot.verify_offline_definitions(&plan.invocation.definition)?;
+        let bytes = binding.encode_for_submit()?;
+        self.submit_materialization_graph(plan, None, Some((&bytes, snapshot)))?
+            .ok_or(CommandError::Format)
     }
 
     /// Atomically install a root and 1–3 scalar tasks. Each follower lists its
@@ -674,7 +708,9 @@ impl SqliteTaskStore {
             Some(InstalledMaterializationGraphPlan::Shared(
                 MaterializationGraphPlan::Shared(dag::RetainedPlan::Root(dag)),
             )),
+            None,
         )
+        .map(|_| ())
     }
 
     /// Atomically install one scalar prerequisite, the producer directly after
@@ -692,7 +728,9 @@ impl SqliteTaskStore {
             Some(InstalledMaterializationGraphPlan::Shared(
                 MaterializationGraphPlan::Shared(dag),
             )),
+            None,
         )
+        .map(|_| ())
     }
 
     /// Atomically install a required-output producer gated by one ordinary
@@ -709,7 +747,9 @@ impl SqliteTaskStore {
         self.submit_materialization_graph(
             plan,
             Some(InstalledMaterializationGraphPlan::Shared(dag)),
+            None,
         )
+        .map(|_| ())
     }
 
     /// Atomically install two distinct ordinary scalar roots, a producer that
@@ -723,7 +763,8 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = InstalledMaterializationGraphPlan::two_scalar(plan, prerequisites, followers)?;
-        self.submit_materialization_graph(plan, Some(dag))
+        self.submit_materialization_graph(plan, Some(dag), None)
+            .map(|_| ())
     }
 
     /// Install the closed SQLite scalar chain with both named DATA inputs.
@@ -736,20 +777,24 @@ impl SqliteTaskStore {
         self.submit_materialization_graph(
             plan,
             Some(InstalledMaterializationGraphPlan::dependent(plan, chain)?),
+            None,
         )
+        .map(|_| ())
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
-    ) -> Result<()> {
+        placed: Option<(&[u8], &PolicySnapshot)>,
+    ) -> Result<Option<(i64, BTreeMap<String, String>)>> {
         let id = &plan.invocation.id;
         require(
-            dag.is_none()
+            (dag.is_none() && placed.is_none())
                 || (!plan.is_completed_empty()
                     && plan.selection().is_none()
-                    && plan.mixed.is_none()),
+                    && plan.mixed.is_none()
+                    && (dag.is_none() || placed.is_none())),
         )?;
         let expected = if plan.is_completed_empty() {
             PreviewMaterialization::new_completed_empty(&id.task, &id.revision, plan.asset())?
@@ -778,7 +823,7 @@ impl SqliteTaskStore {
         };
         let submit = Self::prepare_bound_submission(
             &invocation,
-            None,
+            placed.map(|(bytes, _)| bytes),
             after,
             Some(&writes),
             Some(&contract),
@@ -808,7 +853,22 @@ impl SqliteTaskStore {
             if let Some(dag) = &dag {
                 dag.submit(tx, deployment, &expected)?;
             }
-            Ok(())
+            let Some((_, snapshot)) = placed else {
+                return Ok(None);
+            };
+            // Same incarnation rewrite as the configured ordinary preview,
+            // without its preview_placement marker: this graph is not an
+            // ordinary preview and has no replacement route.
+            let mut policy = snapshot.clone();
+            policy.workers.clear();
+            let mut incarnations = BTreeMap::new();
+            for (slot, facts) in &snapshot.workers {
+                let incarnation = register_worker_in_transaction(tx, deployment, slot)?;
+                policy.workers.insert(incarnation.clone(), facts.clone());
+                incarnations.insert(slot.clone(), incarnation);
+            }
+            let revision = placement::activate_in_transaction(tx, deployment, None, &policy)?;
+            Ok(Some((revision, incarnations)))
         })
     }
 
@@ -1275,6 +1335,17 @@ fn inspect_producer(
     use ProducerInspection::*;
     let id = &plan.invocation.id;
     let writes = plan.writes()?;
+    let placement_revision = placed_revision(tx, plan, stored)?;
+    if placement_revision.is_some()
+        && (
+            extra_attempts,
+            extra_accepted,
+            check_writes,
+            check_reservations,
+        ) != (0, 0, 0, 0)
+    {
+        return Err(CommandError::Format);
+    }
     let (active, exact): (bool, bool) = tx.query_row(
         include_str!("preview_materialization.sql"),
         params![
@@ -1289,12 +1360,12 @@ fn inspect_producer(
             extra_accepted,
             check_writes,
             check_reservations,
+            i64::from(placement_revision.is_some()),
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if stored.invocation != plan.invocation
         || stored.retry.is_some()
-        || stored.placement.is_some()
         || !exact
         || !write_scope::matches_declaration(tx, id, Some(&writes))?
         || (stored.epoch == 1 && predecessors::successful(tx, id, &stored.predecessors)?.is_none())
@@ -1302,7 +1373,7 @@ fn inspect_producer(
         return Err(CommandError::Format);
     }
 
-    let attempt = read_scoped_attempt(tx, deployment, id, stored.epoch)?;
+    let attempt = read_scoped_attempt(tx, deployment, id, stored.epoch, placement_revision)?;
     let released = reservation_released(tx, id, stored.epoch, Some(1))?;
     let inspected = match (
         stored.epoch,
@@ -1366,7 +1437,7 @@ pub(super) fn inspect_check_attempt(
 ) -> Result<PreviewTextCheckState> {
     use PreviewTextCheckState::*;
     let id = &binding.evaluation.id;
-    let attempt = read_scoped_attempt(tx, deployment, id, epoch)?;
+    let attempt = read_scoped_attempt(tx, deployment, id, epoch, None)?;
     let released = reservation_released(tx, id, epoch, generation)?;
     if generation.is_none() {
         // A scheduled workspace may have many other attempts and write
@@ -1429,11 +1500,40 @@ struct ScopedAttempt {
     worker: String,
 }
 
+/// The sole placement revision of a placed standalone all-required producer,
+/// or `None` for the unplaced routes. A placed producer has no graph, check,
+/// selection, mixed or completed-empty pin, no ordinary preview marker and
+/// exactly one activated policy; there is no replacement route.
+pub(super) fn placed_revision(
+    tx: &Connection,
+    plan: &PreviewMaterialization,
+    stored: &StoredInvocation,
+) -> Result<Option<i64>> {
+    let head = placement::head(tx)?;
+    match (&stored.placement, head) {
+        (None, None) => Ok(None),
+        (Some(_), Some(1))
+            if plan.invocation.id.run == RUN
+                && !plan.is_completed_empty()
+                && plan.selection().is_none()
+                && plan.mixed.is_none()
+                && stored.predecessors == "[]"
+                && super::preview_placement::installed(tx)?.is_none()
+                && !dag::installed(tx)? =>
+        {
+            Ok(Some(1))
+        }
+        _ => Err(CommandError::Format),
+    }
+}
+
+/// A placed standalone producer was admitted only under its sole policy.
 fn read_scoped_attempt(
     tx: &Connection,
     deployment: &Deployment,
     id: &InvocationId,
     epoch: i64,
+    placement_revision: Option<i64>,
 ) -> Result<Option<ScopedAttempt>> {
     let attempt = tx
         .query_row(
@@ -1441,8 +1541,15 @@ fn read_scoped_attempt(
          FROM attempt a JOIN worker w ON w.incarnation = a.worker
          WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,?4)
            AND a.deployment = ?5 AND w.deployment = a.deployment
-           AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL",
-            params![id.run, id.revision, id.task, epoch, deployment.incarnation],
+           AND a.placement_revision IS ?6 AND a.dispatch_gate IS NULL",
+            params![
+                id.run,
+                id.revision,
+                id.task,
+                epoch,
+                deployment.incarnation,
+                placement_revision
+            ],
             |r| {
                 Ok(ScopedAttempt {
                     state: r.get(0)?,

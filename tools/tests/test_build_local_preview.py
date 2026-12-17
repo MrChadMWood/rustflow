@@ -159,8 +159,8 @@ from flow_sdk import (ExclusionReleaseUnknown, NativeCommandError, exclusion_rel
                       inspect_recovery_hold, release_without_repeat)
 assert Path(flow_sdk.__file__).is_relative_to(sys.argv[1])
 assert set(flow_sdk.__all__) == {
-    "ExclusionReleaseUnknown", "NativeCommandError", "exclusion_release_history",
-    "inspect_recovery_hold", "release_without_repeat",
+    "ExclusionReleaseUnknown", "NativeCommandError", "PostgresRecoverySocket",
+    "exclusion_release_history", "inspect_recovery_hold", "release_without_repeat",
 }
 assert importlib.util.find_spec("flow_sdk.client") is None
 assert not hasattr(flow_sdk, "record_once_recovery")

@@ -669,7 +669,6 @@ fn submit_ordinary(
     )?(tx, deployment)
 }
 
-#[cfg(test)]
 pub(super) fn installed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)",
@@ -879,10 +878,25 @@ fn check_binding(
     outputs: Option<&str>,
     assets: Option<&str>,
 ) -> Result<StoredInvocation> {
+    check_placed_binding(tx, expected, after, writes, outputs, assets, false)
+}
+
+/// A standalone all-required producer may also carry a placement binding.
+fn check_placed_binding(
+    tx: &Connection,
+    expected: &Invocation,
+    after: &[String],
+    writes: Option<&flow_model::protected_admission::WriteSet>,
+    outputs: Option<&str>,
+    assets: Option<&str>,
+    placeable: bool,
+) -> Result<StoredInvocation> {
     let id = &expected.id;
     let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     let canonical_after = serde_json::to_string(after).map_err(|_| CommandError::Format)?;
-    if &stored.invocation != expected || stored.placement.is_some() || stored.retry.is_some()
+    if &stored.invocation != expected
+        || (stored.placement.is_some() && !placeable)
+        || stored.retry.is_some()
          || stored.predecessors != canonical_after
         || !write_scope::matches_declaration(tx, id, writes)?
         || !tx.query_row(
@@ -955,14 +969,17 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
     if let Some(raw) = &retained {
         let plan = PreviewMaterialization::parse_retained_assets(id, raw)?;
         let writes = plan.writes()?;
-        check_binding(
+        let stored = check_placed_binding(
             tx,
             &plan.invocation,
             &[],
             Some(&writes),
             Some(&plan.canonical_contract()),
             Some(raw),
+            true,
         )?;
+        // Checks that only an all-required batch under its sole policy is placed.
+        super::placed_revision(tx, &plan, &stored)?;
         if plan.is_completed_empty() {
             return Ok(Role::CompletedEmptyProducer);
         }

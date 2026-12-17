@@ -10,6 +10,12 @@ mod global_args;
 mod observation_local_profile;
 #[cfg(target_os = "linux")]
 mod private_operator_config;
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "this binary uses only the owner exclusion-release socket checks"
+)]
+mod private_postgres_reader;
 mod protected_resolution;
 #[cfg(target_os = "linux")]
 mod schedule_operator;

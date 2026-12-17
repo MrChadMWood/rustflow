@@ -23,8 +23,9 @@ mod capture_order;
 mod ordered_consumption;
 pub use flow_store::native_task::OrderedCaptureBoundary;
 pub use ordered_consumption::{
-    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, MergeSensorHandoff, MergeSensorResult, MergeSensorWake,
-    OrderedConsumptionPins, OrderedConsumptionStatus,
+    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_INBOX_CAPABILITY, LOCAL_ORDERS_INBOX_TASK, LOCAL_ORDERS_MERGE,
+    LOCAL_ORDERS_MERGE_CAPABILITY, LOCAL_ORDERS_MERGE_TASK, MergeSensorHandoff, MergeSensorResult,
+    MergeSensorWake, OrderedConsumptionPins, OrderedConsumptionStatus, local_orders_placement,
 };
 mod catalog_task;
 mod checkpoint;
