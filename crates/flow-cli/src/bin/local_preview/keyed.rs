@@ -109,6 +109,7 @@ pub(super) fn execute(
             )]),
             output: None,
             outputs: BTreeMap::new(),
+            codec_origins: &[],
         }),
         artifacts: false,
         materialization_assets: &[],
