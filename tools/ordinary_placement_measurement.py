@@ -1,16 +1,21 @@
 """Compare installed shared, affinity and owned task placement under equal durability.
 
-The driver runs one skewed scalar DAG through the installed `flow` command on a
+The driver runs one skewed DAG shape through the installed `flow` command on a
 fresh local SQLite store and a fresh database in a disposable socket-only
-PostgreSQL 16.4 cluster. Every treatment uses the same source, task bodies and
-commit durability. Measurements are wall-clock observations on the host that
-ran them; the report records the host, its load and every raw span.
+PostgreSQL 16.4 cluster. Workloads vary the result representation over that
+shape: inline scalars, or managed objects of two payload sizes encoded with
+built-in JSON, trusted pickle or a packaged custom codec. Every treatment of a
+workload uses the same source, task bodies, codec and commit durability.
+Measurements are wall-clock observations on the host that ran them; the
+report records the host, its load and every raw span.
 """
 
 import argparse
 import hashlib
 import json
+import marshal
 import os
+import pickle
 import platform
 import secrets
 import shutil
@@ -31,6 +36,38 @@ TIMEOUT = 90
 TAKEOVER_AFTER_HOT_BODIES = 4
 SAMPLER_INTERVAL_S = 0.01
 SLOTS = ("a", "b")
+KIB = 1024
+MIB = 1024 * KIB
+OBJECT_MAX_BYTES = 4 * MIB
+# The installed fixture project from tests/installed/ordinary_objects.py,
+# with a marshal-based codec in place of its point codec.
+CUSTOM_MODULE = "rf_object_fixture.codec"
+CUSTOM_CODEC_SOURCE = """\
+import marshal
+
+
+def encode(value, stream, version):
+    assert version == 1
+    stream.write(marshal.dumps(value, 4))
+
+
+def decode(stream, version):
+    assert version == 1
+    return marshal.loads(stream.read())
+"""
+CODECS = {
+    "json": {"id": "json", "version": 1, "max_bytes": OBJECT_MAX_BYTES},
+    "pickle": {"id": "pickle", "version": 1, "max_bytes": OBJECT_MAX_BYTES},
+    "custom": {"id": "custom", "version": 1, "module": CUSTOM_MODULE, "max_bytes": OBJECT_MAX_BYTES},
+}
+# name: None for inline scalars, else (codec, payload characters per task).
+WORKLOADS = {
+    "scalar": None,
+    "json-1k": ("json", KIB),
+    "json-1m": ("json", MIB),
+    "pickle-1m": ("pickle", MIB),
+    "custom-1m": ("custom", MIB),
+}
 
 # name: (group, body milliseconds, parents). Values are derived below.
 TASKS = {
@@ -80,7 +117,22 @@ def expected_values():
     return values
 
 
-def make_dag():
+def object_numbers():
+    """The integer each object result carries; every task's differs."""
+    numbers = {}
+    for index, (name, (_, _, parents)) in enumerate(TASKS.items()):
+        numbers[name] = sum(numbers[parent] for parent in parents) + 10 * index + 1
+    return numbers
+
+
+def object_value(name, n, size):
+    unit = name + "|"
+    return {"task": name, "n": n, "blob": (unit * (size // len(unit) + 1))[:size]}
+
+
+def make_dag(workload="scalar"):
+    if WORKLOADS[workload] is not None:
+        return make_object_dag(workload)
     values = expected_values()
     lines = [
         '"""Generated placement measurement DAG; bodies record one wall-clock span."""',
@@ -114,6 +166,57 @@ def make_dag():
         lines.append(f"    return {values[name]!r}")
         lines.append("")
     return "\n".join(lines).encode(), values
+
+
+def make_object_dag(workload):
+    """Every task returns a managed object and checks each decoded predecessor."""
+    codec, size = WORKLOADS[workload]
+    descriptor = CODECS[codec]
+    numbers = object_numbers()
+    lines = [
+        '"""Generated placement measurement DAG; bodies record one wall-clock span."""',
+        "import os",
+        "import time",
+        "from flow_sdk.local import task",
+        "",
+        "def _body(name, ms):",
+        "    start = time.time_ns()",
+        "    time.sleep(ms / 1000)",
+        "    end = time.time_ns()",
+        f"    with open(os.path.join({TRACE_DIR!r}, name), 'a', encoding='ascii') as trace:",
+        "        trace.write(f'{start} {end} {os.getpid()}\\n')",
+        "",
+        "def _value(name, n):",
+        "    unit = name + '|'",
+        f"    return {{'task': name, 'n': n, 'blob': (unit * ({size} // len(unit) + 1))[:{size}]}}",
+        "",
+        "def _check(value, name, n):",
+        "    if type(value) is not dict or value != _value(name, n):",
+        "        raise ValueError('unexpected predecessor value')",
+        "",
+    ]
+    for name, (_, ms, parents) in TASKS.items():
+        arguments = [f"p{i}" for i in range(len(parents))]
+        mapping = ", ".join(f"{arg!r}: {parent!r}" for arg, parent in zip(arguments, parents, strict=True))
+        inputs = f"inputs={{{mapping}}}, " if parents else ""
+        lines.append(f"@task({inputs}output_codec={descriptor!r})")
+        lines.append(f"def {name}({', '.join(arguments)}):")
+        for arg, parent in zip(arguments, parents, strict=True):
+            lines.append(f"    _check({arg}, {parent!r}, {numbers[parent]!r})")
+        lines.append(f"    _body({name!r}, {ms})")
+        lines.append(f"    return _value({name!r}, {numbers[name]!r})")
+        lines.append("")
+    values = {name: object_value(name, numbers[name], size) for name in TASKS}
+    return "\n".join(lines).encode(), values
+
+
+def decode_object(codec, data):
+    """Decode retained bytes in the driver; the fixture produced them (trusted)."""
+    if codec == "json":
+        return json.loads(data)
+    if codec == "pickle":
+        return pickle.loads(data)
+    return marshal.loads(data)
 
 
 def placement(mode):
@@ -243,13 +346,48 @@ def check_placement(mode, takeover, tasks, original):
         raise AssertionError("unowned treatment recorded domain admissions")
 
 
-def check_report(report, values, revision):
+def check_report(report, values, revision, workload="scalar", cas=None):
+    """Check every result; for objects decode the exact retained bytes.
+
+    Returns the managed bytes per object task, or ``{}`` for scalars.
+    """
     require(report.get("placement_revision") == revision, f"wrong placement revision {report.get('placement_revision')}")
     require(report["tasks"].keys() == values.keys(), "wrong report coverage")
+    if WORKLOADS[workload] is None:
+        for name, expected in values.items():
+            row = report["tasks"][name]
+            require(row["status"] == "succeeded" and type(row["value"]) is type(expected) and row["value"] == expected,
+                    f"{name}: wrong result {row}")
+        return {}
+    codec, _ = WORKLOADS[workload]
+    sizes = {}
     for name, expected in values.items():
         row = report["tasks"][name]
-        require(row["status"] == "succeeded" and type(row["value"]) is type(expected) and row["value"] == expected,
-                f"{name}: wrong result {row}")
+        require(row.get("status") == "succeeded" and row.keys() == {"status", "worker", "object"},
+                f"{name}: expected one managed object result, got {row}")
+        reference, recorded = row["object"]["artifact"], row["object"]["codec"]
+        require(recorded == CODECS[codec], f"{name}: wrong retained codec {recorded}")
+        require(reference["backend"] == "local" and reference["format"] == "artifact-ref-v1",
+                f"{name}: not a local managed artifact")
+        digest = reference["blob_digest"].removeprefix("sha256:")
+        data = (cas / reference["workspace_id"] / f"blob-{digest}").read_bytes()
+        require(hashlib.sha256(data).hexdigest() == digest and len(data) == int(reference["byte_count"]),
+                f"{name}: retained bytes do not match the accepted reference")
+        require(decode_object(codec, data) == expected, f"{name}: retained object decodes to a different value")
+        sizes[name] = len(data)
+    return sizes
+
+
+def traffic(sizes):
+    """Managed bytes written once per object and read once per input edge."""
+    if not sizes:
+        return None
+    return {
+        "objects": len(sizes),
+        "bytes_written": sum(sizes.values()),
+        "bytes_read_by_inputs": sum(sizes[parent] for _, _, parents in TASKS.values() for parent in parents),
+        "object_bytes": distribution(list(sizes.values())),
+    }
 
 
 ATTEMPTS = ("SELECT a.task, a.id, a.worker, w.logical_id, a.epoch, a.placement_revision, a.state "
@@ -414,7 +552,11 @@ def wait_hot_bodies(trace, proc, count):
         sleep(0.005)
 
 
-def sample(journey, index, round_, name, source, values):
+def sample_name(treatment, workload):
+    return treatment if workload == "scalar" else f"{treatment}@{workload}"
+
+
+def sample(journey, index, round_, name, workload, source, values):
     backend, mode, takeover = TREATMENTS[name]
     cwd = journey.root / f"sample-{index:03d}"
     cwd.mkdir()
@@ -425,6 +567,12 @@ def sample(journey, index, round_, name, source, values):
     config.write_text(json.dumps(policy), encoding="utf-8")
     trace = cwd / TRACE_DIR
     trace.mkdir()
+    cas = None
+    artifacts = ()
+    if WORKLOADS[workload] is not None:
+        cas = cwd / "cas"
+        cas.mkdir(mode=0o700)
+        artifacts = ("--artifact-root", cas)
     store = Store(journey, cwd, backend)
     flow = journey.flow
     probe = PostgresProbe(journey, store.db) if backend == "postgres" else None
@@ -436,7 +584,7 @@ def sample(journey, index, round_, name, source, values):
     with sampler as locks:
         launch = time_ns()
         started = perf_counter_ns()
-        run = popen((flow, "run", dag, *store.storage, "--placement", config), cwd, store.env)
+        run = popen((flow, "run", dag, *store.storage, *artifacts, "--placement", config), cwd, store.env)
         revision = 1
         trigger = None
         if not takeover:
@@ -467,12 +615,13 @@ def sample(journey, index, round_, name, source, values):
                         and applied["owner"] not in original, "handoff did not install a fresh owner")
                 revision = applied["placement_revision"]
                 config.write_text(json.dumps(policy | {"expected_revision": revision}), encoding="utf-8")
-                output = finish(popen((flow, "resume", dag, *store.storage, "--placement", config), cwd, store.env),
-                                f"{name} resume after handoff")
+                output = finish(popen((flow, "resume", dag, *store.storage, *artifacts, "--placement", config),
+                                      cwd, store.env), f"{name} resume after handoff")
             else:
                 revision = 2
                 config.write_text(json.dumps(policy | {"expected_revision": 1}), encoding="utf-8")
-                replacement = popen((flow, "resume", dag, *store.storage, "--placement", config), cwd, store.env)
+                replacement = popen((flow, "resume", dag, *store.storage, *artifacts, "--placement", config),
+                                    cwd, store.env)
                 output = finish(replacement, f"{name} live replacement")
                 partial = finish(run, f"{name} superseded original", codes=(0, 1))
                 operations["superseded_original_exit_code"] = run.returncode
@@ -482,7 +631,7 @@ def sample(journey, index, round_, name, source, values):
     load_after = os.getloadavg()
     after = probe.counters() if probe else None
     report = json.loads(output)
-    check_report(report, values, revision)
+    sizes = check_report(report, values, revision, workload, cas)
     spans = parse_trace(trace)
     assignments = store.assignments(mode == "owned")
     metrics = timeline(spans, assignments, launch, end)
@@ -504,9 +653,11 @@ def sample(journey, index, round_, name, source, values):
     else:
         native = store.durability()
     return {
-        "index": index, "round": round_, "treatment": name, "backend": backend, "mode": mode,
+        "index": index, "round": round_, "treatment": sample_name(name, workload), "placement_treatment": name,
+        "workload": workload, "backend": backend, "mode": mode,
         "takeover": takeover, "command_elapsed_ns": elapsed, "loadavg_before": load_before,
-        "loadavg_after": load_after, "spans": spans, "native": native, **metrics,
+        "loadavg_after": load_after, "spans": spans, "native": native, "artifact_traffic": traffic(sizes),
+        **metrics,
     }
 
 
@@ -521,6 +672,7 @@ def summarize(samples):
     summary = {}
     for name, rows in groups.items():
         entry = {
+            "workload": rows[0]["workload"],
             "samples": len(rows),
             "makespan_ns_median": med(rows, lambda r: r["makespan_ns"]),
             "makespan_ns_range": [min(r["makespan_ns"] for r in rows), max(r["makespan_ns"] for r in rows)],
@@ -540,6 +692,11 @@ def summarize(samples):
                 for slot in sorted({slot for r in rows for slot in r["slots"]})
             },
         }
+        if rows[0]["artifact_traffic"]:
+            entry["artifact_traffic"] = {
+                key: med(rows, lambda r: r["artifact_traffic"][key])
+                for key in ("bytes_written", "bytes_read_by_inputs")
+            }
         if rows[0]["takeover"]:
             entry["takeover_medians_ns"] = {
                 key: med(rows, lambda r: r["takeover"][key])
@@ -559,10 +716,11 @@ def summarize(samples):
     return summary
 
 
-def collect(wheel, parent, *, wheel_sha256, source_commit, rounds, treatments):
+def collect(wheel, parent, *, wheel_sha256, source_commit, rounds, treatments, workloads=("scalar",)):
     sys.path.insert(0, str(ROOT / "tools"))
     sys.path.insert(0, str(ROOT / "tests/installed"))
     from ordinary_object_workload import PROBE, file_sha, verify_install
+    from ordinary_objects import PIP, fixture_wheel
     from ordinary_postgres_microbatch import fixture_settings
     from ordinary_scalar_measurement import host_storage, postgres_storage, startup
     from postgres_preview import Journey
@@ -575,13 +733,21 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, rounds, treatments):
     require(digest == wheel_sha256, "wheel does not match the expected SHA-256")
     docker = shutil.which("docker")
     require(docker is not None, "local Docker with the cached postgres:16.4 image is required")
-    source, values = make_dag()
+    dags = {workload: make_dag(workload) for workload in workloads}
+    plan = [(workload, name) for workload in workloads for name in treatments]
     loads = {"before_setup": os.getloadavg()}
     samples = []
     with tempfile.TemporaryDirectory(prefix="pm-", dir=parent) as tmp:
         journey = Journey(Path(tmp), Path(docker).resolve())
         require(len(os.fsencode(journey.socket / ".s.PGSQL.5432")) < 108, "Unix socket path too long")
         journey.install(wheel)
+        custom = any(WORKLOADS[workload] and WORKLOADS[workload][0] == "custom" for workload in workloads)
+        if custom:
+            # The packaged custom codec is an ordinary installed project.
+            fixture = fixture_wheel(journey.root, CUSTOM_CODEC_SOURCE, model_source="")
+            journey.command("install custom codec project",
+                            [journey.flow.with_name("python"), *PIP, "install", "--no-index", fixture])
+            fixture.unlink()
         runtime = json.loads(journey.command("installed runtime", [journey.flow.with_name("python"), "-IB", "-c", PROBE]))
         identity = verify_install(wheel, journey.root / "venv", runtime)
         require(identity["source_commit"] == source_commit, "wrong installed source revision")
@@ -598,11 +764,12 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, rounds, treatments):
             probes = startup(journey, runtime["distribution"], 3)
             for round_ in range(rounds):
                 # Rotate the treatment order so no treatment always runs first or last.
-                shift = round_ % len(treatments)
-                for name in treatments[shift:] + treatments[:shift]:
-                    samples.append(sample(journey, len(samples) + 1, round_ + 1, name, source, values))
-                    print(f"sample {len(samples)} {name}: {samples[-1]['makespan_ns'] / 1e6:.0f} ms",
-                          file=sys.stderr, flush=True)
+                shift = round_ % len(plan)
+                for workload, name in plan[shift:] + plan[:shift]:
+                    source, values = dags[workload]
+                    samples.append(sample(journey, len(samples) + 1, round_ + 1, name, workload, source, values))
+                    print(f"sample {len(samples)} {samples[-1]['treatment']}: "
+                          f"{samples[-1]['makespan_ns'] / 1e6:.0f} ms", file=sys.stderr, flush=True)
             loads["after_samples"] = os.getloadavg()
     require(file_sha(wheel) == digest, "wheel changed during collection")
     return {
@@ -628,7 +795,17 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, rounds, treatments):
         },
         "workload": {
             "tasks": {name: {"group": g, "body_ms": ms, "parents": list(p)} for name, (g, ms, p) in TASKS.items()},
-            "expected": values, "dag_sha256": hashlib.sha256(source).hexdigest(),
+            "expected": dags["scalar"][1] if "scalar" in dags else None,
+            "results": {
+                workload: {
+                    "representation": "inline scalar" if WORKLOADS[workload] is None else "managed local object",
+                    "codec": None if WORKLOADS[workload] is None else CODECS[WORKLOADS[workload][0]],
+                    "payload_chars_per_task": None if WORKLOADS[workload] is None else WORKLOADS[workload][1],
+                    "dag_sha256": hashlib.sha256(dags[workload][0]).hexdigest(),
+                }
+                for workload in workloads
+            },
+            "custom_codec_source_sha256": hashlib.sha256(CUSTOM_CODEC_SOURCE.encode()).hexdigest(),
             "placements": {mode: placement(mode) for mode in ("single", "shared", "affinity", "owned")},
             "takeover_after_hot_bodies": TAKEOVER_AFTER_HOT_BODIES, "rounds": rounds, "treatments": treatments,
         },
@@ -646,13 +823,16 @@ def main():
     parser.add_argument("--rounds", type=int, default=3, help="samples per treatment (default 3)")
     parser.add_argument("--treatment", action="append", choices=sorted(TREATMENTS),
                         help="select a treatment (repeatable; default all)")
+    parser.add_argument("--workload", action="append", choices=list(WORKLOADS),
+                        help="select a result workload (repeatable; default all)")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     try:
         data = collect(args.wheel.resolve(), args.temp_parent.resolve(), wheel_sha256=args.wheel_sha256,
                        source_commit=args.source_commit, rounds=args.rounds,
-                       treatments=args.treatment or list(TREATMENTS))
+                       treatments=args.treatment or list(TREATMENTS),
+                       workloads=args.workload or list(WORKLOADS))
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"placement measurement: {error}\n")
     print(json.dumps(data, indent=2, sort_keys=True))

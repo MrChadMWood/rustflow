@@ -185,12 +185,14 @@ class ObjectTests(unittest.TestCase):
                     local.run(self.source, self.db, artifact_root=self.root)
             self.source.write_text(_SOURCE.replace('output_codec="json"', 'output_codec="pickle"'))
             for launch in (local.run, local.resume):
-                for placement in (None, {
-                    "profiles": {"local": {}},
-                    **({"expected_revision": 1} if launch is local.resume else {}),
-                }):
-                    with self.assertRaisesRegex(ValueError, "built-in JSON v1"):
-                        launch(self.source, postgres=True, artifact_root=self.root, placement=placement)
+                with self.assertRaisesRegex(ValueError, "built-in JSON v1"):
+                    launch(self.source, postgres=True, artifact_root=self.root)
+                # Configured PostgreSQL placement passes the SDK scope gate for pickle.
+                with self.assertRaises(AssertionError):
+                    launch(self.source, postgres=True, artifact_root=self.root, placement={
+                        "profiles": {"local": {}},
+                        **({"expected_revision": 1} if launch is local.resume else {}),
+                    })
             with self.assertRaisesRegex(ValueError, "linked output_codec"):
                 local.resume_linked(self.source, postgres=True, artifact_root=self.root)
             with self.assertRaisesRegex(ValueError, "linked output_codec"):
@@ -651,6 +653,9 @@ def echo(obj):
                 with patch.object(local, "_native", return_value=native):
                     if codec == _JSON:
                         self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], row)
+                    elif fields:
+                        # Configured PostgreSQL placement accepts trusted pickle and custom objects.
+                        self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], item)
                     else:
                         with self.assertRaises(local.LocalCommandError):
                             local.inspect(postgres=True)

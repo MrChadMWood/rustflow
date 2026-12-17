@@ -81,10 +81,16 @@ owned-domain path must obtain the complete candidate cohort and availability
 from trusted deployment inputs and demonstrate durable queueing while common
 capacity is offline, followed by admission under current owner and task fences.
 
-### Fixed owned domains for native PostgreSQL scalar admission
+### Fixed owned domains for native PostgreSQL admission
 
 `PostgresTasks::configure_owned_local_preview` installs a fresh scalar graph
-and its accepted placement policy in one transaction. Each `DomainSpec` selects
+and its accepted placement policy in one transaction.
+`configure_owned_local_objects` does the same for a fresh local managed-object
+graph. It installs the same object plan, input pins and per-task bindings,
+including the derived decoder, project and artifact-access labels, as shared
+placed objects. Ordinary scalar, JSON, trusted pickle and pinned custom results
+then share one claim, artifact verification, acceptance and recovery path;
+only the admitting grant differs. Owned domains add no object route. Each `DomainSpec` selects
 tasks through the existing task/group selectors and names an initial logical
 owner slot. Every invocation must belong to exactly one domain in owned mode.
 The placement backend uses `explain_domain_coverage` over exact definition
@@ -117,9 +123,14 @@ ordinary meaning; a retained attempt that expires settles through ordinary
 recovery, so a hold stays held. The operator can read the domain after an
 uncertain reply.
 
-The [installed owned scalar route](../runbooks/postgres-preview.md#own-fixed-scalar-scheduling-domains)
+The [installed owned route](../runbooks/postgres-preview.md#own-fixed-scheduling-domains)
 reopens the exact retained plan, domain selections, initial logical slots and
-accepted profiles. It captures the applied grants once for its cohort. A
+accepted profiles. For an object graph, `reopen_owned_local_objects` also
+checks the exact retained object plan and returns the task cut. The runner
+verifies any required accepted object bytes in the artifact root before a
+worker claims. A retained attempt of an object task publishes its encoded bytes
+on its own fence. The bytes are verified before the single acceptance, and a
+second result on that fence is refused. It captures the applied grants once for its cohort. A
 drained or replaced cohort cannot acquire the new grant by refreshing its
 ready list. Source-free operator commands bind edits to an inspected deployment
 incarnation, placement revision, domain and generation.
@@ -315,7 +326,8 @@ covers derived object requirements: a slot withholding the pickle or JSON
 decoder runs the producer while the consumer stays ready at epoch zero with an
 explained `missing_capability` denial, then a compatible peer takes its first
 attempt; a slot without the custom codec's project or without artifact access
-is explained the same way. Neither covers independent hosts or task-domain
+is explained the same way. Both backends cover JSON, trusted pickle and the
+pinned custom codec project. Neither covers independent hosts or task-domain
 ownership.
 
 ### Drain, revocation and hard-pin failover in configured mode (WP10, WP12)

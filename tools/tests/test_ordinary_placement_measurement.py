@@ -70,6 +70,83 @@ class PlacementMeasurementTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    def test_object_workloads_decode_each_predecessor_and_vary_codec_and_size(self):
+        stub = SimpleNamespace(task=lambda fn=None, **_: fn if fn is not None else (lambda inner: inner))
+        self.assertEqual({spec[0] for spec in measure.WORKLOADS.values() if spec},
+                         {"json", "pickle", "custom"})
+        self.assertGreater(len({spec[1] for spec in measure.WORKLOADS.values() if spec}), 1)
+        previous = Path.cwd()
+        for workload in ("json-1k", "custom-1m"):
+            namespace = {}
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(measure.TASKS, {
+                name: (group, 0, parents) for name, (group, _, parents) in measure.TASKS.items()
+            }):
+                source, values = measure.make_dag(workload)
+                codec, size = measure.WORKLOADS[workload]
+                self.assertIn(repr(measure.CODECS[codec]), source.decode())
+                self.assertTrue(all(len(value["blob"]) == size for value in values.values()))
+                self.assertTrue(all(value["task"] == name for name, value in values.items()))
+                with patch.dict(sys.modules, {"flow_sdk.local": stub}):
+                    exec(compile(source, "dag.py", "exec"), namespace)
+                os.chdir(tmp)
+                try:
+                    Path(measure.TRACE_DIR).mkdir()
+                    results = {}
+                    for name, (_, _, parents) in measure.TASKS.items():
+                        results[name] = namespace[name](*(results[parent] for parent in parents))
+                    self.assertEqual(results, values)
+                    self.assertEqual(measure.parse_trace(Path(measure.TRACE_DIR)).keys(), measure.TASKS.keys())
+                    wrong = {**values["c_m"], "blob": values["c_m"]["blob"][:-1] + "!"}
+                    with self.assertRaisesRegex(ValueError, "unexpected predecessor"):
+                        namespace["c_t"](wrong)
+                finally:
+                    os.chdir(previous)
+
+    def test_object_report_decodes_retained_bytes_and_counts_traffic(self):
+        import hashlib
+        import marshal
+        import pickle
+        _, values = measure.make_dag("pickle-1m")
+        values = {name: {**value, "blob": value["blob"][:64]} for name, value in values.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            cas = Path(tmp)
+            workspace = "workspace:r128:" + "0" * 32
+            (cas / workspace).mkdir()
+
+            def report(encode, codec):
+                tasks = {}
+                for name, value in values.items():
+                    data = encode(value)
+                    digest = hashlib.sha256(data).hexdigest()
+                    (cas / workspace / f"blob-{digest}").write_bytes(data)
+                    tasks[name] = {"status": "succeeded", "worker": "w", "object": {
+                        "artifact": {"format": "artifact-ref-v1", "backend": "local", "workspace_id": workspace,
+                                     "blob_digest": f"sha256:{digest}", "byte_count": str(len(data))},
+                        "codec": measure.CODECS[codec]}}
+                return {"version": 1, "tasks": tasks, "placement_revision": 1}
+
+            sizes = measure.check_report(report(pickle.dumps, "pickle"), values, 1, "pickle-1m", cas)
+            self.assertEqual(sizes.keys(), values.keys())
+            flow = measure.traffic(sizes)
+            self.assertEqual(flow["bytes_written"], sum(sizes.values()))
+            edges = sum(len(parents) for _, _, parents in measure.TASKS.values())
+            self.assertEqual(flow["bytes_read_by_inputs"] > flow["bytes_written"], edges > len(values))
+            self.assertIsNone(measure.traffic({}))
+            measure.check_report(report(lambda v: marshal.dumps(v, 4), "custom"), values, 1, "custom-1m", cas)
+            with self.assertRaisesRegex(AssertionError, "wrong retained codec"):
+                measure.check_report(report(pickle.dumps, "pickle"), values, 1, "custom-1m", cas)
+            altered = report(pickle.dumps, "pickle")
+            other = pickle.dumps({**values["c_t"], "n": -1})
+            digest = hashlib.sha256(other).hexdigest()
+            (cas / workspace / f"blob-{digest}").write_bytes(other)
+            altered["tasks"]["c_t"]["object"]["artifact"].update(
+                blob_digest=f"sha256:{digest}", byte_count=str(len(other)))
+            with self.assertRaisesRegex(AssertionError, "decodes to a different value"):
+                measure.check_report(altered, values, 1, "pickle-1m", cas)
+            with self.assertRaisesRegex(AssertionError, "expected one managed object"):
+                measure.check_report({**altered, "tasks": {**altered["tasks"], "c_t": {
+                    "status": "succeeded", "worker": "w", "value": 1}}}, values, 1, "pickle-1m", cas)
+
     def test_workload_is_skewed_and_values_keep_false_none_and_integers(self):
         _, values = measure.make_dag()
         self.assertIs(values["c_r0"], False)

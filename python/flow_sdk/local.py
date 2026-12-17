@@ -3019,8 +3019,8 @@ def run(
     YAML accepts the same explicit ``output_codec`` declarations as Python
     with a private artifact root. Pickle requires trusted code and storage and
     the same compatible Python and installed packages on SQLite run/resume.
-    Installed custom codecs require unconfigured SQLite. PostgreSQL managed
-    objects use built-in JSON v1.
+    Installed custom codecs require SQLite or configured placement.
+    Unconfigured PostgreSQL managed objects use built-in JSON v1.
     ``deadline_at_ms`` requires unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
@@ -3044,9 +3044,11 @@ def run(
     bound is per command and does not make an uncertain attempt retryable.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
-    placement can use artifact_root for ordinary built-in JSON v1 on SQLite
-    or local Unix-socket PostgreSQL, or trusted pickle v1 or a trusted packaged
-    custom codec on SQLite, without max_attempts. Both local placement routes also accept a stock named JSON
+    placement can use artifact_root for ordinary built-in JSON v1, trusted
+    pickle v1 or a trusted packaged custom codec on SQLite or local
+    Unix-socket PostgreSQL, without max_attempts. On PostgreSQL, a
+    ``placement["domains"]`` mapping can own scalar or such object tasks.
+    Both local placement routes also accept a stock named JSON
     producer with one or two scalar consumers selecting distinct slots.
     Configured single-output objects
     permits classified retries: SQLite supports bounded fixed or exponential
@@ -3054,7 +3056,8 @@ def run(
     A configured report includes the active
     placement_revision.
     Set ``placement["retain_offline"] = True`` on a fresh scalar or local
-    supported object run without checkpoints or assets to retain tasks that have
+    supported object run (built-in JSON on PostgreSQL) without checkpoints or
+    assets to retain tasks that have
     only offline compatible profiles. Online workers drain eligible work before
     reporting incomplete. Resume the exact plan with a compatible online
     replacement and the inspected placement revision. Exact ordinary scalar
@@ -4285,8 +4288,9 @@ def resume(
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.
-    PostgreSQL object plans support only built-in JSON v1 and
-    require the original local CAS bytes for pending consumers.
+    Unconfigured PostgreSQL object plans support only built-in JSON v1.
+    PostgreSQL object plans require the original local CAS bytes for pending
+    consumers.
     For an ordinary YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     For YAML managed objects, pass the original artifact root as well. If placed, pass

@@ -166,7 +166,8 @@ back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 The same descriptors are available in
 [ordinary YAML](ordinary-yaml.md#pass-an-ordinary-json-result-by-name); keep
 both original authoring files for exact resume. Pickle and packaged custom
-codecs use local SQLite with or without placement. Use the same private
+codecs use local SQLite with or without placement, or dedicated local
+PostgreSQL with placement (including owned domains). Use the same private
 artifact root for run and resume.
 
 On this SQLite route, add [an explicit retry policy](ordinary-retry.md) to

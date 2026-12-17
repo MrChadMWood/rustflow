@@ -206,9 +206,9 @@ impl Error {
             Self::DomainConflict => "placement domain operation not confirmed; inspect the current domain, token and eligible workers",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
-            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run, or an exact configured resume of non-owned scalar work (SQLite or dedicated local PostgreSQL) or stock named JSON (SQLite only); checkpoints and assets are unsupported",
+            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run (PostgreSQL objects: built-in JSON only), or an exact configured resume of non-owned scalar work (SQLite or dedicated local PostgreSQL) or stock named JSON (SQLite only); checkpoints and assets are unsupported",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, built-in JSON and stock named JSON on local SQLite or dedicated-socket PostgreSQL, and trusted pickle on local SQLite",
+            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, managed objects (built-in JSON, trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or dedicated-socket PostgreSQL; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
@@ -1511,6 +1511,14 @@ fn command() -> Result<u8> {
                         || workers != 1
                     {
                         return Err(Error::PlacementUnsupported);
+                    }
+                    // Offline retention on PostgreSQL keeps built-in JSON objects.
+                    if !sqlite
+                        && config.retains_offline()
+                        && plan.has_objects()
+                        && !plan.is_json_object_plan()
+                    {
+                        return Err(Error::PlacementRetentionUnsupported);
                     }
                     let objects = if !placed_objects {
                         placement::ObjectRoute::None
