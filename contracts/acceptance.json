@@ -945,12 +945,12 @@
         "R32-M4-01",
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --sparse-associated --installed-capture \"$installed_flow_local\"",
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --sparse-associated --installed-capture \"$installed_flow_local\" --registered-landing",
         "inputs": "Use the exact local_merge_binding test executable and separately built orders_merge_operator, and independently verify flow-local from a preview wheel. See the Wheel-installed capture feeding the ordered owner pair section of docs/development/scopes/store.md for the mapped Linux role fixture and build setup.",
-        "covers": "The installed engine provisions a fresh capture workspace and wakes three exact scheduled orders polls: batch, schema-change empty without landing, and correction. A deployment owner provisions a separate ordered target and can recover the exact owner report. The successor applies once after either an acknowledged original or an exact, independently reconciled no-op with lost acknowledgment. Source removal does not change original schedule receipts.",
-        "limitations": "Linux SQLite, separately built bounded orders sidecar with mapped deployment roles, explicit schedule ticks, sealed exports, and one landing coordinate with two materialization identities. The native sparse control separately exercises distinct partitions. No general merge or sensor service, joined stopped export, PostgreSQL or independent-host replacement."
+        "covers": "Installed scheduled orders accepts the original B1/B3 materializations on two registered UTC-day coordinates of one landing asset, with one source checkpoint and no P2 file, materialization or destination application. One unpartitioned ordered target confirms B1 before B3, including lost-acknowledgment reconciliation. Original capture receipts replay with source and registry offline, and rerunning either load adds no effect. Unregistered, crossed and stale plans cannot accept wrong output.",
+        "limitations": "Linux SQLite, a static registered UTC-day space, separately built bounded orders sidecar with mapped deployment roles, explicit schedule ticks and sealed exports. No general merge or sensor service, joined stopped export, PostgreSQL or independent-host replacement."
       }
     },
     {

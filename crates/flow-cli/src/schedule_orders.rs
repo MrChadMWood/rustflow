@@ -14,6 +14,10 @@ use flow_model::{
         TaskCommands,
     },
     native_trigger::CatalogTaskCut,
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle,
+    },
 };
 use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
@@ -48,7 +52,11 @@ pub(crate) struct VerifiedBatch {
 }
 
 impl Orders {
-    pub(crate) fn prepare(&self, namespace: &str) -> Result<Prepared, Error> {
+    pub(crate) fn prepare(
+        &self,
+        namespace: &str,
+        slot: Option<EmptyOutputSlot>,
+    ) -> Result<Prepared, Error> {
         let schema = match self.schema_version {
             1 => orders_snapshot::schema(&V1),
             2 => orders_snapshot::schema(&V2),
@@ -73,7 +81,10 @@ impl Orders {
                     return Err(INVALID_BATCH);
                 }
                 let artifact = ArtifactRef::local(namespace, &member.sha256, member.bytes)?;
-                CaptureBatch::new(namespace, STREAM, artifact)
+                match slot {
+                    Some(slot) => registered_batch(namespace, slot, artifact),
+                    None => CaptureBatch::new(namespace, STREAM, artifact),
+                }
             })
             .transpose()
             .map_err(|_| INVALID_BATCH)?;
@@ -122,6 +133,31 @@ impl Orders {
             _ => Err(invalid),
         }
     }
+}
+
+fn registered_batch(
+    namespace: &str,
+    slot: EmptyOutputSlot,
+    artifact: ArtifactRef,
+) -> Result<CaptureBatch, Error> {
+    let outputs = MaterializedOutputContract::new(vec![slot.clone()])?;
+    let bundle = ResultBundle::new(
+        namespace,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(artifact.clone()),
+            }],
+        },
+    )?;
+    Ok(CaptureBatch {
+        artifact,
+        outputs,
+        bundle,
+    })
 }
 
 impl Prepared {

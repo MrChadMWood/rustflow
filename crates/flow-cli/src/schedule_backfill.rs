@@ -122,10 +122,13 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         return Err(INVALID);
     };
     let config = read_profile(Path::new(profile))?;
+    if config.registered_landing().is_some() {
+        return Err(INVALID);
+    }
     let deployment = config.deployment();
     let (capture, cut) = match (config.orders(), config.request_key()) {
         (Some(orders), Some(key)) => {
-            let prepared = orders.prepare(&deployment.namespace)?;
+            let prepared = orders.prepare(&deployment.namespace, None)?;
             let cut = prepared.stock_cut(&config, &deployment, key)?;
             (Some((orders, key, prepared)), Some(cut))
         }

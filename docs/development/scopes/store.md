@@ -2017,18 +2017,42 @@ The sidecar uses those exact IDs, verifies their CAS bytes, and applies the same
 ordered owner-pair and independent receipt checks.
 
 At cut 2 only revision 1 is pending; cut 3 adds the second accepted input with
-its own schema and reader pin. Revision 2 has the original, replayable
-completed-empty receipt and no bundle or materialization. The held zero-row
+its own schema and reader pin. The fixture checks the physical CAS inventory
+after each poll and after source-free receipt replay. Revision 2 has the
+original, replayable completed-empty receipt and adds no CAS file, bundle,
+materialization or destination application. The held zero-row
 application leaves both inputs pending; after reconciliation and the first
-successor attempt, both are consumed in the ordered scope. The source checkpoint
-and an independent consumer's backlog remain unchanged by those applications.
+successor attempt, both are consumed in the ordered scope. The fixture checks
+the original confirmations in destination insertion order and reopens both
+exact native receipts after replay attempts leave the destination unchanged.
+The source checkpoint and an independent consumer's backlog remain unchanged
+by those applications.
 
-The installed capture command emits distinct materializations on **one** source
-landing coordinate. P1/P3 in this mode denote sparse accepted source revisions;
-the native `--sparse-associated` control still proves distinct logical partition
-coordinates. The producer uses the native entries behind public `flow capture`
-and `flow schedule`; the split-role harness invokes the engine directly inside
-its isolated root.
+By default, P1 and P3 remain distinct materializations on one landing
+coordinate. For W05, append `--registered-landing` to the launcher command
+above. It registers the sparse space containing days 1 and 3 through the
+installed partition registry and uses those exact two coordinates on one
+landing asset. Both batches still advance the same source checkpoint and feed
+one unpartitioned target. P2 still uses the explicit empty capture route.
+
+The installed `flow schedule provision-batch` profile can include
+`"registered_landing": {"registry": "/absolute/path/to/registry",
+"workspace_id": "<registry workspace>", "space_revision": "<partition space id>"}`
+alongside `batch_orders`. This route supports one daily occurrence at UTC
+midnight and one static, explicitly enumerated `utc_day` axis (integer epoch
+days). The scheduled day selects its registered member. There is no
+caller-supplied coordinate, asset key or output binding. The owner-issued
+registry workspace and immutable space are bound into the derived native cut
+and output contract; an optional `output_contract` field remains an equality
+pin. Provisioning and wake validate registered membership before native
+admission. Exact `resolve` uses the retained cut and does not require the
+source snapshot or live registry. Other capture and backfill routes keep
+their existing contracts.
+
+The W05 fixture checks rejection of unknown spaces, missing members, crossed
+registered spaces, and stale source predecessors. The producer uses the native
+entries behind public `flow capture` and `flow schedule`; the split-role harness
+invokes the engine directly inside its isolated root.
 The genuine sidecar owner entry provisions the target and association. The
 fixture installs an apply-count probe and seeds the exact P1 body only for
 the zero-row lost-ACK case; the acknowledged case starts with an empty target.
