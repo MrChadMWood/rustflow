@@ -312,6 +312,52 @@ pub enum Cancellation {
     ExclusionReleased,
 }
 
+/// A durable run-wide cancellation intent and each task's native resolution.
+/// The intent itself never claims that a dispatched task stopped or that a
+/// completion which already won was undone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunCancellation {
+    pub tasks: std::collections::BTreeMap<String, Cancellation>,
+}
+
+/// Truthful run-level summary of a run-wide cancellation intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunCancellationOutcome {
+    /// Every task was cancelled before its first dispatch.
+    Cancelled,
+    /// At least one dispatched task is held (or fenced) with no accepted result.
+    Unresolved,
+    /// Some accepted completions won; every other task never started.
+    PartiallyCompleted,
+    /// Every task's accepted completion won before the intent.
+    AlreadyCompleted,
+}
+
+impl RunCancellation {
+    /// Only an intent that prevented every task from starting is a completed
+    /// cancellation. Any winning completion or unresolved dispatch says so.
+    pub fn outcome(&self) -> RunCancellationOutcome {
+        let tasks = || self.tasks.values();
+        if tasks().any(|task| {
+            matches!(
+                task,
+                Cancellation::HeldForRecovery
+                    | Cancellation::ExclusionReleased
+                    | Cancellation::NotFound
+            )
+        }) || self.tasks.is_empty()
+        {
+            RunCancellationOutcome::Unresolved
+        } else if tasks().all(|task| *task == Cancellation::CancelledBeforeDispatch) {
+            RunCancellationOutcome::Cancelled
+        } else if tasks().all(|task| *task == Cancellation::AlreadyAccepted) {
+            RunCancellationOutcome::AlreadyCompleted
+        } else {
+            RunCancellationOutcome::PartiallyCompleted
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Invalid,
@@ -354,4 +400,38 @@ pub trait TaskCommands {
     fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation, Self::Error>;
     fn complete(&mut self, completion: &Completion) -> Result<Receipt, Self::Error>;
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Self::Error>;
+}
+
+#[cfg(test)]
+mod run_cancellation_tests {
+    use super::{Cancellation as C, RunCancellation, RunCancellationOutcome as O};
+
+    fn outcome(tasks: &[C]) -> O {
+        RunCancellation {
+            tasks: tasks
+                .iter()
+                .enumerate()
+                .map(|(index, task)| (format!("t{index}"), *task))
+                .collect(),
+        }
+        .outcome()
+    }
+
+    #[test]
+    fn only_a_never_started_run_is_reported_as_cancelled() {
+        assert_eq!(outcome(&[C::CancelledBeforeDispatch; 3]), O::Cancelled);
+        assert_eq!(
+            outcome(&[C::AlreadyAccepted, C::CancelledBeforeDispatch]),
+            O::PartiallyCompleted
+        );
+        assert_eq!(outcome(&[C::AlreadyAccepted; 2]), O::AlreadyCompleted);
+        for unresolved in [C::HeldForRecovery, C::ExclusionReleased, C::NotFound] {
+            assert_eq!(
+                outcome(&[C::AlreadyAccepted, unresolved, C::CancelledBeforeDispatch]),
+                O::Unresolved
+            );
+            assert_eq!(outcome(&[unresolved]), O::Unresolved);
+        }
+        assert_eq!(outcome(&[]), O::Unresolved);
+    }
 }
