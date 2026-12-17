@@ -147,6 +147,13 @@ pub(in crate::destination_inbox) struct Effect {
     count: u64,
 }
 
+/// Digests from one historical merge receipt, excluding any business payload.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct TargetObservation {
+    pub target_schema: String,
+    pub target_version: String,
+}
+
 impl Effect {
     fn observed(
         operation: &str,
@@ -217,6 +224,13 @@ impl Effect {
         (&self.version, self.count)
     }
 
+    pub(in crate::destination_inbox) fn into_observation(self) -> TargetObservation {
+        TargetObservation {
+            target_schema: self.schema,
+            target_version: self.target_version,
+        }
+    }
+
     pub(in crate::destination_inbox) fn insert(
         &self,
         tx: &Connection,
@@ -245,20 +259,30 @@ pub(in crate::destination_inbox) fn verified_effect(
     operation: &str,
     pins: &ReaderPins,
 ) -> Result<Effect> {
-    let schema = observe_schema(conn)?;
-    let (before, after, target_version, count): (Option<Vec<u8>>, Vec<u8>, String, i64) = conn
-        .query_row(
-            "SELECT before_body, after_body, target_version, changed_rows FROM inbox_order_merge
+    observe_schema(conn)?;
+    retained_effect(conn, operation, pins)
+}
+
+/// Read the observation made by the original effect transaction. The current
+/// orders table and its DDL are outside this historical evidence boundary.
+pub(in crate::destination_inbox) fn retained_effect(
+    conn: &Connection,
+    operation: &str,
+    pins: &ReaderPins,
+) -> Result<Effect> {
+    let (schema, before, after, target_version, count) = conn.query_row(
+            "SELECT target_schema, before_body, after_body, target_version, changed_rows FROM inbox_order_merge
          WHERE operation = ?1 AND source_schema = ?2 AND reader = ?3 AND target_schema = ?4
-         AND (before_body IS NULL OR length(before_body) <= ?5) AND length(after_body) <= ?5",
+         AND (before_body IS NULL OR length(before_body) <= ?5) AND length(after_body) <= ?5
+         AND length(CAST(target_version AS BLOB)) = 71",
             params![
                 operation,
                 pins.source_schema,
                 pins.reader,
-                schema,
+                target_schema(),
                 BODY_LIMIT as i64
             ],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)),
         )?;
     let count = u64::try_from(count).map_err(|_| InboxError::InconsistentTerminal)?;
     let effect = Effect::observed(operation, pins, schema, before, after, count)?;

@@ -582,20 +582,57 @@ impl Details {
     #[allow(dead_code, reason = "installed flow-local entry point")]
     pub(crate) fn postgres_ordered(
         read: flow_store_postgres::CatalogOrderedRead,
+        merge_destination: Option<&Path>,
     ) -> Result<Self, Error> {
-        use flow_store::native_task::CatalogConsumptionEvidence;
+        use flow_model::protected_admission::{StableKey, WriteScope, WriteSet};
+        use flow_store::{
+            destination_inbox::{Inbox, orders::ReaderPins},
+            native_task::CatalogConsumptionEvidence,
+        };
         use flow_store_postgres::CatalogOrderedPoint;
 
-        let point = |point: &CatalogOrderedPoint| -> Result<Value, Error> {
+        const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
+        let point = |point: &CatalogOrderedPoint,
+                     destination: Option<&Path>|
+         -> Result<Value, Error> {
             let input = exact_consumption::project(&point.input)?;
             let request = point.input.requested.capture.as_request();
             let effect = match &point.input.evidence {
+                CatalogConsumptionEvidence::Unknown if destination.is_some() => {
+                    return Err(UNAVAILABLE);
+                }
                 CatalogConsumptionEvidence::Unknown => Value::Null,
-                CatalogConsumptionEvidence::Confirmed(proof) => json!({
-                    "receipt_digest": proof.confirmation.receipt_digest(),
-                    "changed_rows": proof.confirmation.changed_rows(),
-                    "output_materialization": null,
-                }),
+                CatalogConsumptionEvidence::Confirmed(proof) => {
+                    let confirmation = &proof.confirmation;
+                    let mut effect = json!({
+                        "receipt_digest": confirmation.receipt_digest(),
+                        "changed_rows": confirmation.changed_rows(),
+                        "output_materialization": null,
+                    });
+                    if let Some(path) = destination {
+                        let mut readers = request.readers.iter();
+                        let (schema, reader) = readers.next().ok_or(UNAVAILABLE)?;
+                        if readers.next().is_some() {
+                            return Err(UNAVAILABLE);
+                        }
+                        let writes = WriteSet::new(
+                            StableKey::new(confirmation.scope().namespace())?,
+                            &[WriteScope::Resource(StableKey::new(request.target)?)],
+                        )?;
+                        let observation = Inbox::read_orders_merge_observation(
+                            path,
+                            &writes,
+                            &ReaderPins {
+                                source_schema: schema.clone(),
+                                reader: reader.clone(),
+                            },
+                            confirmation,
+                        )
+                        .map_err(|_| UNAVAILABLE)?;
+                        effect["target_observation"] = json!(observation);
+                    }
+                    effect
+                }
             };
             Ok(json!({
                 "input": input,
@@ -618,9 +655,9 @@ impl Details {
         Ok(Self {
             postgres_ordered: Some(json!({
                 "format": "rustflow.catalog-postgres-ordered/1",
-                "original": point(&read.original)?,
-                "audit": point(&read.audit)?,
-                "changed": read.changed.as_ref().map(point).transpose()?,
+                "original": point(&read.original, merge_destination)?,
+                "audit": point(&read.audit, None)?,
+                "changed": read.changed.as_ref().map(|changed| point(changed, merge_destination)).transpose()?,
                 "completed_empty": completed_empty,
             })),
             ..Self::default()
@@ -955,7 +992,7 @@ fn project_with_invocations(
         } else if independent_delivery {
             "One exact accepted source input and two independently scoped ordered deliveries. Independent destination finality, backlog, checks and general lineage not evaluated."
         } else if postgres_ordered {
-            "Exact local merge and audit attempts. Only retained native consumption, effect and hold evidence is shown."
+            "Exact local merge and audit attempts with retained consumption, effect and hold evidence. Historical target observations are shown only when verified against the accepted merge receipt."
         } else if supplied_inputs.is_some() {
             "Two verified supplied execution inputs for one exact materialization. General native lineage, checks and schemas not evaluated."
         } else if exact_receipt_lineage {
