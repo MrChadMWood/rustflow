@@ -72,3 +72,12 @@ holds their immutable bytes; no ambient timezone file is copied or fetched.
 Collection/family backup and unsupported archive/retention scopes continue to
 fail closed. Restore remains inactive and inherits no execution authority;
 no archive/release qualification follows from this increment.
+
+The source-built two-run Python/YAML recovery fixture exercises two profile
+identities. Both runs and original-intent replays succeed under the prepared
+Python candidate's 200,000-unit `parser_work` budget, but backup must
+authenticate the entire copied cut in one operation. That inventory takes
+about 340,000 units on the fixture, so backup refuses without publishing a
+destination. A separate workspace initialized with a fixture-only 400,000-unit
+budget exercises sealed backup, inactive restore, and exact passive replay of
+both original intents. The candidate profile and the native bounds are unchanged.

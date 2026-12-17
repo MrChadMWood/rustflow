@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,13 +33,17 @@ class MonthlyCalendars(unittest.TestCase):
         cls.observations = []
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="monthly-", dir=os.environ.get("FLOW_MONTHLY_EVIDENCE_ROOT", ROOT / "target")))
-        self.workspace = self.root / "workspace"
+        root = Path(tempfile.mkdtemp(prefix="monthly-", dir=os.environ.get("FLOW_MONTHLY_EVIDENCE_ROOT", ROOT / "target")))
         self.profile = ROOT / "profiles/candidates/prepared-python-linux-dx008.json"
+        self.validator = Draft202012Validator(json.loads((ROOT / "schemas/records.schema.json").read_bytes()))
+        self.initialize_workspace(root)
+
+    def initialize_workspace(self, root):
+        self.root = root
+        self.workspace = self.root / "workspace"
         self.source = self.root / "project.rfpy"
         self.marker = self.root / "executions.marker"
         self.next_intent = 100
-        self.validator = Draft202012Validator(json.loads((ROOT / "schemas/records.schema.json").read_bytes()))
         self.observations.append(dict(case=self.id(), root=str(self.root)))
         self.native("init", "--workspace", str(self.workspace), "--intent", "command:r128:" + "a" * 32,
                     "--monthly-calendar-windows")
@@ -751,7 +756,7 @@ def day_total(first, second, *, context: TaskContext):
             explain(options | {"window": "unregistered"}, "MONTHLY_WINDOW_NOT_FOUND")
             explain(options | {"workspace_id": "other"}, "MONTHLY_MAPPING_WORKSPACE_MISMATCH")
 
-    def test_prepared_python_and_yaml_native_monthly_execution_cold_replay(self):
+    def run_and_replay_monthly_sources(self):
         self.fixture()
         results = []
         for index, yaml in enumerate((False, True)):
@@ -765,7 +770,6 @@ def day_total(first, second, *, context: TaskContext):
             self.assertTrue(all(task["shutdown"] == "QUIESCENT" for task in data["workflow"]["tasks"].values()))
             self.assertEqual(len(self.marker.read_text().splitlines()), 3 * (index + 1))
             marker_before = self.marker.read_bytes()
-            results.append(data)
             workflow_id = data["workflow"]["command"]["command_id"]
             pins = self.asset("monthly-windows", write=dict(workflow_id=workflow_id))["data"]
             pin = pins["monthly_windows"]["day_total"]["month"]
@@ -786,6 +790,39 @@ def day_total(first, second, *, context: TaskContext):
                 self.assertEqual(json.loads(replay.stdout)["data"], data)
             self.assertEqual(self.asset("monthly-windows", write=dict(workflow_id=workflow_id))["data"], pins)
             self.assertEqual(self.marker.read_bytes(), marker_before)
+            results.append((intent, data, pins))
+        return results
+
+    def test_prepared_python_and_yaml_native_monthly_execution_cold_replay(self):
+        self.run_and_replay_monthly_sources()
+        original_marker = self.marker.read_bytes()
+        refused = self.root / "bounded-backup"
+        response = self.native("backup", "--workspace", str(self.workspace), "--output", str(refused), expected=8)
+        self.assertEqual(response["error"]["code"], "RESOURCE_LIMIT")
+        self.assertIsNone(response["data"])
+        self.assertFalse(refused.exists())
+        self.assertEqual(self.marker.read_bytes(), original_marker)
+
+        # Backup authenticates both histories in one native read operation.
+        # Measured inventory work is about 340,000 units for this fixture.
+        # Provision a separate workspace with a finite fixture-only profile;
+        # its identity is pinned from initialization through inactive restore.
+        profile = json.loads(self.profile.read_bytes())
+        del profile["profile_id"]
+        profile["limits"]["parser_work"] = "400000"
+        raw = json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()
+        preimage = b"localflow\0" + struct.pack(">HH", 1, 7) + b"profile" + struct.pack(">Q", len(raw)) + raw
+        profile["profile_id"] = "profile:sha256:" + hashlib.sha256(preimage).hexdigest()
+        root = self.root / "backup-fixture"
+        root.mkdir(mode=0o700)
+        self.profile = root / "profile.json"
+        self.profile.write_text(json.dumps(profile), encoding="utf-8")
+        self.initialize_workspace(root)
+
+        results = self.run_and_replay_monthly_sources()
+        _, data, _ = results[-1]
+        workflow_id = data["workflow"]["command"]["command_id"]
+        marker_before = self.marker.read_bytes()
         # SQL touches fresh private negative clones only. Even checksum-consistent
         # fact/receipt/projection substitutions cannot change native endpoints.
         original_workspace = self.workspace
@@ -831,19 +868,32 @@ def day_total(first, second, *, context: TaskContext):
         self.workspace = original_workspace
         self.assertEqual(self.marker.read_bytes(), marker_before)
         backup = self.root / "backup"
-        self.native("backup", "--workspace", str(self.workspace), "--output", str(backup))
+        backed_up = self.native("backup", "--workspace", str(self.workspace), "--output", str(backup))["data"]
         restored = self.root / "restored"
-        self.native("restore", "--input", str(backup), "--output", str(restored))
-        original = self.workspace
+        receipt = self.native("restore", "--input", str(backup), "--output", str(restored))["data"]
+        self.assertEqual(receipt["status"], "RESTORED_INACTIVE")
+        self.assertEqual(receipt["execution_authority"], "NONE")
+        for key in ("historical_incarnation", "read_cut", "workspace_id"):
+            self.assertEqual(receipt[key], backed_up[key])
+        self.assertNotEqual(receipt["restoration"]["incarnation"], receipt["historical_incarnation"])
+        self.assertEqual(receipt["restoration"]["manifest_digest"], backed_up["manifest_digest"])
         self.workspace = restored
-        retained = self.asset("monthly-windows", write=dict(workflow_id=workflow_id))["data"]
-        self.assertEqual(retained, pins)
-        self.assertEqual(self.preview()["data"]["utc_intervals"], pin["utc_intervals"])
-        # Restore is passive history with a new inactive incarnation, never an
-        # executable continuation of original plans or permissions.
-        restoration = self.native("restore", "--plan", "--workspace", str(restored))
-        self.assertIn("INACTIVE", json.dumps(restoration))
-        self.workspace = original
+        for intent, data, pins in results:
+            workflow_id = data["workflow"]["command"]["command_id"]
+            retained = self.asset("monthly-windows", write=dict(workflow_id=workflow_id))["data"]
+            self.assertEqual(retained, pins)
+            replay = self.call("inspect", intent=intent)
+            self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["data"], data)
+        expected_intervals = results[-1][2]["monthly_windows"]["day_total"]["month"]["utc_intervals"]
+        self.assertEqual(self.preview()["data"]["utc_intervals"], expected_intervals)
+        refused_run = self.call("run", intent=results[-1][0])
+        self.assertEqual(refused_run.returncode, 2, refused_run.stdout + refused_run.stderr)
+        self.assertEqual(json.loads(refused_run.stdout)["error"]["code"], "INACTIVE_WORKSPACE")
+        restoration = self.native("restore", "--plan", "--workspace", str(restored))["data"]
+        self.assertEqual(restoration["automatic_continuation"], "FORBIDDEN")
+        self.assertEqual(restoration["restoration"], receipt["restoration"])
+        self.workspace = original_workspace
         self.assertEqual(self.marker.read_bytes(), marker_before)
         self.assertEqual(self.preview()["data"]["utc_intervals"][0]["start_utc"], "1709269200")
 
