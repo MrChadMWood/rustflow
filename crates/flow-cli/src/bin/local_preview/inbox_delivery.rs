@@ -19,7 +19,9 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         OrderedCaptureBoundary,
-        capture_order::{CaptureOrderSuffix, DenseCalendarOrder},
+        capture_order::{
+            CaptureOrderSuffix, CompletedEmptyOrder, DenseCalendarOrder, EmptyPredecessorCondition,
+        },
     },
 };
 use serde::Deserialize;
@@ -77,6 +79,25 @@ enum Order {
         #[serde(default)]
         calendar: Option<DenseCalendarOrder>,
     },
+    /// A strict scope rooted at exact completed-empty source coverage of
+    /// `prior_window` (`empty`); `first` is the next nonempty batch, in
+    /// `next_window`. The condition is the scope's declared predicate over
+    /// that empty poll: task success is satisfied by it, a required
+    /// materialization is not. Later units use ordinary `after` orders.
+    AfterCompletedEmpty {
+        empty: Boundary,
+        first: Boundary,
+        prior_window: String,
+        next_window: String,
+        condition: Condition,
+    },
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Condition {
+    TaskSuccess,
+    Materialization,
 }
 
 #[derive(Deserialize)]
@@ -97,22 +118,57 @@ impl Boundary {
 
 impl Order {
     fn first(&self) -> InitialBoundary<'_> {
-        let (Self::Initial { first, .. } | Self::After { first, .. }) = self;
+        let (Self::Initial { first, .. }
+        | Self::After { first, .. }
+        | Self::AfterCompletedEmpty { first, .. }) = self;
         first.as_native()
     }
 
     fn calendar(&self) -> Option<&DenseCalendarOrder> {
-        let (Self::Initial { calendar, .. } | Self::After { calendar, .. }) = self;
-        calendar.as_ref()
+        match self {
+            Self::Initial { calendar, .. } | Self::After { calendar, .. } => calendar.as_ref(),
+            Self::AfterCompletedEmpty { .. } => None,
+        }
     }
 
-    fn boundary(&self) -> OrderedCaptureBoundary<'_> {
+    /// The exact native completed-empty order of an empty-origin scope.
+    fn empty_order(&self) -> Option<CompletedEmptyOrder> {
+        let Self::AfterCompletedEmpty {
+            prior_window,
+            next_window,
+            condition,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(CompletedEmptyOrder {
+            prior_window: prior_window.clone(),
+            next_window: next_window.clone(),
+            condition: match condition {
+                Condition::TaskSuccess => EmptyPredecessorCondition::TaskSuccess,
+                Condition::Materialization => EmptyPredecessorCondition::Materialization,
+            },
+        })
+    }
+
+    fn boundary<'a>(&'a self, empty: Option<&'a CompletedEmptyOrder>) -> OrderedCaptureBoundary<'a> {
         let edge = match self {
             Self::Initial { .. } => None,
             Self::After { prior, first, .. } => Some(CaptureOrderSuffix {
                 prior: prior.as_native(),
                 first: first.as_native(),
             }),
+            Self::AfterCompletedEmpty { first, .. } => {
+                // Without its order the empty-origin declaration is unbuildable;
+                // an `Initial` recipe here would be refused by the bound policy.
+                return empty.map_or(OrderedCaptureBoundary::Initial, |order| {
+                    OrderedCaptureBoundary::AfterCompletedEmpty {
+                        order,
+                        next: first.as_native(),
+                    }
+                });
+            }
         };
         match (self.calendar(), edge) {
             (Some(calendar), edge) => OrderedCaptureBoundary::Dense { calendar, edge },
@@ -200,12 +256,33 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
         writes: &writes,
     };
     let definition = || blob_digest(b"rustflow/internal-local-inbox-delivery/v1");
+    let empty_order = config.order.as_ref().and_then(Order::empty_order);
     if matches!(mode, "bind" | "submit") {
         validate_file(&config.inbox_db, uid)?;
         InboxRecovery::open(&config.inbox_db, &config.destination_scope, writes.clone())
             .map_err(|_| Error::InboxConfig)?;
         let mut store = super::store::open_sqlite_worker(&config.native_db, &deployment)?;
         if mode == "bind" {
+            if let Some(order @ Order::AfterCompletedEmpty { empty, .. }) = &config.order {
+                // The selection policy must be the completed-empty order itself,
+                // so a later declaration cannot swap the predicate.
+                let native = empty_order.as_ref().ok_or(Error::InboxConfig)?;
+                if native.policy_digest().as_deref() != Some(request.policy) {
+                    return Err(Error::InboxConfig);
+                }
+                order.check_first(&store, &exact)?;
+                store
+                    .bind_ordered_scope_after_completed_empty(
+                        &deployment,
+                        &scope,
+                        request.source,
+                        empty.as_native(),
+                        native,
+                    )
+                    .map_err(|_| Error::InboxUnconfirmed)?;
+                write_response(&json!({"version":1,"status":"bound"}))?;
+                return Ok(0);
+            }
             let Some(order @ Order::Initial { first, calendar }) = &config.order else {
                 return Err(Error::InboxConfig);
             };
@@ -243,7 +320,7 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 id,
                 definition(),
                 &exact,
-                order.boundary(),
+                order.boundary(empty_order.as_ref()),
             )
         } else {
             InboxDelivery::submit(&mut store, binding(), id, definition(), &exact)
@@ -260,7 +337,7 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
             &id,
             &definition(),
             &exact,
-            order.boundary(),
+            order.boundary(empty_order.as_ref()),
             order.first(),
         )
         .map_err(|_| Error::InboxConfig)?
