@@ -4,7 +4,8 @@ The runner derives decoder, project and artifact-access requirements from the
 exact object graph. A slot whose profile withholds one of them gets an
 explained denial without an attempt, still runs its compatible work, and a
 compatible peer takes the denied task's first attempt. SQLite covers trusted
-pickle and a pinned custom codec project; PostgreSQL 16 covers built-in JSON.
+pickle and a pinned custom codec project; PostgreSQL 16 covers built-in JSON,
+trusted pickle and the same pinned custom codec project.
 """
 
 import argparse
@@ -23,7 +24,7 @@ from pathlib import Path
 from local_preview import ROOT, command, require
 from ordinary_objects import (
     CUSTOM, CUSTOM_CONSUME, CUSTOM_PRODUCE, JSON_CONSUME, JSON_PRODUCE, PAYLOAD, PICKLE_CONSUME,
-    PICKLE_PRODUCE, Case, check_consumer, check_nonresult, check_object, install,
+    PICKLE_PRODUCE, PIP, Case, check_consumer, check_nonresult, check_object, fixture_wheel, install,
     placed_native_facts, require_fresh_placement, require_placed_refusal,
 )
 
@@ -162,9 +163,9 @@ def check_decoder_and_access(case, codec, postgres=None):
     return finished
 
 
-def check_project(case, origin):
+def check_project(case, origin, postgres=None):
     """A slot without the custom codec's pinned project runs nothing of it."""
-    placed = Placed(case, None)
+    placed = Placed(case, postgres)
     project = f"project:{origin}"
     placed.place({"profiles": {
         "full": {},
@@ -243,13 +244,29 @@ def run_postgres(wheel, image):
             timeout=30,
         ).strip()
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "expected one cached image ID")
+        fixture = fixture_wheel(root)
+        journey.command("offline fixture install",
+                        [python, *PIP, "install", "--no-index", fixture])
+        fixture.unlink()
         with journey.server(image_id, expected_major=major) as version:
             journey.sql("postgres", "CREATE DATABASE json_capabilities")
             check_decoder_and_access(Case(
                 root / "json_capabilities", journey.flow, python,
                 journey.flow_env("json_capabilities"), "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD,
             ), "json", postgres=journey)
-    return f"PostgreSQL JSON decoder and artifact access (server_version_num={version})"
+            journey.sql("postgres", "CREATE DATABASE pickle_capabilities")
+            check_decoder_and_access(Case(
+                root / "pickle_capabilities", journey.flow, python,
+                journey.flow_env("pickle_capabilities"), "pickle", PICKLE_PRODUCE, PICKLE_CONSUME,
+            ), "pickle", postgres=journey)
+            journey.sql("postgres", "CREATE DATABASE custom_capabilities")
+            env = journey.flow_env("custom_capabilities")
+            check_project(Case(
+                root / "custom_capabilities", journey.flow, python, env, CUSTOM, CUSTOM_PRODUCE,
+                CUSTOM_CONSUME,
+            ), codec_origin(python, root, env), postgres=journey)
+    return ("PostgreSQL JSON and pickle decoders, artifact access and custom codec project "
+            f"(server_version_num={version})")
 
 
 def main():

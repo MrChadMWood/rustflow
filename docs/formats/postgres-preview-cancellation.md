@@ -25,6 +25,21 @@ release a hold, or authorize a repeat. It does not cancel descendants or stop
 unrelated tasks. A dependent invocation still requires successful predecessor
 evidence to claim; the runner projects downstream blocking.
 
+## Run-wide intent
+
+`PostgresTasks::cancel_local_preview_run()` locks the placement head and every
+preview invocation in key order. It validates the retained preview after
+acquiring those locks. It sets the preview marker's
+`local_preview_v1.run_cancel_requested_ms` once, then applies the per-task
+transition to each task in the same transaction. Accepted tasks report
+`AlreadyAccepted`, never-admitted tasks `CancelledBeforeDispatch`, and
+admitted tasks `HeldForRecovery`. The `run_cancellation_immutable` trigger
+keeps the intent from being cleared. `required_objects.sql` requires the column, its
+`run_cancellation_intent` check and that trigger, so an older preview database
+is refused as an unsupported format. `inspect_local_preview` returns the
+intent with each task's retained resolution as `run_cancellation`. The command
+refuses a database containing invocations outside the listed preview tasks.
+
 ## Focused live regression
 
 Use a dedicated empty PostgreSQL 16+ database on a private Unix socket:
@@ -39,3 +54,7 @@ The fixture leaves the database populated. The same test binary covers refusal
 on a native database without the preview marker and retention of retry evidence
 after cancellation; run those tests with separate fresh databases using
 `RUSTFLOW_TEST_POSTGRES_PREVIEW_OTHER` and `RUSTFLOW_TEST_POSTGRES_PREVIEW_RETRY`.
+
+`local_preview_run_cancellation_keeps_each_task_winner` creates its own fresh
+databases through `RUSTFLOW_TEST_POSTGRES_PREVIEW_RUN_CANCEL`, a maintenance
+connection to a disposable Unix-socket server whose role can create databases.

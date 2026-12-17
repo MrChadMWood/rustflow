@@ -266,7 +266,9 @@ fn seed_gated_once_restore_source() {
         );
         assert!(matches!(
             DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &request),
-            Err(Error::Rejected(Rejection::Conflict))
+            Ok(flow_model::native_dispatch_gate::SealDecision::Refused(
+                flow_model::native_dispatch_gate::SealRefusal::NotSealable
+            ))
         ));
         assert_eq!(request.hold.summary.attempt, fence.attempt);
         assert_eq!(request.hold.summary.epoch, fence.epoch);

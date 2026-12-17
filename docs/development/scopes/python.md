@@ -744,7 +744,10 @@ inbox stop failed. The SDK never automatically resubmits or switches actions.
 
 On Linux, call `seal_non_start(seal_socket, server_uid, selector)` with an
 `InboxHoldSelector` and the [dedicated seal endpoint](runtime.md#non-start-seal-authorization).
-On `DispatchSealUnknown`, use `dispatch_seal_history(native_db, run, revision, task)`
+`DISPATCH_SEAL_DENIED`, `DISPATCH_SEAL_REFUSED` and
+`DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` raise a definite `NativeCommandError`:
+nothing was written. On `DispatchSealUnknown`, use
+`dispatch_seal_history(native_db, run, revision, task)`
 through an authorized SQLite read path and compare the retained authority and
 original hold. Neither an absent audit nor an ambiguous response justifies an
 automatic retry. A committed seal leaves exclusion and repeat eligibility unchanged.

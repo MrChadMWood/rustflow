@@ -403,6 +403,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.source_capture') IS NOT NULL
                AND to_regclass('flow_native_v1.consumed_input') IS NOT NULL
                AND to_regclass('flow_native_v1.ordered_capture_scope') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.ordered_capture_scope')
+                   AND conname = 'ordered_capture_scope_acceptance_v1' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.ordered_capture_recipe') IS NOT NULL
                AND to_regclass('flow_native_v1.retention_gap') IS NOT NULL
                AND to_regclass('flow_native_v1.write_anchor') IS NOT NULL

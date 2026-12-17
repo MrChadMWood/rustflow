@@ -37,8 +37,10 @@ configuration as a dictionary: `flow_sdk.run("dag.py", "run.sqlite",
 placement=config)` or `flow_sdk.resume("dag.py", "run.sqlite", placement=config)`.
 The configuration chooses the local workers; do not combine it with `--workers`.
 Both local backends can also use these rules with a
-[Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph).
-Trusted pickle v1 handoff can also use placement on local SQLite.
+[Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph),
+trusted pickle v1 handoff, or a packaged custom codec with a pinned installed
+origin. On dedicated PostgreSQL, the same placed object graph can also use
+[owned domains](postgres-preview.md#own-fixed-scheduling-domains).
 Local SQLite and dedicated Unix-socket PostgreSQL also support placement on a fresh
 [stock named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite)
 with two required JSON v1 slots and one or two scalar consumers. If two
@@ -161,6 +163,11 @@ hard reasons, consuming no attempt or reservation; one compatible slot (a
 preferred one first) claims the whole invocation, and native acceptance
 publishes every output atomically, exactly as without placement. A partial or
 failed bundle publishes none of them.
+
+A producer of two to four assets may also declare the one fixed
+[staging retry](local-preview.md#retry-one-classified-staging-failure). The
+retried attempt is claimed by the same admitted slot under revision 1, with a
+new fence and the original reservation; it is not a placement replacement.
 
 The report is the usual materialization report plus `placement`:
 `placement_revision`, the exact `invocation` and one `workers` row per profile
@@ -331,7 +338,8 @@ without rerunning the producer or changing the sibling's receipt.
 For a fresh ordinary Python or YAML DAG with scalar outputs or supported
 object handoff, set `"retain_offline": true` at the top level of the placement
 file (or `"retain_offline": True` in the SDK dictionary). This works on SQLite
-and the dedicated local PostgreSQL socket, with pickle limited to SQLite.
+and the dedicated local PostgreSQL socket, including trusted pickle and
+packaged custom codecs.
 For objects, supply a private local `--artifact-root` (`artifact_root` in the
 SDK). Checkpoints and assets are
 outside this option. A task must still have a compatible configured profile;
@@ -653,7 +661,8 @@ admit work after same-slot replacement.
 For derived object requirements, run
 `python3 -B tests/installed/ordinary_object_capabilities.py /absolute/path/to/preview.whl`
 (SQLite pickle decoder, artifact access and custom codec project) and again
-with `--postgres` (built-in JSON on a private PostgreSQL 16 server).
+with `--postgres` (JSON and pickle decoders, artifact access and the custom
+codec project on a private PostgreSQL 16 server).
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
 For the focused stock SQLite named JSON preference, epoch-zero and exact

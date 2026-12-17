@@ -33,10 +33,40 @@ observation is passive and does not settle the attempt.
 The original live fence can still accept the same complete bundle once all
 bytes are durable. Replay returns the same receipt. Afterwards, other bytes
 under that commit conflict, while another commit or a failed completion is
-stale, and no new claim is admitted. Unreferenced bytes stay orphans. The
-installed `materialize` runner does not retry staging. After a staging error it
-leaves the original attempt unsettled, as described in the local preview
-runbook. Exact backup repair applies only to an accepted batch.
+stale, and no new claim is admitted. Unreferenced bytes stay orphans. Without
+a pinned retry, the installed `materialize` runner does not retry staging.
+After a staging error it leaves the original attempt unsettled, as described
+in the local preview runbook. Exact backup repair applies only to an accepted
+batch.
+
+### Classified staging retry of a standalone batch (R32-M4-02)
+
+A standalone all-required batch of two to four outputs (placed or not) may pin
+one fixed-delay retry at create-only submission. On SQLite the policy is the
+ordinary retry columns, widened by a schema check to exactly this shape
+(`retry_max = 1`, fixed, no predecessors); on PostgreSQL
+`invocation_ordinary_retry` admits it only in the dedicated materialization
+database, with `epoch <= 2`. `record_preview_materialization_staging_retry`
+on the exact live fence of an `in_flight` producer ends that attempt with the
+ordinary retry audit (`preview_retry_failure`/`retry_failed` on SQLite,
+`retry_scheduled` on PostgreSQL) and leaves the invocation waiting; it changes
+nothing and returns `false` without a policy or with the budget spent, and an
+exact replay is history only. The runner calls it only after an actual CAS
+install error. Only a claim after the eligible time takes epoch 2 with a new
+attempt and lease. That claim does not reserve again: the epoch-1 reservation
+and anchors stay unreleased across both attempts, and acceptance of epoch 2
+releases that sole reservation. Inspection reports `retry_waiting`, then the
+epoch-2 attempt, and validates the retained audit and placement revision of
+the first. A stale epoch-1 completion is rejected, a lost lease is held, and a
+definitive failure or invalid bundle never retries.
+
+Focused checks are `native_task::preview_materialization::tests::staging_retry`
+(SQLite) and
+`staging_retry_takes_one_new_fence_after_the_delay_under_the_same_reservation`
+in `flow-store-postgres --test preview_materialization_postgres` (ignored, needs
+`RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_STAGING_RETRY`).
+`tests/installed/ordinary_materialization_staging_retry.py` covers the
+installed journey on both backends.
 
 User writes outside managed artifacts are separate external effects. A native
 failure or hold after such a write records native state only. It neither undoes
@@ -139,7 +169,7 @@ inspection exposes this evidence in bounded pages without requiring the
 source, destination, CAS or running workers.
 
 An explicit owner repair can replace one definitively failed stage
-(`issue_daily_campaign_stage_repair`, format 96 `daily_campaign_stage_repair`).
+(`issue_daily_campaign_stage_repair`, format 97 `daily_campaign_stage_repair`).
 The authorization names the exact accepted failed commit, the replacement
 digest, actor and reason; its digest is the repair invocation's run, revision
 and inputs. The repair is a separate retry-safe fetch, claimed only on the
@@ -629,9 +659,9 @@ The snapshot can explain a prerequisite. It cannot certify current
 eligibility, acquire a reservation, establish non-start or authorize work.
 No negative outcome, scheduling path, or write/schema change is introduced.
 
-#### Local atomic grouped consumption
+#### Atomic grouped consumption (SQLite and PostgreSQL)
 
-The ordinary SQLite ordered route remains strict by default. Plan a proposed
+The ordered route on both stores remains strict by default. Plan a proposed
 strict group into separate invocations, each with its own exact predecessor
 and confirmation. Submitting the group as one strict invocation is refused.
 An owner can instead provision a **fresh scope** with
@@ -663,6 +693,33 @@ strict invocations. An unresolved or held group still leaves its successor
 waiting; independently eligible scopes with disjoint writes can proceed.
 Use the existing original-receipt reconciliation path after lost
 acknowledgment, not another dispatch.
+
+PostgreSQL implements the same contract with the same method names on
+`PostgresTasks` (`bind_grouped_ordered_capture_scope`,
+`bind_grouped_ordered_scope_after_completed_empty`,
+`submit_grouped_ordered_gated_consumption`) and the same group operation
+digest (`capture_order::atomic_group_operation`). The scope row stores its
+contract in `ordered_capture_scope.acceptance` (`strict-per-batch` or
+`atomic-group-in-source-order`, schema marker
+`ordered_capture_scope_acceptance_v1`); a database without the marker is
+refused on attach. Submission and the claim transaction recheck that the
+retained recipe's `atomic_group` flag matches the scope contract, so a strict
+scope refuses a group as one invocation and a grouped scope refuses a strict
+declaration. Status and reconciliation resolve a group only when every member
+is consumed by the same original confirmation. A passive order read with the
+wrong acceptance mode for a bound grouped scope is refused on both stores.
+The stock merge destination applies one batch per operation and refuses a
+grouped contract; the plain stock inbox accepts one.
+Native cases on both stores run with `tools/test-grouped-order-cases.sh`
+(private `CARGO_TARGET_DIR`, cached `postgres:16.4`); the installed journeys
+are `tests/installed/grouped_inbox_delivery.py` and
+`tests/installed/grouped_postgres_inbox.py`.
+
+The public installed routes expose the contract explicitly; see
+[grouped delivery](../../runbooks/local-preview.md#deliver-an-explicitly-declared-source-order-group)
+for SQLite and
+[grouped ordered delivery](../../runbooks/postgres-preview.md#deliver-an-explicitly-declared-ordered-group)
+for PostgreSQL.
 
 This is a native local entry point tested with the atomic SQLite destination
 inbox. It does not enable grouped sensors, checked-sensor scopes, the stock
@@ -1619,6 +1676,26 @@ the explicit repeat-risk acknowledgment. A successful `found: false` with
 survives use and is not a claimability check, permission to retry, or evidence
 that an external effect has stopped.
 
+The deployment owner records a deliberate repeat (never a non-start) through
+the public `flow recovery repeat-once` command or SDK `repeat_once`, with the
+same operator boundary as `release-without-repeat`: an owner-private SQLite
+path, or `--postgres-socket DIR PORT DB ROLE` with an owner-private (0700)
+socket directory owned by the caller's effective UID. The operands name the
+deployment, the original invocation, its held attempt and hold generation, the
+already submitted replacement, actor, reason and the required literal
+`possible_overlap_and_duplicate_effects`. The command reads the live hold in
+the writable session, refuses a changed attempt or generation, and passes the
+full hold to `record_once_recovery`; it adds no authority model or record. An
+exact replay returns the retained record, also after use; any other prior
+decision on the original, a missing or non-gated-once replacement, an inactive
+or different deployment and a native refusal are `DELIBERATE_REPEAT_DENIED`
+with no record. A failure after the store accepted the request is
+`DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY`; read `once-recovery` before acting.
+Recording neither releases exclusion nor reserves or dispatches the
+replacement; only one explicit `run_once_replacement` spends it. The ordinary
+declared once route (`@task(once=...)`) submits no replacement invocation, so
+the command refuses there.
+
 In both stores, the separate trusted `reserve_once_recovery` spends an exact audit at
 most once. In one transaction it checks live authority and hold, abandonment,
 worker readiness, full original guard ownership and other exclusions. It
@@ -1684,7 +1761,23 @@ release survives as separate history, cannot be reserved, and the release
 does not dispatch it. Stale selectors, an unauthorized reservation, a sealed
 non-start, a changed actor or reason and, on PostgreSQL, a socket directory
 that is not owner-private are denied without a record; exact replay and two
-concurrent CLI calls return one record.
+concurrent CLI calls return one record. On the gated route that earlier
+decision is recorded through the public `repeat-once` route.
+
+The same test file's `deliberate_repeat_runs_one_explicit_replacement`
+journey (W20; native CLI on SQLite, PostgreSQL with `RECOVERY_PG_SOCKET`, and
+the installed console script and SDK through the same script) records a
+deliberate repeat for a held, authorized gated once original through the
+public route. A stale attempt, generation or incarnation, an unsubmitted
+replacement, an unheld original, a missing risk literal and a non-private
+PostgreSQL socket directory are refused without changing the hold or history.
+Two concurrent console calls and an exact replay return one record; a changed
+actor, reason or replacement is denied. Recording leaves the hold, offers
+nothing and reserves neither the named replacement nor a queued repeat. One
+explicit `run_once_replacement` then runs the replacement body once; a second
+call, the queued repeat and the original stay refused, a later decision is
+denied, exact replay still returns the record, and exclusion-only release of
+the spent hold is denied.
 
 #### Regrouping checks (R32-P33/W25)
 
@@ -1807,9 +1900,10 @@ the record command replays the original attempt's receipt (epoch 1, one
 append). A distinct landing is then admitted once on that inbox, and the
 reconciled landing through a fresh target incarnation is refused. On the
 authorized, undelivered B3 hold, the installed `seal-non-start` (console and
-SDK) reports `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` (the seal service reports
-every native refusal as unconfirmed) and `flow recovery seal` then shows no
-seal; `reconcile-inbox` reports `UNRESOLVED_DESTINATION`. Neither writes a
+SDK) reports the definite `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` (the
+native seal command refuses an authorized gate before any write) and
+`flow recovery seal` shows no seal; `reconcile-inbox` reports
+`UNRESOLVED_DESTINATION`. Neither writes a
 record. The reserved but never
 authorized variant cannot be produced through public commands, so the seal
 success path is checked by the source-built CLI test only (through the

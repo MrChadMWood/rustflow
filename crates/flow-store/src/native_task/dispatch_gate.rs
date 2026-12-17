@@ -1,8 +1,8 @@
 //! Exact fenced gate decisions. Neither command releases a reservation.
 use super::*;
 use flow_model::native_dispatch_gate::{
-    DispatchGate, DispatchGateSealRecord, GateCommand, GateDecision, SealDispatchGate, decide,
-    retained_seal_hold_reason, seal_hold_reason_label,
+    DispatchGate, DispatchGateSealRecord, GateCommand, GateDecision, SealDecision,
+    SealDispatchGate, SealRefusal, decide, retained_seal_hold_reason, seal_hold_reason_label,
 };
 
 pub(super) fn gate(conn: &Connection, attempt: &str) -> Result<Option<DispatchGate>> {
@@ -86,10 +86,18 @@ impl SqliteTaskStore {
         &mut self,
         request: &SealDispatchGate,
     ) -> Result<bool> {
-        self.seal_gate(request, true)
+        self.seal_gate(request, true, &mut None)
     }
 
-    fn seal_gate(&mut self, request: &SealDispatchGate, allow_once: bool) -> Result<bool> {
+    /// Every refusal below is decided before the gate advance or the seal
+    /// insert, and an error rolls the whole transaction back. `refusal`
+    /// records a reason that a bare rejection cannot carry.
+    fn seal_gate(
+        &mut self,
+        request: &SealDispatchGate,
+        allow_once: bool,
+        refusal: &mut Option<SealRefusal>,
+    ) -> Result<bool> {
         require(request.is_valid())?;
         self.write(|tx, deployment| {
             let hold = &request.hold.summary;
@@ -101,14 +109,20 @@ impl SqliteTaskStore {
             if !allow_once && once::route(tx, &hold.invocation)? { return Err(Rejection::Conflict.into()); }
             let original_reason = seal_hold_reason_label(&hold.reason).ok_or(Rejection::Invalid)?;
             let args = params![hold.attempt, hold.generation, deployment.incarnation, request.actor.as_str(), request.reason.as_str(), original_reason];
-            match decide(gate(tx, &hold.attempt)?, GateCommand::SealWithoutAuthorization) {
+            let current = gate(tx, &hold.attempt)?;
+            match decide(current, GateCommand::SealWithoutAuthorization) {
                 GateDecision::Advance(next) => {
                     advance(tx, &hold.attempt, next)?;
                     if tx.execute("INSERT INTO dispatch_gate_seal VALUES (?1,?2,?3,?4,?5,?6)", args)? != 1 { return Err(CommandError::Format); }
                     Ok(true)
                 }
                 GateDecision::Retained if tx.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_gate_seal WHERE (attempt,hold_generation,authority,actor,reason,original_hold_reason) = (?1,?2,?3,?4,?5,?6))", args, |row| row.get::<_, bool>(0))? => Ok(false),
-                _ => Err(Rejection::Conflict.into()),
+                _ => {
+                    if current == Some(DispatchGate::Authorized) {
+                        *refusal = Some(SealRefusal::GateAuthorized);
+                    }
+                    Err(Rejection::Conflict.into())
+                }
             }
         })
     }
@@ -172,9 +186,22 @@ impl flow_model::native_dispatch_gate::DispatchGateSealing for SqliteTaskStore {
         Ok(hold)
     }
 
-    fn seal_dispatch_without_authorization(&mut self, request: &SealDispatchGate) -> Result<bool> {
+    fn seal_dispatch_without_authorization(
+        &mut self,
+        request: &SealDispatchGate,
+    ) -> Result<SealDecision> {
         // The existing operator service exposes consumption sealing only.
-        self.seal_gate(request, false)
+        let mut refusal = None;
+        match self.seal_gate(request, false, &mut refusal) {
+            Ok(true) => Ok(SealDecision::Sealed),
+            Ok(false) => Ok(SealDecision::Retained),
+            // A rejection is only ever returned before the commit, and the
+            // immediate transaction is rolled back: nothing was written.
+            Err(CommandError::Rejected(rejection)) => Ok(SealDecision::Refused(
+                refusal.unwrap_or(SealRefusal::from_rejection(rejection)),
+            )),
+            Err(error) => Err(error),
+        }
     }
 }
 

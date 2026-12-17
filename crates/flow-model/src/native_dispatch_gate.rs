@@ -8,7 +8,7 @@
 
 use crate::{
     native_hold::{HoldDetails, HoldReason},
-    native_task::{Deployment, InvocationId, TaskCommands, valid_key},
+    native_task::{Deployment, InvocationId, Rejection, TaskCommands, valid_key},
     protected_admission::StableKey,
 };
 
@@ -25,12 +25,48 @@ pub struct SealDispatchGate {
 pub trait DispatchGateSealing: TaskCommands {
     fn inspect_hold_for_seal(&self, id: &InvocationId) -> Result<Option<HoldDetails>, Self::Error>;
 
-    /// True for a fresh seal; false for exact retained replay. Neither grants
-    /// permission to dispatch or changes the held reservation.
+    /// `Sealed` for a fresh seal and `Retained` for exact retained replay.
+    /// Neither grants permission to dispatch or changes the held reservation.
+    /// `Refused` is definite: the command decided it before writing anything
+    /// and rolled back. An error is uncertain and calls for a history read.
     fn seal_dispatch_without_authorization(
         &mut self,
         request: &SealDispatchGate,
-    ) -> Result<bool, Self::Error>;
+    ) -> Result<SealDecision, Self::Error>;
+}
+
+/// Outcome of a trusted seal command that reached a native decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealDecision {
+    Sealed,
+    Retained,
+    /// Nothing was written; no seal exists for this request.
+    Refused(SealRefusal),
+}
+
+/// Why a seal was definitively refused before any write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealRefusal {
+    /// The attempt's gate was authorized: a worker may have received dispatch
+    /// authority, so non-start cannot be proven. Use reconciliation or a
+    /// held-resolution decision instead.
+    GateAuthorized,
+    /// The exact hold or authority no longer matches the request.
+    Stale,
+    /// The route, plan, retained decision or deployment state refuses this
+    /// seal (for example a once-only or ungated route, a different retained
+    /// seal, or an inactive deployment).
+    NotSealable,
+}
+
+impl SealRefusal {
+    /// Classify a domain rejection a backend returned before any write.
+    pub const fn from_rejection(rejection: Rejection) -> Self {
+        match rejection {
+            Rejection::Stale => Self::Stale,
+            Rejection::Invalid | Rejection::Conflict | Rejection::Inactive => Self::NotSealable,
+        }
+    }
 }
 
 /// Passive history, not a grant, release, or permit for another attempt.

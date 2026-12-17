@@ -33,7 +33,7 @@ use std::{
     ffi::OsString,
     io,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[path = "materialize/yaml.rs"]
@@ -177,6 +177,15 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             }
         }
     };
+    let retry = task.retry;
+    if retry.is_some_and(|policy| {
+        !prerequisites.is_empty()
+            || !followers.is_empty()
+            || task.semantic_yield.is_some()
+            || !publication.supports_staging_retry(policy)
+    }) {
+        return Err(Error::Contract);
+    }
     let mut placed = plan
         .placement
         .as_ref()
@@ -217,13 +226,20 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             let mut store = store::initialize_sqlite(db)?;
             let mut workers = Workers::Unplaced;
             if let Some(placed) = placed.take() {
-                let (revision, incarnations) = store
-                    .submit_placed_preview_materialization(
+                let (revision, incarnations) = match retry {
+                    Some(policy) => store.submit_placed_preview_materialization_with_retry(
                         &publication,
                         &placed.binding,
                         &placed.snapshot,
-                    )
-                    .map_err(|_| Error::PlacementConflict)?;
+                        policy,
+                    ),
+                    None => store.submit_placed_preview_materialization(
+                        &publication,
+                        &placed.binding,
+                        &placed.snapshot,
+                    ),
+                }
+                .map_err(|_| Error::PlacementConflict)?;
                 workers = Workers::placed(placed, revision, incarnations)?;
             } else if let Some(chain) = &chain {
                 store.submit_preview_dependent_scalar_materialization_dag(
@@ -249,6 +265,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                     &prerequisite.name,
                     &bindings,
                 )?;
+            } else if let Some(policy) = retry {
+                store.submit_preview_materialization_with_retry(&publication, policy)?;
             } else if followers.is_empty() {
                 store.submit_preview_materialization(&publication)?;
             } else {
@@ -275,14 +293,24 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             let client = endpoint.connect(false)?;
             let mut workers = Workers::Unplaced;
             let store = if let Some(placed) = placed.take() {
-                let (store, revision, incarnations) =
-                    PostgresTasks::initialize_placed_preview_materialization(
+                let (store, revision, incarnations) = match retry {
+                    Some(policy) => {
+                        PostgresTasks::initialize_placed_preview_materialization_with_retry(
+                            client,
+                            &publication,
+                            &placed.binding,
+                            &placed.snapshot,
+                            policy,
+                        )
+                    }
+                    None => PostgresTasks::initialize_placed_preview_materialization(
                         client,
                         &publication,
                         &placed.binding,
                         &placed.snapshot,
-                    )
-                    .map_err(|_| Error::PlacementConflict)?;
+                    ),
+                }
+                .map_err(|_| Error::PlacementConflict)?;
                 workers = Workers::placed(placed, revision, incarnations)?;
                 store
             } else if let Some(chain) = &chain {
@@ -312,6 +340,12 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                     &publication,
                     &prerequisite.name,
                     &bindings,
+                )?
+            } else if let Some(policy) = retry {
+                PostgresTasks::initialize_preview_materialization_with_retry(
+                    client,
+                    &publication,
+                    policy,
                 )?
             } else if followers.is_empty() {
                 PostgresTasks::initialize_preview_materialization(client, &publication)?
@@ -586,9 +620,15 @@ fn selected_assets(plan: &Plan) -> Option<&[String]> {
 }
 
 fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
+    // Only a standalone all-required producer may declare the one fixed
+    // staging retry; the native submission validates its exact pin.
     if plan.repair_source.is_some()
         || plan.tasks.len() > 4
-        || plan.tasks.iter().any(|task| task.retry.is_some())
+        || (plan.tasks.iter().any(|task| task.retry.is_some())
+            && (plan.tasks.len() != 1
+                || plan.completed_empty
+                || plan.empty_asset.is_some()
+                || selected_assets(plan).is_some()))
     {
         return Err(Error::Contract);
     }
@@ -899,6 +939,9 @@ fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
 
 trait MaterializationStore: store::PreviewStore {
     fn observe_cas_staging_error(&mut self, _fence: &Fence) {}
+    /// Spend the pinned staging retry on the exact live fence. `false`: no
+    /// policy or budget, nothing changed.
+    fn retry_staging(&mut self, fence: &Fence) -> Result<bool>;
     fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()>;
     fn accept_mixed(
         &mut self,
@@ -931,6 +974,10 @@ macro_rules! materialization_store {
     ($store:ty, $claim:ident, $denied:path $(, $observe:item)?) => {
         impl MaterializationStore for $store {
             $($observe)?
+            fn retry_staging(&mut self, fence: &Fence) -> Result<bool> {
+                self.record_preview_materialization_staging_retry(fence)
+                    .map_err(|_| Error::MaterializationStaging)
+            }
             fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()> {
                 Ok(self.hold_preview_mixed(fence)?)
             }
@@ -1224,133 +1271,171 @@ fn publish<S: MaterializationStore + Send>(
 where
     Error: From<S::Error>,
 {
-    let started = Instant::now();
-    let Some(claim) = store.claim_materialization(&invocation.id, worker)? else {
-        if task.predecessors().is_empty() {
-            return Err(Error::Materialization);
-        }
-        return Ok(None);
-    };
     let entry = member(plan, task, invocation);
-    let prepared = control.prepare(&claim, started, |timing| {
-        let reply = exchange(
-            store,
-            child::Launch::Direct(python),
-            &entry,
-            &claim,
-            timing,
-            artifact_input.then_some(cas),
-            None,
-            |request| {
-                request.artifacts = true;
-                if publication.selection().is_none() && publication.assets().len() > 1 {
-                    request.materialization_assets = publication.assets();
-                } else if publication.selection().is_some() {
-                    match publication.assets() {
-                        [asset] => request.requested_asset = Some(asset),
-                        assets => request.requested_assets = Some(assets),
+    let mut started = Instant::now();
+    let mut claim = match store.claim_materialization(&entry.invocation.id, worker)? {
+        Some(claim) => claim,
+        None if task.predecessors().is_empty() => return Err(Error::Materialization),
+        None => return Ok(None),
+    };
+    loop {
+        let prepared = control.prepare(&claim, started, |timing| {
+            let reply = exchange(
+                store,
+                child::Launch::Direct(python),
+                &entry,
+                &claim,
+                timing,
+                artifact_input.then_some(cas),
+                None,
+                |request| {
+                    request.artifacts = true;
+                    if publication.selection().is_none() && publication.assets().len() > 1 {
+                        request.materialization_assets = publication.assets();
+                    } else if publication.selection().is_some() {
+                        match publication.assets() {
+                            [asset] => request.requested_asset = Some(asset),
+                            assets => request.requested_assets = Some(assets),
+                        }
                     }
+                    request.empty_asset = publication.mixed_empty_asset();
+                },
+            )?;
+            let bytes = match reply {
+                StagedReply::Other(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(
+                    BTreeMap::from([(publication.assets()[0].clone(), bytes.into_bytes())]),
+                ),
+                StagedReply::Other(AttemptReply::Materialized(outputs)) => Some(outputs),
+                StagedReply::Other(AttemptReply::Mixed { asset, bytes, .. }) => {
+                    Some(BTreeMap::from([(asset, bytes.into_bytes())]))
                 }
-                request.empty_asset = publication.mixed_empty_asset();
-            },
-        )?;
-        let bytes = match reply {
-            StagedReply::Other(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(
-                BTreeMap::from([(publication.assets()[0].clone(), bytes.into_bytes())]),
-            ),
-            StagedReply::Other(AttemptReply::Materialized(outputs)) => Some(outputs),
-            StagedReply::Other(AttemptReply::Mixed { asset, bytes, .. }) => {
-                Some(BTreeMap::from([(asset, bytes.into_bytes())]))
+                StagedReply::Other(
+                    AttemptReply::Succeeded(WireValue::Scalar(_))
+                    | AttemptReply::Failed
+                    | AttemptReply::ResourceFailed(_),
+                ) => None,
+                _ => return Err(Error::Child),
+            };
+            // No reference reaches acceptance until all required bytes are durable.
+            let deadline = timing.staging_deadline();
+            let bundle = bytes
+                .map(|outputs| {
+                    let references = outputs
+                        .into_iter()
+                        .map(|(asset, bytes)| {
+                            timing.check()?;
+                            let reference = cas
+                                .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
+                                .map_err(|_| Error::MaterializationStaging)?;
+                            Ok((asset, reference))
+                        })
+                        .collect::<Result<BTreeMap<_, _>>>()?;
+                    if publication.mixed_empty_asset().is_some() && references.len() == 1 {
+                        let reference = references
+                            .into_values()
+                            .next()
+                            .ok_or(Error::Materialization)?;
+                        publication.mixed_bundle(reference)
+                    } else {
+                        publication.bundle_batch(references)
+                    }
+                    .map_err(|_| Error::Materialization)
+                })
+                .transpose()?;
+            let artifact = bundle.is_some();
+            Ok((bundle, artifact))
+        });
+        let (bundle, timing) = match prepared {
+            Ok(prepared) => prepared,
+            // Staging may have installed blobs, and the producer already ran.
+            // Leave the original reservation untouched without accepting an outcome.
+            Err(Error::MaterializationStaging) => {
+                let ordinary_batch = publication.assets().len() > 1
+                    && publication.mixed_empty_asset().is_none()
+                    && task.semantic_yield.is_none();
+                // A classified staging error with remaining pinned budget ends
+                // this attempt; only a new claim after the delay runs again.
+                if let Some(policy) = task.retry.filter(|_| ordinary_batch)
+                    && store.retry_staging(&claim.fence)?
+                {
+                    (claim, started) =
+                        reclaim_after_delay(store, &entry.invocation.id, worker, policy)?;
+                    continue;
+                }
+                if ordinary_batch {
+                    store.observe_cas_staging_error(&claim.fence);
+                }
+                return Err(Error::MaterializationStaging);
             }
-            StagedReply::Other(
-                AttemptReply::Succeeded(WireValue::Scalar(_))
-                | AttemptReply::Failed
-                | AttemptReply::ResourceFailed(_),
-            ) => None,
-            _ => return Err(Error::Child),
-        };
-        // No reference reaches acceptance until all required bytes are durable.
-        let deadline = timing.staging_deadline();
-        let bundle = bytes
-            .map(|outputs| {
-                let references = outputs
-                    .into_iter()
-                    .map(|(asset, bytes)| {
-                        timing.check()?;
-                        let reference = cas
-                            .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
-                            .map_err(|_| Error::MaterializationStaging)?;
-                        Ok((asset, reference))
-                    })
-                    .collect::<Result<BTreeMap<_, _>>>()?;
-                if publication.mixed_empty_asset().is_some() && references.len() == 1 {
-                    let reference = references
-                        .into_values()
-                        .next()
-                        .ok_or(Error::Materialization)?;
-                    publication.mixed_bundle(reference)
+            Err(Error::LeaseLost | Error::LeaseRenewalStale | Error::Materialization) => {
+                return Err(Error::Materialization);
+            }
+            Err(error) => {
+                // No retry route: cancellation fences acceptance and retains the
+                // scope without claiming that the task stopped.
+                if publication.mixed_empty_asset().is_some() {
+                    store.hold_mixed(&claim.fence)?;
                 } else {
-                    publication.bundle_batch(references)
+                    store
+                        .cancel(&publication.invocation.id)
+                        .map_err(|_| Error::Materialization)?;
                 }
-                .map_err(|_| Error::Materialization)
-            })
-            .transpose()?;
-        let artifact = bundle.is_some();
-        Ok((bundle, artifact))
-    });
-    let (bundle, timing) = match prepared {
-        Ok(prepared) => prepared,
-        // Staging may have installed blobs, and the producer already ran.
-        // Leave the original reservation untouched without accepting an outcome.
-        Err(Error::MaterializationStaging) => {
-            let ordinary_batch = publication.assets().len() > 1
-                && publication.mixed_empty_asset().is_none()
-                && task.semantic_yield.is_none();
-            if ordinary_batch {
-                store.observe_cas_staging_error(&claim.fence);
+                return Err(error);
             }
+        };
+        let commit = format!("local:{}", claim.fence.attempt);
+        timing.check()?;
+        let completion = Completion {
+            fence: claim.fence,
+            commit,
+            status: if bundle.is_some() {
+                OutcomeStatus::Succeeded
+            } else {
+                OutcomeStatus::Failed
+            },
+            outcome: bundle
+                .as_ref()
+                .map_or_else(failed_outcome, ResultBundle::outcome_digest),
+        };
+        let mut writer = CompletionWriter {
+            store,
+            renewal: control,
+            kind: CompletionKind::Output {
+                mixed: publication.mixed_empty_asset().is_some(),
+            },
+        };
+        let response =
+            writer.write_outcome(&completion, bundle.as_ref(), Some((cas, None)), timing);
+        timing.confirm(&writer, &completion, bundle.as_ref(), response)?;
+        return Ok(Some(completion));
+    }
+}
+
+/// After the policy delay the native claim alone decides eligibility; the
+/// retried attempt takes a new fence and its own lease from that claim.
+fn reclaim_after_delay<S: MaterializationStore>(
+    store: &mut S,
+    id: &InvocationId,
+    worker: &str,
+    policy: flow_model::ordinary_retry::RetryPolicy,
+) -> Result<(Admission, Instant)>
+where
+    Error: From<S::Error>,
+{
+    let delay = Duration::from_millis(u64::from(policy.delay_ms));
+    std::thread::sleep(delay);
+    // Clock skew between this process and the store is bounded by polling.
+    let until = Instant::now() + delay + Duration::from_secs(5);
+    loop {
+        let started = Instant::now();
+        if let Some(claim) = store.claim_materialization(id, worker)? {
+            return Ok((claim, started));
+        }
+        if Instant::now() >= until {
             return Err(Error::MaterializationStaging);
         }
-        Err(Error::LeaseLost | Error::LeaseRenewalStale | Error::Materialization) => {
-            return Err(Error::Materialization);
-        }
-        Err(error) => {
-            // No retry route: cancellation fences acceptance and retains the
-            // scope without claiming that the task stopped.
-            if publication.mixed_empty_asset().is_some() {
-                store.hold_mixed(&claim.fence)?;
-            } else {
-                store
-                    .cancel(&publication.invocation.id)
-                    .map_err(|_| Error::Materialization)?;
-            }
-            return Err(error);
-        }
-    };
-    let commit = format!("local:{}", claim.fence.attempt);
-    timing.check()?;
-    let completion = Completion {
-        fence: claim.fence,
-        commit,
-        status: if bundle.is_some() {
-            OutcomeStatus::Succeeded
-        } else {
-            OutcomeStatus::Failed
-        },
-        outcome: bundle
-            .as_ref()
-            .map_or_else(failed_outcome, ResultBundle::outcome_digest),
-    };
-    let mut writer = CompletionWriter {
-        store,
-        renewal: control,
-        kind: CompletionKind::Output {
-            mixed: publication.mixed_empty_asset().is_some(),
-        },
-    };
-    let response = writer.write_outcome(&completion, bundle.as_ref(), Some((cas, None)), timing);
-    timing.confirm(&writer, &completion, bundle.as_ref(), response)?;
-    Ok(Some(completion))
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn inspect_args(mut args: impl Iterator<Item = OsString>) -> Result<(String, Backend)> {

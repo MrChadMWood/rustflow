@@ -133,7 +133,6 @@ trait JourneyStore {
         &mut self,
         request: &SealDispatchGate,
     ) -> Result<bool, Self::E>;
-    fn record_once_recovery(&mut self, request: &OnceRecoveryRequest) -> Result<bool, Self::E>;
     fn reserve_once_recovery(
         &mut self,
         request: &OnceRecoveryRequest,
@@ -226,9 +225,6 @@ macro_rules! journey_store {
                 request: &SealDispatchGate,
             ) -> Result<bool, $error> {
                 <$store>::seal_dispatch_without_authorization(self, request)
-            }
-            fn record_once_recovery(&mut self, r: &OnceRecoveryRequest) -> Result<bool, $error> {
-                <$store>::record_once_recovery(self, r)
             }
             fn reserve_once_recovery(
                 &mut self,
@@ -690,9 +686,19 @@ fn exclusion_journey<S: JourneyStore>(
         release_never();
         assert_eq!(store.inspect_hold(&never).unwrap(), Some(never_hold));
         assert!(store.lookup_exclusion_release(&never).unwrap().is_none());
-        // The deliberate repeat is separate, recorded history; it neither
-        // releases exclusion nor dispatches the named replacement.
-        assert!(store.record_once_recovery(audit).unwrap());
+        // The deliberate repeat is separate, recorded history through the
+        // public route; it neither releases exclusion nor dispatches the
+        // named replacement.
+        let recorded = record_repeat(
+            flow,
+            python,
+            target,
+            scratch,
+            &repeat_selector(audit, &fence.attempt),
+            true,
+        );
+        assert_eq!(recorded, once_view(audit, &original_view));
+        assert_eq!(read("once-recovery")["record"], recorded);
         assert!(!read("exclusion-release")["found"].as_bool().unwrap());
         assert_eq!(read("hold")["record"], original_view);
     }
@@ -859,6 +865,413 @@ print(json.dumps(record))
             "independent_commit": "independent-commit",
             "same_operation_refused": true,
             "exact_replay": true,
+        })
+    );
+}
+
+const RISK: &str = "possible_overlap_and_duplicate_effects";
+
+/// Public `repeat-once` selector, keyed like the SDK keyword arguments.
+fn repeat_selector(audit: &OnceRecoveryRequest, attempt: &str) -> Value {
+    let original = &audit.original.summary;
+    json!({
+        "namespace": audit.authority.namespace, "incarnation": audit.authority.incarnation,
+        "run": original.invocation.run, "revision": original.invocation.revision,
+        "task": original.invocation.task, "attempt": attempt,
+        "hold_generation": original.generation,
+        "replacement_run": audit.replacement.run,
+        "replacement_revision": audit.replacement.revision,
+        "replacement_task": audit.replacement.task,
+        "actor": audit.actor.as_str(), "reason": audit.reason.as_str(), "risk": RISK,
+    })
+}
+
+/// The public view of a retained deliberate-repeat audit.
+fn once_view(audit: &OnceRecoveryRequest, original_view: &Value) -> Value {
+    json!({
+        "authority": audit.authority, "original": original_view,
+        "replacement": audit.replacement, "actor": audit.actor.as_str(),
+        "reason": audit.reason.as_str(), "action": "deliberate_repeat",
+        "evidence": {"risk": RISK},
+    })
+}
+
+/// Record a deliberate repeat through the console script, or through the
+/// installed SDK when `python` is given. Success returns the record; a
+/// refusal returns `{"error": {"code": ...}}`.
+fn record_repeat(
+    flow: &Path,
+    python: Option<&OsStr>,
+    target: &Target,
+    scratch: &Scratch,
+    selector: &Value,
+    ok: bool,
+) -> Value {
+    if let Some(python) = python {
+        let reply = result(
+            Command::new(python)
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    r#"
+import json
+import sys
+from flow_sdk import NativeCommandError, PostgresRecoverySocket, repeat_once
+
+flow, target, selector = sys.argv[1:]
+target, selector = json.loads(target), json.loads(selector)
+db = PostgresRecoverySocket(**target["postgres"]) if "postgres" in target else target["sqlite"]
+try:
+    record = repeat_once(db, **selector, native_executable=flow)
+except (NativeCommandError, ValueError) as error:
+    print(json.dumps({"error": {"code": str(error)}}))
+    sys.exit(1)
+print(json.dumps(record))
+"#,
+                ])
+                .arg(flow)
+                .arg(target.sdk().to_string())
+                .arg(selector.to_string())
+                .current_dir(&scratch.0)
+                .output()
+                .unwrap(),
+            ok,
+        );
+        return reply;
+    }
+    let field = |name: &str| match &selector[name] {
+        Value::String(value) => value.clone(),
+        other => other.to_string(),
+    };
+    let reply = result(
+        Command::new(flow)
+            .args(["recovery", "repeat-once"])
+            .args(target.store_args())
+            .args(
+                [
+                    "namespace",
+                    "incarnation",
+                    "run",
+                    "revision",
+                    "task",
+                    "attempt",
+                    "hold_generation",
+                    "replacement_run",
+                    "replacement_revision",
+                    "replacement_task",
+                    "actor",
+                    "reason",
+                    "risk",
+                ]
+                .map(field),
+            )
+            .arg("--json")
+            .output()
+            .unwrap(),
+        ok,
+    );
+    if ok { reply["data"].clone() } else { reply }
+}
+
+#[test]
+fn deliberate_repeat_runs_one_explicit_replacement() {
+    for flow in [env!("CARGO_BIN_EXE_flow-local"), env!("CARGO_BIN_EXE_flow")] {
+        repeat_sqlite(Path::new(flow), None);
+    }
+}
+
+#[test]
+#[ignore = "requires exact installed wheel, RUSTFLOW_RELEASE_PYTHON and RUSTFLOW_RELEASE_FLOW"]
+fn installed_deliberate_repeat_runs_one_explicit_replacement() {
+    let python = std::env::var_os("RUSTFLOW_RELEASE_PYTHON").expect("set exact installed Python");
+    let flow = std::env::var_os("RUSTFLOW_RELEASE_FLOW").expect("set exact installed flow");
+    repeat_sqlite(Path::new(&flow), None);
+    repeat_sqlite(Path::new(&flow), Some(&python));
+}
+
+#[test]
+#[ignore = "requires RECOVERY_PG_SOCKET: an owner-private socket directory of a disposable PostgreSQL 16 server with peer-mapped role postgres"]
+fn postgres_deliberate_repeat_runs_one_explicit_replacement() {
+    repeat_postgres(
+        Path::new(env!("CARGO_BIN_EXE_flow-local")),
+        None,
+        "native_repeat",
+    );
+    repeat_postgres(
+        Path::new(env!("CARGO_BIN_EXE_flow")),
+        None,
+        "native_flow_repeat",
+    );
+}
+
+#[test]
+#[ignore = "requires exact installed wheel, RUSTFLOW_RELEASE_PYTHON, RUSTFLOW_RELEASE_FLOW and RECOVERY_PG_SOCKET"]
+fn installed_postgres_deliberate_repeat_runs_one_explicit_replacement() {
+    let python = std::env::var_os("RUSTFLOW_RELEASE_PYTHON").expect("set exact installed Python");
+    let flow = std::env::var_os("RUSTFLOW_RELEASE_FLOW").expect("set exact installed flow");
+    repeat_postgres(Path::new(&flow), None, "installed_repeat_cli");
+    repeat_postgres(Path::new(&flow), Some(&python), "installed_repeat_sdk");
+}
+
+fn repeat_sqlite(flow: &Path, python: Option<&OsStr>) {
+    let scratch = Scratch::new();
+    let db = scratch.0.join("repeat origin.sqlite");
+    let store = SqliteTaskStore::initialize(&db, SPACE).unwrap();
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+    let target = Target::Sqlite(db.clone());
+    repeat_journey(flow, python, &scratch, &target, store, || {
+        SqliteTaskStore::open(&db).unwrap()
+    });
+}
+
+fn repeat_postgres(flow: &Path, python: Option<&OsStr>, database: &str) {
+    let socket = PathBuf::from(
+        std::env::var_os("RECOVERY_PG_SOCKET").expect("disposable PostgreSQL socket only"),
+    );
+    assert!(socket.is_absolute());
+    postgres_client(&socket, "postgres")
+        .batch_execute(&format!("CREATE DATABASE {database}"))
+        .unwrap();
+    let authority = Deployment {
+        namespace: SPACE.into(),
+        incarnation: format!("{database}-source"),
+    };
+    let attach =
+        || PostgresTasks::attach(postgres_client(&socket, database), authority.clone()).unwrap();
+    PostgresTasks::initialize(&mut postgres_client(&socket, database), &authority).unwrap();
+    let scratch = Scratch::new();
+    let target = Target::Postgres {
+        socket: socket.clone(),
+        database: database.into(),
+    };
+    repeat_journey(flow, python, &scratch, &target, attach(), attach);
+}
+
+/// W20: an exclusion-only release elsewhere is not a repeat permission. A
+/// deliberate repeat is recorded separately through the public route, with
+/// actor, reason and risk, and is spent by exactly one explicit replacement
+/// run. Recording dispatches nothing, a queued repeat never starts, and
+/// later repeat decisions on the same hold are refused.
+#[allow(clippy::too_many_lines)]
+fn repeat_journey<S>(
+    flow: &Path,
+    python: Option<&OsStr>,
+    scratch: &Scratch,
+    target: &Target,
+    mut store: S,
+    reopen: impl Fn() -> S,
+) where
+    S: JourneyStore + flow_model::once_recovery::OnceReplacementCommands,
+{
+    let authority = JourneyStore::deployment(&store).clone();
+    let worker = JourneyStore::register_worker(&mut store, "worker").unwrap();
+    let original = invocation_id("held-original", "rev", "write");
+    let replacement = invocation_id("named-replacement", "rev", "write");
+    let queued = invocation_id("queued-repeat", "rev", "write");
+    let unsubmitted = invocation_id("never-submitted", "rev", "write");
+    let scopes = WriteSet::new(
+        key(SPACE),
+        &[WriteScope::Asset {
+            asset: key("orders"),
+            partition: Some(key("repeat-day")),
+        }],
+    )
+    .unwrap();
+    for id in [&original, &replacement, &queued] {
+        JourneyStore::submit_gated_once(&mut store, &invocation(id), &scopes).unwrap();
+    }
+    let fence = JourneyStore::reserve_gated_once(&mut store, &original, &worker, LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert!(JourneyStore::authorize_gated_dispatch(&mut store, &fence).unwrap());
+    assert_eq!(
+        JourneyStore::cancel(&mut store, &original).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let hold = JourneyStore::inspect_hold(&store, &original)
+        .unwrap()
+        .unwrap();
+    let audit = OnceRecoveryRequest {
+        authority: authority.clone(),
+        original: hold.clone(),
+        replacement: replacement.clone(),
+        actor: key("override-reviewer"),
+        reason: key("accept-possible-duplicate"),
+        action: OnceRecoveryAction::DeliberateRepeat {
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        },
+    };
+    let read = |verb: &str| {
+        result(
+            Command::new(flow)
+                .args(["recovery", verb])
+                .args(target.read_args(&authority))
+                .args([&original.run, &original.revision, &original.task])
+                .arg("--json")
+                .output()
+                .unwrap(),
+            true,
+        )["data"]
+            .clone()
+    };
+    let original_view = read("hold")["record"].clone();
+    assert_eq!(original_view["summary"]["attempt"], fence.attempt);
+    let selector = repeat_selector(&audit, &fence.attempt);
+    let denied = |change: Value, code: &str| {
+        let mut changed = selector.clone();
+        for (name, value) in change.as_object().unwrap() {
+            changed[name] = value.clone();
+        }
+        // A refusal changes neither the hold nor the retained history.
+        let before = (read("hold"), read("once-recovery"));
+        let reply = record_repeat(flow, python, target, scratch, &changed, false);
+        assert_eq!(reply["error"]["code"], code, "{change}");
+        assert_eq!((read("hold"), read("once-recovery")), before);
+    };
+    const DENIED: &str = "DELIBERATE_REPEAT_DENIED";
+    denied(json!({"attempt": "wrong-attempt"}), DENIED);
+    denied(json!({"hold_generation": 999}), DENIED);
+    denied(json!({"incarnation": "wrong-incarnation"}), DENIED);
+    denied(json!({"replacement_run": unsubmitted.run}), DENIED);
+    denied(json!({"run": "not-held"}), DENIED);
+    denied(json!({"risk": "accept"}), "INVALID_ARGUMENTS");
+    denied(
+        json!({"replacement_run": original.run}),
+        "INVALID_ARGUMENTS",
+    );
+    if let Target::Postgres { socket, .. } = target {
+        // Reads stay available; only the owner mutation needs a private socket directory.
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o750)).unwrap();
+        denied(json!({}), DENIED);
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(read("hold")["record"], original_view);
+    assert!(!read("once-recovery")["found"].as_bool().unwrap());
+
+    // Record: concurrent console requests agree on one retained decision.
+    drop(store);
+    let record = if python.is_some() {
+        record_repeat(flow, python, target, scratch, &selector, true)
+    } else {
+        thread::scope(|scope| {
+            let first = scope.spawn(|| record_repeat(flow, None, target, scratch, &selector, true));
+            let second = record_repeat(flow, None, target, scratch, &selector, true);
+            assert_eq!(first.join().unwrap(), second);
+            second
+        })
+    };
+    assert_eq!(record, once_view(&audit, &original_view));
+    assert_eq!(
+        record_repeat(flow, python, target, scratch, &selector, true),
+        record
+    );
+    denied(json!({"actor": "other-operator"}), DENIED);
+    denied(json!({"reason": "changed-reason"}), DENIED);
+    denied(json!({"replacement_run": queued.run}), DENIED);
+    assert_eq!(read("once-recovery")["record"], record);
+    // Recording releases nothing and dispatches nothing.
+    assert_eq!(read("hold")["record"], original_view);
+    assert!(!read("exclusion-release")["found"].as_bool().unwrap());
+
+    let mut store = reopen();
+    assert_eq!(
+        JourneyStore::lookup_once_recovery(&store, &original).unwrap(),
+        Some(audit.clone())
+    );
+    let ready = JourneyStore::ready(&store, None, 100).unwrap().ready;
+    assert!(!ready.contains(&original) && !ready.contains(&replacement));
+    for id in [&replacement, &queued] {
+        assert!(
+            JourneyStore::reserve_gated_once(&mut store, id, &worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+    // Exactly one explicit replacement run spends the decision.
+    let mut runs = 0;
+    let accepted = flow_runtime::native_worker::run_once_replacement(
+        &mut store,
+        &audit,
+        &worker,
+        LEASE_MS,
+        |fence| {
+            runs += 1;
+            assert_eq!(fence.invocation, replacement);
+            fence.attempt.clone()
+        },
+        |value| Ok::<_, std::convert::Infallible>(value.clone().into_bytes()),
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"))
+    .expect("explicit replacement runs");
+    assert_eq!(runs, 1);
+    assert_ne!(accepted.value, fence.attempt);
+    let again = flow_runtime::native_worker::run_once_replacement(
+        &mut store,
+        &audit,
+        &worker,
+        LEASE_MS,
+        |_| panic!("a spent decision must not run again"),
+        |_: &()| Ok::<Vec<u8>, std::convert::Infallible>(Vec::new()),
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"));
+    assert!(again.is_none());
+    for id in [&original, &replacement, &queued] {
+        assert!(
+            JourneyStore::reserve_gated_once(&mut store, id, &worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let ready = JourneyStore::ready(&store, None, 100).unwrap().ready;
+    assert!(!ready.contains(&queued) && !ready.contains(&original));
+    assert_eq!(
+        JourneyStore::lookup(&store, &accepted.receipt.completion.commit).unwrap(),
+        Some(accepted.receipt.clone())
+    );
+    drop(store);
+
+    // Later decisions stay refused; the exact replay and history remain.
+    assert_eq!(
+        record_repeat(flow, python, target, scratch, &selector, true),
+        record
+    );
+    denied(json!({"replacement_run": queued.run}), DENIED);
+    assert!(!read("hold")["found"].as_bool().unwrap());
+    assert_eq!(read("once-recovery")["record"], record);
+    assert!(!read("exclusion-release")["found"].as_bool().unwrap());
+    let release = result(
+        Command::new(flow)
+            .args(["recovery", "release-without-repeat"])
+            .args(target.store_args())
+            .args([
+                SPACE,
+                &authority.incarnation,
+                &original.run,
+                &original.revision,
+                &original.task,
+                &fence.attempt,
+                &hold.summary.generation.to_string(),
+                "operator",
+                "retire-write",
+                "--json",
+            ])
+            .output()
+            .unwrap(),
+        false,
+    );
+    assert_eq!(release["error"]["code"], "EXCLUSION_RELEASE_DENIED");
+    println!(
+        "{}",
+        json!({
+            "backend": match target { Target::Sqlite(_) => "sqlite", Target::Postgres { .. } => "postgresql" },
+            "client": if python.is_some() { "installed_sdk" } else { "cli" },
+            "deliberate_repeat": record,
+            "replacement_runs": runs,
+            "replacement_commit": accepted.receipt.completion.commit,
+            "queued_repeat_started": false,
+            "exact_replay": true,
+            "later_repeat_refused": true,
         })
     );
 }

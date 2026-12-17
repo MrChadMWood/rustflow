@@ -4,7 +4,7 @@ This explicit Linux SQLite route runs one ordinary Python evaluator. There is no
 timer, background discovery, or delivery in the evaluator command. With no
 explicit evaluator or dispatcher running, trigger progress is inert. Use a
 deployment-owned directory, the stock wheel's `flow-local`, and the same
-installation's Python. Initialize a fresh native store; stock SQLite format 96
+installation's Python. Initialize a fresh native store; stock SQLite format 98
 retains both the immutable evaluator acceptance binding and scoped target requests.
 
 The wheel registers `flow` on `PATH`. Sensor commands use the separate bundled

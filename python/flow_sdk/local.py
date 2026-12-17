@@ -124,9 +124,9 @@ _PLACED_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom
 _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
-    "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
-    "without retries on the unconfigured route; "
-    "placement permits only a fixed one-retry policy and no --max-attempts"
+    "PostgreSQL output_codec requires run/resume with --artifact-root; the unconfigured "
+    "route accepts built-in JSON v1 without retries, and placement also accepts trusted "
+    "pickle v1 or a packaged custom codec with only a fixed one-retry policy and no --max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
@@ -134,7 +134,9 @@ _LINKED_OBJECT_SCOPE_ERROR = (
     "PostgreSQL linked JSON supports at most one repair task"
 )
 _OBJECT_OMITTED = object()
-_MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
+_MATERIALIZATION_STATUSES = (
+    "pending", "in_flight", "retry_waiting", "held", "failed", "succeeded",
+)
 _MATERIALIZATION_UNKNOWN = (
     "; outcome unknown, inspect materialization before taking further action"
 )
@@ -2235,7 +2237,7 @@ def _execution_request(
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
-    placed_codecs = ("json",) if postgres else (*_BUILTIN_OBJECT_CODECS, "custom")
+    placed_codecs = (*_BUILTIN_OBJECT_CODECS, "custom")
     if placed_objects and (
         not objects or any(
             entry.get("output_codec", {}).get("id", "json") not in placed_codecs
@@ -2251,8 +2253,10 @@ def _execution_request(
                 plan["tasks"], json_only=postgres or repair_source is not None,
             )
         elif object_postgres and not named:
+            # Configured placement accepts the same trusted codecs on both
+            # local backends; unconfigured PostgreSQL objects stay JSON.
             if any(
-                entry.get("output_codec", {}).get("id", "json") != "json"
+                (not placed_objects and entry.get("output_codec", {}).get("id", "json") != "json")
                 or ("retry" in entry and (not placed_objects or len(entry["retry"]) > 1))
                 for entry in plan["tasks"]
             ):
@@ -2285,7 +2289,7 @@ def _execution_request(
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
-    if not postgres and (placed_objects or named) and (modules := _pinned_codec_modules(plan["tasks"])):
+    if (placed_objects or (named and not postgres)) and (modules := _pinned_codec_modules(plan["tasks"])):
         plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
@@ -2345,8 +2349,10 @@ def _run_request(
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
-        if "domains" in placement and (not postgres or artifact_root is not None):
-            raise ValueError("placement domains require dedicated PostgreSQL scalar execution")
+        if "domains" in placement and not postgres:
+            raise ValueError(
+                "placement domains require dedicated PostgreSQL scalar or managed-object execution"
+            )
     args, frame = _execution_request(
         command,
         source,
@@ -3154,7 +3160,11 @@ def _report(
                 obj = info["object"]
                 if info.keys() != {"status", "worker", "object"}:
                     raise ValueError
-                codec = _check_object_reference(obj, json_only=json_objects_only)
+                # Configured PostgreSQL object reports (with a placement
+                # revision) may carry trusted pickle or custom codecs.
+                codec = _check_object_reference(
+                    obj, json_only=json_objects_only and "placement_revision" not in fields,
+                )
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]
@@ -3217,8 +3227,8 @@ def run(
     YAML accepts the same explicit ``output_codec`` declarations as Python
     with a private artifact root. Pickle requires trusted code and storage and
     the same compatible Python and installed packages on SQLite run/resume.
-    Installed custom codecs require unconfigured SQLite. PostgreSQL managed
-    objects use built-in JSON v1.
+    Installed custom codecs require SQLite or configured placement.
+    Unconfigured PostgreSQL managed objects use built-in JSON v1.
     ``deadline_at_ms`` requires unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
@@ -3242,9 +3252,11 @@ def run(
     bound is per command and does not make an uncertain attempt retryable.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
-    placement can use artifact_root for ordinary built-in JSON v1 on SQLite
-    or local Unix-socket PostgreSQL, or trusted pickle v1 or a trusted packaged
-    custom codec on SQLite, without max_attempts. Both local placement routes also accept a stock named JSON
+    placement can use artifact_root for ordinary built-in JSON v1, trusted
+    pickle v1 or a trusted packaged custom codec on SQLite or local
+    Unix-socket PostgreSQL, without max_attempts. On PostgreSQL, a
+    ``placement["domains"]`` mapping can own scalar or such object tasks.
+    Both local placement routes also accept a stock named JSON
     producer with one or two scalar consumers selecting distinct slots.
     Configured single-output objects
     permits classified retries: SQLite supports bounded fixed or exponential
@@ -3536,7 +3548,8 @@ def _check_staging_observation(observation, task):
         or not _native_key(fence["worker_incarnation"])
         or not _native_key(fence["attempt"])
         or type(fence["epoch"]) is not int
-        or fence["epoch"] != 1
+        # Epoch 2 is the attempt after one pinned staging retry.
+        or fence["epoch"] not in (1, 2)
     ):
         raise ValueError
     deployment, invocation = fence["deployment"], fence["invocation"]
@@ -3815,9 +3828,10 @@ _PLACEMENT_REFUSALS = (
     "invalid ordinary placement configuration",
     "could not confirm placement activation; inspect the current revision and check "
     "the exact source and capability requirements",
-    "configured placement supports ordinary scalar/control, built-in JSON and stock named "
-    "JSON on local SQLite or dedicated-socket PostgreSQL, trusted pickle on local SQLite, "
-    "and fresh all-required materialization of one standalone producer",
+    "configured placement supports ordinary scalar/control, managed objects (built-in JSON, "
+    "trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or "
+    "dedicated-socket PostgreSQL, and fresh all-required materialization of one standalone "
+    "producer; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
 )
 _PLACEMENT_CAPACITY = (
     "impossible configuration: no compatible profile for ",
@@ -3940,10 +3954,18 @@ def _materialization_graph(tasks):
             not 1 <= len(entry.get("assets", ())) <= _MATERIALIZATION_ASSET_LIMIT
             or entry["inputs"]
             or entry.get("after")
-            or "retry" in entry
         ):
             raise ValueError(
-                "materialize requires one to four declared assets and no inputs, after, or retry"
+                "materialize requires one to four declared assets and no inputs or after"
+            )
+        if "retry" in entry and (
+            len(entry["assets"]) < 2
+            or entry["retry"].keys() != {"delay_ms"}
+            or "semantic_yield" in entry
+        ):
+            raise ValueError(
+                "materialize retry requires one standalone producer of two to four "
+                "assets and a single fixed retry"
             )
         return entry, None, ()
     if len(tasks) > 4:
@@ -4102,8 +4124,17 @@ def materialize(
     inputs to a producer of one required asset, with no after edges or followers.
     The accepted producer report retains both supplied-input receipt pins.
     In the other shapes, followers must depend on the producer directly or
-    transitively through after and may also name the prerequisite. No task may
-    declare retry. One worker runs the graph.
+    transitively through after and may also name the prerequisite. One worker
+    runs the graph.
+
+    Only a standalone all-required producer of two to four assets may declare
+    ``retry={"delay_ms": N}`` (one fixed retry; no other fields). It applies
+    only to a failure to install the returned bytes in the local artifact
+    store on the live attempt. That attempt ends with its retained failure
+    history, and after the delay a new attempt with a new fence runs the
+    producer again under the same output reservation. A definitive producer
+    failure, invalid output or lost lease never retries; a lost lease is held.
+    If the retry also fails to stage, the usual staging error is raised.
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
@@ -4676,8 +4707,9 @@ def resume(
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.
-    PostgreSQL object plans support only built-in JSON v1 and
-    require the original local CAS bytes for pending consumers.
+    Unconfigured PostgreSQL object plans support only built-in JSON v1.
+    PostgreSQL object plans require the original local CAS bytes for pending
+    consumers.
     For an ordinary YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     For YAML managed objects, pass the original artifact root as well. If placed, pass

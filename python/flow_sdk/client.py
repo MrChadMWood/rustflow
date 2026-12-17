@@ -22,9 +22,14 @@ from ._protected_recovery import (
     _recovery_envelope,
     _recovery_key,
     _recovery_path,
+    _valid_once_recovery,
+    _valid_recovery_audit_actor,
     exclusion_release_history as exclusion_release_history,
     inspect_recovery_hold as inspect_recovery_hold,
     release_without_repeat as release_without_repeat,
+    RepeatOnceUnknown as RepeatOnceUnknown,
+    repeat_once as repeat_once,
+    repeat_once_history as repeat_once_history,
 )
 from ._inbox_resolution import (
     DispatchSealUnknown as DispatchSealUnknown,
@@ -614,59 +619,6 @@ def once_recovery_history(
         if data["found"] is True and _valid_once_recovery(record, invocation):
             return record
     raise ValueError("INVALID_NATIVE_RESPONSE")
-
-
-def _valid_once_recovery(record: Any, invocation: dict[str, str]) -> bool:
-    if not _has_fields(record, "authority", "original", "replacement", "actor", "reason", "action", "evidence"):
-        return False
-    authority, original, replacement = record["authority"], record["original"], record["replacement"]
-    if (
-        not _valid_recovery_audit_actor(record)
-        or not _hold_details_generation(original, invocation, authority["namespace"])
-        or original["summary"]["epoch"] != 1
-        or not _has_fields(replacement, "run", "revision", "task")
-        or not all(_is_recovery_key(key) for key in replacement.values())
-        or replacement == invocation
-        or replacement["run"].startswith("trigger-run-v1:")
-    ):
-        return False
-    assets = [scope for scope in original["scopes"] if scope["kind"] == "asset"]
-    whole = {scope["asset"] for scope in assets if scope["partition"] is None}
-    if not assets or any(scope["partition"] is not None and scope["asset"] in whole for scope in assets):
-        return False
-    evidence = record["evidence"]
-    if record["action"] == "deliberate_repeat":
-        return evidence == {"risk": "possible_overlap_and_duplicate_effects"}
-    if (
-        record["action"] != "non_start"
-        or not _has_fields(evidence, "authority", "original", "actor", "reason")
-        or not _valid_recovery_audit_actor(evidence)
-        or evidence["authority"]["namespace"] != authority["namespace"]
-        or not _hold_details_generation(evidence["original"], invocation, authority["namespace"])
-    ):
-        return False
-    sealed, held = evidence["original"], original
-    sealed_summary, held_summary = sealed["summary"], held["summary"]
-    sealed_reason, held_reason = sealed_summary["reason"]["kind"], held_summary["reason"]["kind"]
-    return (
-        sealed["scopes"] == held["scopes"]
-        and all(sealed_summary[key] == held_summary[key] for key in ("attempt", "epoch", "generation"))
-        and (sealed_reason, held_reason) in (
-            ("prior_dispatch_unresolved", "prior_dispatch_unresolved"),
-            ("prior_dispatch_unresolved", "cancelled_after_admission"),
-            ("cancelled_after_admission", "cancelled_after_admission"),
-        )
-    )
-
-
-def _valid_recovery_audit_actor(record: dict[str, Any]) -> bool:
-    authority = record["authority"]
-    return (
-        _has_fields(authority, "namespace", "incarnation")
-        and all(_is_recovery_key(key) for key in authority.values())
-        and _is_recovery_key(record["actor"])
-        and _is_recovery_key(record["reason"])
-    )
 
 
 def held_resolution_history(

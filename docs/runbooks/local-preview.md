@@ -166,7 +166,8 @@ back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 The same descriptors are available in
 [ordinary YAML](ordinary-yaml.md#pass-an-ordinary-json-result-by-name); keep
 both original authoring files for exact resume. Pickle and packaged custom
-codecs use local SQLite with or without placement. Use the same private
+codecs use local SQLite with or without placement, or dedicated local
+PostgreSQL with placement (including owned domains). Use the same private
 artifact root for run and resume.
 
 On this SQLite route, add [an explicit retry policy](ordinary-retry.md) to
@@ -787,6 +788,35 @@ after worker loss, fence loss or an unavailable recording, inspection does not
 infer the cause. This read needs neither source nor the artifact store.
 PostgreSQL retains the original command-only staging diagnostic.
 
+#### Retry one classified staging failure
+
+A standalone all-required producer of two to four assets can declare one
+fixed staging retry on either backend, with or without `placement`:
+
+```python
+@task(assets=["sales:daily/a", "sales:daily/b"], retry={"delay_ms": 250})
+def batch():
+    return {"sales:daily/a": b"a", "sales:daily/b": b"b"}
+```
+
+The policy is pinned in the native invocation at submission. Other
+materialization shapes, `max_retries`, `backoff`, prerequisites, followers
+and `semantic_yield` are refused before any store setup. Only an error from
+the runner's local CAS install of the returned bytes, recorded while the
+original fence is still live, spends the retry. That attempt ends with its
+retained failure history (on SQLite also the `staging_observation` of that
+attempt) and the producer reports `retry_waiting`. The runner then waits for
+the delay; only a native claim after it can start a new attempt with a new
+fence, its own renewed lease, and the original output reservation. The new
+attempt runs the producer again, so its effects can repeat, and stages every
+output again. The first fence can no longer publish.
+
+A definitive producer failure or invalid output is accepted as a failure
+without a retry. A lost lease or unconfirmed outcome in either attempt is
+held as usual and never retried. If the retry's staging also fails, the
+command reports the usual staging diagnostic and the second attempt keeps
+the original reservation in flight, as above.
+
 ### Restore missing bytes for one materialization
 
 On SQLite or dedicated local PostgreSQL 16, use this command for one accepted
@@ -1355,9 +1385,13 @@ flow recovery seal DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION 
 ```
 
 A seal records that the original never started. It keeps the hold and the
-inbox's write scope, and it does not authorize another attempt. The service
-reports any native refusal, such as for an authorized attempt, as
-`DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY`; then `flow recovery seal` shows
+inbox's write scope, and it does not authorize another attempt. Refusals are
+decided before anything is written, so they are definite: no seal exists and
+the hold is unchanged. An attempt whose dispatch was authorized cannot prove
+non-start and is refused with `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED`. Another
+route, plan or deployment refusal, or a different retained seal, is refused
+with `DISPATCH_SEAL_REFUSED`. Only `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` or a
+lost reply leaves the outcome uncertain; then `flow recovery seal` shows
 whether a seal exists. Each listener
 serves one connection and removes its socket. After a lost reply or an
 `..._UNKNOWN_CHECK_HISTORY` code, read the passive history instead of
@@ -1372,6 +1406,41 @@ explicit logical-order or source-version policy. The stock previous-nonempty
 policy orders capture acceptances, and the separate typed orders merge compares
 row contents without a monotonic source-version guard. Neither defines
 business-day ordering for sealed JSON.
+
+#### Deliver an explicitly declared source-order group
+
+Strict per-landing delivery above is the default; one record names one
+landing. To apply several adjacent landings as one destination operation,
+declare the **atomic group in source order** contract when you create the
+target, rooted at the source's first accepted landing:
+
+```sh
+flow capture append-inbox-init DIRECTORY --destination GROUPED.sqlite --grouped \
+  --plan "$first_plan" --commit "$first_commit" --materialization "$first_materialization"
+flow capture append-inbox-record DIRECTORY --destination GROUPED.sqlite --grouped \
+  --target-incarnation "$target_incarnation" \
+  --plan "$plan_1" --commit "$commit_1" --materialization "$materialization_1" \
+  --plan "$plan_2" --commit "$commit_2" --materialization "$materialization_2"
+```
+
+Repeat `--plan`, `--commit` and `--materialization` once per member in
+source order. The members must be a contiguous run of nonempty landings; a
+reordered or skipping group is refused. The inbox applies every member in
+one transaction under one group operation and the native store confirms all
+of them together. A group checks only its external predecessor: the adjacent
+earlier nonempty landing must already be confirmed in this target by an
+earlier group. Until then the record reports `not_admitted` and declares
+nothing as consumed; an unexecuted or held group is never a predecessor.
+
+Provision grouped targets before any record in the workspace, as for every
+ordered scope. The contract is fixed per target incarnation: without
+`--grouped`, a record on a grouped target is refused, and a strict target
+never accepts a group. Every member keeps its own application identity for
+this consumer: a landing already admitted by any inbox target of the
+workspace, alone or in another group, cannot be regrouped, and initializing
+another target incarnation does not reset that. Repeating the exact group
+command returns its original receipt. This route has no public lease-expiry
+recovery or reconciliation for a lost group delivery.
 
 #### Schedule one sealed JSON capture
 

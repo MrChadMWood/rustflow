@@ -1328,9 +1328,10 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
     let copy = fixture.root.join("gated-inactive.sqlite");
     let mut restored =
         SqliteTaskStore::restore_inactive(&fixture.root.join("coord.sqlite"), &copy).unwrap();
+    // The inactive restored copy refuses before any write: definite.
     assert_eq!(
         seal_selected(&server, &grant, &mut restored, &selection),
-        Err(SealGateError::SealUnconfirmed)
+        Err(SealGateError::Refused)
     );
     assert_eq!(restored.inspect_hold(&load.id).unwrap(), Some(hold));
     assert_eq!(
@@ -2627,6 +2628,166 @@ fn assessed_inbox_stop_refuses_a_gated_original_before_any_write() {
     // remains available to separate reconciliation.
     writer.apply(&intent, &fixture.writes).unwrap();
     assert_eq!(writer.effect_count().unwrap(), 1);
+}
+
+/// A gate that was authorized cannot prove non-start. The seal command
+/// decides that before any write, so the service reports a definite refusal
+/// (not an unconfirmed outcome) and the hold, its scopes and the gate stay.
+#[test]
+fn seal_refuses_an_authorized_gate_definitely_before_any_write() {
+    use flow_model::native_dispatch_gate::{
+        DispatchGateSealing, SealDecision, SealDispatchGate, SealRefusal,
+    };
+    use flow_runtime::operator_recovery::{
+        unix_inbox::{InboxHoldSelector, serve_seal_once, submit_seal},
+        unix_seal::{PeerSealGrant, SealGateError, SealGateSelection, seal_selected},
+    };
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let load = invocation(
+        "authorized-seal",
+        plan.digest().into(),
+        intent.contract_digest(),
+    );
+    let declaration = store
+        .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let fence = store
+        .reserve_gated_consumption(&load.id, &fixture.worker, LEASE, &declaration, &intent)
+        .unwrap()
+        .unwrap();
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    store.cancel(&load.id).unwrap();
+    let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let grant = PeerSealGrant {
+        uid,
+        decision: SealDispatchGate {
+            authority: store.deployment().clone(),
+            hold: hold.clone(),
+            actor: StableKey::new("operator").unwrap(),
+            reason: StableKey::new("non-start").unwrap(),
+        },
+    };
+    let unchanged = |store: &SqliteTaskStore| {
+        assert_eq!(store.inspect_hold(&load.id).unwrap().as_ref(), Some(&hold));
+        assert_eq!(store.lookup_dispatch_gate_seal(&load.id).unwrap(), None);
+    };
+    assert_eq!(
+        DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &grant.decision)
+            .unwrap(),
+        SealDecision::Refused(SealRefusal::GateAuthorized)
+    );
+    unchanged(&store);
+    let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+    let selection = SealGateSelection {
+        deployment: store.deployment().clone(),
+        invocation: load.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+    };
+    assert_eq!(
+        seal_selected(&server, &grant, &mut store, &selection),
+        Err(SealGateError::GateAuthorized)
+    );
+    unchanged(&store);
+
+    let socket = fixture.root.join("authorized-seal.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let selector = InboxHoldSelector {
+        deployment: selection.deployment.clone(),
+        invocation: load.id.clone(),
+        attempt: selection.attempt.clone(),
+        generation: hold.summary.generation,
+    };
+    let replies = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..2 {
+                serve_seal_once(listener.accept().unwrap().0, &grant, &mut store).unwrap();
+            }
+        });
+        [
+            submit_seal(&socket, uid, selector.clone()),
+            submit_seal(&socket, uid, selector.clone()),
+        ]
+    });
+    let refused = Err(Error("DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED"));
+    assert_eq!(replies, [refused, refused]);
+    unchanged(&store);
+}
+
+/// A different retained seal is a definite refusal; the exact one replays.
+#[test]
+fn seal_reports_a_conflicting_retained_seal_as_refused() {
+    use flow_runtime::operator_recovery::{
+        unix_inbox::{InboxHoldSelector, serve_seal_once, submit_seal},
+        unix_seal::PeerSealGrant,
+    };
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let load = invocation(
+        "conflicting-seal",
+        plan.digest().into(),
+        intent.contract_digest(),
+    );
+    let declaration = store
+        .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    store
+        .reserve_gated_consumption(&load.id, &fixture.worker, LEASE, &declaration, &intent)
+        .unwrap()
+        .unwrap();
+    store.cancel(&load.id).unwrap();
+    let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let grant = |reason: &str| PeerSealGrant {
+        uid,
+        decision: flow_model::native_dispatch_gate::SealDispatchGate {
+            authority: store.deployment().clone(),
+            hold: hold.clone(),
+            actor: StableKey::new("operator").unwrap(),
+            reason: StableKey::new(reason).unwrap(),
+        },
+    };
+    let (first, other) = (grant("non-start"), grant("different"));
+    let socket = fixture.root.join("conflicting-seal.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let selector = InboxHoldSelector {
+        deployment: store.deployment().clone(),
+        invocation: load.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        generation: hold.summary.generation,
+    };
+    let replies = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for grant in [&first, &other, &first] {
+                serve_seal_once(listener.accept().unwrap().0, grant, &mut store).unwrap();
+            }
+        });
+        [
+            submit_seal(&socket, uid, selector.clone()),
+            submit_seal(&socket, uid, selector.clone()),
+            submit_seal(&socket, uid, selector.clone()),
+        ]
+    });
+    assert_eq!(
+        replies,
+        [Ok(()), Err(Error("DISPATCH_SEAL_REFUSED")), Ok(())]
+    );
+    let retained = store.lookup_dispatch_gate_seal(&load.id).unwrap().unwrap();
+    assert_eq!(retained.reason.as_str(), "non-start");
+    // A seal keeps the hold and its write scopes.
+    assert_eq!(store.inspect_hold(&load.id).unwrap().as_ref(), Some(&hold));
 }
 
 #[test]

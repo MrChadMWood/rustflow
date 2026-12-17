@@ -201,7 +201,9 @@ JSON, which the SDK returns as a dictionary, for example:
 Tasks that depend on a cancelled or held task cannot proceed; independent
 work can continue. Cancellation does not physically stop a task body or its
 subprocesses, undo effects, release a hold, or authorize repeat.
-There is no run-wide cancel in this preview. If the command fails or its
+`flow cancel --run` (SDK `cancel_run`) records one durable run-wide intent and
+applies the same per-task decision to every task; see
+[the runbook](../runbooks/ordinary-cancel.md#cancel-the-whole-run). If the command fails or its
 acknowledgement is unusable, inspect the stored report rather than assuming
 the request did not commit. The SDK raises `LocalCommandError` in that case
 and does not automatically retry.
