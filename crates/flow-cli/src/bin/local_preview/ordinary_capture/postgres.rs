@@ -37,6 +37,9 @@ pub(in crate::runner) fn execute(
     if operation.starts_with("scheduled-") {
         return schedule::execute(operation, root, args, input, &endpoint, uid);
     }
+    if matches!(operation, "pending" | "checkpoint") {
+        return read_source(operation, args, &endpoint, uid);
+    }
     let (plan_path, snapshot, declaration, landing_pins) = match (operation, args) {
         ("ordinary-receipt", [plan]) => (plan.as_ref(), None, None, None),
         ("ordinary-receipt", [plan, commit, materialization]) => {
@@ -99,6 +102,72 @@ fn load(path: &Path, uid: u32) -> Result<Issued> {
         schedule::bind(&mut issued, day)?;
     }
     Ok(issued)
+}
+
+/// Read-only source progress and identity-based pending selection through
+/// the dedicated socket. Any issued plan of the workspace names the
+/// deployment; nothing is submitted, claimed, dispatched or verified.
+fn read_source(
+    operation: &str,
+    args: &[String],
+    endpoint: &SocketEndpoint,
+    uid: u32,
+) -> Result<u8> {
+    let (plan, source, rest) = match args {
+        [plan, source, rest @ ..] => (plan, source, rest),
+        _ => return Err(Error::Usage),
+    };
+    let deployment = load(plan.as_ref(), uid)?.plan.deployment;
+    let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment)?;
+    match (operation, rest) {
+        ("checkpoint", []) => {
+            let head = reader.checkpoint(source)?;
+            write_response(&json!({
+                "version": 1, "source": source, "revision": head.revision, "cursor": head.cursor
+            }))?;
+            Ok(0)
+        }
+        (
+            "pending",
+            [
+                cut,
+                after,
+                limit,
+                consumer,
+                target,
+                target_incarnation,
+                policy,
+                pins @ ..,
+            ],
+        ) => {
+            let mut readers = std::collections::BTreeMap::new();
+            for pin in pins {
+                let (schema, reader) = pin.split_once('=').ok_or(Error::InboxConfig)?;
+                if readers
+                    .insert(schema.to_owned(), reader.to_owned())
+                    .is_some()
+                {
+                    return Err(Error::InboxConfig);
+                }
+            }
+            let request = flow_model::native_selection::CaptureSelectionRequest {
+                source,
+                consumer,
+                target,
+                target_incarnation,
+                policy,
+                readers: &readers,
+                generation: std::num::NonZeroU64::MIN,
+                cut: cut.parse().map_err(|_| Error::InboxConfig)?,
+                after: after.parse().map_err(|_| Error::InboxConfig)?,
+                limit: limit.parse().map_err(|_| Error::InboxConfig)?,
+                exact_inputs: None,
+            };
+            let selection = reader.plan_pending_capture_inputs(&request)?;
+            super::super::super::pending::report_selection(&selection, &request)
+        }
+        _ => Err(Error::Usage),
+    }
 }
 
 fn initialize(endpoint: &SocketEndpoint, root: &Path) -> Result<u8> {

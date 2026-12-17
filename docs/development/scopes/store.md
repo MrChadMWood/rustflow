@@ -1103,9 +1103,29 @@ Through a separate connection and worker, the materialization and
 wrong-window scopes and Friday wait with no attempt. Friday still waits after
 Thursday's inbox commit, then reserves only after native confirmation. A
 fresh attachment reads every original receipt, the exact consumed inputs and
-Friday's confirmed predecessor evidence. Installed callers, dense-calendar
-activation, skip or fail-before-execution, and PostgreSQL grouped scopes are
-not covered.
+Friday's confirmed predecessor evidence. Dense-calendar activation, skip or
+fail-before-execution, and grouped empty-origin scopes are not covered here.
+
+The installed stock route binds this boundary for a strict plain inbox with
+`ordered-init --after-empty EMPTY --predicate task-success|materialization`
+([runbook](../../runbooks/postgres-preview.md#root-a-target-at-an-explicitly-empty-poll)).
+The empty and successor plans supply the exact windows, so the predicate is
+part of the scope policy. The SQLite `operator-inbox-delivery` route accepts the
+same boundary as an `after_completed_empty` order
+([runtime](runtime.md#sqlite-materialization-inbox-destination)). R32-W02
+installed checks over one empty poll: `tests/installed/ordered_pending_postgres.py
+--case empty-predicate` and `local_capture_inbox
+empty_predicate::wheel_installed_completed_empty_poll_satisfies_task_success_but_not_materialization`.
+Under `task-success` the successor is accepted at epoch 1; under
+`materialization` it reports `not_admitted` with no attempt, application key,
+consumption or inbox row, and a declaration with the other predicate is
+refused.
+
+`PostgresTasks::pending_capture_page` (and `plan_pending_capture_inputs`)
+read locally verified stock orders landings for the stock local ordered
+consumers, as their protected selection does, so the installed `capture
+pending --postgres` reports their pending page. The installed load-failure
+and correction journeys (R32-W09, R32-W12) are in the same script.
 
 `artifact_verification::read_configured_s3_version_into` is a trusted store
 primitive for future sealed file staging. It uses the deployment-configured
