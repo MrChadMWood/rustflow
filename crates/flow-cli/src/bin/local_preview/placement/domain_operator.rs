@@ -2,7 +2,7 @@
 
 use super::super::{Error, Result, SocketEndpoint, write_response};
 use flow_model::native_task::valid_key;
-use flow_store_postgres::{DomainGrant, PostgresTasks};
+use flow_store_postgres::{ActiveTasks, DomainGrant, PostgresTasks};
 use std::{collections::BTreeMap, ffi::OsString};
 
 pub(in crate::runner) struct Command {
@@ -15,6 +15,7 @@ struct Mutation {
     revision: i64,
     generation: i64,
     replacement: Option<Replacement>,
+    active: ActiveTasks,
 }
 
 enum Replacement {
@@ -24,10 +25,23 @@ enum Replacement {
 
 impl Command {
     pub(in crate::runner) fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
-        let values = args
+        let mut values = args
             .map(|arg| arg.into_string().map_err(|_| Error::Usage))
             .collect::<Result<Vec<_>>>()?;
-        let (domain, mutation) = match values.as_slice() {
+        // `--retain-active` is accepted only on handoff, immediately before
+        // the backend selector. It never relaxes drain-first.
+        let retain = matches!(
+            values.as_slice(),
+            [op, .., flag, _]
+                if matches!(op.as_str(), "handoff" | "handoff-fresh") && flag == "--retain-active"
+        );
+        let active = if retain {
+            values.remove(values.len() - 2);
+            ActiveTasks::Retain
+        } else {
+            ActiveTasks::Settle
+        };
+        let (domain, mut mutation) = match values.as_slice() {
             [op, domain, backend] if op == "inspect" && backend == "--postgres" => (domain, None),
             [op, domain, token, backend] if op == "drain" && backend == "--postgres" => {
                 (domain, Some(Mutation::parse(domain, token, None)?))
@@ -61,6 +75,9 @@ impl Command {
         if !valid_key(domain) {
             return Err(Error::Usage);
         }
+        if let Some(mutation) = &mut mutation {
+            mutation.active = active;
+        }
         Ok(Self {
             domain: domain.clone(),
             mutation,
@@ -92,11 +109,11 @@ impl Command {
             let conflict = |_| Error::DomainConflict;
             domain.state = match mutation.replacement {
                 Some(Replacement::Registered(replacement)) => writer
-                    .handoff_owned_domain(grant, &replacement)
+                    .handoff_owned_domain(grant, &replacement, mutation.active)
                     .map_err(conflict)?,
                 Some(Replacement::FreshSlot(slot)) => {
                     let (revision, state) = writer
-                        .handoff_owned_domain_fresh(grant, &slot)
+                        .handoff_owned_domain_fresh(grant, &slot, mutation.active)
                         .map_err(conflict)?;
                     placement.revision = revision;
                     placement
@@ -159,6 +176,82 @@ impl Mutation {
             revision: positive(revision)?,
             generation: positive(generation)?,
             replacement,
+            active: ActiveTasks::Settle,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Command> {
+        Command::parse(args.iter().map(OsString::from))
+    }
+
+    fn active(args: &[&str]) -> Option<ActiveTasks> {
+        parse(args).ok()?.mutation.map(|mutation| mutation.active)
+    }
+
+    #[test]
+    fn retain_active_is_an_explicit_handoff_only_option() {
+        let token = "inc/1/pipeline/1";
+        assert_eq!(
+            active(&["handoff", "pipeline", token, "worker", "--postgres"]),
+            Some(ActiveTasks::Settle)
+        );
+        assert_eq!(
+            active(&[
+                "handoff",
+                "pipeline",
+                token,
+                "worker",
+                "--retain-active",
+                "--postgres"
+            ]),
+            Some(ActiveTasks::Retain)
+        );
+        assert_eq!(
+            active(&[
+                "handoff-fresh",
+                "pipeline",
+                token,
+                "slot",
+                "--retain-active",
+                "--postgres"
+            ]),
+            Some(ActiveTasks::Retain)
+        );
+        for refused in [
+            &["drain", "pipeline", token, "--retain-active", "--postgres"][..],
+            &["inspect", "pipeline", "--retain-active", "--postgres"],
+            &[
+                "handoff",
+                "pipeline",
+                token,
+                "--retain-active",
+                "worker",
+                "--postgres",
+            ],
+            &[
+                "handoff",
+                "pipeline",
+                token,
+                "worker",
+                "--postgres",
+                "--retain-active",
+            ],
+            &[
+                "handoff",
+                "pipeline",
+                token,
+                "worker",
+                "--retain-active",
+                "--retain-active",
+                "--postgres",
+            ],
+        ] {
+            assert!(matches!(parse(refused), Err(Error::Usage)), "{refused:?}");
+        }
     }
 }

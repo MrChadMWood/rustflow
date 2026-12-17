@@ -27,6 +27,18 @@ pub struct DomainGrant<'a> {
     pub generation: i64,
 }
 
+/// How a handoff treats domain members that still have an admitted attempt.
+/// Both forms require the expected generation to be draining first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveTasks {
+    /// Ordinary drain-first transfer: refuse while any member is active.
+    Settle,
+    /// Explicitly allowed transfer: each active member keeps its own claim,
+    /// renewal and completion fence. The replacement cannot claim it while it
+    /// is active; expiry and cancellation keep their ordinary recovery.
+    Retain,
+}
+
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct DomainState {
     pub generation: i64,
@@ -334,16 +346,21 @@ fn require_settled(
     tx: &mut Transaction<'_>,
     domain: &str,
     current: &DomainState,
+    active: ActiveTasks,
 ) -> Result<(), Error> {
+    // Drain-first is mandatory in both forms: the expected generation stops
+    // admitting before any transfer. Retaining active members never touches
+    // their invocation or attempt rows.
     if !current.draining
-        || tx
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.scheduling_domain_member m
+        || active == ActiveTasks::Settle
+            && tx
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM flow_native_v1.scheduling_domain_member m
            JOIN flow_native_v1.invocation i USING (run, revision, task)
            WHERE m.domain = $1 AND i.state = 'active')",
-                &[&domain],
-            )?
-            .try_get::<_, bool>(0)?
+                    &[&domain],
+                )?
+                .try_get::<_, bool>(0)?
     {
         return Err(Rejection::Conflict.into());
     }
@@ -483,18 +500,20 @@ impl PostgresTasks {
         })
     }
 
-    /// Activate an eligible accepted incarnation only after native settlement
-    /// of all active admissions. Held tasks remain held.
+    /// Activate an eligible accepted incarnation for a drained generation.
+    /// `Settle` requires native settlement of all active admissions; `Retain`
+    /// leaves them on their own fences. Held tasks remain held.
     pub fn handoff_owned_domain(
         &mut self,
         grant: DomainGrant<'_>,
         replacement: &str,
+        active: ActiveTasks,
     ) -> Result<DomainState, Error> {
         validate_grant(grant)?;
         validate(valid_key(replacement))?;
         self.command(|tx| {
             let current = locked(tx, grant, false)?;
-            require_settled(tx, grant.domain, &current)?;
+            require_settled(tx, grant.domain, &current, active)?;
             let slot = placement::registered_slot(tx, &self.deployment, replacement)?;
             let policy = PolicySnapshot::decode_retained(&placement::read_policy(
                 tx,
@@ -515,11 +534,13 @@ impl PostgresTasks {
 
     /// Register a fresh incarnation for an eligible retained offline slot or
     /// this domain's incumbent slot. Publish that one roster change and the
-    /// settled handoff together. The previous registration remains historical.
+    /// handoff together. The previous registration remains historical; with
+    /// `Retain`, its still-active attempts keep their original fences.
     pub fn handoff_owned_domain_fresh(
         &mut self,
         grant: DomainGrant<'_>,
         slot: &str,
+        active: ActiveTasks,
     ) -> Result<(i64, DomainState), Error> {
         validate_grant(grant)?;
         validate(valid_key(slot))?;
@@ -528,7 +549,7 @@ impl PostgresTasks {
             // Match activation's lock order. No claim or operator can use an
             // intermediate roster, even for an unrelated domain.
             let current = locked(tx, grant, true)?;
-            require_settled(tx, grant.domain, &current)?;
+            require_settled(tx, grant.domain, &current, active)?;
             if !current
                 .eligible_slots
                 .iter()

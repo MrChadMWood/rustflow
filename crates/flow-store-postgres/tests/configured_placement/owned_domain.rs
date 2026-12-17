@@ -1,7 +1,7 @@
 use super::*;
 use flow_core::worker_policy::{GroupScope, GroupSelector, TaskGroup, TaskSelection};
 use flow_store_postgres::{
-    DomainGrant, DomainSpec,
+    ActiveTasks, DomainGrant, DomainSpec,
     owned_control::{Acceptance, Control},
 };
 use std::{path::Path, time::Instant};
@@ -311,11 +311,11 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     );
     assert_eq!(counts(&mut admin).3, 0);
     assert!(matches!(
-        store.handoff_owned_domain(initial, replacement),
+        store.handoff_owned_domain(initial, replacement, ActiveTasks::Settle),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
-        store.handoff_owned_domain_fresh(initial, "old"),
+        store.handoff_owned_domain_fresh(initial, "old", ActiveTasks::Settle),
         Err(Error::Rejected(Rejection::Conflict))
     ));
 
@@ -349,7 +349,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     assert_eq!(call(store.drain_owned_domain(initial)), drained);
     assert!(call(store.claim_owned_ordinary(&queued.id, old, 60_000, initial)).is_none());
     assert!(matches!(
-        store.handoff_owned_domain(initial, replacement),
+        store.handoff_owned_domain(initial, replacement, ActiveTasks::Settle),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert_eq!(call(store.recover_expired(&lost.id)), Recovery::Held);
@@ -398,7 +398,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     let unaccepted = call(store.register_worker("replacement"));
     for worker in [restricted, unaccepted.as_str()] {
         assert!(matches!(
-            store.handoff_owned_domain(initial, worker),
+            store.handoff_owned_domain(initial, worker, ActiveTasks::Settle),
             Err(Error::Rejected(Rejection::Conflict))
         ));
     }
@@ -409,7 +409,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     let start = Barrier::new(2);
     let handoff = |store: &mut PostgresTasks| {
         start.wait();
-        store.handoff_owned_domain(initial, replacement)
+        store.handoff_owned_domain(initial, replacement, ActiveTasks::Settle)
     };
     let moved = thread::scope(|scope| {
         let other = scope.spawn(|| handoff(&mut drainer));
@@ -474,7 +474,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     let start = Barrier::new(2);
     let enroll = |store: &mut PostgresTasks| {
         start.wait();
-        store.handoff_owned_domain_fresh(grant("archive", 1), "offline")
+        store.handoff_owned_domain_fresh(grant("archive", 1), "offline", ActiveTasks::Settle)
     };
     let (enrolled_revision, enrolled) = thread::scope(|scope| {
         let other = scope.spawn(|| enroll(&mut drainer));
@@ -526,7 +526,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     assert!(call(store.claim_owned_ordinary(&queued.id, replacement, 60_000, next)).is_none());
     call(store.drain_owned_domain(refreshed));
     assert!(matches!(
-        store.handoff_owned_domain_fresh(refreshed, "replacement"),
+        store.handoff_owned_domain_fresh(refreshed, "replacement", ActiveTasks::Settle),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     let dependent_completion = Completion {
@@ -536,7 +536,8 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
         outcome: bundle.outcome_digest(),
     };
     call(accept.complete_installed_inline(&dependent_completion, Some(&bundle), deadline));
-    let (fresh_revision, fresh) = call(store.handoff_owned_domain_fresh(refreshed, "replacement"));
+    let (fresh_revision, fresh) =
+        call(store.handoff_owned_domain_fresh(refreshed, "replacement", ActiveTasks::Settle));
     let fresh_worker = fresh.owner.as_deref().unwrap();
     assert_eq!((fresh_revision, fresh.generation), (revision + 2, 3));
     assert_ne!(fresh_worker, replacement);
@@ -641,4 +642,327 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
         PostgresTasks::activate_local_preview_restore(&mut admin, &fresh.incarnation, None),
         Err(Error::UnsupportedFormat)
     ));
+}
+
+fn wait_any_blocked(admin: &mut Client, blocker: i32) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while !admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            &[&blocker],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(
+            Instant::now() < until,
+            "expected a backend blocked on {blocker}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn admissions(admin: &mut Client) -> Vec<(String, String, String, i64)> {
+    admin
+        .query(
+            "SELECT a.task, a.worker, a.state, s.generation
+             FROM flow_native_v1.attempt a
+             JOIN flow_native_v1.scheduling_domain_admission s ON s.attempt = a.id
+             ORDER BY a.task, a.epoch",
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect()
+}
+
+/// R32-P37/WP09 and R32-P38: an explicitly allowed handoff of a drained
+/// domain with active members. Each admitted task keeps its own fence; the old
+/// generation can never admit again; the replacement cannot duplicate an
+/// active or held task; expiry still uses ordinary recovery.
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database and Unix socket"]
+fn retained_active_handoff_keeps_claims_and_fences_the_stale_owner() {
+    use flow_store_postgres::ActiveTasks::{Retain, Settle};
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_OWNED_RETAIN").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let mut config: tokio_postgres::Config = url.parse().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let deadline = || Instant::now() + Duration::from_secs(5);
+
+    let mut admin = connect(&url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&url)));
+    let deployment = store.deployment().clone();
+    let first = task("first");
+    let lost = task("lost");
+    let queued = task("queued");
+    let successor = task("successor");
+    let predecessors = [first.id.task.clone()];
+    let plan = [&first, &lost, &queued, &successor].map(|invocation| PreviewSubmission {
+        invocation,
+        predecessors: if invocation.id == successor.id {
+            &predecessors
+        } else {
+            &[]
+        },
+        retry: None,
+    });
+    let bindings: BTreeMap<_, _> = plan
+        .iter()
+        .map(|task| {
+            let task = &task.invocation.id.task;
+            (
+                task.clone(),
+                TaskPlacement {
+                    task: task.clone(),
+                    capabilities: ["main".into()].into(),
+                },
+            )
+        })
+        .collect();
+    let facts = |slot: &str| WorkerFacts {
+        slot: slot.into(),
+        capabilities: ["main".into()].into(),
+        supported: plan
+            .iter()
+            .map(|task| DefinitionRevision {
+                task: task.invocation.id.task.clone(),
+                revision: task.invocation.definition.clone(),
+            })
+            .collect(),
+        ..WorkerFacts::default()
+    };
+    let policy = PolicySnapshot {
+        tasks: bindings.keys().cloned().collect(),
+        groups: BTreeMap::from([(
+            "pipeline".into(),
+            TaskGroup {
+                tasks: bindings.keys().cloned().collect(),
+                ..TaskGroup::default()
+            },
+        )]),
+        workers: BTreeMap::from([
+            ("old".into(), facts("old")),
+            ("replacement".into(), facts("replacement")),
+        ]),
+        ..PolicySnapshot::default()
+    };
+    let domains = BTreeMap::from([("pipeline".into(), spec("pipeline", "old"))]);
+    let (revision, workers) =
+        call(store.configure_owned_local_preview(&plan, &bindings, &policy, &domains));
+    let old = workers["old"].as_str();
+    let replacement = workers["replacement"].as_str();
+    let g1 = DomainGrant {
+        domain: "pipeline",
+        placement_revision: revision,
+        generation: 1,
+    };
+    let g2 = DomainGrant {
+        generation: 2,
+        ..g1
+    };
+
+    let mut control = call(Control::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        deadline(),
+    ));
+    let held = call(control.claim_owned_ordinary(&first.id, old, 60_000, g1, deadline())).unwrap();
+    let expiring = call(control.claim_owned_ordinary(&lost.id, old, 20, g1, deadline())).unwrap();
+
+    // Retaining active work never relaxes drain-first, and ordinary handoff
+    // still waits for settlement.
+    let before = counts(&mut admin);
+    assert!(matches!(
+        store.handoff_owned_domain(g1, replacement, Retain),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.handoff_owned_domain_fresh(g1, "old", Retain),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    call(store.drain_owned_domain(g1));
+    assert!(matches!(
+        store.handoff_owned_domain(g1, replacement, Settle),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(counts(&mut admin), before);
+
+    // Hold the original completion inside its transaction while the explicit
+    // retained handoff commits a new generation.
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = Completion {
+        commit: format!("local:{}", held.fence.attempt),
+        fence: held.fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let mut accept = call(Acceptance::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        deadline(),
+    ));
+    let mut locker = connect(&url);
+    let locker_pid = pid(&mut locker);
+    let mut lock = locker.transaction().unwrap();
+    lock.query_one(
+        "SELECT 1 FROM flow_native_v1.invocation WHERE task='first' FOR UPDATE",
+        &[],
+    )
+    .unwrap();
+    let (moved, receipt) = thread::scope(|scope| {
+        let completing = scope
+            .spawn(|| call(accept.complete_installed_inline(&completion, Some(&bundle), deadline)));
+        wait_any_blocked(&mut admin, locker_pid);
+        let moved = call(store.handoff_owned_domain(g1, replacement, Retain));
+        assert!(!completing.is_finished(), "completion was not in flight");
+        lock.commit().unwrap();
+        (moved, completing.join().unwrap())
+    });
+    assert_eq!(
+        (moved.generation, moved.owner.as_deref(), moved.draining),
+        (2, Some(replacement), false)
+    );
+    assert_eq!(receipt.completion, completion);
+
+    // The stale owner returns: no admission under its old or the new epoch,
+    // while its remaining active claim still renews on its own fence.
+    let mut stale = call(Control::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        deadline(),
+    ));
+    let attempts = counts(&mut admin).3;
+    for (id, who, grant) in [
+        (&queued.id, old, g1),
+        (&queued.id, old, g2),
+        (&successor.id, old, g1),
+        (&lost.id, replacement, g2),
+        (&first.id, replacement, g2),
+        (&queued.id, replacement, g1),
+    ] {
+        assert!(call(stale.claim_owned_ordinary(id, who, 60_000, grant, deadline())).is_none());
+    }
+    assert!(matches!(
+        store.drain_owned_domain(g1),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(counts(&mut admin).3, attempts);
+
+    // Expiry of the other retained claim uses ordinary recovery; the domain
+    // transfer grants no repeat permission.
+    thread::sleep(Duration::from_millis(40));
+    assert_eq!(call(store.recover_expired(&lost.id)), Recovery::Held);
+    assert!(matches!(
+        control.renew(&expiring.fence, 60_000, deadline()),
+        Err(Error::Rejected(_))
+    ));
+    assert!(
+        call(stale.claim_owned_ordinary(&lost.id, replacement, 60_000, g2, deadline())).is_none()
+    );
+
+    // The replacement admits fresh work under its generation, including the
+    // successor of a completion accepted after the transfer.
+    let dependent =
+        call(stale.claim_owned_ordinary(&successor.id, replacement, 60_000, g2, deadline()))
+            .unwrap();
+    assert_eq!(dependent.predecessors.len(), 1);
+    assert_eq!(dependent.predecessors[0].commit, completion.commit);
+    let active =
+        call(stale.claim_owned_ordinary(&queued.id, replacement, 60_000, g2, deadline())).unwrap();
+
+    // Replacing the incumbent's slot with a fresh incarnation while both its
+    // attempts are active leaves the retired incarnation's fences valid.
+    call(store.drain_owned_domain(g2));
+    assert!(matches!(
+        store.handoff_owned_domain_fresh(g2, "replacement", Settle),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let (fresh_revision, fresh) = call(store.handoff_owned_domain_fresh(g2, "replacement", Retain));
+    let fresh_worker = fresh.owner.clone().unwrap();
+    assert_eq!((fresh_revision, fresh.generation), (revision + 1, 3));
+    assert_ne!(fresh_worker, replacement);
+    let g3 = DomainGrant {
+        placement_revision: fresh_revision,
+        generation: 3,
+        ..g1
+    };
+    for (id, who, grant) in [
+        (&queued.id, fresh_worker.as_str(), g3),
+        (&successor.id, fresh_worker.as_str(), g3),
+        (&queued.id, replacement, g3),
+        (&queued.id, replacement, g2),
+    ] {
+        assert!(call(stale.claim_owned_ordinary(id, who, 60_000, grant, deadline())).is_none());
+    }
+    assert!(call(stale.renew(&active.fence, 60_000, deadline())) >= active.lease_until_ms);
+    for admitted in [dependent, active] {
+        let completion = Completion {
+            commit: format!("local:{}", admitted.fence.attempt),
+            fence: admitted.fence,
+            status: OutcomeStatus::Succeeded,
+            outcome: bundle.outcome_digest(),
+        };
+        assert_eq!(
+            call(accept.complete_installed_inline(&completion, Some(&bundle), deadline)).completion,
+            completion
+        );
+    }
+
+    assert_eq!(
+        admissions(&mut admin),
+        vec![
+            ("first".into(), old.into(), "complete".into(), 1),
+            ("lost".into(), old.into(), "held".into(), 1),
+            ("queued".into(), replacement.into(), "complete".into(), 2),
+            ("successor".into(), replacement.into(), "complete".into(), 2),
+        ]
+    );
+    assert_eq!(
+        call(accept.lookup_preview_inline(&completion, Some(&bundle), deadline())),
+        Some(receipt)
+    );
+
+    // The retained-active generation history passes the passive restore
+    // validator and keeps its generations on the inactive copy.
+    call(PostgresTasks::deactivate_local_preview(
+        &mut admin,
+        &deployment.incarnation,
+    ));
+    let copy = call(PostgresTasks::stage_local_preview_copy(
+        &mut admin,
+        &deployment.incarnation,
+        None,
+    ));
+    assert_eq!(
+        call(PostgresTasks::validate_local_preview_restore(
+            &mut admin,
+            &copy.incarnation,
+            None
+        )),
+        copy
+    );
+    let (_, active, copied) = call(PostgresTasks::inspect_local_preview_owned(&mut admin));
+    assert!(!active);
+    assert_eq!(copied.revision, fresh_revision);
+    assert_eq!(copied.domains["pipeline"].state.generation, 3);
+    assert_eq!(
+        copied.domains["pipeline"].state.owner.as_deref(),
+        Some(fresh_worker.as_str())
+    );
 }

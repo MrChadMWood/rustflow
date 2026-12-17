@@ -1644,8 +1644,13 @@
       "task_ids": [
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store-postgres --features unix-control --test local_preview_postgres configured_placement::owned_domain::retained_active_handoff_keeps_claims_and_fences_the_stale_owner -- --ignored --exact && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_owned_domains.py /absolute/path/to/preview.whl --retain-active",
+        "covers": "A drained owned domain is handed off with the explicit retain-active option while the old owner still has active admitted tasks. Natively, the old owner's completion is held inside its transaction while the handoff commits and is then accepted on its original fence; a successor admitted by the replacement pins that receipt. Stale grants of the old and new generation, from either worker, admit nothing; the replacement cannot claim an active or held member; a retained attempt that expires settles to its hold; a fresh incumbent-slot replacement with active attempts leaves the retired incarnation able to renew and complete; and the passive restore validator accepts the resulting generation history. Ordinary handoff and retain-active without drain are refused. Installed, the CLI and SDK perform the same transfer while the original runner's body is active: that runner completes its task, then admits nothing under its stale grant, and resume admits the remaining domain work once under the replacement generation.",
+        "limitations": "Fixed owned scalar domains on one local dedicated-socket PostgreSQL only; owned domains have no SQLite route. No independent-host workers, HRW proposals, capability edits in owned mode, or physical stop of paused user code. Generation history does not label which handoff form was used.",
+        "inputs": "Exact Linux CPython preview wheel, locked Rust dependencies, and a disposable cached PostgreSQL 16.4 Unix-socket fixture; the native test reads RUSTFLOW_TEST_POSTGRES_OWNED_RETAIN (fresh database DSN) and RUSTFLOW_TEST_POSTGRES_SOCKET."
+      }
     },
     {
       "acceptance_id": "R32-WP10",
@@ -2663,8 +2668,13 @@
       "task_ids": [
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store-postgres --features unix-control --test local_preview_postgres configured_placement::owned_domain::retained_active_handoff_keeps_claims_and_fences_the_stale_owner -- --ignored --exact && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_owned_domains.py /absolute/path/to/preview.whl --retain-active",
+        "covers": "A drained owned domain is handed off with the explicit retain-active option while the old owner still has active admitted tasks. Natively, the old owner's completion is held inside its transaction while the handoff commits and is then accepted on its original fence; a successor admitted by the replacement pins that receipt. Stale grants of the old and new generation, from either worker, admit nothing; the replacement cannot claim an active or held member; a retained attempt that expires settles to its hold; a fresh incumbent-slot replacement with active attempts leaves the retired incarnation able to renew and complete; and the passive restore validator accepts the resulting generation history. Ordinary handoff and retain-active without drain are refused. Installed, the CLI and SDK perform the same transfer while the original runner's body is active: that runner completes its task, then admits nothing under its stale grant, and resume admits the remaining domain work once under the replacement generation.",
+        "limitations": "Fixed owned scalar domains on one local dedicated-socket PostgreSQL only; owned domains have no SQLite route. No independent-host workers, HRW proposals, capability edits in owned mode, or physical stop of paused user code. Generation history does not label which handoff form was used.",
+        "inputs": "Exact Linux CPython preview wheel, locked Rust dependencies, and a disposable cached PostgreSQL 16.4 Unix-socket fixture; the native test reads RUSTFLOW_TEST_POSTGRES_OWNED_RETAIN (fresh database DSN) and RUSTFLOW_TEST_POSTGRES_SOCKET."
+      }
     },
     {
       "acceptance_id": "R32-P38",
@@ -2680,8 +2690,13 @@
       "task_ids": [
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store-postgres --features unix-control --test local_preview_postgres configured_placement::owned_domain::retained_active_handoff_keeps_claims_and_fences_the_stale_owner -- --ignored --exact && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_owned_domains.py /absolute/path/to/preview.whl --retain-active",
+        "covers": "A drained owned domain is handed off with the explicit retain-active option while the old owner still has active admitted tasks. Natively, the old owner's completion is held inside its transaction while the handoff commits and is then accepted on its original fence; a successor admitted by the replacement pins that receipt. Stale grants of the old and new generation, from either worker, admit nothing; the replacement cannot claim an active or held member; a retained attempt that expires settles to its hold; a fresh incumbent-slot replacement with active attempts leaves the retired incarnation able to renew and complete; and the passive restore validator accepts the resulting generation history. Ordinary handoff and retain-active without drain are refused. Installed, the CLI and SDK perform the same transfer while the original runner's body is active: that runner completes its task, then admits nothing under its stale grant, and resume admits the remaining domain work once under the replacement generation.",
+        "limitations": "Fixed owned scalar domains on one local dedicated-socket PostgreSQL only; owned domains have no SQLite route. No independent-host workers, HRW proposals, capability edits in owned mode, or physical stop of paused user code. Generation history does not label which handoff form was used.",
+        "inputs": "Exact Linux CPython preview wheel, locked Rust dependencies, and a disposable cached PostgreSQL 16.4 Unix-socket fixture; the native test reads RUSTFLOW_TEST_POSTGRES_OWNED_RETAIN (fresh database DSN) and RUSTFLOW_TEST_POSTGRES_SOCKET."
+      }
     },
     {
       "acceptance_id": "R32-P39",

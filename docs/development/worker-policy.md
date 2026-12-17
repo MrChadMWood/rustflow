@@ -102,12 +102,20 @@ A stale grant, a draining domain or an ordinary claim without a grant returns a
 miss. A candidate from the ready list is only a hint.
 
 `drain_owned_domain` stops admission under the expected generation.
-`handoff_owned_domain` requires that same draining generation, no active task
-in the domain, and a replacement incarnation accepted under the graph's policy
-and eligible for the whole domain. It publishes the next generation. A valid
-attempt can renew and complete during drain using only its existing fence;
-task expiry, cancellation, receipts, predecessor checks and holds retain their
-ordinary meaning. The operator can read the domain after an uncertain reply.
+`handoff_owned_domain` requires that same draining generation and a
+replacement incarnation accepted under the graph's policy and eligible for the
+whole domain. It publishes the next generation. Its `ActiveTasks` argument
+selects the transfer form. `Settle` is ordinary drain-first transfer and also
+requires no active task in the domain. `Retain` is the explicitly allowed
+handoff with active tasks: it still requires the drained generation but leaves
+every active attempt on its own claim. A valid attempt can renew and complete
+during drain, and after either handoff, using only its existing fence. The
+replacement's claim of an active member misses, an old generation can never
+admit again, and the transfer does not end, revoke or requeue any attempt.
+Task expiry, cancellation, receipts, predecessor checks and holds retain their
+ordinary meaning; a retained attempt that expires settles through ordinary
+recovery, so a hold stays held. The operator can read the domain after an
+uncertain reply.
 
 The [installed owned scalar route](../runbooks/postgres-preview.md#own-fixed-scalar-scheduling-domains)
 reopens the exact retained plan, domain selections, initial logical slots and
@@ -116,16 +124,28 @@ drained or replaced cohort cannot acquire the new grant by refreshing its
 ready list. Source-free operator commands bind edits to an inspected deployment
 incarnation, placement revision, domain and generation.
 
-`handoff_owned_domain_fresh` uses the same settlement check with an exclusive
+`handoff_owned_domain_fresh` uses the same `ActiveTasks` check with an exclusive
 placement-head lock. It appends a policy revision and advances the target domain
 generation in one transaction. It registers from retained facts for an eligible
 offline slot, or replaces the target domain's incumbent slot when no other domain
 uses that incarnation. Old registrations and policy revisions remain readable
-for admitted attempts. The initial policy revision pins the authored profiles
+for admitted attempts; with `Retain`, a retired incumbent's active attempts still
+renew and complete on their original fences. The initial policy revision pins the authored profiles
 and their original online/offline declarations; exact reopen checks that pin
 before using the current applied roster. Capabilities, routes, membership, and
 domain eligibility are fixed. Shared policy replacement and restore activation
 refuse owned graphs.
+
+The generation history does not label the transfer form. A retained transfer
+is visible as an admission of the earlier generation whose attempt ended after
+the next generation was applied. The PostgreSQL test
+`configured_placement::owned_domain::retained_active_handoff_keeps_claims_and_fences_the_stale_owner`
+holds the old owner's completion inside its transaction while a `Retain`
+handoff commits, then accepts it. It also checks stale grants from both
+generations, expiry into a hold, a fresh incumbent replacement with active
+attempts, and the passive restore validator over that history. The installed
+`ordinary_postgres_owned_domains.py --retain-active` journey runs the same
+transfer through the CLI and SDK while the original runner's body is active.
 
 The owned plan pins each domain's immutable executable members and eligibility.
 Every handoff retains its applied generation and roster revision; every owned
