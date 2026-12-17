@@ -68,6 +68,18 @@ struct MonthlyExplanation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MonthlyInputBinding {
+    version: u8,
+    workspace: PathBuf,
+    workspace_id: String,
+    workflow_id: String,
+    task: String,
+    window: String,
+    definition_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ConditionExplanation {
     version: u8,
     workspace: PathBuf,
@@ -132,6 +144,11 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let uid = rustix::process::getuid().as_raw();
     if uid != rustix::process::geteuid().as_raw() {
         return Err(REFUSED);
+    }
+    if let [verb, operands @ ..] = args
+        && verb == "bind-monthly"
+    {
+        return bind_monthly(operands, uid);
     }
     if let [verb, profile] = args
         && verb == "bind-all"
@@ -270,6 +287,32 @@ fn explain(path: &Path, uid: u32) -> Result<Value, Error> {
             .explain_mapped_condition(request.query()?),
         _ => Err(REFUSED),
     }
+}
+
+fn bind_monthly(args: &[OsString], uid: u32) -> Result<Value, Error> {
+    let (path, expected_pin) = match args {
+        [path] => (path, None),
+        [path, pin] => (
+            path,
+            Some(pin.to_str().filter(|s| valid_digest(s)).ok_or(REFUSED)?),
+        ),
+        _ => return Err(Error("INVALID_ARGUMENTS")),
+    };
+    let request: MonthlyInputBinding =
+        read_private_config(Path::new(path), uid, 4096).map_err(|_| REFUSED)?;
+    if request.version != 1 {
+        return Err(REFUSED);
+    }
+    private_directory(&request.workspace, uid)?;
+    let profile = profile::parse(PREPARED_WORKSPACE_PROFILE, true)?;
+    Snapshot::open(&request.workspace, &profile)?.bind_monthly_input_window(
+        &request.workspace_id,
+        &request.workflow_id,
+        &request.task,
+        &request.window,
+        &request.definition_id,
+        expected_pin,
+    )
 }
 
 fn private_directory(path: &Path, uid: u32) -> Result<(), Error> {

@@ -326,14 +326,44 @@ any task admission. The installed stopped `mapped explain` then reads the
 original Definition, required window and exact producer result records after
 the authoring files and ambient calendar are gone.
 
+### Bind the exact accepted inputs for a retained month
+
+Add `definition_id` to the version-1 monthly explanation profile above,
+using the exact `data.definition_ref.definition_id` independently selected
+from the original run. Use the same owner-private workspace and profile file:
+
+```sh
+flow mapped bind-monthly /absolute/private/monthly-binding.json
+flow mapped bind-monthly /absolute/private/monthly-binding.json --binding-pin "$binding_pin"
+```
+
+The first command computes a binding pin; the second compares it with the
+original pin. Both authenticate the retained Definition and captured source,
+resolve the registered membership and mapping at the original owner cut, and
+require every named input to have a successful committed output. The binding
+includes the consumer command, registry cut, mapping, producer attempt and
+completion sequence, and selected output sequence and Result ID. For a managed
+file it also includes the exact local artifact reference and verifies the
+bytes. A changed Definition or binding pin, missing output, or unavailable or
+damaged artifact refuses. Inline JSON v1 and local file v1 are supported.
+
+`test_stock_binds_original_yaml_month_receipts_and_artifact` uses the same
+fixture setup above. After preparing and executing authored YAML on the
+development console, it checks a month with one inline and one file input on
+the stock console. It compares the original binding after removing the
+authoring inputs and registering a new relation, then exercises wrong pins
+and missing or corrupted bytes. Binding neither creates a task admission nor
+provides a file descriptor; `mapped explain` remains metadata-only.
+
 Stock execution of that Definition remains unsupported. `flow materialize
 --yaml` checks the full manifest and refuses the mapped shape before opening
 the project or a writer. `flow mapped run-window` admits the stock
 profile's named scalar roots and optional publication, rather than a prepared
 Definition with independently registered inputs. `flow mapped project`
-consumes one owner-approved origin with a fixed scalar projection. To execute
-the prepared Definition in stock, native admission must authenticate the
-Definition and its exact owner-workspace cut, registered assignments, and
-input receipt/artifact bindings together before an ordinary task can claim.
-Passing a lowered task list or a caller-supplied revision to a stock command
-does not carry that authority.
+consumes one owner-approved origin with a fixed scalar projection. The next
+consumer is the [stock YAML materialization runner](../../crates/flow-cli/src/bin/local_preview/materialize.rs):
+it must verify and lower the executable for the selected Definition, recompute
+the native monthly binding in-process, and seal its input bytes for dispatch
+under an invocation whose input contract pins that binding. It must retain the
+invocation and receipt for original replay. A previously printed report or
+caller-supplied revision cannot grant admission.

@@ -1,6 +1,50 @@
 //! Read-only local-civil windows over exact registered sparse TIME bindings.
 use super::*;
-use flow_model::partition::window::{LocalGrain, TimeWindowQuery};
+use flow_model::{
+    artifact_ref::ArtifactRef,
+    partition::window::{LocalGrain, TimeWindowQuery},
+};
+
+struct MonthlyBinding<'a> {
+    definition: &'a str,
+    expected_pin: Option<&'a str>,
+}
+
+fn accepted_input(
+    workspace: &str,
+    receipt: &Value,
+    output: &str,
+    artifacts: &mut Vec<ArtifactRef>,
+) -> Result<Value, Error> {
+    let selected = &receipt["outputs"][output];
+    let payload = &selected["result"]["payload"];
+    if payload["codec_version"] != "1" || !payload["schema_id"].is_null() {
+        return Err(Error("UNSUPPORTED_DATA_RESULT"));
+    }
+    let artifact = match payload["codec"].as_str() {
+        Some("json") if payload["blob_digest"].is_null() => None,
+        Some("file") if payload["value"].is_null() => {
+            let field = |key| payload[key].as_str().ok_or(Error("CORRUPT_STORE"));
+            let reference = ArtifactRef::local(
+                workspace,
+                field("blob_digest")?,
+                flow_model::worker::unsigned(field("byte_count")?)?,
+            )?;
+            let wire = reference.to_value();
+            artifacts.push(reference);
+            Some(wire)
+        }
+        _ => return Err(Error("UNSUPPORTED_DATA_RESULT")),
+    };
+    Ok(object!({
+        "run_id": receipt["run_id"],
+        "attempt_id": receipt["attempt_id"],
+        "completion_sequence": receipt["committed_sequence"],
+        "output_sequence": selected["committed_sequence"],
+        "result_codec": payload["codec"],
+        "artifact": artifact,
+    }))
+}
 
 pub(in crate::workspace) fn require_months(
     c: &Connection,
@@ -272,6 +316,42 @@ impl Snapshot<'_> {
         task_path: &str,
         window: &str,
     ) -> Result<Value, Error> {
+        self.monthly_input_window(workspace, workflow_id, task_path, window, None)
+    }
+
+    /// Resolve all mandatory inputs against their original native registry
+    /// and producer receipts. Verify current local file bytes if referenced.
+    /// The returned pin is evidence to compare during a future launch; it is
+    /// not an execution permit or a stable handle on the verified bytes.
+    pub fn bind_monthly_input_window(
+        &self,
+        workspace: &str,
+        workflow_id: &str,
+        task_path: &str,
+        window: &str,
+        definition: &str,
+        expected_pin: Option<&str>,
+    ) -> Result<Value, Error> {
+        self.monthly_input_window(
+            workspace,
+            workflow_id,
+            task_path,
+            window,
+            Some(MonthlyBinding {
+                definition,
+                expected_pin,
+            }),
+        )
+    }
+
+    fn monthly_input_window(
+        &self,
+        workspace: &str,
+        workflow_id: &str,
+        task_path: &str,
+        window: &str,
+        binding: Option<MonthlyBinding<'_>>,
+    ) -> Result<Value, Error> {
         use flow_model::workflow::partitions::{
             MappedDataInput, effective_partition_from_validated,
         };
@@ -291,6 +371,12 @@ impl Snapshot<'_> {
                 return Err(Error("MONTHLY_MAPPING_WORKSPACE_MISMATCH"));
             }
             let definition = &initial["construction"]["definition"];
+            let definition_id = &definition["record_id"];
+            if let Some(binding) = &binding
+                && definition_id != binding.definition
+            {
+                return Err(Error("MONTHLY_MAPPING_DEFINITION_MISMATCH"));
+            }
             let tasks = definition["payload"]["tasks"]
                 .as_array()
                 .ok_or(Error("CORRUPT_STORE"))?;
@@ -307,6 +393,10 @@ impl Snapshot<'_> {
                 .get(window)
                 .ok_or(Error("MONTHLY_WINDOW_NOT_FOUND"))?;
             let consumer = consumer.ok_or(Error("CORRUPT_STORE"))?;
+            let consumer_command = &initial["task_commands"][task_path];
+            if binding.is_some() && consumer_command.is_null() {
+                return Err(Error("MONTHLY_MAPPING_CONSUMER_NOT_SELECTED"));
+            }
             let names = consumer["input_windows"][window]["input_names"]
                 .as_array()
                 .ok_or(Error("CORRUPT_STORE"))?;
@@ -329,6 +419,7 @@ impl Snapshot<'_> {
                 admit_copy(value)?;
             }
             let mut inputs = Vec::new();
+            let mut artifacts = Vec::new();
             for name in names {
                 let name = name.as_str().ok_or(Error("CORRUPT_STORE"))?;
                 let mapping = MappedDataInput::parse_admitted(
@@ -363,22 +454,78 @@ impl Snapshot<'_> {
                 let execution = completion
                     .as_ref()
                     .and_then(|receipt| receipt["execution"].as_str());
-                inputs.push(object!({
+                let mut row = object!({
                     "input": name, "producer_task": producer, "producer_output": output,
                     "mapping_relation_id": mapping.mapping_relation_id(),
                     "source_partition": source, "producer_command_id": producer_command,
                     "output": {"state": if result_id.is_some() {"present"} else {"missing"},
                         "execution": execution, "result_id": result_id}
-                }));
+                });
+                if binding.is_some() {
+                    let receipt = completion
+                        .as_ref()
+                        .filter(|receipt| {
+                            result_id.is_some()
+                                && receipt["output_commit"] == "COMMITTED"
+                                && receipt["required_outputs"] == "COMPLETE"
+                        })
+                        .ok_or(Error("MONTHLY_MAPPING_INPUT_NOT_COMMITTED"))?;
+                    let arguments = &receipt["command"]["arguments"];
+                    if arguments["workflow_id"] != workflow_id
+                        || arguments["task_path"] != producer
+                        || arguments["partition"] != *source
+                    {
+                        return Err(Error("INPUT_RESULT_SCOPE_MISMATCH"));
+                    }
+                    row["receipt"] = accepted_input(workspace, receipt, output, &mut artifacts)?;
+                }
+                inputs.push(row);
             }
-            let definition_id = &definition["record_id"];
-            let reply = object!({
+            let mut reply = object!({
                 "version": 1, "workspace_id": workspace, "workflow_id": workflow_id,
                 "workflow_sequence": &initial["committed_sequence"],
                 "definition_id": definition_id, "task": task_path, "window": window,
                 "target_partition": target, "window_pin": pin, "required_inputs": inputs,
                 "execution_authorized": false
             });
+            if let Some(binding) = binding {
+                let workflow_sequence = initial["committed_sequence"]
+                    .as_str()
+                    .and_then(|sequence| sequence.parse().ok())
+                    .ok_or(Error("CORRUPT_STORE"))?;
+                let registry_cut = source_commands::original_partition_cut(
+                    c,
+                    self.profile,
+                    command,
+                    definition,
+                    workflow_sequence,
+                )?;
+                let registry_owner = ContextInspection {
+                    cut: registry_cut,
+                    ..self.context_inspection()
+                }
+                .summary_fields()?;
+                reply["binding_contract"] = "native-monthly-input-v1".into();
+                reply["owner_registry_cut"] = object!({
+                    "incarnation": registry_owner["incarnation"],
+                    "owner_generation": registry_owner["generation"],
+                    "sequence": registry_cut.to_string(),
+                });
+                reply["source_id"] = initial["construction"]["bindings"]["source_id"].clone();
+                reply["consumer_command_id"] = consumer_command.clone();
+                let pin = identity::blob_digest(&canonical(&reply, self.profile)?);
+                if binding.expected_pin.is_some_and(|expected| expected != pin) {
+                    return Err(Error("MONTHLY_MAPPING_INPUT_PIN_MISMATCH"));
+                }
+                reply["binding_pin"] = pin.into();
+                let mut remaining = self.profile.limit("staging_bytes")? as u64;
+                for artifact in &artifacts {
+                    remaining = remaining
+                        .checked_sub(artifact.byte_count())
+                        .ok_or(Error("RESOURCE_LIMIT"))?;
+                    self.verify_local_artifact(artifact)?;
+                }
+            }
             self.asset_reader_live()?;
             read_operation::response(self.profile, &reply)?;
             Ok(reply)

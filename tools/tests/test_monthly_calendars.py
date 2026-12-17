@@ -152,7 +152,9 @@ class MonthlyCalendars(unittest.TestCase):
         self.ambient_file.rename(self.root / "registered-calendar-update-input.tzif")
         self.assertEqual(self.preview()["data"]["utc_intervals"], preview["utc_intervals"])
 
-    def prepare_project(self, yaml=False, *, fail_second=False, declare_total_asset=False):
+    def prepare_project(
+        self, yaml=False, *, fail_second=False, declare_total_asset=False, file_second=False
+    ):
         second = "raise RuntimeError('fixture lost the required output')" if fail_second else "return 7"
         entry = f'''from pathlib import Path
 from flow_sdk import DAG,asset,AssetKey,context_ref,RequiredInputWindow
@@ -221,6 +223,21 @@ def day_total(first, second, *, context: TaskContext):
     Path({str(self.marker)!r}).open('a').write('total\\n')
     return first+second
 '''
+        if file_second:
+            module = module.replace(
+                "@task\ndef hour_b", "@task(codec='file', max_bytes=16)\ndef hour_b"
+            ).replace(
+                "    return 7\n@task\ndef day_total",
+                "    output = context.output_file()\n"
+                "    with output.open() as stream:\n"
+                "        stream.write(b'9')\n"
+                "    return output\n"
+                "@task\ndef day_total",
+            ).replace(
+                "    return first+second",
+                "    with second.open() as stream:\n"
+                "        return first * 10 + int(stream.read())",
+            )
         return self.prepare_yaml(source, {"tasks": module})
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
@@ -358,6 +375,117 @@ def day_total(first, second, *, context: TaskContext):
         self.observations.append(dict(
             case=self.id(), stock_refusal=diagnostic, stopped_report=report, completed=True,
         ))
+
+    @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
+    def test_stock_binds_original_yaml_month_receipts_and_artifact(self):
+        self.fixture()
+        manifest, (module,) = self.prepare_project(
+            yaml=True, declare_total_asset=True, file_second=True,
+        )
+        intent = "command:r128:" + f"{2154:032x}"
+        run = self.call(intent=intent)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        data = json.loads(run.stdout)["data"]
+        workflow = data["workflow"]
+        command = workflow["command"]
+        self.assertEqual(workflow["execution"], "SUCCEEDED")
+        tasks = workflow["tasks"]
+        self.assertEqual(tasks["day_total"]["outputs"]["result"]["result"]["payload"]["value"],
+                         {"tag": "int", "decimal": "79"})
+        effects = self.marker.read_bytes()
+        for path in (self.source, manifest, module, self.root / "registered-calendar-input.tzif"):
+            path.unlink()
+
+        console = Path(os.environ["RF_MONTHLY_MAPPING_FLOW"]).resolve(strict=True)
+        profile = self.root / "bind-monthly.json"
+        profile.touch(mode=0o600)
+        request = dict(
+            version=1, workspace=str(self.workspace), workspace_id=command["workspace"],
+            workflow_id=command["command_id"], task="day_total", window="month",
+            definition_id=data["definition_ref"]["definition_id"],
+        )
+        metadata_uri = (self.workspace / "metadata.sqlite").as_uri() + "?mode=ro"
+
+        def bind(*flags, config=request, error=None):
+            profile.write_text(json.dumps(config))
+            with database(metadata_uri, uri=True) as db:
+                before = db.execute("SELECT last_sequence FROM workspace_header").fetchone()
+                claims = db.execute("SELECT count(*) FROM runtime_admissions").fetchone()
+            response = subprocess.run(
+                [str(console), "mapped", "bind-monthly", str(profile), *flags],
+                env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
+                capture_output=True, text=True, timeout=15,
+            )
+            self.observations.append(dict(
+                case=self.id(), flags=flags, exit=response.returncode,
+                stdout=response.stdout, stderr=response.stderr,
+            ))
+            with database(metadata_uri, uri=True) as db:
+                self.assertEqual(db.execute("SELECT last_sequence FROM workspace_header").fetchone(), before)
+                self.assertEqual(db.execute("SELECT count(*) FROM runtime_admissions").fetchone(), claims)
+            self.assertEqual(self.marker.read_bytes(), effects)
+            if error is not None:
+                self.assertNotEqual(response.returncode, 0, response.stdout)
+                self.assertEqual(response.stdout, "")
+                self.assertIn(error, response.stderr)
+                return None
+            self.assertEqual(response.returncode, 0, response.stderr)
+            return json.loads(response.stdout)
+
+        report = bind()
+        self.assertFalse(report["execution_authorized"])
+        self.assertEqual(report["definition_id"], request["definition_id"])
+        self.assertEqual(report["source_id"], data["definition_ref"]["source_id"])
+        self.assertEqual(report["consumer_command_id"], tasks["day_total"]["command"]["command_id"])
+        with database(metadata_uri, uri=True) as db:
+            (cut,) = db.execute(
+                "SELECT sequence FROM facts WHERE kind='SOURCE_COMMAND_INTENDED' AND entity_id=?",
+                (intent,),
+            ).fetchone()
+        self.assertEqual(report["owner_registry_cut"], {
+            "sequence": str(cut), "incarnation": command["expected_incarnation"],
+            "owner_generation": tasks["day_total"]["owner_generation"],
+        })
+        self.assertEqual(report["window_pin"]["subset"]["member_indices"], [0, 1])
+        bindings = report["required_inputs"]
+        for row, name, producer in zip(bindings, ("first", "second"), ("hour_a", "hour_b"), strict=True):
+            receipt = tasks[producer]
+            selected = receipt["outputs"]["result"]
+            self.assertEqual(row["input"], name)
+            self.assertEqual(row["mapping_relation_id"], self.relation)
+            self.assertEqual(row["source_partition"], self.assignments[producer])
+            self.assertEqual(row["producer_command_id"], receipt["command"]["command_id"])
+            self.assertEqual(row["output"]["result_id"], selected["result"]["record_id"])
+            self.assertEqual(row["receipt"]["attempt_id"], receipt["attempt_id"])
+            self.assertEqual(row["receipt"]["completion_sequence"], receipt["committed_sequence"])
+            self.assertEqual(row["receipt"]["output_sequence"], selected["committed_sequence"])
+        self.assertIsNone(bindings[0]["receipt"]["artifact"])
+        digest = hashlib.sha256(b"9").hexdigest()
+        self.assertEqual(bindings[1]["receipt"]["artifact"], {
+            "format": "artifact-ref-v1", "backend": "local", "workspace_id": command["workspace"],
+            "blob_digest": "sha256:" + digest, "byte_count": "1",
+        })
+        pin = report["binding_pin"]
+        changed_pin = "sha256:" + "0" * 64
+        bind("--binding-pin", changed_pin, error="MONTHLY_MAPPING_INPUT_PIN_MISMATCH")
+        wrong_definition = request["definition_id"][:-1] + (
+            "0" if request["definition_id"][-1] != "0" else "1"
+        )
+        bind(config=request | {"definition_id": wrong_definition},
+             error="MONTHLY_MAPPING_DEFINITION_MISMATCH")
+        self.register(self.seal("partition_mapping", dict(
+            source_space_revision_id=self.assignments["hour_a"]["space_revision_id"],
+            target_space_revision_id=self.day_space, pairs=[[0, 0]],
+        )))
+        self.assertEqual(bind("--binding-pin", pin), report)
+
+        blob = self.workspace / ("blob-" + digest)
+        moved = self.root / "predecessor-file"
+        blob.rename(moved)
+        bind("--binding-pin", pin, error="ARTIFACT_UNAVAILABLE")
+        blob.touch(mode=0o600)
+        blob.write_bytes(b"8")
+        bind("--binding-pin", pin, error="ARTIFACT_DIGEST_MISMATCH")
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_installed_stopped_mapping_keeps_exact_requirements(self):
