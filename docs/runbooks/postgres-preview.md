@@ -384,7 +384,7 @@ the same `decoder:…`, `project:…` and `artifact:managed` requirements as on
 SQLite ([placement rules](ordinary-placement.md)). Pickle and custom decoding
 execute trusted code; use them only with trusted producers, packages and
 artifact storage. Unconfigured and linked PostgreSQL objects remain built-in
-JSON, and `retain_offline` keeps built-in JSON on PostgreSQL. Use a dedicated database and the same private CAS for run and
+JSON. Use a dedicated database and the same private CAS for run and
 exact resume. See [placed JSON](local-preview.md#place-a-python-json-object-graph)
 for the command and replacement contract. The replacement verifies required
 accepted input bytes outside SQL and rechecks the exact task cut in the

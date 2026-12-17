@@ -214,10 +214,6 @@ impl Config {
         self.domains.is_some()
     }
 
-    pub(super) fn retains_offline(&self) -> bool {
-        self.retain_offline
-    }
-
     fn compile(&self, graph: &Graph<'_>) -> Result<Compiled> {
         let online_count = self
             .profiles

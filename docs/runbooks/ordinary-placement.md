@@ -273,8 +273,8 @@ without rerunning the producer or changing the sibling's receipt.
 For a fresh ordinary Python or YAML DAG with scalar outputs or supported
 object handoff, set `"retain_offline": true` at the top level of the placement
 file (or `"retain_offline": True` in the SDK dictionary). This works on SQLite
-and the dedicated local PostgreSQL socket, with pickle and custom codecs limited
-to SQLite.
+and the dedicated local PostgreSQL socket, including trusted pickle and
+packaged custom codecs.
 For objects, supply a private local `--artifact-root` (`artifact_root` in the
 SDK). Checkpoints and assets are
 outside this option. A task must still have a compatible configured profile;

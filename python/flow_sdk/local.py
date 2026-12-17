@@ -3056,8 +3056,7 @@ def run(
     A configured report includes the active
     placement_revision.
     Set ``placement["retain_offline"] = True`` on a fresh scalar or local
-    supported object run (built-in JSON on PostgreSQL) without checkpoints or
-    assets to retain tasks that have
+    supported object run without checkpoints or assets to retain tasks that have
     only offline compatible profiles. Online workers drain eligible work before
     reporting incomplete. Resume the exact plan with a compatible online
     replacement and the inspected placement revision. Exact ordinary scalar
