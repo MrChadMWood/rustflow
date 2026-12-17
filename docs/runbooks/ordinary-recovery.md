@@ -85,6 +85,7 @@ and copy the exact attempt and hold generation from the original hold:
 
 ```sh
 flow recovery authority "$DB" --json
+flow recovery list "$DB" --limit 32 --json
 flow recovery hold "$DB" "$RUN" "$REVISION" "$TASK" --json
 flow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
   "$RUN" "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" "$ACTOR" "$REASON" --json

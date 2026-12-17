@@ -1661,8 +1661,14 @@ python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-c
   blocked, and then its process group is killed. Before and after the
   60-second lease expires, these are refused: B3 again, never-consumed B4 on
   the same write scope, and B3 through another target incarnation. The
-  original attempt keeps epoch 1 and its unreleased reservation. Independent
-  B5 is admitted on a nonoverlapping target.
+  original attempt keeps epoch 1 and its unreleased reservation. Before
+  expiry, `flow capture append-inbox-recover` reports `unconfirmed` and
+  changes nothing. After expiry it holds the original attempt as
+  `PriorDispatchUnresolved` with epoch 1 and the reservation retained.
+  Repeating it returns the same hold. `flow recovery hold` and
+  `flow recovery list` report that hold, and the same three requests stay
+  refused. Independent B5 is admitted on a nonoverlapping target. An empty
+  store lists no holds.
 - PostgreSQL 16.4, `flow capture ordered-deliver --merge-orders`: the
   existing `--restart-held` journey also checks that completed B1 requested
   again replays its receipt, and that a fresh target incarnation returns
@@ -1672,15 +1678,31 @@ python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-c
   no attempt is added. After reconciliation, B1, B3 and the admitted
   successor B4 all replay their original receipts.
 
-The SQLite append route has no public lease-expiry recovery command. After
-expiry, the attempt remains an expired dispatch, and `flow recovery hold`
-reports `found: false`. The inbox reconciliation and stop services, which need
-a hold, cannot address it. Therefore this binding does not show an
-inspectable `PriorDispatchUnresolved` hold on SQLite. The public routes also
-cannot express edited-definition reruns, whole-asset or scoped backfills,
-or caller-chosen operation keys. These remain native checks. PostgreSQL
-successor refusal also follows from ordered delivery, not only from the held
-write scope.
+`append-inbox-recover` mirrors PostgreSQL `ordered-recover`. It derives the
+invocation from the same pins as the record command, checks the retained
+planned gated consumption, and calls `recover_expired`. It does not read the
+inbox or CAS. A confirmed landing reports its original receipt.
+`lost_append_inbox_delivery_recovers_to_a_resolvable_hold` in
+`crates/flow-cli/tests/local_capture_inbox` drives the same command against
+admitted deliveries whose 1.5-second leases expire. The existing operator
+paths then work on these holds. `reconcile-inbox` accepts an original that
+the inbox applied, and the public record then replays that receipt with
+epoch 1. `seal-non-start` seals an attempt that was reserved but never
+authorized; the hold and scope remain. `release-without-repeat` refuses this
+route, which is a dedicated destination-confirmation recipe
+(`can_release_without_repeat`). `release_stopped_and_assessed` refuses
+gated originals, so `stop-and-release-inbox` cannot release them. Its service
+writes the inbox stop record before the native refusal. It then reports
+`INBOX_RELEASE_UNKNOWN_CHECK_HISTORY`. Therefore an authorized, undelivered,
+lost append delivery stays held. Only the separate held-resolution and
+deliberate-repeat decisions address it. The installed wheel exposes hold
+inspection, listing and exclusion-only release, but not the socket operator
+services.
+
+The public routes cannot express edited-definition reruns, whole-asset or
+scoped backfills, or caller-chosen operation keys. These remain native checks.
+PostgreSQL successor refusal also follows from ordered delivery, not only from
+the held write scope.
 
 ### Protected required materializations
 

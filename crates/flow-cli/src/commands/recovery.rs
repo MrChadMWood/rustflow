@@ -6,7 +6,7 @@ mod inbox_service;
 use super::{Output, Success};
 #[cfg(target_os = "linux")]
 pub(super) use crate::private_operator_config::{read_private_config, validate_private_database};
-use crate::protected_resolution::{self, details, invocation, number, read_error, stable, summary};
+use crate::protected_resolution::{self, details, invocation, number, read_error, stable};
 use flow_model::{
     Error, command,
     native_consumption::ConsumptionReconciliationHistory,
@@ -14,7 +14,7 @@ use flow_model::{
         HeldResolutionAction, HeldResolutionRequest, HoldDetails, HoldPage, HoldReleaseRecord,
     },
     native_repeat::RepeatRisk,
-    native_task::{InvocationId, MAX_DISCOVERY_PAGE},
+    native_task::InvocationId,
 };
 use flow_store::native_task::SqliteTaskStore;
 use serde_json::{Value, json};
@@ -165,19 +165,8 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             }
         }
         "list" => {
-            let (limit, after) = match rest {
-                [flag, limit] if flag == "--limit" => (number(limit)?, None),
-                [flag, limit, cursor, after] if flag == "--limit" && cursor == "--after" => {
-                    (number(limit)?, Some(number::<i64>(after)?))
-                }
-                _ => return Err(INVALID),
-            };
-            if !(1..=MAX_DISCOVERY_PAGE).contains(&limit) || after.is_some_and(|n| n <= 0) {
-                return Err(INVALID);
-            }
-            let page = connection.open()?.list_holds(after, limit)?;
-            let holds: Vec<_> = page.holds.iter().map(summary).collect();
-            json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
+            let (limit, after) = protected_resolution::list_page(rest)?;
+            protected_resolution::hold_page(&connection.open()?.list_holds(after, limit)?)
         }
         "hold"
         | "release"
