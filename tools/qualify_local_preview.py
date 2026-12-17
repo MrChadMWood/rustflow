@@ -1149,6 +1149,17 @@ class Gate:
                         log, capture=True,
                     ).stdout.strip()).resolve(strict=True)
                     require(engine.is_relative_to(work), "expected the wheel-installed flow-local")
+                    self.check(
+                        f"{lane.name}/local-hij",
+                        cargo_test(
+                            f"{lane.name}-installed-archive-roots",
+                            "-p flow-store --lib "
+                            "native_task::history_scope::tests::managed_catalog::retention::"
+                            "root_inventory::wheel_installed_history_inspects_archive_roots "
+                            "-- --ignored --exact --test-threads=1",
+                        ),
+                        {"RF_M503_INSTALLED_FLOW": str(flow)},
+                    )
                     self.sealed_json_stopped(work / "sealed-json", flow, engine, browser, log)
                     self.command(
                         (browser, "-B", catalog / "stopped_transitive_browser_test.py", flow),

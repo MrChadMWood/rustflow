@@ -433,6 +433,9 @@ RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
   -p flow-store --lib wheel_installed_history_inspects_archive_roots -- --ignored --test-threads=1
 ```
 
+The maintained stopped inspection lane runs this fixture with each verified
+wheel's installed `flow` console.
+
 #### Offline retention evidence after a managed switch
 
 The installed [`flow history inspect-retention` command](../runbooks/local-preview.md#inspect-retained-history-after-a-catalog-switch)
