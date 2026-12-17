@@ -1525,6 +1525,26 @@ fn completed_empty_prior_day_separates_task_success_from_materialization() {
     fixture.assert_not_applied(&mut store, 1, &receipts[1]);
     fixture.assert_not_applied(&mut store, 2, &receipts[2]);
     assert_eq!(fixture.settled(&store), 1);
+    // The same wait refuses a nonempty frontier day's apply admission.
+    let policy = PredecessorPolicy {
+        satisfied_by: PredecessorCondition::Materialization,
+        on_unsatisfied: UnsatisfiedAction::WaitForRepair,
+    };
+    let nonempty = PolicyCampaign::new("prior-empty-nonempty-wait", policy);
+    let mut store = SqliteTaskStore::open(&nonempty.db).unwrap();
+    let empty = nonempty.stage(&mut store, 0, Some(b"[]"));
+    let staged = nonempty.stage(&mut store, 1, Some(rows));
+    assert!(
+        store
+            .settle_daily_campaign_day(nonempty.key(), 0, &empty.completion.commit)
+            .unwrap()
+    );
+    assert!(matches!(
+        store.gate_daily_campaign_day(nonempty.key(), 1).unwrap(),
+        CampaignDayGate::WaitForRepair(_)
+    ));
+    nonempty.assert_not_applied(&mut store, 1, &staged);
+    assert_eq!(nonempty.settled(&store), 1);
 
     // Materialization-based, skip or fail: distinct recorded outcomes.
     for (action, outcome, basis) in [
