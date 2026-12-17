@@ -441,10 +441,12 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     if admitted_fixture:
         return _admitted_request(message, stages, descriptor_mode=descriptor_mode)
     if descriptor_mode:
-        from . import _local_keyed
+        object_io = message.get("object_io")
+        handles = object_io.get("inputs") if type(object_io) is dict else None
+        if type(handles) is dict and "keyed-row" in handles:
+            from ._local_keyed import worker_request
 
-        if _local_keyed.is_row_request(message):
-            return _local_keyed.worker_request(message, stages)
+            return worker_request(message, stages, handles["keyed-row"])
     if "empty_asset" in message:
         if (
             message.keys() != {

@@ -9,7 +9,6 @@ from .local import _digest, _identifier, _native_key, _parse_source, _plan, _pos
 from .local import _task_entries
 
 _ROW_BYTES = 1024 * 1024
-_ROW_INPUT = "keyed-row"
 _ROW_CODEC = {"id": "json", "version": 1, "max_bytes": _ROW_BYTES}
 
 
@@ -46,29 +45,19 @@ def declaration(source, tasks, leaf):
     return {"task": leaf, "inputs": names}
 
 
-def is_row_request(message):
-    object_io = message.get("object_io")
-    return (
-        type(object_io) is dict
-        and type(object_io.get("inputs")) is dict
-        and _ROW_INPUT in object_io["inputs"]
-    )
-
-
-def worker_request(message, stages):
-    name = message["task"]
+def worker_request(message, stages, handle):
     object_io = message["object_io"]
     if (
         message.keys() != {"version", "source", "task", "inputs", "object_io"}
         or type(message["inputs"]) is not dict or message["inputs"]
         or object_io.keys() != {"inputs"}
-        or object_io["inputs"].keys() != {_ROW_INPUT}
+        or len(object_io["inputs"]) != 1
         or len(stages.fds) != 1
     ):
         raise ValueError("invalid keyed leaf request")
+    name = message["task"]
     code, tasks = _plan(message["source"])
     template = declaration(message["source"], _task_entries(tasks), name)
-    handle = object_io["inputs"][_ROW_INPUT]
     _local_object.handle(handle, _ROW_CODEC, 0, stages.fds[0])
     row = _local_object.decode(handle, stages.open(0))
     stages.drop(0)
