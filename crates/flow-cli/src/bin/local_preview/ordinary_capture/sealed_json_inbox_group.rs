@@ -255,6 +255,9 @@ pub(super) fn record(
         super::super::write_response(&response)?;
         Ok(true)
     };
+    if consumed_elsewhere(&reader, &scope, &inputs, &id)? {
+        return Err(Error::MemberConsumed);
+    }
     if report(&reader, "")? {
         return Ok(0);
     }
@@ -302,6 +305,24 @@ pub(super) fn record(
         Ok(DispatchResult::NotAdmitted) if report(&writer, "not_admitted")? => Ok(0),
         _ => Err(Error::InboxUnconfirmed),
     }
+}
+
+/// Before any declaration: whether another invocation already consumed a
+/// member. Accepted consumption is immutable, so this refusal is definite.
+fn consumed_elsewhere(
+    store: &SqliteTaskStore,
+    scope: &ConsumptionScope,
+    inputs: &[String],
+    id: &InvocationId,
+) -> Result<bool> {
+    for input in inputs {
+        if let Some((receipt, _)) = store.read_consumed_input_confirmation(scope, input)?
+            && receipt.completion.fence.invocation != *id
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// One native confirmation of exactly this group's original invocation, or

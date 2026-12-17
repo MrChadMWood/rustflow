@@ -426,6 +426,7 @@ pub(super) fn execute(
         None => writer.register_worker("local-ordered-stock-inbox")?,
     };
     let mut denial = None;
+    let mut declined = false;
     let result = dispatch_ordered_local_inbox(
         &mut writer,
         InboxBinding {
@@ -446,38 +447,52 @@ pub(super) fn execute(
         Instant::now() + Duration::from_secs(5),
         orders,
         |store, d, admission, intent| {
-            if grouped {
-                let load = OrderedCaptureLoad {
-                    id: &id,
-                    definition: &definition,
-                    scope: &scope,
-                    exact: &exact,
-                    boundary: boundary(),
-                    writes: &writes,
-                };
-                if worker_incarnation.is_some() {
-                    store.submit_placed_grouped_ordered_gated_consumption(load)?;
-                } else {
-                    store.submit_grouped_ordered_gated_consumption(load)?;
+            // Each declaration is one PostgreSQL transaction: a domain
+            // rejection returns before its commit, so nothing was declared.
+            let declared = (|| {
+                if grouped {
+                    let load = OrderedCaptureLoad {
+                        id: &id,
+                        definition: &definition,
+                        scope: &scope,
+                        exact: &exact,
+                        boundary: boundary(),
+                        writes: &writes,
+                    };
+                    if worker_incarnation.is_some() {
+                        store.submit_placed_grouped_ordered_gated_consumption(load)?;
+                    } else {
+                        store.submit_grouped_ordered_gated_consumption(load)?;
+                    }
+                } else if worker_incarnation.is_some() {
+                    store.submit_placed_ordered_gated_consumption(
+                        id.clone(),
+                        definition.clone(),
+                        &scope,
+                        &exact,
+                        boundary(),
+                        &writes,
+                    )?;
+                } else if sensor.is_none() {
+                    store.submit_ordered_gated_consumption(
+                        id.clone(),
+                        definition.clone(),
+                        &scope,
+                        &exact,
+                        boundary(),
+                        &writes,
+                    )?;
                 }
-            } else if worker_incarnation.is_some() {
-                store.submit_placed_ordered_gated_consumption(
-                    id.clone(),
-                    definition.clone(),
-                    &scope,
-                    &exact,
-                    boundary(),
-                    &writes,
-                )?;
-            } else if sensor.is_none() {
-                store.submit_ordered_gated_consumption(
-                    id.clone(),
-                    definition.clone(),
-                    &scope,
-                    &exact,
-                    boundary(),
-                    &writes,
-                )?;
+                Ok(())
+            })();
+            if let Err(error) = declared {
+                declined = matches!(
+                    error,
+                    flow_store_postgres::Error::Rejected(
+                        flow_model::native_task::Rejection::Conflict
+                    )
+                );
+                return Err(error);
             }
             // A placement denial rolls back the whole claim: no attempt,
             // epoch, operation key or reservation. Report it as not admitted.
@@ -492,7 +507,13 @@ pub(super) fn execute(
             }
         },
     )
-    .map_err(definite_refusal)?;
+    .map_err(|error| {
+        if declined {
+            Error::DeclarationConflict
+        } else {
+            definite_refusal(error)
+        }
+    })?;
     if let Some(reason) = denial {
         write_response(&json!({
             "version": 1, "status": "not_admitted", "capture_receipt": landing.receipt,

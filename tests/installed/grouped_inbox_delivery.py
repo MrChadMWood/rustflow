@@ -20,7 +20,7 @@ from pathlib import Path
 
 from historical_capture_window import COLUMNS, DECLARATION, SCHEMA, SOURCE
 from incremental_capture import Capture, canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, command, require
 from ordinary_capture_declaration import private_file
 from ordinary_retry import install_sqlite_venv
 
@@ -72,6 +72,14 @@ class Target:
 
     def group(self, *members, code=0):
         return self.capture.invoke("append-inbox-record", *self.operands(members, True), code=code)
+
+    def consumed(self, *members):
+        """A member consumed by another group is refused before any write (exit 7)."""
+        command(f"consumed group {len(members)}",
+                [self.capture.flow, "capture", "append-inbox-record", self.capture.workspace,
+                 *self.operands(members, True)],
+                self.capture.root, self.capture.env, code=7,
+                error="flow-local: INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write")
 
     def rows(self):
         with closing(sqlite3.connect(f"{self.destination.as_uri()}?mode=ro", uri=True)) as db:
@@ -179,7 +187,7 @@ def strict_predecessors_within_a_group(root, flow, env):
     # Regrouping admitted members manufactures no permission (P33/W25): an
     # overlapping group on the same target, the same members under a fresh
     # grouped target incarnation, and B1 alone on a strict target.
-    grouped.group(b2, b3, code=2)
+    grouped.consumed(b2, b3)
     regroup = regrouped.group(b1, b2)
     require(regroup["status"] == "not_admitted" and regrouped.rows() == [],
             "a fresh target incarnation regrouped admitted members")

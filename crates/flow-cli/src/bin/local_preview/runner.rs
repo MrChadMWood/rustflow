@@ -163,6 +163,12 @@ pub(crate) enum Error {
     InboxUnconfirmed,
     /// A definite ordered-declaration refusal decided before any write.
     OrderRefused(flow_core::capture_order::OrderRefusal),
+    /// The ordered declaration transaction refused the request for another
+    /// conflict with the scope's retained declarations and rolled back.
+    DeclarationConflict,
+    /// A selected landing is already consumed by another invocation of this
+    /// inbox consumer; read from immutable accepted consumption.
+    MemberConsumed,
     CaptureConfig,
     CaptureSnapshot,
     NotApproved,
@@ -173,12 +179,13 @@ impl Error {
     /// Definite ordered refusals use their flow-model command category;
     /// every other local preview failure keeps the usage/refusal status 2.
     fn exit_code(&self) -> u8 {
-        match self {
-            Self::OrderRefused(refusal) => {
-                flow_model::command::category(flow_model::Error(refusal.code())).1
-            }
-            _ => 2,
-        }
+        let code = match self {
+            Self::OrderRefused(refusal) => refusal.code(),
+            Self::DeclarationConflict => "ORDERED_DECLARATION_CONFLICT",
+            Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED",
+            _ => return 2,
+        };
+        flow_model::command::category(flow_model::Error(code)).1
     }
 
     fn message(&self) -> std::borrow::Cow<'static, str> {
@@ -250,9 +257,12 @@ impl Error {
                     OrderRefusal::PredecessorMissing => "the named prior is not this batch's immediate predecessor in the bound scope",
                     OrderRefusal::BatchOutOfOrder => "the named prior does not precede this batch in source order",
                     OrderRefusal::ContractMismatch => "the request's strict or grouped contract differs from the bound scope's contract",
+                    OrderRefusal::GroupNotContiguous => "the group's members are not adjacent nonempty landings in source order",
                 };
                 return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
             }
+            Self::DeclarationConflict => "ORDERED_DECLARATION_CONFLICT: ordered delivery refused before any write; nothing was declared, reserved or delivered: the request conflicts with the bound scope or its retained declaration (for example, the same delivery declared with another placement binding)",
+            Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write; nothing was declared, reserved or delivered: a group member is already consumed by another delivery to this target",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()
