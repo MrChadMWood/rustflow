@@ -41,7 +41,7 @@ class InstalledMappedProjection(unittest.TestCase):
         ).read_bytes()
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
             (incarnation,) = db.execute("SELECT incarnation FROM deployment").fetchone()
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (94,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (95,))
         reference = {
             "version": 1,
             "name": "approved-projection",

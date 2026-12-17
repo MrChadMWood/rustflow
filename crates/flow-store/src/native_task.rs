@@ -184,13 +184,16 @@ pub use trigger::{
 };
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use trigger::{MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, sensor_output_contract};
+pub use trigger::{
+    MAX_CATALOG_SENSOR_TARGETS, MappedSensorTarget, SensorEvaluationOrigin, SensorTargetSlice,
+    sensor_output_contract,
+};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 71;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 94;
+const ORDINARY_FORMAT_VERSION: i32 = 95;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -287,6 +290,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
         ))?;
         conn.execute_batch(include_str!("native_task/backfill_campaign.sql"))?;
         conn.execute_batch(include_str!("native_task/trigger/sensor_acceptance.sql"))?;
+        conn.execute_batch(include_str!("native_task/trigger/sensor_target_slice.sql"))?;
         conn.execute_batch(include_str!(
             "native_task/preview_materialization/staging.sql"
         ))?;
