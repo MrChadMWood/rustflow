@@ -335,7 +335,9 @@ Python environment. The codec exports `encode(value, file, version)` and
 them only with trusted producers, packages, and artifact storage. The explicit
 codec applies to `result`; there is no codec fallback. Unconfigured SQLite
 supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pickle-on-local-sqlite).
-PostgreSQL managed objects remain limited to built-in JSON.
+Unconfigured PostgreSQL managed objects remain limited to built-in JSON;
+[configured PostgreSQL placement](postgres-preview.md#place-managed-objects-on-the-same-host)
+also accepts trusted pickle and packaged custom codecs.
 
 To stop after accepting just the producer on an unconfigured run, use
 `--workers 1 --max-attempts 1`. Exit 1 reports the pending consumer. Run

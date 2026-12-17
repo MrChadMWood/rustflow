@@ -797,10 +797,11 @@ impl Plan {
                 && (!plan.artifacts
                     || materialization
                     || (plan.placement.is_some()
-                        && !plan.is_placed_object_plan(matches!(
-                            ordinary_execution,
-                            Some(OrdinaryExecution::Sqlite)
-                        )))
+                        && !(if ordinary_execution.is_some() {
+                            plan.is_placed_object_plan()
+                        } else {
+                            plan.is_json_object_plan()
+                        }))
                     || plan.has_all_done()
                     || plan.has_deadlines()
                     || (plan.repair_source.is_some() && !allow_object_repair)
@@ -965,16 +966,17 @@ impl Plan {
             })
     }
 
-    pub fn is_placed_object_plan(&self, sqlite: bool) -> bool {
-        if sqlite {
-            self.artifacts && self.object_plan().is_some_and(|objects| objects.is_valid())
-        } else {
-            self.is_json_object_plan()
-        }
+    /// Configured local object handoff accepts built-in JSON and trusted
+    /// pickle v1, and packaged custom codecs with verified origins, on both
+    /// local backends.
+    pub fn is_placed_object_plan(&self) -> bool {
+        self.artifacts && self.object_plan().is_some_and(|objects| objects.is_valid())
     }
 
     fn valid_codec_origins(&self, execution: Option<OrdinaryExecution>) -> bool {
-        let modules: BTreeSet<_> = if matches!(execution, Some(OrdinaryExecution::Sqlite)) {
+        let modules: BTreeSet<_> = if matches!(execution, Some(OrdinaryExecution::Sqlite))
+            || (matches!(execution, Some(OrdinaryExecution::Postgres)) && self.placement.is_some())
+        {
             self.tasks
                 .iter()
                 .flat_map(|task| {
@@ -2043,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn placed_pickle_and_pinned_custom_are_only_ordinary_sqlite_codecs() {
+    fn placed_pickle_and_pinned_custom_are_ordinary_local_codecs() {
         let plan = r#"{
             "version":1, "source":"...", "artifacts":true,
             "tasks":[{"name":"a","inputs":{},"output_codec":{
@@ -2052,10 +2054,11 @@ mod tests {
             "placement":{"profiles":{"local":{}}}
         }"#;
         assert!(Plan::read_ordinary_sqlite(plan.as_bytes()).is_ok());
-        assert!(Plan::read_ordinary_postgres(plan.as_bytes()).is_err());
+        assert!(Plan::read_ordinary_postgres(plan.as_bytes()).is_ok());
         assert!(Plan::read_linked(plan.as_bytes()).is_err());
         let custom = plan.replace(r#""id":"pickle""#, r#""id":"custom","module":"pkg.codec""#);
         assert!(Plan::read_ordinary_sqlite(custom.as_bytes()).is_err());
+        assert!(Plan::read_ordinary_postgres(custom.as_bytes()).is_err());
         let pin = blob_digest(b"origin");
         let pinned = custom.replace(
             r#""placement":"#,
@@ -2065,10 +2068,20 @@ mod tests {
         let changed = pinned.replace(&pin, &blob_digest(b"another origin"));
         let changed = Plan::read_ordinary_sqlite(changed.as_bytes()).unwrap();
         assert_ne!(original.digest().unwrap(), changed.digest().unwrap());
-        assert!(Plan::read_ordinary_postgres(pinned.as_bytes()).is_err());
+        assert_eq!(
+            Plan::read_ordinary_postgres(pinned.as_bytes())
+                .unwrap()
+                .codec_origins,
+            original.codec_origins
+        );
         assert!(Plan::read_linked(pinned.as_bytes()).is_err());
         let crossed = pinned.replace(r#"["pkg.codec","sha256:"#, r#"["pkg.wrong","sha256:"#);
         assert!(Plan::read_ordinary_sqlite(crossed.as_bytes()).is_err());
+        assert!(Plan::read_ordinary_postgres(crossed.as_bytes()).is_err());
+        // Without placement, PostgreSQL derives no codec origin pin.
+        let unconfigured = pinned.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
+        assert!(unconfigured.len() < pinned.len());
+        assert!(Plan::read_ordinary_postgres(unconfigured.as_bytes()).is_err());
     }
 
     #[test]

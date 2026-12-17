@@ -17,9 +17,10 @@ identical three-task DAG on SQLite and dedicated-socket PostgreSQL 16.4,
 with synchronous local commit on both.
 
 The [installed placement comparison](ordinary-placement-modes.md) runs one
-skewed scalar DAG under the one-worker, shared, affinity and owned-domain
-placement modes at equal durability, including a mid-run takeover for the
-shared and owned modes.
+skewed DAG under the one-worker, shared, affinity and owned-domain placement
+modes at equal durability, including a mid-run takeover for the shared and
+owned modes. Results are inline scalars or managed objects of 1 KiB or 1 MiB
+encoded with built-in JSON, trusted pickle or a packaged custom codec.
 
 ## Daily backfill: 1,000 historical partitions
 
