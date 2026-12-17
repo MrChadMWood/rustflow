@@ -562,6 +562,16 @@ admitted attempts keep their existing fences, and accepted outcomes and holds
 are not reset. If activation is not confirmed, inspect the store before
 choosing whether to try again.
 
+A claim racing an activation is ordered by the store: each claim validates
+against exactly one revision, the one active when its transaction acquires
+the placement authority, and records it on the attempt. If the activation
+committed first, the claim uses the new routes and roster, so a worker the new
+revision excludes is never admitted afterwards. If the claim committed first,
+the later activation does not revoke it; the attempt completes under its
+recorded revision on its own fence. See
+[worker policy](../development/worker-policy.md#excluded-capabilities-and-route-changes-during-a-claim-p35-p36)
+for the full order and the installed race check.
+
 To restart a configured slot on the same local store, reuse its profile name
 in the complete `flow resume --placement` configuration with the current
 `expected_revision`. The name is a logical slot; even a same-name replacement
@@ -652,6 +662,11 @@ cross-route dependency and two concurrent replacements racing on one revision
 while a task is admitted, run
 `python3 -B tests/installed/ordinary_placement_routes.py /absolute/path/to/preview.whl`
 and again with `--postgres` (which adds the owned-domain refusal).
+For repeated route moves racing real claims (one recorded revision per
+claim, no double claim, no claim by a worker a committed activation excludes),
+run `python3 -B tests/installed/ordinary_route_claim_race.py
+/absolute/path/to/preview.whl` and again with `--postgres`, which also queues
+an excluded worker's claim behind an activation.
 For same-slot replacement, duplicate-launch refusal, and restart of a stopped
 cohort, run `python3 -B tests/installed/ordinary_worker_registration.py
 /absolute/path/to/preview.whl` with the wheel's matching CPython. Run again with

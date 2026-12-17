@@ -387,7 +387,61 @@ The SQLite fixtures pause one real transaction in its commit hook, while it
 holds the writer lock. They release it only after the other command has
 reported `SQLITE_BUSY` to its busy handler. The PostgreSQL fixture observes each
 waiter in `pg_blocking_pids` before releasing a separate session's row lock.
-These are native prebound tests on one database. The installed check
+These are native prebound tests on one database.
+
+The transactional order (P36) is therefore:
+
+1. A claim reads exactly one placement revision, the head inside its own
+   placement-authority transaction, and evaluates the task's routes, groups,
+   allow/exclude selectors, required capabilities, supported definitions and
+   the worker's accepted incarnation all from that one snapshot. The attempt
+   records that revision. There is no claim validated against a mix of
+   revisions and no cached or advisory policy grants admission; the installed
+   runner's own eligibility filter only decides which claims to attempt.
+2. An activation that commits before the claim acquires the authority applies
+   to it. In particular, once an activation that moves a route or replaces the
+   roster commits, no worker it excludes (including every incarnation of an
+   earlier roster) is admitted.
+3. An activation that commits after the claim does not retroactively
+   invalidate the admitted attempt. It keeps its epoch, worker and recorded
+   revision and renews and completes on its own fence; there is no fencing on
+   the next renewal or completion. Use explicit cancellation to revoke one.
+
+The installed race `tests/installed/ordinary_route_claim_race.py` (SQLite,
+and `--postgres` on a private PostgreSQL 16 socket) checks this with real
+processes. Every task of a 64-task scalar DAG has an explicit task route,
+alternating between the two online slots on successive revisions. A controller
+repeatedly resumes the configured run with the inspected `expected_revision`
+(up to 24 times), each time moving every route to the other slot. Every resume
+is a new process whose fresh incarnations start claiming at once while the
+workers of earlier processes finish their admitted bodies, complete and
+retire. An observer reads the head and all attempts from one read snapshot
+every few milliseconds. The check requires a contiguous history whose stored
+routes alternate as activated, one epoch-1 attempt and one body effect per
+task, a worker that belongs to the recorded revision's roster and route, a
+recorded revision no older than the head observed before the attempt first
+appeared and no newer than the head when it appeared, and acceptance of
+attempts that were still running when a newer activation was observed. Each
+round requires at least three revisions to have admitted work. The second
+round also holds the placement authority (the SQLite writer lock or the
+PostgreSQL head `FOR UPDATE`) for random 10-60 ms intervals so claims,
+completions and activations queue together.
+
+Free-running workers rarely attempt a claim at the instant of an activation,
+because the runner rereads the head before each pass. With `--postgres` the
+check therefore also forces that order: it holds the head, waits until the
+replacement's activation is queued on it, releases the original worker's body
+gate and waits until that worker's claim of the remaining ready task is queued
+behind the activation. After release the activation commits first; the queued
+claim of the now-excluded worker admits nothing, and the replacement's worker
+takes the task under revision 2 while the original attempt completes on its
+fence. A claim queued longer than the runner's 900 ms exchange budget ends that
+runner with exit status 2 ("local worker authority could not be confirmed")
+without admitting anything. SQLite's busy handler does not order waiters, so
+the forced order on SQLite is covered only by the native commit-hook fixtures.
+All of this is same-host evidence on one database per run.
+
+The installed check
 `tests/installed/ordinary_object_capabilities.py` (SQLite, and `--postgres`)
 covers derived object requirements: a slot withholding the pickle or JSON
 decoder runs the producer while the consumer stays ready at epoch zero with an
