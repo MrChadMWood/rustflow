@@ -98,6 +98,88 @@ mod configured_placement;
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
 #[test]
+#[ignore = "probe for the installed live-source fixture, after activating the restored target"]
+fn activated_copy_refuses_live_source_authority() {
+    use flow_model::native_task::Fence;
+    use flow_store_postgres::owned_control::{Acceptance, Control};
+    use std::{path::Path, time::Instant};
+
+    let target = std::env::var("RUSTFLOW_TEST_P21_TARGET").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let original: Fence =
+        serde_json::from_str(&std::env::var("RUSTFLOW_TEST_P21_LIVE_FENCE").unwrap()).unwrap();
+    let mut config: tokio_postgres::Config = target.parse().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let until = || Instant::now() + Duration::from_secs(5);
+
+    let (fresh, active) = call(PostgresTasks::local_preview_recovery_status(&mut connect(
+        &target,
+    )));
+    assert!(active);
+    assert_eq!(fresh.namespace, original.deployment.namespace);
+    assert_ne!(fresh.incarnation, original.deployment.incarnation);
+    assert!(matches!(
+        Control::attach(socket, &config, original.deployment.clone(), until()),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let mut control = call(Control::attach(socket, &config, fresh.clone(), until()));
+    let claim = control.claim_ordinary(
+        &original.invocation,
+        &original.worker_incarnation,
+        1_000,
+        until(),
+    );
+    assert!(
+        matches!(claim, Err(Error::Rejected(Rejection::Stale))),
+        "original worker claim: {claim:?}"
+    );
+
+    // The barred body returns None. Use the stock scalar envelope with its
+    // original (unmodified) fence and commit identity.
+    let bundle = ResultBundle::new(
+        &fresh.namespace,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let late = Completion {
+        commit: format!("local:{}", original.attempt),
+        fence: original,
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let reader = call(PostgresTasks::attach(connect(&target), fresh.clone()));
+    assert_eq!(call(reader.lookup(&late.commit)), None);
+    let mut writer = call(Acceptance::attach(socket, &config, fresh.clone(), until()));
+    let retain = writer.complete_installed_inline(&late, Some(&bundle), until);
+    assert!(
+        matches!(retain, Err(Error::Rejected(Rejection::Invalid))),
+        "original installed envelope: {retain:?}"
+    );
+    // The installed route rejects the envelope at retention. Separately
+    // exercise the supported native final acceptance decision.
+    let mut writer = call(Acceptance::attach(socket, &config, fresh.clone(), until()));
+    let complete = writer.complete_preview_inline(&late, Some(&bundle), until());
+    assert!(
+        matches!(complete, Err(Error::Rejected(Rejection::Stale))),
+        "original native completion: {complete:?}"
+    );
+    assert_eq!(call(reader.lookup(&late.commit)), None);
+    println!(
+        "Live source authority refused on active target: attach=Inactive claim=Stale \
+         retain=Invalid complete=Stale; target={} fence={} commit={}",
+        fresh.incarnation,
+        serde_json::to_string(&late.fence).unwrap(),
+        late.commit,
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
 #[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
 fn retained_loss_policy_fences_expiry_and_exact_resume() {
     use flow_store_postgres::owned_control::{Control, PreviewSchedule};
