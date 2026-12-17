@@ -147,3 +147,81 @@ The live shared replacement can claim as soon as it publishes, while the
 original cohort drains. These are relationships to check in the data, not
 thresholds the driver enforces. Timing depends on host load, and the driver
 does not flush caches.
+
+## Recorded run on a shared, loaded host
+
+Driver `94843f0c` ran the exact CPython 3.14.7 wheel built from the same commit
+(wheel SHA-256 `7ed30ac0…a050`, native `355730a1…fb72`) with `--rounds 3`.
+The host was Linux 6.18.48 x86-64/glibc 2.43 on an Intel i9-13900K (32 CPUs,
+64 GiB). Both stores used Btrfs (`compress=zstd:3`), and the PostgreSQL
+container had no CPU or memory limit. Other workers were building and
+testing on the same host throughout. The one-minute load average was
+13.2–20.0 before samples, so absolute times here are inflated and noisy. All
+30 samples passed the oracle. Times are medians of three samples in
+milliseconds. Ready-to-body percentiles pool 30 dependent-task values
+(n = 30, so p99 is the maximum).
+
+| Treatment | Makespan (min–max) | Before first body | Ready-to-body p50 / p95 / p99 | Hot done | Cold done | Busy share a / b |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite single | 3,194 (3,168–3,603) | 298 | 92 / 654 / 668 | 3,154 | 764 | 1.00 / – |
+| SQLite shared | 2,217 (2,086–2,429) | 338 | 94 / 310 / 401 | 2,156 | 681 | 0.63 / 0.37 |
+| SQLite affinity | 2,089 (1,975–2,157) | 320 | 87 / 409 / 504 | 2,034 | 799 | 0.54 / 0.46 |
+| SQLite shared+takeover | 2,195 (2,182–2,208) | 384 | 95 / 352 / 353 | 2,139 | 729 | 0.37 / 0.63 |
+| PostgreSQL single | 6,306 (5,075–6,325) | 2,130 | 143 / 1,121 / 1,201 | 6,216 | 2,736 | 1.00 / – |
+| PostgreSQL shared | 4,575 (3,778–4,785) | 2,434 | 150 / 558 / 821 | 4,468 | 2,878 | 0.43 / 0.57 |
+| PostgreSQL affinity | 4,620 (3,308–4,715) | 2,338 | 142 / 486 / 489 | 4,512 | 2,780 | 0.64 / 0.36 |
+| PostgreSQL owned | 5,170 (4,182–5,310) | 2,114 | 137 / 815 / 953 | 5,079 | 2,684 | 0.86 / 0.14 |
+| PostgreSQL shared+takeover | 4,506 (3,437–4,904) | 2,293 | 146 / 857 / 868 | 4,381 | 2,784 | 0.50 / 0.50 |
+| PostgreSQL owned+takeover | 5,656 (4,925–5,744) | 2,175 | 148 / 868 / 957 | 5,564 | 2,953 | 0.86 / 0.14 |
+
+Takeover medians, in milliseconds:
+
+| Treatment | Trigger to first replacement body | Last original body to first replacement body | Trigger to end |
+| --- | ---: | ---: | ---: |
+| SQLite shared+takeover | 564 | 87 | 1,285 |
+| PostgreSQL shared+takeover | 482 | 179 | 1,481 |
+| PostgreSQL owned+takeover | 904 | 615 | 2,682 |
+
+PostgreSQL medians per sample (target-database deltas; WAL and CPU are
+cluster-wide):
+
+| Treatment | Commits | Tuples inserted | WAL insert span (bytes) | Cluster CPU (ms) | Lock-wait samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| single | 138 | 4,156 | 1,819,112 | 1,207 | 0% |
+| shared | 201 | 4,157 | 1,730,896 | 1,510 | 0.27% |
+| affinity | 234 | 4,157 | 1,819,664 | 1,524 | 0% |
+| owned | 387 | 4,193 | 1,835,944 | 2,100 | 0% |
+| shared+takeover | 222 | 4,160 | 1,731,144 | 1,806 | 0.89% |
+| owned+takeover | 436 | 4,196 | 1,835,768 | 2,435 | 0% |
+
+Observations from this run:
+
+- **Skew.** Under owned domains, slot `a` ran every hot body, with a
+  0.86/0.14 busy share against the idle cold owner. PostgreSQL owned took
+  about 13% longer than shared, and about 18% less time than single. Shared
+  and affinity split the hot work between both slots. The cold group finished
+  at a similar time in every two-worker treatment. Most of the cold group's
+  time on PostgreSQL was startup before the first body.
+- **Takeover.** The live shared replacement started its first body about
+  0.5 s after the trigger, while the original cohort drained (exit status 1).
+  Owned takeover is drain-first. It added the drain, the original cohort's
+  exit, `handoff` and a fresh `resume` startup before the next hot body. Its
+  median replacement gap was 615 ms, against 179 ms for shared on
+  PostgreSQL, and its makespan was about 0.5 s longer than plain owned. No
+  task body ran twice, and every hot task's admission generation matched its
+  owner incarnation.
+- **Coordination cost.** On the same work, owned placement recorded about 1.9
+  times the PostgreSQL commits of shared, and more cluster CPU. Both include
+  domain-admission and grant work. Sampled lock waits were rare in every
+  treatment.
+- **Backends.** PostgreSQL took about 2 s from launch to the first body, which
+  includes fresh native schema creation. SQLite took about 0.3 s. Compare
+  treatments within one backend. The first PostgreSQL round was
+  faster than later rounds (0.7–1.5 s), and host load varied throughout.
+
+Startup probes, with the median of three: `flow --version` 60 ms, Python SDK
+import 47 ms. Raw evidence, including every span, assignment and counter, is
+in the R32-M6-02 development evidence directory as
+`measure-94843f0c-r3.json` (SHA-256
+`d9c335c98a50db5ab247bafd3e6ed2e564f012cb69f16d205142913fe65f8044`), with the
+exact command and fixture log.
