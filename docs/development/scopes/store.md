@@ -1970,18 +1970,29 @@ The sidecar uses those exact IDs, verifies their CAS bytes, and applies the same
 ordered owner-pair and independent receipt checks.
 
 At cut 2 only revision 1 is pending; cut 3 adds the second accepted input with
-its own schema and reader pin. Revision 2 has the original, replayable
-completed-empty receipt and no bundle or materialization. The held zero-row
+its own schema and reader pin. The fixture checks the physical CAS inventory
+after each poll and after source-free receipt replay. Revision 2 has the
+original, replayable completed-empty receipt and adds no CAS file, bundle,
+materialization or destination application. The held zero-row
 application leaves both inputs pending; after reconciliation and the first
-successor attempt, both are consumed in the ordered scope. The source checkpoint
-and an independent consumer's backlog remain unchanged by those applications.
+successor attempt, both are consumed in the ordered scope. The fixture checks
+the original confirmations in destination insertion order and reopens both
+exact native receipts after replay attempts leave the destination unchanged.
+The source checkpoint and an independent consumer's backlog remain unchanged
+by those applications.
 
 The installed capture command emits distinct materializations on **one** source
 landing coordinate. P1/P3 in this mode denote sparse accepted source revisions;
 the native `--sparse-associated` control still proves distinct logical partition
-coordinates. The producer uses the native entries behind public `flow capture`
-and `flow schedule`; the split-role harness invokes the engine directly inside
-its isolated root.
+coordinates. The stock scheduled orders profile derives its output contract
+from the source-only landing slot; the optional `output_contract` field is an
+equality pin. The fixture inspects the original P3 cut, verifies its original
+pins, and checks that `provision-batch` refuses a distinct partition contract
+with `INVALID_DAILY_OPERATOR_CONFIG`. Full installed W05 still needs a capture
+producer that binds an authorized partition coordinate to the exact output of
+each nonempty poll on the same source stream. The producer uses the native
+entries behind public `flow capture` and `flow schedule`; the split-role harness
+invokes the engine directly inside its isolated root.
 The genuine sidecar owner entry provisions the target and association. The
 fixture installs an apply-count probe and seeds the exact P1 body only for
 the zero-row lost-ACK case; the acknowledged case starts with an empty target.

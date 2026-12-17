@@ -23,7 +23,7 @@ use flow_runtime::{
 use flow_store::native_task::{
     DailyPredecessorPolicy, DailySchedulePoint, OrderedCapturePass, ordered_sensor_run_id,
 };
-use std::os::unix::fs::MetadataExt;
+use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
 
 const TARGET: &str = "warehouse";
 const SENSOR: &str = "ordered-capture-sensor:sparse-orders";
@@ -464,7 +464,7 @@ fn capture_sequence<const N: usize>(
     };
     const DAY: i64 = 86_400;
     let tzif = utc_calendar();
-    let schedule = |action: &str, profile: &Path, args: &[&str]| {
+    let schedule_command = |action: &str, profile: &Path, args: &[&str]| {
         let mut command = match console {
             None => {
                 let mut command = command_as(engine, private, Some(OPERATOR));
@@ -478,16 +478,31 @@ fn capture_sequence<const N: usize>(
                 command
             }
         };
-        json_reply(
-            command
-                .arg(action)
-                .arg(profile)
-                .args(args)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap(),
-        )
+        command
+            .arg(action)
+            .arg(profile)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
     };
+    let schedule = |action: &str, profile: &Path, args: &[&str]| {
+        json_reply(schedule_command(action, profile, args))
+    };
+    // Observe physical files only as a fixture oracle. Selection below uses
+    // exclusively the accepted native materialization records.
+    let objects = workspace.join("cas").join(&deployment.namespace);
+    let inventory = || {
+        fs::read_dir(&objects)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                assert!(entry.file_type().unwrap().is_file());
+                entry.file_name()
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let mut expected_objects = inventory();
 
     struct Occurrence {
         capture: EmptyCapture,
@@ -637,16 +652,31 @@ fn capture_sequence<const N: usize>(
         assert_eq!(&receipt.completion.fence.deployment, store.deployment());
         let commit = &receipt.completion.commit;
         assert_eq!(store.lookup(commit).unwrap().as_ref(), Some(&receipt));
-        assert_eq!(
-            store.materializations(commit).unwrap().len(),
-            usize::from(rows.is_some())
-        );
-        if rows.is_none() {
+        let items = store.materializations(commit).unwrap();
+        assert_eq!(items.len(), usize::from(rows.is_some()));
+        if let Some(rows) = rows {
+            let artifact = ArtifactRef::local(
+                &deployment.namespace,
+                &blob_digest(rows.as_bytes()),
+                rows.len() as u64,
+            )
+            .unwrap();
+            assert_eq!(items[0].artifact, artifact);
+            let name = artifact.local_blob_name().unwrap();
+            assert_eq!(fs::read(objects.join(&name)).unwrap(), rows.as_bytes());
+            expected_objects.insert(name.into());
+        } else {
             assert_eq!(
                 receipt.completion.outcome,
                 capture.outcome_digest().unwrap()
             );
         }
+        assert_eq!(inventory(), expected_objects, "CAS files after poll {day}");
+        eprintln!(
+            "scheduled_capture revision={day} materializations={} cas_files={}",
+            items.len(),
+            expected_objects.len()
+        );
         let checkpoint = store.checkpoint(STREAM).unwrap();
         assert_eq!(checkpoint.revision, capture.revision().unwrap());
         assert_eq!(
@@ -669,6 +699,35 @@ fn capture_sequence<const N: usize>(
     for occurrence in &occurrences {
         match &occurrence.readback {
             CaptureReadback::Direct(wake) => {
+                if occurrence.capture.revision() == Some(3) {
+                    let args = [
+                        wake["evaluation"]["id"].as_str().unwrap(),
+                        wake["selected"]["request_key"].as_str().unwrap(),
+                    ];
+                    let original = schedule("inspect", &occurrence.profile, &args);
+                    let mut pinned: Value =
+                        serde_json::from_slice(&fs::read(&occurrence.profile).unwrap()).unwrap();
+                    pinned["inputs"] = original["target"]["inputs"].clone();
+                    pinned["output_contract"] = original["target"]["output_contract"].clone();
+                    let pin_profile = occurrence.profile.with_extension("pinned.json");
+                    let write_pin = |profile: &Value| {
+                        write_config(&pin_profile, profile);
+                        assign_role(&pin_profile, OPERATOR);
+                    };
+                    write_pin(&pinned);
+                    assert_eq!(schedule("inspect", &pin_profile, &args), original);
+                    let partition = MaterializedOutputContract::new(vec![sparse_slot("P3")])
+                        .unwrap()
+                        .digest();
+                    assert_ne!(pinned["output_contract"], partition);
+                    pinned["output_contract"] = json!(partition);
+                    write_pin(&pinned);
+                    let output = schedule_command("provision-batch", &pin_profile, &[]);
+                    refused(output, "INVALID_DAILY_OPERATOR_CONFIG");
+                    eprintln!(
+                        "scheduled_capture revision=3 alternate_output_pin=INVALID_DAILY_OPERATOR_CONFIG"
+                    );
+                }
                 let commands = || {
                     ["wake.command", "occurrence.command"]
                         .map(|name| fs::read(occurrence.handoff.join(name)).unwrap())
@@ -708,6 +767,11 @@ fn capture_sequence<const N: usize>(
             }
         }
     }
+    assert_eq!(
+        inventory(),
+        expected_objects,
+        "CAS files after capture replay"
+    );
     occurrences.map(|occurrence| (occurrence.capture, occurrence.receipt))
 }
 
@@ -1228,6 +1292,7 @@ fn check_pair_with_policy(
         }
     });
     assert_ne!(input1.id, input3.id);
+    assert_ne!(input1.artifact, input3.artifact);
     assert_eq!(
         input1.coordinate == input3.coordinate,
         capture_engine.is_some()
@@ -3079,6 +3144,7 @@ fn check_pair_with_policy(
             .unwrap();
         let exact3 = ConsumptionConfirmation::parse_retained(&raw3, namespace).unwrap();
         assert!(successor.intent.matches_confirmation(&exact3));
+        assert_eq!(exact3.applied(), successor.intent.inputs());
         assert_eq!(exact3.changed_rows(), 1);
         let native3 = store.lookup(commit3).unwrap().unwrap();
         assert_eq!(native3.completion.fence.invocation, successor.id);
@@ -3141,6 +3207,22 @@ fn check_pair_with_policy(
         assert_eq!(applied, 2);
         assert_eq!(count, 2);
         assert_eq!(actual, third_body.as_bytes());
+        let applied_in_order = db
+            .prepare("SELECT operation, confirmation FROM receipts ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            applied_in_order,
+            [
+                (original.intent.operation().to_owned(), raw),
+                (successor.intent.operation().to_owned(), raw3)
+            ]
+        );
         assert_eq!(fs::read(&pair_path).unwrap(), unchanged_pair);
         let final_db = fs::read(&dest).unwrap();
         if sensor {
@@ -3209,6 +3291,15 @@ fn check_pair_with_policy(
             "not_admitted"
         );
         assert_eq!(fs::read(&dest).unwrap(), final_db);
+        let replay = SqliteTaskStore::open_read_only(&native).unwrap();
+        assert_eq!(replay.lookup(commit).unwrap().as_ref(), Some(&receipt));
+        assert_eq!(replay.lookup(commit3).unwrap().as_ref(), Some(&native3));
+        eprintln!(
+            "sparse_owner_pair distinct_coordinates={} p1_blob={} p3_blob={} receipt_order=1,3 replay=exact",
+            input1.coordinate != input3.coordinate,
+            input1.artifact.blob_digest(),
+            input3.artifact.blob_digest(),
+        );
         if let Some(checked) = &checked {
             checked.verify_after_ordered_binding(&native);
             let (_, later) = sensor_cut.as_ref().unwrap();
