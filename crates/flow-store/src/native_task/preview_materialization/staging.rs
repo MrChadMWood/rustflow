@@ -110,8 +110,9 @@ pub(super) fn read(
         return Ok(None);
     }
     let id = &plan.invocation.id;
-    let attempt =
-        read_scoped_attempt(tx, deployment, id, stored.epoch)?.ok_or(CommandError::Format)?;
+    let placement_revision = placed_revision(tx, plan, stored)?;
+    let attempt = read_scoped_attempt(tx, deployment, id, stored.epoch, placement_revision)?
+        .ok_or(CommandError::Format)?;
     if !retained_kind(tx, &attempt.id)? {
         return Ok(None);
     }

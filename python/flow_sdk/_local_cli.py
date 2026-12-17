@@ -498,6 +498,13 @@ def main(argv=None):
         help="exact declared key (repeat once to select a pair)",
     )
     materialize.add_argument(
+        "--placement", metavar="FILE",
+        help=(
+            "fresh UTF-8 JSON placement for one standalone all-required producer: the whole "
+            "invocation runs on one eligible worker; the report adds placement"
+        ),
+    )
+    materialize.add_argument(
         "--dry-run", action="store_true", help="preview impact without execution"
     )
     inspect_materialization = commands.add_parser(
@@ -1113,6 +1120,14 @@ def main(argv=None):
                 materialize.error("dry-run requires an asset and no backend or store")
         elif (options.db is None and not options.postgres) or options.artifact_root is None:
             materialize.error("execution requires a backend and artifact store")
+        if options.placement is not None and (
+            options.yaml is not None or options.asset is not None
+            or options.empty_asset is not None or options.completed_empty or options.dry_run
+        ):
+            materialize.error(
+                "--placement requires all-required execution without selection, "
+                "alternate completion, YAML or dry run"
+            )
     if options.command == "rerun" and not (options.task or options.asset):
         rerun.print_usage(sys.stderr)
         rerun.exit(
@@ -1174,6 +1189,8 @@ def main(argv=None):
                     yaml=options.yaml,
                     completed_empty=options.completed_empty,
                     empty_asset=None if options.empty_asset is None else options.empty_asset[0],
+                    placement=None if options.placement is None
+                    else local._read_placement(options.placement),
                     **selection,
                 )
                 status = 0

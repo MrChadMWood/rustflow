@@ -123,6 +123,50 @@ Omit `--placement` for this shared default. If you configure placement for an
 ordinary DAG, a slot still needs the task's exact executable support and every
 required capability, even when the task has no hard route.
 
+### Materialize several assets as one placed executable unit (WP04)
+
+A non-subsettable producer that declares several assets is **one** task
+invocation. Placement applies to that whole executable unit: the outputs have
+no routes, selectors or worker policies of their own. Pass the same placement
+file to `flow materialize` for one standalone all-required producer with an
+artifact store, on SQLite or dedicated Unix-socket PostgreSQL:
+
+```sh
+flow materialize dag.py --db run.sqlite --artifact-root "$cas" --placement placement.json
+```
+
+In the SDK use `flow_sdk.local.materialize("dag.py", "run.sqlite",
+artifact_root=cas, placement=config)`. The producer's derived requirement is
+`artifact:managed`, because it writes every output through the managed local
+artifact store; withhold it with `"object_access": []` like any derived label.
+Authored `requires`, routes, groups, `supported` and `prefer` apply as for
+`flow run`. Omit `expected_revision`, `retain_offline` and `domains`; selection
+(`--asset`), `--completed-empty`, `--empty-asset`, `--yaml`, `semantic_yield`,
+prerequisites and followers are refused with placement.
+
+Impossible and offline-only configurations are refused before a database or
+artifact store is touched. Otherwise the create-only transaction binds the
+producer to revision 1 of the policy and registers the online slots. Each
+incompatible online slot then offers the native claim and is refused with its
+hard reasons, consuming no attempt or reservation; one compatible slot (a
+preferred one first) claims the whole invocation, and native acceptance
+publishes every output atomically, exactly as without placement. A partial or
+failed bundle publishes none of them.
+
+The report is the usual materialization report plus `placement`:
+`placement_revision`, the exact `invocation` and one `workers` row per profile
+with `worker`, `online`, `compatible`, `reasons`, `admitted` and, for online
+slots, `worker_incarnation`. `inspect-materialization` is unchanged. On SQLite,
+`flow inspect-placement RUN REVISION TASK WORKER_INCARNATION --db run.sqlite`
+(with `--attempt-epoch 1` for the admitted slot) reads the retained explanation
+for those selectors. There is no placement replacement or resume for this
+create-only database. Check this route with an exact wheel:
+
+```sh
+python3 -B tests/installed/ordinary_placed_materialization.py "$wheel"
+python3 -B tests/installed/ordinary_placed_materialization.py "$wheel" --postgres --image postgres:16.4
+```
+
 ### Evaluate a check against an exact accepted version
 
 Use an owner-approved UTF-8 text check on one accepted
