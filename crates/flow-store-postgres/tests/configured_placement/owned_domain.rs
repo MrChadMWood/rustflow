@@ -6,6 +6,127 @@ use flow_store_postgres::{
 };
 use std::{path::Path, time::Instant};
 
+#[test]
+#[ignore = "probe for the installed owned-domain fixture, after staging the inactive copy"]
+fn inactive_owned_copy_refuses_original_worker() {
+    use flow_model::native_task::Fence;
+
+    let source = std::env::var("RUSTFLOW_TEST_P21_SOURCE").unwrap();
+    let target = std::env::var("RUSTFLOW_TEST_P21_TARGET").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let config = |dsn: &str| {
+        let mut config: tokio_postgres::Config = dsn.parse().unwrap();
+        config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+        config
+    };
+    let until = || Instant::now() + Duration::from_secs(5);
+    let mut source_read = connect(&source);
+    let old = source_read.query_one(
+        "SELECT json_build_object(
+             'deployment', json_build_object('namespace', d.namespace, 'incarnation', d.incarnation),
+             'invocation', json_build_object('run', a.run, 'revision', a.revision, 'task', a.task),
+             'worker_incarnation', a.worker, 'attempt', a.id, 'epoch', a.epoch)::text,
+             s.domain, s.generation, a.placement_revision
+         FROM flow_native_v1.attempt a
+         JOIN flow_native_v1.scheduling_domain_admission s ON s.attempt = a.id
+         JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+         JOIN flow_native_v1.deployment d ON d.incarnation = w.deployment
+         WHERE a.task = 'a_hold' AND a.state = 'held' AND NOT d.active",
+        &[],
+    ).unwrap();
+    let old_fence: Fence = serde_json::from_str(old.get(0)).unwrap();
+    let old_grant = DomainGrant {
+        domain: old.get(1),
+        generation: old.get(2),
+        placement_revision: old.get(3),
+    };
+
+    let prepared: serde_json::Value = serde_json::from_str(
+        source_read
+            .query_one(
+                "SELECT convert_from(preview_completion, 'UTF8')
+             FROM flow_native_v1.attempt WHERE task = 'b_producer' AND state = 'complete'",
+                &[],
+            )
+            .unwrap()
+            .get(0),
+    )
+    .unwrap();
+    let accepted: Completion = serde_json::from_value(prepared["completion"].clone()).unwrap();
+    let accepted_bundle =
+        ResultBundle::parse(prepared["canonical_bundle"].as_str().unwrap().as_bytes()).unwrap();
+    assert_eq!(accepted.fence.deployment, old_fence.deployment);
+
+    let (fresh, active) = call(PostgresTasks::local_preview_recovery_status(&mut connect(
+        &target,
+    )));
+    assert_eq!(fresh.namespace, old_fence.deployment.namespace);
+    assert_ne!(fresh.incarnation, old_fence.deployment.incarnation);
+    assert!(!active);
+    let target_config = config(&target);
+    assert!(matches!(
+        Control::attach(
+            socket,
+            &target_config,
+            old_fence.deployment.clone(),
+            until()
+        ),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let mut control = call(Control::attach(
+        socket,
+        &target_config,
+        fresh.clone(),
+        until(),
+    ));
+    assert!(matches!(
+        control.claim_owned_ordinary(
+            &old_fence.invocation,
+            &old_fence.worker_incarnation,
+            1_000,
+            old_grant,
+            until(),
+        ),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+
+    let reader = call(PostgresTasks::attach(connect(&target), fresh.clone()));
+    assert_eq!(
+        call(reader.lookup(&accepted.commit)).unwrap().completion,
+        accepted
+    );
+    assert_eq!(
+        call(reader.lookup_bundle(&accepted.commit)),
+        Some(accepted_bundle)
+    );
+    let bundle = ResultBundle::new(
+        &fresh.namespace,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let late = Completion {
+        commit: format!("local:{}", old_fence.attempt),
+        fence: old_fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    assert_eq!(call(reader.lookup(&late.commit)), None);
+    let mut writer = call(Acceptance::attach(socket, &target_config, fresh, until()));
+    assert!(matches!(
+        writer.complete_installed_inline(&late, Some(&bundle), until),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(call(reader.lookup(&late.commit)), None);
+    println!(
+        "Original owned admission and late publication refused as Inactive; exact accepted receipt readable"
+    );
+}
+
 fn group(name: &str) -> TaskSelection {
     TaskSelection {
         groups: [GroupSelector {

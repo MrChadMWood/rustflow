@@ -10,6 +10,7 @@ from pathlib import Path
 from incremental_capture import canonical, digest
 from local_preview import ROOT, require
 from ordinary_capture_declaration import COLUMNS, DECLARATION, ROW, SCHEMA, STREAM, private_file
+from ordinary_landing_schema import ENCODING, FIELDS, V2
 from ordinary_rerun import install
 from postgres_preview import Journey
 
@@ -35,15 +36,18 @@ def journey(root, wheel, pg):
     declaration = private_file(root / "extract.py", DECLARATION)
     revised = private_file(root / "revised.py", DECLARATION + b"\n# Different definition.\n")
 
-    def operands(label, revision, after, through, coverage, *, pinned_declaration=None, crossed=False):
+    def operands(label, revision, after, through, coverage, *, pinned_declaration=None,
+                 crossed=False, columns=COLUMNS, rows=(ROW,)):
         raw = canonical({
-            "stream": STREAM, "sealed_through": through, "columns": COLUMNS, "changes": [ROW],
+            "stream": STREAM, "sealed_through": through, "columns": columns, "changes": rows,
         })
         snapshot = private_file(root / f"{label}.json", b"substituted snapshot" if crossed else raw)
         plan = {
             "version": 2 if pinned_declaration is not None else 1, "deployment": deployment,
             "expected_revision": revision, "after": after, "through": through,
-            "snapshot_sha256": digest(raw), "schema": SCHEMA, "coverage": coverage,
+            "snapshot_sha256": digest(raw),
+            "schema": digest(canonical(["fixture-order-columns-v1", columns])),
+            "coverage": coverage,
         }
         if pinned_declaration is not None:
             plan["declaration_sha256"] = digest(pinned_declaration.read_bytes())
@@ -55,6 +59,12 @@ def journey(root, wheel, pg):
             args.extend(("--declaration", path))
         return invoke("ordinary-poll", *args, code=code)
 
+    def landing(plan, commit, materialization, *, code=0):
+        return invoke(
+            "ordinary-receipt", "--plan", plan, "--landing-schema",
+            "--commit", commit, "--materialization", materialization, code=code,
+        )
+
     def retained():
         return pg.sql(DATABASE, """
             SELECT state, epoch, definition, inputs FROM flow_native_v1.invocation ORDER BY run;
@@ -62,7 +72,9 @@ def journey(root, wheel, pg):
             SELECT revision, next_cursor, commit_id FROM flow_native_v1.source_capture ORDER BY revision;
         """)
 
-    _, first_plan, first_snapshot = operands("batch", 0, 0, 1, "batch", pinned_declaration=declaration)
+    first_issued, first_plan, first_snapshot = operands(
+        "batch", 0, 0, 1, "batch", pinned_declaration=declaration,
+    )
     first = poll(first_plan, first_snapshot, declaration)
     require(first["status"] == "accepted" and first["revision"] == 1,
             "nonempty poll did not publish")
@@ -95,8 +107,15 @@ def journey(root, wheel, pg):
     cursor = digest(f"fixture-order-sequence-v1\0{STREAM}\0{2}".encode())
     require(cursor in retained(), "explicit empty poll did not advance the exact source cursor")
 
+    later_issued, later_plan, later_snapshot = operands(
+        "later", 2, 2, 3, "batch", columns=V2, rows=(dict(ROW, seq=3),),
+    )
+    later = poll(later_plan, later_snapshot)
+    [later_materialization] = later["materializations"]
+    later_exact = b'[{"seq":3,"order":"A-17","quantity":2}]'
+
     expected, held_plan, held_source = operands(
-        "held", 2, 2, 3, "batch", pinned_declaration=declaration, crossed=True,
+        "held", 3, 3, 4, "batch", pinned_declaration=declaration, crossed=True,
     )
     poll(held_plan, held_source, declaration, code=2)
     held = invoke("ordinary-receipt", "--plan", held_plan)
@@ -113,10 +132,53 @@ def journey(root, wheel, pg):
 
     first_snapshot.unlink()
     empty_snapshot.unlink()
+    later_snapshot.unlink()
     declaration.unlink()
-    (workspace / "cas").rename(root / "offline-cas")
     pg.sql("postgres", f"ALTER DATABASE {DATABASE} SET default_transaction_read_only = on")
-    for plan, snapshot, report in ((first_plan, first_snapshot, first), (empty_plan, empty_snapshot, empty)):
+
+    observed = landing(first_plan, first["commit"], materialization)
+    observed_later = landing(later_plan, later["commit"], later_materialization)
+    shape = {
+        "encoding": ENCODING, "fields": FIELDS,
+        "digest": digest(json.dumps([ENCODING, FIELDS], separators=(",", ":")).encode()),
+    }
+    for report, receipt in ((observed, first), (observed_later, later)):
+        require({key: value for key, value in report.items() if key != "landing"} == receipt,
+                "landing inspection changed the metadata receipt")
+        [expected_materialization] = receipt["materializations"]
+        require(report["landing"]["materialization"] == expected_materialization
+                and report["landing"]["schema"] == shape, "wrong exact landing or byte-derived shape")
+    require(observed["landing"]["artifact"] == artifact
+            and observed_later["landing"]["artifact"]["blob_digest"] == digest(later_exact)
+            and observed["schema"] == SCHEMA
+            and observed_later["schema"] == later_issued["schema"] != SCHEMA,
+            "source declarations and actual output artifacts did not retain their separate identities")
+
+    crossed_plan = private_file(root / "crossed-plan.json", canonical({
+        **first_issued, "snapshot_sha256": digest(b"wrong source pin"),
+    }))
+    landing(crossed_plan, first["commit"], materialization, code=2)
+    landing(first_plan, later["commit"], materialization, code=2)
+    landing(first_plan, first["commit"], later_materialization, code=2)
+    landing(empty_plan, empty["commit"], materialization, code=2)
+    landing(held_plan, later["commit"], later_materialization, code=2)
+
+    backup = root / "offline-blob"
+    blob.rename(backup)
+    landing(first_plan, first["commit"], materialization, code=2)
+    require(not blob.exists() and invoke("ordinary-receipt", "--plan", first_plan) == first,
+            "a missing blob was repaired or changed the metadata receipt")
+    backup.rename(blob)
+    require(landing(first_plan, first["commit"], materialization) == observed,
+            "restoring the exact bytes changed the observation")
+
+    cas = workspace / "cas"
+    cas.rename(root / "offline-cas")
+    landing(first_plan, first["commit"], materialization, code=2)
+    require(not cas.exists(), "landing inspection recreated the CAS")
+    for plan, snapshot, report in ((first_plan, first_snapshot, first),
+                                   (empty_plan, empty_snapshot, empty),
+                                   (later_plan, later_snapshot, later)):
         require(invoke("ordinary-receipt", "--plan", plan) == report, "reopen changed the receipt")
         require(poll(plan, snapshot) == report, "exact retry changed the original receipt")
     require(invoke("ordinary-receipt", "--plan", held_plan) == held, "readback changed the hold")

@@ -94,7 +94,7 @@ def configuration():
     }
 
 
-def journey(pg):
+def journey(pg, stale_fence_probe=None):
     case = Case(pg, "owned_install", True)
     case.source.write_text(SOURCE, encoding="utf-8")
     case.set_policy(configuration())
@@ -275,10 +275,10 @@ def journey(pg):
             "source-free inspection lost the final state")
     case.set_policy(newest)
     case.source.write_bytes(exact)
-    check_passive_restore(case, final, awakened, operator)
+    check_passive_restore(case, final, awakened, operator, stale_fence_probe)
 
 
-def check_passive_restore(case, final, owned, operator):
+def check_passive_restore(case, final, owned, operator, stale_fence_probe):
     pg = case.journey
     source = case.pg
     target = "owned_inactive_copy"
@@ -358,6 +358,7 @@ def check_passive_restore(case, final, owned, operator):
     require(all(after[key] == original[key] for key in original.keys() - identity_tables),
             "staging changed graph, roster, domain, attempt or receipt history")
 
+    recover(target, "activate", old, code=2)
     recover(target, "activate", fresh, code=2)
     recover(target, "copy", fresh, code=2)
     recover(target, "validate", old, code=2)
@@ -374,6 +375,19 @@ def check_passive_restore(case, final, owned, operator):
     require(stopped == {**owned, "deployment": {**owned["deployment"], "incarnation": fresh},
                         "active": False, "token": None},
             "source-free domain inspection changed the historical grant or exposed an operator token")
+    if stale_fence_probe:
+        proof = pg.command("native original-worker refusal", [
+            stale_fence_probe, "--ignored", "--exact", "--nocapture",
+            "configured_placement::owned_domain::inactive_owned_copy_refuses_original_worker",
+        ], env={
+            **pg.env,
+            "RUSTFLOW_TEST_P21_SOURCE": pg.flow_env(source)["RUSTFLOW_POSTGRES_DSN"],
+            "RUSTFLOW_TEST_P21_TARGET": pg.flow_env(target)["RUSTFLOW_POSTGRES_DSN"],
+            "RUSTFLOW_TEST_POSTGRES_SOCKET": str(pg.socket_file),
+        })
+        require("Original owned admission and late publication refused as Inactive" in proof,
+                "native original-worker probe did not run")
+        print(proof, end="", flush=True)
     require(history(target) == after and history(source) == original,
             "passive reads or refused commands changed original or copied history")
 
@@ -382,12 +396,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
+    parser.add_argument("--stale-fence-probe", type=Path, help="exact-cut local_preview_postgres test executable")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rf-owned-install-") as directory:
         pg = Journey(Path(directory), shutil.which("docker"))
         pg.install(args.wheel.resolve(strict=True))
         with pg.server(args.image, expected_major=16):
-            journey(pg)
+            journey(pg, args.stale_fence_probe.resolve(strict=True) if args.stale_fence_probe else None)
     print("PASS installed PostgreSQL owned domains: fresh handoff, held work, and validated inactive copy")
 
 

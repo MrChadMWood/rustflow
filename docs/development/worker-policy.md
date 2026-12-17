@@ -133,6 +133,16 @@ those pins and the settled scalar receipt/hold history before and after assignin
 a fresh inactive incarnation. It does not rewrite worker or attempt history or
 issue copy-side admission authority.
 
+The installed `ordinary_postgres_owned_domains` fixture can pair the stock
+inactive copy with an exact-cut `local_preview_postgres` test executable
+compiled with `--features unix-control`. Pass that executable with
+`--stale-fence-probe`. It reads the original owned worker, admission grant and
+attempt fence from the inactive source. Against the copy, the old attachment,
+claim and late completion are refused as inactive; a passive attachment under
+the new incarnation still reads the original accepted receipt. The installed
+fixture also refuses activation under either incarnation and compares the
+original and copied histories after all probes.
+
 ## Prebound SQLite and PostgreSQL commands
 
 `SqliteTaskStore::submit_placed` and `PostgresTasks::submit_placed` add a trusted,
