@@ -2628,7 +2628,13 @@ def explain(source, *, placement, task=None, worker=None, yaml=None):
         for slot, profile in profiles.items()
     }
     plan["placement"] = placement
-    result = _native((["explain", *_python_args(), *selector], _encode(plan)), capture=True)
+    result = _native(
+        (["explain", *_python_args(), *selector], _encode(plan)), capture=True, diagnostic=True,
+    )
+    # Expose only an exact bundled placement diagnostic, never child or OS details.
+    refusal = _placement_refusal(result)
+    if refusal is not None:
+        raise LocalCommandError(refusal)
     return _explain_report(result, expected)
 
 
@@ -3638,6 +3644,11 @@ _PLACEMENT_CAPACITY = (
     "impossible configuration: no compatible profile for ",
     "offline capacity: no online compatible profile for ",
 )
+_PLACEMENT_EXPLAINED = (
+    "invalid ordinary placement configuration: ",
+    "impossible configuration: owned domain ",
+)
+_PLACEMENT_EXPLANATION_LIMIT = 1 << 16
 
 
 def _placement_refusal(result):
@@ -3654,6 +3665,14 @@ def _placement_refusal(result):
     if message in _PLACEMENT_REFUSALS or any(
         message.startswith(start) and _identifier(message[len(start):])
         for start in _PLACEMENT_CAPACITY
+    ):
+        return message
+    # Route, coverage and owned-domain explanations name only validated
+    # configuration keys and reason codes on one printable ASCII line.
+    if (
+        message.startswith(_PLACEMENT_EXPLAINED)
+        and len(message) <= _PLACEMENT_EXPLANATION_LIMIT
+        and all(" " <= character <= "~" for character in message)
     ):
         return message
     return None
