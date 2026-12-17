@@ -12,6 +12,8 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
 };
 
 const TRIGGER: &str = "ordinary-sensor-v1:mapped-condition-v1:installed";
@@ -28,6 +30,18 @@ def evaluate(poll):
     data = json.loads(poll)
     with Path("bodies").open("a") as log:
         log.write("evaluated\n")
+    if data["source"] == "same-cut-wait":
+        from time import monotonic, sleep
+        if not data["mapped_request"]:
+            raise RuntimeError("the same-cut contender did not receive the eligible request")
+        waiting = Path("same-cut-proposal")
+        waiting.write_text(json.dumps({"revision": data["revision"], "request": data["mapped_request"]}))
+        waiting.rename("same-cut-ready")
+        deadline = monotonic() + 20
+        while not Path("same-cut-commit").exists():
+            if monotonic() >= deadline:
+                raise TimeoutError("same-cut winner did not commit")
+            sleep(0.01)
     allowed = data["mapped_request"]
     requests = [allowed, allowed] if allowed else []
     if data["source"] == "wrong":
@@ -69,7 +83,17 @@ impl Journey {
     }
 
     fn command(&self, verb: &str, profile: &Value, python: Option<&Path>) -> Output {
-        let path = self.file("command.json");
+        self.command_at(verb, profile, python, "command.json")
+    }
+
+    fn command_at(
+        &self,
+        verb: &str,
+        profile: &Value,
+        python: Option<&Path>,
+        filename: &str,
+    ) -> Output {
+        let path = self.file(filename);
         write_json(&path, profile);
         let mut command = Command::new(&self.flow);
         command.args(["sensor", verb]).arg(path);
@@ -128,6 +152,51 @@ impl Journey {
             "{output:?}"
         );
         assert_eq!((self.cursor(), self.requests()), before);
+    }
+
+    fn accept_same_cut_race(&self) -> Value {
+        let source = self.file("waiting-source");
+        write(&source, b"same-cut-wait");
+        let mut contender = self.config.clone();
+        contender["occurrence"] = json!("same-cut-contender");
+        contender["source"] = json!(source);
+        thread::scope(|scope| {
+            let loser = scope.spawn(|| {
+                self.command_at("evaluate", &contender, Some(&self.python), "contender.json")
+            });
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !self.file("same-cut-ready").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "same-cut contender did not start"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            // The contender holds a real evaluator fence and has already
+            // observed the same cut/cursor when the other command commits.
+            let winner = self.evaluate(&self.config);
+            write(&self.file("same-cut-commit"), b"");
+            let winner = accepted(winner);
+            let proposed: Value =
+                serde_json::from_slice(&fs::read(self.file("same-cut-ready")).unwrap()).unwrap();
+            assert_eq!(proposed["revision"], 3);
+            assert_eq!(winner["requests"], json!([proposed["request"]]));
+            let loser = loser.join().unwrap();
+            assert!(!loser.status.success(), "{loser:?}");
+            assert!(
+                String::from_utf8_lossy(&loser.stderr).contains("SENSOR_CURSOR_OR_FENCE_STALE"),
+                "{loser:?}"
+            );
+            assert_eq!(self.cursor().revision, 4);
+            let store = SqliteTaskStore::open_read_only(&self.file("native.db")).unwrap();
+            assert!(
+                store
+                    .lookup_trigger_evaluation(TRIGGER, "same-cut-contender")
+                    .unwrap()
+                    .is_none()
+            );
+            winner
+        })
     }
 
     pub(super) fn run(
@@ -194,6 +263,18 @@ impl Journey {
         journey.select(&wrong);
         journey.refuse(&journey.config, &journey.python, "SENSOR_BINDING_MISMATCH");
         let mut wrong = journey.original_selector.clone();
+        wrong["incarnation"] = deployment["incarnation"].clone();
+        assert_ne!(
+            wrong["incarnation"],
+            journey.original_selector["incarnation"]
+        );
+        journey.select(&wrong);
+        journey.refuse(
+            &journey.config,
+            &journey.python,
+            "MAPPED_CONDITION_CUT_UNAVAILABLE",
+        );
+        let mut wrong = journey.original_selector.clone();
         let mut other_workflow = eligible.workflow.to_owned();
         let last = other_workflow.pop().unwrap();
         other_workflow.push(if last == '0' { '1' } else { '0' });
@@ -234,7 +315,7 @@ impl Journey {
         bad["occurrence"] = json!("wrong-payload");
         bad["source"] = json!(journey.file("bad-source"));
         journey.refuse(&bad, &journey.python, "SENSOR_CONFLICT");
-        journey.original = accepted(journey.evaluate(&journey.config));
+        journey.original = journey.accept_same_cut_race();
         assert_eq!(journey.original["condition"], *report);
         let requests = journey.original["requests"].as_array().unwrap();
         assert_eq!(requests.len(), 1);
@@ -248,6 +329,13 @@ impl Journey {
             pending["requests"][0]["catalog_cut"],
             request["catalog_cut"]
         );
+
+        let mut duplicate = journey.config.clone();
+        duplicate["occurrence"] = json!("rediscovered-pending");
+        let pending_replay = accepted(journey.evaluate(&duplicate));
+        assert_eq!(pending_replay["requests"], journey.original["requests"]);
+        assert_ne!(pending_replay["receipt"], journey.original["receipt"]);
+        assert_eq!(journey.requests(), pending);
 
         let mut dispatch = journey.base();
         for field in ["target_plan", "target_task", "target_inputs"] {
@@ -269,7 +357,13 @@ impl Journey {
         assert_eq!(delivered_page["requests"][0]["pending"], false);
         assert!(delivered_page["requests"][0]["run"].is_string());
 
-        let mut duplicate = journey.config.clone();
+        let replay = accepted(journey.command(
+            "evaluate",
+            &duplicate,
+            Some(&journey.file("missing-python")),
+        ));
+        assert_eq!(replay, pending_replay);
+        assert_eq!(journey.requests(), delivered_page);
         duplicate["occurrence"] = json!("rediscovered");
         let same = accepted(journey.evaluate(&duplicate));
         assert_eq!(same["requests"], journey.original["requests"]);
@@ -281,8 +375,8 @@ impl Journey {
         assert_eq!(
             journey.cursor(),
             TriggerCursor {
-                revision: 5,
-                value: vec![5]
+                revision: 6,
+                value: vec![6]
             }
         );
         journey
