@@ -1915,6 +1915,71 @@ scoped backfills, or caller-chosen operation keys. These remain native checks.
 PostgreSQL successor refusal also follows from ordered delivery, not only from
 the held write scope.
 
+#### Installed lost acknowledgement, no-op merge and competing writers (R32-W10/W11/W13/P05)
+
+Each check below runs the exact wheel and injects faults at the process
+level. None of them adds a product hook.
+
+- Lost acknowledgement after destination commit (W10). On SQLite,
+  `protected_once_inbox.py` holds the native write lock and SIGKILLs an
+  append delivery after its inbox commit. `daily_backfill_campaign.py`
+  does the same to a `flow backfill apply` merge. After lease expiry, each
+  original is held. Repeating the append delivery is refused, and the
+  campaign's next day waits. `reconcile-inbox` or `flow backfill recover` then reads the
+  original destination receipt and settles the same attempt. An
+  undelivered authorized original stays held (`UNRESOLVED_DESTINATION`).
+  On PostgreSQL 16.4, `ordinary_postgres_ordered_inbox.py --reconcile`
+  and `ordinary_postgres_orders_merge.py [--restart-held]` block native
+  acceptance and SIGKILL `ordered-deliver` after its destination commit.
+  `ordered-recover` holds the original fence. In these cases, repeat
+  delivery returns the hold without an attempt, and an unavailable or
+  damaged destination does not settle the hold. Only `ordered-reconcile`
+  with the original receipt settles the same attempt and releases the
+  successor. A hold does not prove that the old process stopped.
+- No-op merge (W11). `noop_merge_consumption.py` runs the stock
+  `flow backfill` campaign. Its day 3 is a nonempty input that equals the
+  target rows. It then reads the native store and checks the following.
+  The confirmation reports `changed_rows: 0`. Its acceptance consumed
+  exactly that input in the campaign scope, with no capture, bundle or
+  materialization. Each destination receipt is one confirmed consumption.
+  On PostgreSQL, `ordinary_postgres_orders_merge.py` commits a zero-row
+  merge, loses its reply, and reconciles it. This advances consumption
+  without a new target materialization.
+- Competing writers of one target (W13). `competing_target_writers.py`
+  admits an append delivery of window B1, then stops its process (SIGSTOP)
+  after dispatch authorization and before its inbox write. While it is
+  stopped, deliveries of other windows (B2, B3) to the same target
+  incarnation are refused at epoch zero. They get no attempt, reservation
+  or append, in a fresh process too. B4 on another target incarnation is
+  admitted. After the original continues and completes, B2 and B3 are
+  admitted once each with later reservation generations. The installed
+  PostgreSQL stock targets do not reach this case. They reserve one fixed
+  resource per destination kind. Strict source order and the
+  per-consumer application key already serialize every writer of a kind,
+  so the PostgreSQL write-scope race is covered natively.
+- Remote submission with a lost reply (P05, native with an installed status
+  read). `run-ordered-s3-handoff.sh` runs with the installed venv and the
+  wheel commit (see
+  [the fixture note](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md)).
+  The destination is a separate PostgreSQL database reached over TCP. The
+  private adapter hides the reply after the destination commits.
+  Dispatch returns `Uncertain`, recovery holds the attempt, and a
+  read-only observer looks up the original operation. A repeat or an
+  alternate run spends no attempt and makes no destination call. The
+  installed private status reader reports `held` with
+  `launch_permitted: false`. The installed product has no public remote
+  submission route. Its protected destinations are owner-local SQLite
+  files.
+
+```sh
+python3 -B tests/installed/protected_once_inbox.py "$wheel"
+python3 -B tests/installed/noop_merge_consumption.py "$wheel"
+python3 -B tests/installed/competing_target_writers.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_ordered_inbox.py "$wheel" --reconcile
+python3 -B tests/installed/ordinary_postgres_orders_merge.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_orders_merge.py "$wheel" --restart-held
+```
+
 ### Protected required materializations
 
 SQLite trusted planners can pin a non-subsettable materialization contract and
