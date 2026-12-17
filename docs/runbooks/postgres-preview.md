@@ -187,6 +187,23 @@ successive attempts; these workers do not reconnect after a timed-out command.
 Closing the local connection does not prove that PostgreSQL rolled back or
 exited.
 
+Each control exchange (connection startup, an idle poll, a claim, a renewal or
+one completion transaction) must finish within one seventh of the lease: 5
+seconds for the 35-second lease. Renewals and completions are also limited to
+the remaining acknowledged lease, and PostgreSQL refuses a completion outside
+its live fence and lease, however slow the link. A session prepares its
+statements once, verifies the native schema format in full on first use, and
+checks a catalog fingerprint in every later transaction. It verifies the format
+in full again when the fingerprint changes and refuses a changed format before
+deciding anything. The opening of each transaction, the fingerprint and the
+deployment check share one network round trip. A steady idle poll takes 14
+round trips, a claim 16, a renewal 6 and an inline completion 33 over two
+transactions; creating or verifying the plan at launch takes 31 to 34. Exchange
+time scales with the round-trip time to the server.
+The [independent-host journey](../development/independent-host-emulation.md)
+passes with 25, 50 and 100 ms of added round-trip time. Slower links are
+unqualified, and a timed-out exchange still stops that worker.
+
 After any required artifact verification, the runner commits the exact
 completion envelope on the live original attempt before sending the final
 acceptance transaction. The envelope includes its fence, stable commit key,

@@ -242,7 +242,7 @@ pub(super) fn retain(
     let admission = admission(tx, id, namespace)?;
     let insert = tx.prepare("INSERT INTO flow_native_v1.once_guard VALUES ($1,$2,$3)")?;
     for target in admission.targets() {
-        tx.execute(
+        tx.execute_prepared(
             &insert,
             &[
                 &target.asset().as_str(),

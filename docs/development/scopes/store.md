@@ -1288,8 +1288,9 @@ concurrency or production settings:
   two fit strictly before the fixture's local cutoff (at most one if no more
   than 20 seconds remain from claim start). The 12.2-second task crosses the
   first lease on the positive path. Each renewal requests 35 seconds, clipped
-  by the native task cutoff. The owned exchange uses at most 900 ms or the prior
-  confirmed window if shorter. A late or failed ACK stops authority; there
+  by the native task cutoff. The owned exchange uses at most the exchange
+  budget (lease/7, 5 s for the 35 s lease) or the prior confirmed window if
+  shorter. A late or failed ACK stops authority; there
   is no renewal redial. Those sends share one startup. In the same supervision
   loop, a 720-second ceiling at this cadence could permit at most 71 sends
   strictly before cutoff, not 71 additional startups. Neither ceiling
