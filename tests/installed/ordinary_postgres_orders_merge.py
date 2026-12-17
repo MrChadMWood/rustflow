@@ -24,7 +24,8 @@ COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
 def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False,
-            sensor=False, sensor_paged=False, restart_held=False, paused_held=False, once_cases=False):
+            sensor=False, sensor_paged=False, restart_held=False, paused_held=False, once_cases=False,
+            sensor_race=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -180,6 +181,14 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         wake(2, 0, "orders-v2", code=2)
         wake(2, 0, "orders-v1", target=audit, code=2)
         wake(40 if sensor_paged else 5, 0, "orders-v1", code=2)
+        if sensor_race:
+            def wake_command(cut, revision):
+                return args("ordered-sensor-wake", "--plan", first, "--cut", str(cut),
+                            "--target-incarnation", merge["target_incarnation"],
+                            "--expected-revision", str(revision), "--reader", "orders-v1")
+
+            race_wakes(pg, env, wake_command, native)
+            return
         with ThreadPoolExecutor(max_workers=2) as pool:
             competing = list(pool.map(lambda _: wake(2, 0, "orders-v1"), range(2)))
         fresh, replay = sorted(competing, key=lambda result: result["replayed"])
@@ -497,6 +506,112 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
                 empty_capture, (merge, changed_capture, successor), (other,))
 
 
+HOLDER = "rf-sensor-race-holder"
+# Hold the deployment row that every native write transaction shares, without
+# changing it, until two other sessions wait behind it (at most 30 s).
+HOLD_DEPLOYMENT = """\
+BEGIN;
+SELECT pg_backend_pid() FROM flow_native_v1.deployment WHERE singleton FOR UPDATE;
+DO $$
+DECLARE waiting int; started timestamptz := clock_timestamp();
+BEGIN
+  LOOP
+    PERFORM pg_stat_clear_snapshot();
+    SELECT count(*) INTO waiting FROM pg_stat_activity
+      WHERE datname = current_database() AND pid <> pg_backend_pid()
+        AND cardinality(pg_blocking_pids(pid)) > 0;
+    EXIT WHEN waiting >= 2;
+    IF clock_timestamp() - started > interval '30 seconds' THEN
+      RAISE EXCEPTION 'two sensor wakes did not contend';
+    END IF;
+    PERFORM pg_sleep(0.005);
+  END LOOP;
+END $$;
+SELECT json_agg(json_build_object('pid', pid, 'blocked_by', pg_blocking_pids(pid), 'query', query))
+  FROM pg_stat_activity
+  WHERE datname = current_database() AND pid <> pg_backend_pid()
+    AND cardinality(pg_blocking_pids(pid)) > 0;
+COMMIT;
+"""
+
+
+def gated(pg, env, commands):
+    """Run two public commands that both wait on one held row, then release them together."""
+    holder = subprocess.Popen(
+        [*pg.docker, "exec", "-i", "--env", f"PGAPPNAME={HOLDER}", pg.name, "psql", "-h", "/run/rustflow",
+         "-U", "postgres", "-d", DATABASE, "-XAtq", "-v", "ON_ERROR_STOP=1"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=pg.env,
+    )
+    try:
+        holder.stdin.write(HOLD_DEPLOYMENT)
+        holder.stdin.close()
+        wait_for(lambda: pg.sql(DATABASE, "SELECT count(*) FROM pg_stat_activity "
+                                f"WHERE application_name = '{HOLDER}' AND query LIKE 'DO $$%'").strip() == "1"
+                 or holder.poll() is not None, "lock holder did not take the deployment row")
+        require(holder.poll() is None, "lock holder exited early")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda command: subprocess.run(command, env=env, cwd=pg.root, capture_output=True,
+                                               text=True, timeout=90, check=False),
+                commands))
+        out, err = holder.communicate(timeout=30)
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
+    require(holder.returncode == 0, f"lock holder failed: {err}")
+    holder_pid, waiters = out.strip().splitlines()
+    waiters = json.loads(waiters)
+    require(len(waiters) == 2 and all(int(holder_pid) in row["blocked_by"]
+                                      and "flow_native_v1.deployment" in row["query"] for row in waiters),
+            f"expected two wake sessions waiting on the held deployment row: {waiters}")
+    return results, waiters
+
+
+def race_wakes(pg, env, wake_command, native):
+    """R32-P09: two different public wakes of one cursor revision; at most one advances it."""
+    def head():
+        return native("""
+            SELECT h.revision, count(DISTINCT e.evaluation_id), count(DISTINCT i.request_key),
+                   max(convert_from(e.cursor, 'UTF8')::json -> 'origin' ->> 'cut')
+                     FILTER (WHERE e.revision = h.revision)
+            FROM flow_native_v1.trigger_head h
+            LEFT JOIN flow_native_v1.trigger_evaluation e USING (trigger_key)
+            LEFT JOIN flow_native_v1.trigger_request_intent i USING (trigger_key)
+            WHERE starts_with(h.trigger_key, 'ordered-merge-sensor-v1:')
+            GROUP BY h.revision
+        """)
+
+    for revision, cuts, requests in ((0, (1, 2), 1), (1, (2, 3), 1)):
+        before = head()
+        require(before == ("" if revision == 0 else f"{revision}|{revision}|1|{previous}"),
+                f"unexpected sensor head before round {revision}: {before!r}")
+        commands = [wake_command(cut, revision) for cut in cuts]
+        results, waiters = gated(pg, env, commands)
+        codes = [result.returncode for result in results]
+        require(sorted(codes) == [0, 2], f"expected one accepted wake and one refusal: {results}")
+        winner = codes.index(0)
+        loser = 1 - winner
+        wake = json.loads(results[winner].stdout)["wake"]
+        require(not wake["replayed"] and wake["revision"] == revision + 1,
+                f"the winner did not advance revision {revision}: {wake}")
+        require((wake["request"] is not None) == (revision == 0)
+                and wake["awaiting_confirmation"] == (revision == 1),
+                f"unexpected wake decision: {wake}")
+        require(not results[loser].stdout, "the refused wake produced a receipt")
+        after = head()
+        require(after == f"{revision + 1}|{revision + 1}|{requests}|{cuts[winner]}",
+                f"round {revision}: expected one evaluation at the winner's cut, got {after!r}")
+        # Neither the refused origin nor a replay changes the retained decision.
+        pg.command("refused wake retry", commands[loser], env=env, code=2)
+        replay = json.loads(pg.command("winning wake replay", commands[winner], env=env))["wake"]
+        require(replay == {**wake, "replayed": True} and head() == after,
+                "retry or replay changed the retained sensor decision")
+        print(f"PostgreSQL sensor round {revision}: cut {cuts[winner]} won, cut {cuts[loser]} refused; "
+              f"waiters {json.dumps(waiters, sort_keys=True)}", flush=True)
+        previous = cuts[winner]
+
+
 def interrupt_confirmation(pg, env, command, committed):
     def native(sql):
         return pg.sql(DATABASE, sql).strip()
@@ -661,6 +776,8 @@ def main():
                        help="as --restart-held, and refuse repeat of held and settled once-only deliveries")
     parser.add_argument("--scheduled", action="store_true",
                         help="capture the stock windows through explicit retained PostgreSQL wakes")
+    extra.add_argument("--sensor-race", action="store_true",
+                       help="race two different sensor wakes of one revision behind a held row and stop")
     parser.add_argument("--sensor", action="store_true",
                         help="join scheduled capture to the same protected merge through sensor requests")
     options = parser.parse_args()
@@ -675,16 +792,18 @@ def main():
             pg = Journey(root, docker)
             restart_held = options.restart_held or options.paused_held or options.once_cases
             with pg.server(options.image, persistent=restart_held):
-                sensor = options.sensor or options.sensor_paged
+                sensor = options.sensor or options.sensor_paged or options.sensor_race
                 journey(root, wheel, pg, late_trigger=options.late_receipt_trigger,
                         scheduled=options.scheduled or sensor, sensor=sensor, sensor_paged=options.sensor_paged,
                         restart_held=restart_held, paused_held=options.paused_held,
-                        once_cases=options.once_cases)
+                        once_cases=options.once_cases, sensor_race=options.sensor_race)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
     variant = " with late receipt-trigger refusal" if options.late_receipt_trigger else ""
-    if options.sensor_paged:
+    if options.sensor_race:
+        variant += " racing two sensor wakes of one revision"
+    elif options.sensor_paged:
         variant += " through retained paged sensor handoff"
     elif options.sensor:
         variant += " from scheduled capture through retained sensor handoff"

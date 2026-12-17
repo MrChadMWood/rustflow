@@ -392,6 +392,8 @@ JOURNEYS = (
             journey("ordinary_sensor_atomic", "--cursor-reset", name="ordinary-sensor-cursor-reset"),
             journey("ordinary_sensor_atomic", "--multiple-targets", name="ordinary-sensor-multiple-targets"),
             journey("ordinary_sensor_atomic", "--dispatch", name="ordinary-sensor-dispatch"),
+            journey("ordinary_sensor_atomic", "--rounds", name="ordinary-sensor-rounds"),
+            journey("ordinary_sensor_atomic", "--exact-cut", name="ordinary-sensor-exact-cut"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             postgres("control_all_done"),
             journey("ordinary_hooks"),
@@ -563,6 +565,10 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_orders_merge", "--sensor-paged",
                 name="postgres-paged-ordered-merge-sensor",
+            ),
+            journey(
+                "ordinary_postgres_orders_merge", "--sensor-race",
+                name="postgres-ordered-merge-sensor-race",
             ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),

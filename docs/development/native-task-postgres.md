@@ -794,6 +794,11 @@ then race proposals with different cursors and different payloads for one
 shared request key, first on a new head and then on an established one. Each
 round has exactly one acceptance; every other contender and a later retry are
 stale and leave no evaluation, link or intent.
+The installed `tests/installed/ordinary_postgres_orders_merge.py --sensor-race`
+lane uses the public `flow capture ordered-sensor-wake` route instead of these
+fixtures. Two different wakes for one revision wait on the deployment row inside
+their write transactions. Exactly one advances the head; the loser exits 2, and
+retry or replay changes nothing.
 
 The third test (`native_worker_postgres::join_running_workers`) uses a separate
 fresh database on the same server. Test subprocesses inherit one
