@@ -281,6 +281,23 @@ waiter in `pg_blocking_pids` before releasing a separate session's row lock.
 These are native prebound tests on one database. They do not test installed
 derivation of object requirements, independent hosts or task-domain ownership.
 
+### Drain, revocation and hard-pin failover in configured mode (WP10, WP12)
+
+Owned domains fix capabilities and routes, so these cases use configured
+(shared) placement. A complete replacement snapshot that omits an incarnation
+or withdraws its capability is the drain: the omitted incarnation admits
+nothing more, while its admitted attempts keep their fences and revisions.
+Explicit revocation is the ordinary per-task cancellation, which converts an
+active attempt into a native hold; it is not a placement operation. A
+single-slot route is a hard pin. Alternatives in the route, or an explicit
+reroute in a later snapshot, are the only failover, and each claim still
+re-evaluates every hard reason. The installed
+`tests/installed/ordinary_placement.py --drain-failover` journey runs both on
+SQLite and the dedicated-socket PostgreSQL fixture. See the
+[runbook](../runbooks/ordinary-placement.md#drain-a-slot-change-capabilities-or-revoke-one-task).
+Failover here is a declared offline profile and a trusted policy edit, not
+observed liveness or automatic detection of an absent worker.
+
 ### PostgreSQL same-slot replacement (WP14, native)
 
 `register_worker("loader")` allocates a fresh incarnation on every call; the

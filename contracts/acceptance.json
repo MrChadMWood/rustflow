@@ -1686,8 +1686,13 @@
       "task_ids": [
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --drain-failover && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres --image postgres:16.4 --drain-failover",
+        "covers": "Configured placement on local SQLite and dedicated-socket PostgreSQL. Two original slots each hold an admitted scalar body while a source-exact replacement policy withdraws one slot's capability and marks both original slots offline. The replacement installs revision 2 while the original runner is live: offline-only work and a consumer that becomes ready later are admitted only by the replacement under revision 2, and the original incarnations are reported worker_not_accepted. The unrevoked admitted task completes on its original fence and revision. Explicit per-task cancellation turns the other admitted attempt into a held fence that refuses its late result; dependents are blocked, and a later policy revision neither clears the hold nor redispatches it. Every body ran once.",
+        "limitations": "Configured (shared) scalar placement in one local cohort per command; owned domains fix capabilities and routes and are not exercised here. Drain is a trusted complete policy replacement, not a liveness-driven drain. Cancellation does not stop the paused body. No independent-host workers or protected dispatch.",
+        "inputs": "Exact Linux CPython preview wheel and a disposable cached PostgreSQL 16.4 Unix-socket fixture."
+      }
     },
     {
       "acceptance_id": "R32-WP11",
@@ -1721,8 +1726,13 @@
       "task_ids": [
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --drain-failover && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres --image postgres:16.4 --drain-failover",
+        "covers": "On local SQLite and dedicated-socket PostgreSQL a task hard-pinned by a single-slot group route waits at epoch zero with no attempt while its slot is declared offline, although an idle online peer with the required capability runs independent work and is denied with slot_mismatch. Without retain_offline the same policy is refused as offline capacity without changing the store. A configured failover route to a standby lacking the capability installs a revision that still leaves the task waiting (missing_capability); a later revision with an eligible standby admits the exact invocation once at epoch 1 under that revision, preserving the peer's receipt.",
+        "limitations": "Absence is a declared offline profile in a trusted policy, not observed liveness or automatic failure detection; failover is a configured route alternative or explicit policy replacement. Configured scalar placement in one local cohort per command; no owned domains, independent hosts or protected dispatch.",
+        "inputs": "Exact Linux CPython preview wheel and a disposable cached PostgreSQL 16.4 Unix-socket fixture."
+      }
     },
     {
       "acceptance_id": "R32-WP13",
