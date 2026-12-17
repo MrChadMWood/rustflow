@@ -7,8 +7,10 @@ use flow_model::{
     },
     ordinary_object::{AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
+    protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_store::native_task::PreviewOnceScopes;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
     PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
@@ -119,6 +121,7 @@ pub(crate) enum Error {
     RerunUncertain(String),
     RerunMissingSuccess(String),
     RerunLinkedSource,
+    RerunOnceOnly(String),
     RepairMismatch,
     DatabasePath,
     Postgres,
@@ -176,6 +179,7 @@ impl Error {
             Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
             Self::AssetSelection(key) => return format!("no declared producer for asset {key}").into(),
+            Self::RerunOnceOnly(task) => return format!("selected task {task} declares a once-only scope; its retained admission forbids another execution, so resolve it on the original database with flow recovery").into(),
             Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
             Self::RerunMissingSuccess(task) => return format!("omitted prerequisite {task} lacks exact retained success").into(),
             Self::RerunLinkedSource => "a linked rerun cannot be the source of another rerun",
@@ -235,6 +239,9 @@ impl From<PreviewRerunError> for Error {
                 Self::RerunMissingSuccess(task)
             }
             PreviewRerunError::LinkedSource => Self::RerunLinkedSource,
+            PreviewRerunError::OnceOnly(task) if wire::identifier(&task) => {
+                Self::RerunOnceOnly(task)
+            }
             _ => Self::Native,
         }
     }
@@ -1184,6 +1191,7 @@ fn command() -> Result<u8> {
         } => {
             let mut plan = Plan::read_linked(io::stdin().lock())?;
             if plan.has_all_done()
+                || plan.has_once()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
                 || !supports_linked_objects(&plan, true)
@@ -1303,6 +1311,14 @@ fn command() -> Result<u8> {
             }
             let mut link = if let Some(named) = &original.named {
                 named.prepare_rerun(&source, &original, &selected[0])?
+            } else if let Some(once) = original.once_scopes()? {
+                source.prepare_local_preview_once_selection(
+                    &original.submissions(),
+                    &selected,
+                    include_downstream,
+                    include_upstream,
+                    &once,
+                )?
             } else {
                 source.prepare_local_preview_selection(
                     &original.submissions(),
@@ -2232,6 +2248,20 @@ where
             .then(|| graph.input_bindings());
             if let Some(named) = &graph.named {
                 named.bind(&mut store, mode, graph, cas.ok_or(Error::Artifact)?)?;
+            } else if let Some(once) = graph.once_scopes()? {
+                match mode {
+                    Mode::Run => store.sqlite_mut()?.submit_local_preview_once_plan(
+                        &tasks,
+                        environment,
+                        inputs.as_ref(),
+                        &once,
+                    )?,
+                    Mode::Resume => store
+                        .sqlite()?
+                        .verify_local_preview_once_plan(&tasks, inputs.as_ref(), &once)
+                        .map_err(|_| Error::ResumeMismatch)?,
+                    Mode::LinkedResume => return Err(Error::Usage),
+                }
             } else {
                 match (mode, graph.deferral_root()) {
                     (Mode::Run, _) => store.submit_local_preview_plan(
@@ -2642,7 +2672,14 @@ impl Entry<'_> {
         PreviewSubmission {
             invocation: &self.invocation,
             predecessors: &self.predecessors,
-            retry: self.task.retry,
+            // Once-only admission forbids automatic repeat after dispatch, so
+            // the native plan retains no RetryPolicy for a once task. The
+            // authored declaration stays pinned by the plan revision.
+            retry: if self.task.once.is_some() {
+                None
+            } else {
+                self.task.retry
+            },
         }
     }
 }
@@ -2757,6 +2794,36 @@ impl<'a> Graph<'a> {
             .iter()
             .map(|entry| (entry.task.name.clone(), entry.task.inputs.clone()))
             .collect()
+    }
+
+    /// Complete declared once-only scopes, keyed by task, in the preview namespace.
+    fn once_scopes(&self) -> Result<Option<PreviewOnceScopes>> {
+        let namespace = StableKey::new(NAMESPACE).map_err(|_| Error::Contract)?;
+        let mut scopes = PreviewOnceScopes::new();
+        for entry in &self.entries {
+            let Some(declared) = &entry.task.once else {
+                continue;
+            };
+            let writes = declared
+                .iter()
+                .map(|scope| {
+                    Ok(WriteScope::Asset {
+                        asset: StableKey::new(&scope.asset).map_err(|_| Error::Contract)?,
+                        partition: scope
+                            .partition
+                            .as_deref()
+                            .map(StableKey::new)
+                            .transpose()
+                            .map_err(|_| Error::Contract)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            scopes.insert(
+                entry.task.name.clone(),
+                WriteSet::new(namespace.clone(), &writes).map_err(|_| Error::Contract)?,
+            );
+        }
+        Ok((!scopes.is_empty()).then_some(scopes))
     }
 
     fn submissions(&self) -> Vec<PreviewSubmission<'_>> {

@@ -355,6 +355,47 @@ fn projects_only_an_explicit_scalar_loss_policy() {
 }
 
 #[test]
+fn projects_canonical_once_scopes_and_rejects_unsupported_combinations() {
+    let source = format!(
+        "{HEADER}{SEED}  finish: {{callable: tasks.finish, after: [seed], retry: {{delay_ms: 5}}, \
+         once: [{{partition: d2, asset: 'wh:orders'}}, {{asset: 'wh:audit'}}]}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name": "finish", "inputs": {}, "after": ["seed"], "retry": {"delay_ms": 5},
+             "once": [{"asset": "wh:audit"}, {"asset": "wh:orders", "partition": "d2"}]},
+            {"name": "seed", "inputs": {}}
+        ])
+    );
+    for (declaration, code) in [
+        ("once: []", "YAML_INVALID_ONCE"),
+        ("once: {asset: 'a b'}", "YAML_INVALID_ONCE"),
+        (
+            "once: [{asset: a}, {asset: a, partition: p}]",
+            "YAML_INVALID_ONCE",
+        ),
+        (
+            "once: {asset: a, loss_policy: retry_safe}",
+            "YAML_UNKNOWN_FIELD",
+        ),
+        (
+            "once: {asset: a}, loss_policy: retry_safe",
+            "YAML_INVALID_ONCE",
+        ),
+        ("once: {asset: a}, deadline_at_ms: 250", "YAML_INVALID_ONCE"),
+    ] {
+        let source = format!("{HEADER}  seed: {{callable: tasks.seed, {declaration}}}\n");
+        let error = validate_ordinary_yaml(&source).unwrap_err();
+        assert!(
+            format!("{error:?}").contains(code),
+            "{declaration}: {error:?}"
+        );
+    }
+}
+
+#[test]
 fn rejects_malformed_retry_at_the_policy_field() {
     for (policy, code, suffix, token) in [
         ("false", "YAML_EXPECTED_MAPPING", "", "false"),

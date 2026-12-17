@@ -66,6 +66,65 @@ The opt-in covers resuming the original database after runner loss; copy and
 restore with the opt-in are outside this journey. PostgreSQL recovery
 commands refuse opted-in graphs, including activation of an inactive dump/load.
 
+## Require manual recovery for a once-only scope
+
+On Linux with SQLite, declare the asset or partition a task's effect covers
+when RustFlow must never start it again automatically after it may have
+acted:
+
+```python
+from flow_sdk.local import task
+
+
+@task(once={"asset": "warehouse:orders", "partition": "2026-11-29"})
+def load_orders():
+    ...
+
+
+@task(once=[{"asset": "warehouse:audit"}, {"asset": "warehouse:orders", "partition": "2026-11-30"}])
+def load_next_day():
+    ...
+```
+
+Omit `partition` to cover the whole asset, which overlaps all of its
+partitions. Keys use 1–128 letters, digits, `_`, `-`, `.` or `:`; a task
+lists at most eight scopes, and scopes in one DAG must not overlap. In an
+[ordinary YAML DAG](ordinary-yaml.md#require-manual-recovery-for-a-once-only-scope)
+use the same mapping, or list of mappings, under `once:`.
+
+RustFlow records the admission before the body can start and keeps it after
+success or failure:
+
+- If the worker is lost, the task is held (`flow inspect` shows `held`) with
+  reason `prior_dispatch_unresolved`. Lease expiry, `flow resume`, concurrent
+  resumes and restarts do not release it, and downstream tasks stay blocked.
+- A `retry` policy on the task never repeats it. A `RetryTask` failure is
+  final and keeps the scope reserved.
+- `flow rerun` refuses any selection that would execute a once task again,
+  including through `--include-downstream` or `--include-upstream`, before
+  it creates a target. Unrelated tasks can still rerun and read the once
+  task's accepted value. Changing or removing the declaration makes `flow
+  resume` and `flow rerun` refuse the edited DAG.
+- Independent scopes and tasks continue in the same run.
+
+Inspect and resolve the hold with the commands in the next section:
+`flow recovery list "$DB" --limit 10`, `flow recovery hold "$DB"
+local-preview-v1 "$REVISION" "$TASK"`, and `release-without-repeat` to
+release exclusion while keeping the once admission. The revision is the
+`parent_revision` reported by `flow rerun ... --dry-run` for an unaffected task.
+No command in this release authorizes another attempt of a once scope on
+this route; reconcile the external effect yourself and keep or release the
+hold.
+
+The admission belongs to the database. A new `flow run` against the same
+database is refused, but a different database is a separate deployment and
+does not see the hold. Keep one authoritative database per protected target.
+The declaration requires an unconfigured scalar SQLite `run`, `resume` or
+`rerun`: PostgreSQL, configured placement, managed outputs, artifacts,
+named outputs, assets, control rules, deadlines, checkpoint deferral,
+`loss_policy`, extended retry budgets and recovery copy are refused.
+Native fencing does not stop an old process or prove its effects.
+
 ## Release protected exclusion without permission to repeat
 
 On Linux with local SQLite or a dedicated local PostgreSQL 16 deployment, the

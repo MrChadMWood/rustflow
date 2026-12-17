@@ -189,11 +189,12 @@ destination receipt then settles the day, and later days apply in order.
 
 On this route a backfill is refused by campaign ownership of the target scope
 (one campaign per scope and one bound destination scope), not by the hold.
-Retry policies remain limited to ordinary routes without declared writes;
-protected and scoped routes refuse them, so no RetryPolicy can attach to a held
-write scope. Fresh ordinary `flow run` stores are separate deployments. Native
-once-only new-run and backfill exclusion over a held scope is R32-P30. This
-journey covers neither independent hosts nor physical stop of a lost process.
+The ordinary part of this journey uses a declared once-only scope with an
+authored RetryPolicy (see [declared once-only scopes](#declared-once-only-scopes-on-the-ordinary-sqlite-route)):
+the policy never repeats the held task. Fresh ordinary `flow run` stores are
+separate deployments. Native once-only new-run and backfill exclusion over a
+held scope is R32-P30. This journey covers neither independent hosts nor
+physical stop of a lost process.
 
 ### Stock named-slot selection (R32-M3-02)
 
@@ -1535,6 +1536,36 @@ declarations; fresh activation does not rekey them. The route requires a
 trusted submitter to bind the complete stable write set. It does not infer
 once-only history from earlier ordinary work, and adds no public planner,
 worker discovery, or override route.
+
+#### Declared once-only scopes on the ordinary SQLite route
+
+The public `once` task declaration (Python `@task(once=...)`, YAML `once:`)
+binds that same model to the unconfigured ordinary scalar SQLite route.
+`submit_local_preview_once_plan` inserts the fresh plan with each declared
+task's complete write set, `once_only = 1` and no retained RetryPolicy, in one
+transaction. `verify_local_preview_once_plan` and
+`prepare_local_preview_once_selection` compare every declaration exactly; a
+removed or edited declaration is a resume or rerun mismatch, never an
+ordinary task. One plan may not declare overlapping scopes. The ordinary
+`claim` admits a declared task only at epoch zero, through the common
+reservation and guard transaction (`once::retain`), so lease expiry leaves the
+normal `PriorDispatchUnresolved` hold with an unreleased reservation and a
+retained guard. Success releases exclusion and keeps the guard. A classified
+`RetryTask` is not retried (`record_preview_retry` returns false), so the
+failure is terminal and keeps the reservation (`AcceptedFailure` hold).
+Ordinary readiness adds first-admission once candidates from a separate scan
+(`preview_once::ready`) because the stored ordinary index excludes once rows.
+A rerun whose executed selection, including any expansion, names a declared
+task is refused before a target exists (`PreviewRerunError::OnceOnly`).
+
+The admission namespace is the database. A fresh `flow run` database is a
+separate deployment and shares no guards; within a database the single
+ordinary run is never resubmitted. Configured placement, managed objects,
+artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
+deferral, `loss_policy`, assets and extended retry budgets are refused with
+`once`. PostgreSQL, inactive recovery copy (`preview_recovery.sql` refuses
+once rows), backfill campaigns and deliberate-repeat recording are not part
+of this route.
 
 SQLite and PostgreSQL also provide trusted `submit_gated_once` and `reserve_gated_once`.
 The reservation persists guards and the reserved gate together; only a fresh,

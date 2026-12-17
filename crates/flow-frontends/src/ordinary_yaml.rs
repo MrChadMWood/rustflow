@@ -224,6 +224,50 @@ pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {
     Ok(policy)
 }
 
+/// Canonical once-only scopes: one mapping or a list of one to eight
+/// distinct, non-overlapping `{asset, partition?}` mappings of native keys.
+pub(crate) fn once_scopes(node: &Node) -> Result<Value, Error> {
+    let invalid = |node: &Node| asset_authoring::fail(node, "YAML_INVALID_ONCE");
+    let items: Vec<&Node> = match &node.kind {
+        Kind::List(items) => items.iter().collect(),
+        _ => vec![node],
+    };
+    if !(1..=8).contains(&items.len()) {
+        return Err(invalid(node));
+    }
+    let mut scopes = Vec::new();
+    for item in items {
+        let fields = asset_authoring::fields(item, &["asset", "partition"], &["asset"])?;
+        let key = |entry: &crate::document::Entry| {
+            asset_authoring::text(&entry.node)
+                .ok()
+                .filter(|text| flow_model::native_task::valid_key(text))
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(&entry.node))
+        };
+        let asset = key(&fields["asset"])?;
+        let partition = fields.get("partition").map(key).transpose()?;
+        scopes.push((asset, partition));
+    }
+    scopes.sort();
+    for (index, (asset, partition)) in scopes.iter().enumerate() {
+        if scopes[..index].iter().any(|(other, slice)| {
+            other == asset && (slice.is_none() || partition.is_none() || slice == partition)
+        }) {
+            return Err(invalid(node));
+        }
+    }
+    Ok(Value::Array(
+        scopes
+            .into_iter()
+            .map(|(asset, partition)| match partition {
+                Some(partition) => json!({"asset": asset, "partition": partition}),
+                None => json!({"asset": asset}),
+            })
+            .collect(),
+    ))
+}
+
 pub(crate) fn deadline_at_ms(node: &Node) -> Result<i64, Error> {
     if let Kind::Scalar(Scalar::Int(integer)) = &node.kind
         && let Ok(timestamp) = integer.parse::<i64>()
@@ -378,6 +422,9 @@ pub(crate) fn project(
         }
         if let Some(loss_policy) = producer.get("loss_policy") {
             task["loss_policy"] = loss_policy.clone();
+        }
+        if let Some(once) = producer.get("once") {
+            task["once"] = once.clone();
         }
         if let Some(deadline) = producer.get("deadline_at_ms") {
             task["deadline_at_ms"] = deadline.clone();
