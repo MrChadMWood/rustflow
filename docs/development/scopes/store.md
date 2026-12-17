@@ -18,6 +18,38 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Partial multi-output physical writes (R32-P08)
+
+A required multi-output materialization batch is one native bundle. Local
+artifact installs happen outside the writer transaction, one output at a time,
+so a producer can leave some output bytes durable when a later install fails.
+On SQLite and PostgreSQL, `complete_local_materializations` verifies every
+referenced output before it accepts any of them. With no, some, or damaged
+required bytes it records no receipt, materialization, outbox event or
+reservation release, and every key stays `in_flight`. A bundle naming only the
+durable outputs conflicts with the pinned required set. The SQLite CAS-staging
+observation is passive and does not settle the attempt.
+
+The original live fence can still accept the same complete bundle once all
+bytes are durable. Replay returns the same receipt. Afterwards, other bytes
+under that commit conflict, while another commit or a failed completion is
+stale, and no new claim is admitted. Unreferenced bytes stay orphans. The
+installed `materialize` runner does not retry staging. After a staging error it
+leaves the original attempt unsettled, as described in the local preview
+runbook. Exact backup repair applies only to an accepted batch.
+
+User writes outside managed artifacts are separate external effects. A native
+failure or hold after such a write records native state only. It neither undoes
+the write nor reports it as published.
+
+Focused checks are
+`native_task::preview_materialization::tests::partial_physical` (SQLite) and
+`partial_physical_batch_publishes_nothing_then_converges_on_one_set` in
+`flow-store-postgres --test preview_materialization_postgres` (ignored, needs
+`RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_PARTIAL` on a fresh database).
+`tests/installed/ordinary_multi_materialization.py` covers the installed
+journey on both backends.
+
 ### Stock SQLite keyed child admission (R32-S18)
 
 `submit_local_keyed_child_plan` installs one unconfigured stock producer and

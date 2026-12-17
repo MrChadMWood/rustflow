@@ -6,6 +6,7 @@ use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
 mod check_binding;
 mod completed_empty;
 mod mixed;
+mod partial_physical;
 mod restore_target;
 
 const ASSET: &str = "warehouse:preview/rows";
