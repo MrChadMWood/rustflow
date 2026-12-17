@@ -385,4 +385,6 @@ def lower_manifest(manifest: dict[str, Any], context: dict[str, Any], *, import_
         )
         graph._keyed_expansions = declaration["templates"]
         graph._edges = edges
-    return graph.definition(context)
+    # Preserve both pins as authored. The native Definition validator checks the
+    # group against the resolved task binding and reports its semantic refusal.
+    return graph._definition(context, check_mapping_pins=False)

@@ -89,6 +89,12 @@ fn main() -> std::process::ExitCode {
     {
         return asset_yaml_validation::execute(&args.take(2).collect::<Vec<_>>());
     }
+    if kind
+        .as_deref()
+        .is_some_and(|verb| verb == "authoring-asset-yaml")
+    {
+        return asset_yaml_validation::materialization_preflight(args);
+    }
     #[cfg(not(test))]
     if kind.as_deref().is_some_and(|verb| verb == "recovery") {
         return protected_resolution::installed(args);
