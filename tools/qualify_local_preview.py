@@ -561,6 +561,9 @@ JOURNEYS = (
                 "ordinary_placed_upstream", "--postgres", "--retry", name="postgres-placed-retry-ancestry",
             ),
             journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
+            journey("ordinary_postgres_retry_safe_loss", "--ready-sweep", name="postgres-ready-sweep"),
+            journey("ordinary_postgres_retry_safe_loss", "--ready-sweep", "--yaml",
+                    name="yaml-postgres-ready-sweep"),
             journey("ordinary_postgres_placed_json_retry", "--yaml", name="yaml-postgres-placed-json-retry"),
             *map(
                 postgres,
