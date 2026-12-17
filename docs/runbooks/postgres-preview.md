@@ -1120,8 +1120,11 @@ Investigate differences in index definition output rather than bypassing
 schema integrity checks.
 
 For [one opt-in ordinary retry and exact resume](ordinary-retry.md), reuse the
-original task source. This preview does not support cross-host workers, TCP or
-TLS, general continuation, or protected operations. For bounded scalar/control
+original task source. This preview does not support TCP or TLS database
+addresses, general continuation, or protected operations. Nodes on other hosts
+can join a run only through a host-local Unix-socket relay to the shared
+server. That route is verified in [emulation](../development/independent-host-emulation.md)
+(R32-B), not on separate machines. For bounded scalar/control
 profiles see [local placement](ordinary-placement.md). This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems. It covers only a slice of R32-M2-02.
