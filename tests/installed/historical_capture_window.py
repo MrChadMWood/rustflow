@@ -1,0 +1,186 @@
+"""Find a newly accepted correction for an older owner-defined logical window."""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from incremental_capture import Capture, batch_pin, canonical, digest
+from local_preview import ROOT, require
+from ordinary_capture_declaration import private_file
+from ordinary_retry import install_sqlite_venv
+
+SOURCE = "sealed-json:daily-inventory"
+COLUMNS = [["available", "integer"], ["business_day", "string"], ["sku", "string"]]
+SCHEMA = digest(canonical(["rustflow/sealed-json-rows-schema/v1", COLUMNS]))
+DECLARATION = b"""\
+from flow_sdk.capture import sealed_json_rows
+from flow_sdk.local import task
+
+@task
+def capture_rows():
+    return sealed_json_rows()
+"""
+
+
+def journey(root, flow, env):
+    capture = Capture(root, flow, env, "capture", SOURCE)
+    workspace = capture.invoke("init")
+    deployment = {key: workspace[key] for key in ("namespace", "incarnation")}
+    declaration = private_file(root / "capture_rows.py", DECLARATION)
+    reader = digest(b"daily inventory rows reader v1")
+    reader_pin = f"{SCHEMA}={reader}"
+
+    def issue(name, expected_revision, expected_cursor, next_cursor, day, available):
+        batch = canonical([{"available": available, "business_day": day, "sku": "A-17"}])
+        snapshot = private_file(root / f"{name}.rows.json", batch)
+        plan = {
+            "version": 3,
+            "mode": "sealed-json-rows-v1",
+            "deployment": deployment,
+            "source": SOURCE,
+            "expected_revision": expected_revision,
+            "expected_cursor": expected_cursor,
+            "next_cursor": next_cursor,
+            "window": digest(canonical(["inventory-business-day", day])),
+            "schema": SCHEMA,
+            "columns": COLUMNS,
+            "coverage": "batch",
+            "declaration_sha256": digest(DECLARATION),
+            "snapshot": str(snapshot),
+            "snapshot_sha256": digest(batch),
+            "snapshot_bytes": len(batch),
+        }
+        plan_path = private_file(root / f"{name}.plan.json", canonical(plan))
+        return plan_path, snapshot, batch
+
+    def poll(plan, snapshot, *, declare=True, code=0):
+        args = ("--declaration", declaration) if declare else ()
+        return capture.invoke(
+            "ordinary-poll", "--plan", plan, "--snapshot", snapshot, *args, code=code
+        )
+
+    # These are positions in the owner's export feed, independent of the
+    # business day whose data each export describes.
+    first_position, later_position, corrected_position = (
+        digest(f"inventory feed position {offset}".encode()) for offset in (1, 2, 3)
+    )
+    old_day, later_day = "2026-11-01", "2026-11-02"
+    first_plan, first_source, first_bytes = issue("first", 0, None, first_position, old_day, 2)
+    later_plan, later_source, later_bytes = issue(
+        "later", 1, first_position, later_position, later_day, 7
+    )
+    correction_plan, correction_source, correction_bytes = issue(
+        "correction", 2, later_position, corrected_position, old_day, 3
+    )
+    first = poll(first_plan, first_source)
+    later = poll(later_plan, later_source)
+    original_page = capture.pending(2, reader_pin)
+    require(
+        original_page["batches"] == [batch_pin(first, reader), batch_pin(later, reader)],
+        "the original business days are not retained at cut 2",
+    )
+
+    # Changing bytes at the original feed position is neither fresh capture
+    # nor an exact replay. The same history is still present after refusal.
+    replacement_plan, replacement_source, _ = issue(
+        "replacement", 0, None, first_position, old_day, 3
+    )
+    before = capture.snapshot()
+    poll(replacement_plan, replacement_source, code=2)
+    require(capture.snapshot() == before, "a replacement changed settled history")
+    capture.checkpoint(2, later_position)
+
+    correction = poll(correction_plan, correction_source)
+    reports = (first, later, correction)
+    require(
+        [report["revision"] for report in reports] == [1, 2, 3],
+        "capture revisions did not advance in acceptance order",
+    )
+    require(
+        all(
+            report["status"] == "accepted"
+            and report["schema"] == SCHEMA
+            and len(report["materializations"]) == 1
+            for report in reports
+        ),
+        "the source did not accept three singleton batches of the declared schema",
+    )
+    require(
+        len({report["commit"] for report in reports}) == 3
+        and len({report["window"] for report in reports}) == 3
+        and len({report["materializations"][0] for report in reports}) == 3,
+        "a logical day was used to replace an earlier native acceptance",
+    )
+    capture.checkpoint(3, corrected_position)
+
+    settled = capture.snapshot()
+    require(capture.pending(2, reader_pin) == original_page, "the correction changed a fixed cut")
+    front = capture.pending(3, reader_pin, limit=2)
+    require(
+        front["batches"] == original_page["batches"] and front["next_after"] == 2,
+        "the new cut rewrote or reordered the original acceptance prefix",
+    )
+    tail = capture.pending(3, reader_pin, after=front["next_after"], limit=2)
+    [pending] = tail["batches"]
+    require(pending == batch_pin(correction, reader), "pending lost the exact historical correction")
+
+    for report, expected in zip(reports, (first_bytes, later_bytes, correction_bytes), strict=True):
+        capture.fetch(
+            report["revision"],
+            report["commit"],
+            report["materializations"][0],
+            expected_bytes=expected,
+        )
+    capture.fetch(first["revision"], first["commit"], pending["materializations"][0])
+    crossed_plan = json.loads(correction_plan.read_bytes())
+    crossed_plan["window"] = digest(canonical(["inventory-business-day", later_day]))
+    crossed = private_file(root / "crossed.plan.json", canonical(crossed_plan))
+    capture.invoke("ordinary-receipt", "--plan", crossed, code=2)
+
+    # With all input files and CAS offline, exact replay and metadata reads
+    # still return the original acceptances, without a new claim or cursor.
+    declaration.unlink()
+    for snapshot in (first_source, later_source, correction_source, replacement_source):
+        snapshot.unlink()
+    (capture.workspace / "cas").rename(root / "offline-cas")
+    inputs = (
+        (first_plan, first_source),
+        (later_plan, later_source),
+        (correction_plan, correction_source),
+    )
+    for (plan, snapshot), report in zip(inputs, reports, strict=True):
+        require(
+            capture.invoke("ordinary-receipt", "--plan", plan) == report,
+            "receipt was rewritten",
+        )
+        require(poll(plan, snapshot, declare=False) == report, "poll replay changed its receipt")
+    require(
+        capture.pending(3, reader_pin, after=2, limit=2) == tail,
+        "the correction ceased to be pending with its source offline",
+    )
+    require(capture.snapshot() == settled, "read or replay changed native capture state")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    wheel = parser.parse_args().wheel.resolve()
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl outside this checkout")
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-historical-capture-") as temp:
+            root = Path(temp).resolve()
+            flow, env = install_sqlite_venv(root, wheel)
+            journey(root, flow, env)
+    except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+        print(f"FAIL installed historical capture (SQLite): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed historical capture (SQLite): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
