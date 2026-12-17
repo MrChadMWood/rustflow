@@ -362,13 +362,21 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
     };
     let independent = invocation("blocked-2047-independent", "first");
     let mixed_end = invocation("blocked-2048", "first");
-    let tail = invocation("tail", "first");
+    // The next run reuses the held task's revision and task keys. Its success
+    // must not satisfy a dependency on the held task in the original run.
+    let next_run = Invocation {
+        id: InvocationId {
+            run: "run-next".into(),
+            ..held_parent.id.clone()
+        },
+        ..held_parent.clone()
+    };
     producer.submit(&parent).unwrap();
     producer.submit(&held_parent).unwrap();
     producer
         .submit_after(&child, None, std::slice::from_ref(&parent.id.task))
         .unwrap();
-    producer.submit(&tail).unwrap();
+    producer.submit(&next_run).unwrap();
     let lost = producer
         .claim(&held_parent.id, &writer, 1)
         .unwrap()
@@ -385,7 +393,10 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
         .unwrap()
     };
     let request = |admission: Admission, result: &ResultBundle| Completion {
-        commit: format!("commit-{}", admission.fence.invocation.task),
+        commit: format!(
+            "commit-{}-{}",
+            admission.fence.invocation.run, admission.fence.invocation.task
+        ),
         fence: admission.fence,
         status: result.status(),
         outcome: result.outcome_digest(),
@@ -515,23 +526,33 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
             .is_none()
     );
 
-    // An ordinary acceptance unblocks an earlier key. No actor listens for a
-    // hint; the old sweep finishes from the last scanned (filtered) key.
+    // Continue from the last scanned (filtered) key into the next run while
+    // the earlier run still has a live predecessor and a durable hold.
+    let last = consumer.ready(mixed.next.as_ref(), WINDOW).unwrap();
+    assert_eq!(
+        last,
+        ReadyPage {
+            ready: vec![next_run.id],
+            scanned: 1,
+            next: None,
+        }
+    );
+    let next_run_result = accept(&mut consumer, &reader, &last.ready[0], &[]);
+    assert!(
+        consumer
+            .claim(&mixed_end.id, &reader, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(held_state(&mut admin), original_hold);
+
+    // An ordinary acceptance unblocks an earlier key after the sweep has
+    // ended. The reopened reader starts at the head without a wake hint.
     let parent_bundle = bundle(ReturnValue::Bool(false));
     let completion = request(parent_admission, &parent_bundle);
     let parent_receipt = producer
         .complete_bundle(&completion, &parent_bundle)
         .unwrap();
-    let last = consumer.ready(mixed.next.as_ref(), WINDOW).unwrap();
-    assert_eq!(
-        last,
-        ReadyPage {
-            ready: vec![tail.id],
-            scanned: 1,
-            next: None,
-        }
-    );
-    let tail_result = accept(&mut consumer, &reader, &last.ready[0], &[]);
 
     drop(consumer);
     let mut reopened = PostgresTasks::attach(client(), deployment.clone()).unwrap();
@@ -604,7 +625,7 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
         child_result,
         independent_result,
         (parent_receipt, parent_bundle),
-        tail_result,
+        next_run_result,
     ];
     let mut commits = vec![retried.receipt.completion.commit.as_str()];
     commits.extend(

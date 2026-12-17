@@ -836,13 +836,16 @@ then contain only blocked children; a mixed page ends on a filtered key
 despite returning independent work. The scanner claims and accepts that work,
 and another session holding the same discovery cannot claim it again. An
 expired retry-safe lease is recovered only after the scanner crosses its
-lower key, and an ordinary predecessor acceptance unblocks another earlier
-key. The scanner finishes the old sweep, disconnects, and a fresh worker
-incarnation starts again at `None`. It claims and accepts the recovered retry
-through native `run_ordinary` at the next epoch; the original attempt cannot
-complete late. Its claim of the unblocked child gets the predecessor's exact
-accepted commit and digest. Readback checks the ordinary bundles, receipts,
-one outbox event per acceptance, and unchanged held invocation and attempt rows.
+lower key. The scanner continues from the filtered key into a second run in
+the same deployment and accepts a task with the same revision and task key as
+the first run's held invocation. The first run's dependent still cannot
+claim. After the sweep ends, an ordinary predecessor acceptance unblocks
+another earlier key. The scanner disconnects, and a fresh worker incarnation
+starts again at `None`. It claims and accepts the recovered retry through
+native `run_ordinary` at the next epoch; the original attempt cannot complete
+late. Its claim of the unblocked child gets the predecessor's exact accepted
+commit and digest. Readback checks the ordinary bundles, receipts, one outbox
+event per acceptance, and unchanged held invocation and attempt rows.
 
 `ordinary_retry_exact_restart_fences_and_restore` also passes a delayed
 [ordinary preview retry](../formats/postgres-ordinary-retry.md) as a filtered
@@ -872,8 +875,13 @@ worker finds the earlier retry-safe work and its dependents on fresh scans.
 The Hold variant preserves the original attempt and never dispatches its
 dependents. The fixture checks the cursor transitions in PostgreSQL's
 statement log and the original attempts and receipts in retained state.
-This covers one retained plan, with no general installed multi-run discovery
-or independent-host claim.
+The stock launcher still binds to one exact retained plan in a dedicated
+database: `run` requires a fresh database and `resume` verifies the original
+plan before dispatch. The native cross-run cursor provides candidate discovery
+for a future multi-run worker. Installed execution across runs would also need
+to resolve each discovered `(run, revision)` to its exact executable plan and
+route, then use the existing transactional claim. Neither fixture qualifies
+that installed binding, cross-run scheduling fairness, or independent hosts.
 
 The installed `ordinary_postgres_retry_safe_loss` fixture stops the runner and
 crash-restarts its private PostgreSQL server while the original retry-safe lease
