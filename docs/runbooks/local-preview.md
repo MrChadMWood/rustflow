@@ -1101,14 +1101,18 @@ Python extraction functions and graph declarations are outside this route.
 
 #### Observe the schema of one exact stock orders landing
 
-On local SQLite, take the accepted `commit` and sole materialization ID
-from the plain `ordinary-receipt` response. Supply both with the original
-owner-issued stock orders plan:
+On local SQLite or dedicated socket-only PostgreSQL with a private local CAS,
+take the accepted `commit` and sole materialization ID from the plain
+`ordinary-receipt` response. Supply both with the original owner-issued
+ordinary stock orders plan:
 
 ```sh
 flow capture ordinary-receipt ./orders-capture --plan poll.json \
   --landing-schema --commit "$COMMIT" --materialization "$MATERIALIZATION"
 ```
+
+For PostgreSQL, add `--postgres` and use the same private socket connection
+settings and capture directory as for `ordinary-poll`.
 
 The original receipt fields are unchanged. The added `landing` object
 contains the exact materialization, its verified `artifact` reference,
@@ -1131,11 +1135,12 @@ SQLite may still use WAL coordination sidecars for the read. Plain
 `ordinary-receipt` without `--landing-schema` remains metadata-only and
 does not need CAS access.
 
-Focused check against an exact local preview wheel, with the wheel's Python
-minor version:
+Focused checks against an exact local preview wheel, with the wheel's Python
+minor version. The PostgreSQL fixture uses a cached Docker image:
 
 ```sh
 python3.14 -B tests/installed/ordinary_landing_schema.py "$WHEEL"
+python3.14 -B tests/installed/ordinary_postgres_capture.py "$WHEEL" --image postgres:16.4
 ```
 
 #### Capture a sealed JSON rows file under an owner plan
