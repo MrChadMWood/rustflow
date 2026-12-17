@@ -629,6 +629,7 @@ impl Session {
             until,
             catalog: None,
             snapshot: start == SNAPSHOT_START,
+            local: 0,
             pending: 0,
         };
         // One simple query opens the transaction and sets its path. With
@@ -720,6 +721,9 @@ struct Exchange<'a> {
     // Only a read-only snapshot transaction may record verified facts: its
     // fingerprint and its catalog reads come from one MVCC snapshot.
     snapshot: bool,
+    // Facts verified earlier in this transaction, and those of them that an
+    // acknowledged snapshot commit may keep for the session.
+    local: u8,
     pending: u8,
 }
 
@@ -882,7 +886,13 @@ impl Exchange<'_> {
 }
 
 impl TransactionSql for Exchange<'_> {
+    // A query without parameters runs as one typed round trip (parse, bind,
+    // execute) on the unnamed statement; others reuse a prepared statement.
     fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error> {
+        if params.is_empty() {
+            return self
+                .drive(async |client: &tokio_postgres::Client| client.query_typed(sql, &[]).await);
+        }
         let statement = self.statement(sql)?;
         self.drive(async |client: &tokio_postgres::Client| client.query(&statement, params).await)
     }
@@ -891,12 +901,22 @@ impl TransactionSql for Exchange<'_> {
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, Error> {
+        if params.is_empty() {
+            return self.drive(async |client: &tokio_postgres::Client| {
+                client.query_typed_opt(sql, &[]).await
+            });
+        }
         let statement = self.statement(sql)?;
         self.drive(async |client: &tokio_postgres::Client| {
             client.query_opt(&statement, params).await
         })
     }
     fn query_one(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Row, Error> {
+        if params.is_empty() {
+            return self.drive(async |client: &tokio_postgres::Client| {
+                client.query_typed_one(sql, &[]).await
+            });
+        }
         let statement = self.statement(sql)?;
         self.drive(async |client: &tokio_postgres::Client| {
             client.query_one(&statement, params).await
@@ -922,13 +942,16 @@ impl TransactionSql for Exchange<'_> {
 
     fn verified(&mut self, fact: Verified) -> bool {
         let bit = fact as u8;
-        matches!(
-            (&self.catalog, &self.session.verified),
-            (Some(now), Some((seen, facts))) if now == seen && facts & bit == bit
-        )
+        self.local & bit == bit
+            || matches!(
+                (&self.catalog, &self.session.verified),
+                (Some(now), Some((seen, facts))) if now == seen && facts & bit == bit
+            )
     }
 
     fn record_verified(&mut self, fact: Verified) {
+        // A later check in the same transaction need not repeat this one.
+        self.local |= fact as u8;
         if self.snapshot && self.catalog.is_some() {
             self.pending |= fact as u8;
         }

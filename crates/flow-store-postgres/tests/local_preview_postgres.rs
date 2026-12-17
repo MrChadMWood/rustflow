@@ -326,10 +326,15 @@ fn owned_exchange_round_trips_and_format_reverification() {
     // Regression ceilings for one steady-state exchange (cached statements and
     // a format already verified on this connection).
     const POLL: u64 = 14;
-    const READY: u64 = 5;
+    const READY: u64 = 4;
     const CLAIM: u64 = 16;
     const RENEW: u64 = 6;
     const COMPLETE: u64 = 33;
+    // Connection startup is excluded: plan creation, plan verification and
+    // owner attachment, each one transaction with first-use statements.
+    const FRESH_PLAN: u64 = 31;
+    const RESUME_PLAN: u64 = 34;
+    const ATTACH: u64 = 14;
 
     let url = std::env::var("RUSTFLOW_TEST_POSTGRES_EXCHANGE").unwrap();
     let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
@@ -349,19 +354,22 @@ fn owned_exchange_round_trips_and_format_reverification() {
         predecessors: &[],
         retry: None,
     });
-    let launcher = call(Control::open_scalar_preview(
-        socket,
-        &config,
-        &submissions,
-        None,
-        PreviewSchedule {
-            deadlines: &deadlines,
-            checkpoint_root: None,
-            terminal_rules: &Default::default(),
-        },
-        true,
-        until(),
-    ));
+    let open = |fresh| {
+        call(Control::open_scalar_preview(
+            socket,
+            &config,
+            &submissions,
+            None,
+            PreviewSchedule {
+                deadlines: &deadlines,
+                checkpoint_root: None,
+                terminal_rules: &Default::default(),
+            },
+            fresh,
+            until(),
+        ))
+    };
+    let launcher = open(true);
     let deployment = launcher.deployment().clone();
     let attach = || {
         call(Control::attach(
@@ -372,6 +380,16 @@ fn owned_exchange_round_trips_and_format_reverification() {
         ))
     };
     let (mut commands, mut renewal, mut observer) = (attach(), attach(), attach());
+    let resumed = open(false);
+    eprintln!(
+        "startup round trips after connection: fresh plan {}, resume verification {}, owner attach {}",
+        launcher.round_trips().unwrap(),
+        resumed.round_trips().unwrap(),
+        commands.round_trips().unwrap(),
+    );
+    assert!(launcher.round_trips().unwrap() <= FRESH_PLAN);
+    assert!(resumed.round_trips().unwrap() <= RESUME_PLAN);
+    assert!(commands.round_trips().unwrap() <= ATTACH);
     let mut acceptance = call(Acceptance::attach(
         socket,
         &config,
@@ -426,8 +444,8 @@ fn owned_exchange_round_trips_and_format_reverification() {
          renew {renew}, inline completion (two transactions) {complete}"
     );
     assert!(
-        cold_poll >= poll + 12,
-        "format checks are not reused: {poll} {cold_poll}"
+        cold_poll > poll,
+        "statements are not reused: {poll} {cold_poll}"
     );
     assert!(poll <= POLL, "poll {poll}");
     assert!(ready <= READY, "ready {ready}");

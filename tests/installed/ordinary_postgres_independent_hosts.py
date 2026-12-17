@@ -23,6 +23,9 @@ same backend profile (one DSN naming the host-local relay socket):
    own lease window still looks valid. The partition heals, its body returns
    and its engine attempts native completion, which PostgreSQL refuses. The
    accepted outcome, attempts and report stay node-b's.
+
+``--rtt-ms`` adds that round-trip time on every worker host's link to the
+database (netem, half in each direction) for the whole journey.
 """
 
 import argparse

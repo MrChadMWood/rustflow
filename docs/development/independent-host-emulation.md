@@ -24,10 +24,17 @@ bridge:
 Each run checks isolation from inside every worker host. It confirms distinct
 namespaces, a private hostname and PID view, the hidden paths above, the
 reachable declared database, and that peer worker addresses are unreachable.
-The result is retained as `isolation.json`.
+It also times five TCP connects to the database address (one round trip each)
+and requires the median to show any injected delay. The result is retained as
+`isolation.json`.
 
 Faults:
 
+* `delay(one_way_ms)` adds a `netem` qdisc to both directions of the host's
+  switch link: the lab-side port and the host's own `eth0`. The host's round
+  trip to the database grows by twice the delay. The lab owns both network
+  namespaces through its user namespace, so this needs no real root. The
+  delay is constant, without jitter, loss or reordering.
 * `kill()` loses the whole host. Its processes cannot return.
 * `partition()`/`heal()` takes the host's switch port down and up. Packets are
   dropped silently, and established TCP connections are neither reset nor
@@ -42,13 +49,16 @@ Faults:
   affects only dynamically linked callers that read clocks through libc.
 
 Prerequisites: unprivileged user namespaces, util-linux `unshare`, `nsenter`
-and `mount`, iproute2 `ip`/`bridge`, `socat`, a C compiler, and Docker with a
-cached `postgres:16.4` image.
+and `mount`, iproute2 `ip`/`bridge`/`tc` with the `netem` qdisc, `socat`, a C
+compiler, and Docker with a cached `postgres:16.4` image.
 
 ```sh
 TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/ordinary_postgres_independent_hosts.py \
-  "$wheel" --image postgres:16.4 --out "$evidence_dir"
+  "$wheel" --image postgres:16.4 --out "$evidence_dir" [--rtt-ms 50]
 ```
+
+`--rtt-ms` adds that round-trip time between every worker host and the
+database, half in each direction. It defaults to 0.
 
 The maintained selector is `postgres-independent-hosts`.
 
@@ -74,18 +84,33 @@ The maintained selector is `postgres-independent-hosts`.
 The killed host cannot return. The late-return part therefore uses the paused
 host, the closest emulation of a worker that only *appears* lost.
 
-### Finding: control-exchange latency budget
+### Control-exchange latency
 
-Without `TCP_NODELAY` on the relays, Nagle/delayed-ACK interaction made each
-PostgreSQL round trip take about 45 ms. Idle readiness polls, plan
-verification and completion each issue about 20 sequential statements within
-the 900 ms `EXCHANGE_BUDGET` (`lease/postgres.rs`). At that latency, nodes
-failed intermittently with `local PostgreSQL configuration, connection or
-native store failed` or `local worker completion not confirmed` (exit 2). This
-happened even when no fault was injected. Direct client TCP sets `TCP_NODELAY`,
-so the relay setting is correct. The finding still means that the installed
-PostgreSQL route is not qualified for links with a round-trip time of tens of
-milliseconds. Per-poll schema verification dominates that budget.
+Before `TCP_NODELAY` was set on the relays, Nagle/delayed-ACK interaction made
+each PostgreSQL round trip take about 45 ms. Nodes then failed at random with
+`local PostgreSQL configuration, connection or native store failed`,
+`local worker completion not confirmed` or `local worker authority could not
+be confirmed` (exit 2), with no fault injected. The relay setting was correct,
+but the failure was in the product. Each exchange ran under a fixed 900 ms
+budget. An idle poll re-verified the whole schema format (about 12 catalog
+queries), and every query took two round trips (prepare, then execute). An idle
+`has_work` poll therefore needed more than 50 sequential round trips.
+
+Owned PostgreSQL sessions now prepare each statement once and pipeline a
+transaction's opening, catalog fingerprint and deployment check into one
+round trip. They verify the format in full once per connection and again only
+when the fingerprint changes. The exchange budget is one seventh of the lease
+(5 s for the 35 s lease). [Round trips per
+exchange](native-task-postgres.md#round-trips-per-exchange) gives the design
+and the measured counts. A steady idle poll is 14 round trips; a claim is 16.
+Fences and lease windows are unchanged. A completion outside its fence is
+refused, and renewal and completion exchanges stay capped by the acknowledged
+window.
+
+With netem delay, the pre-change wheel (`2afdef4c`) fails its first node within
+seconds at 25 and at 50 ms added RTT. The fixed wheel passes the full journey,
+including the refused late completion, three times each at 25 and 50 ms and
+once at 100 ms. The evidence is in `evidence/development/r32-pg-latency/`.
 
 ## Which bounded cases emulation can satisfy
 
