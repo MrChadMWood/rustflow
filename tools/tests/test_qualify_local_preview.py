@@ -218,9 +218,11 @@ class QualificationTests(unittest.TestCase):
 
         self.assertEqual(
             [call.args[1].name for call in check.call_args_list],
-            [f"{lane.name}-{spec.name}" for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE)],
+            [f"{lane.name}-{spec.name}" for spec in (
+                *qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, qualify.INSTALLED_MAPPED_SENSOR,
+            )],
         )
-        for call in check.call_args_list:
+        for call in check.call_args_list[:-1]:
             _, spec, env = call.args
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
             if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_CAPTURE):
@@ -231,7 +233,14 @@ class QualificationTests(unittest.TestCase):
                 engine = Path(env["RF_M405_INSTALLED_FLOW_LOCAL"])
             self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
             self.assertEqual(engine.relative_to(flow.parents[1]),
-                             Path("site-packages/flow_sdk/_bin/flow-local"))
+                              Path("site-packages/flow_sdk/_bin/flow-local"))
+        _, spec, env = check.call_args_list[-1].args
+        self.assertEqual(spec.args[-2:], ("--", "--exact"))
+        python = Path(env["RF_MAPPED_SENSOR_INSTALLED_PYTHON"])
+        engine = Path(env["RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL"])
+        venv = engine.parents[3]
+        self.assertEqual(python.relative_to(venv), Path("bin/python"))
+        self.assertEqual(engine.relative_to(venv), Path("site-packages/flow_sdk/_bin/flow-local"))
 
     def test_postgres_scalar_renewal_has_one_serial_journey_with_fixture_image(self):
         spec = qualify.journey("postgres_preview", "--renewal", name="postgres-scalar-renewal")
