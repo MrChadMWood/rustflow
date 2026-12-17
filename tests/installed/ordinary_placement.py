@@ -1613,6 +1613,342 @@ def producer():
     print("Configured scalar stale ready-list claim: only the replacement admitted the body", flush=True)
 
 
+DRAIN_DAG = """\
+from pathlib import Path
+from time import monotonic, sleep
+
+from flow_sdk.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("ab") as effect:
+        effect.write(b"once\\n")
+
+
+def hold(name):
+    deadline = monotonic() + 30
+    while not Path(name + ".release").is_file():
+        if monotonic() >= deadline:
+            raise RuntimeError("fixture barrier timed out")
+        sleep(0.01)
+
+
+@task
+def kept():
+    record("kept")
+    hold("kept")
+    return 11
+
+
+@task
+def revoked():
+    record("revoked")
+    hold("revoked")
+    return 12
+
+
+@task
+def moved():
+    record("moved")
+    return 13
+
+
+@task(inputs={"value": "kept"})
+def after_kept(value):
+    record("after_kept")
+    return value + 1
+
+
+@task(after=["revoked"])
+def after_revoked():
+    record("after_revoked")
+    return 15
+"""
+
+
+def placement_denial(case, task, incarnation):
+    found = json.loads(discover(case, task))
+    return json.loads(case.run(f"inspect {task} denial", [
+        case.journey.flow, "inspect-placement",
+        *(found["invocation"][key] for key in ("run", "revision", "task")),
+        incarnation, *case.storage,
+    ]))["policy"]
+
+
+def wait_rows(case, statement, expected, proc, label):
+    deadline = monotonic() + 10
+    while (rows := case.rows(statement)) != expected:
+        require(proc is None or proc.poll() is None, f"{label}: runner exited early")
+        require(monotonic() < deadline, f"{label}: observed {rows}")
+        sleep(0.02)
+
+
+def check_drain_revocation(case):
+    """WP10: drain and capability update with explicit task revocation.
+
+    An ordinary capability/roster edit stops the original incarnations from
+    admitting new work but leaves both admitted grants valid: one completes on
+    its original fence and its consumer is admitted under the new revision.
+    Explicit cancellation is the only revocation; it leaves a native hold that
+    rejects the late result, and later policy edits neither clear nor redispatch
+    it.
+    """
+    case.source.write_text(DRAIN_DAG, encoding="utf-8")
+    finished = "complete" if case.pg else "accepted"
+    active = "active" if case.pg else "dispatch"
+    held = "held"
+    receipt_table = f"{case.schema}acceptance" if case.pg else "accepted"
+    states_sql = f"SELECT task, epoch, state FROM {case.schema}invocation ORDER BY task"
+    receipt_sql = f"SELECT * FROM {receipt_table} ORDER BY task"
+    requires = {"kept": ["write"], "after_kept": ["write"], "revoked": ["read"],
+                "after_revoked": ["read"], "moved": ["move"]}
+    # Revision 1: moved has only offline coverage; each online slot admits
+    # exactly one held body.
+    case.set_policy({
+        "requires": requires,
+        "profiles": {
+            "primary": {"capabilities": ["write"]},
+            "peer": {"capabilities": ["read"]},
+            "replacement": {"capabilities": ["write", "read", "move"], "online": False},
+        },
+        "retain_offline": True,
+    })
+    releases = [case.cwd / "kept.release", case.cwd / "revoked.release"]
+    try:
+        with case.live(case.cli("run")) as original:
+            wait_for(case.cwd / "kept.effect", original)
+            wait_for(case.cwd / "revoked.effect", original)
+            first = {row[0]: row for row in case.attempts()}
+            require(
+                first.keys() == {"kept", "revoked"}
+                and first["kept"][3:] == ("primary", 1, 1, active)
+                and first["revoked"][3:] == ("peer", 1, 1, active),
+                f"did not reach two original live fences: {first}",
+            )
+            # Drain the original roster by a pure capability/roster edit:
+            # primary loses write and both original slots are offline. Only
+            # the replacement can admit new work under revision 2.
+            case.set_policy({
+                "requires": requires,
+                "profiles": {
+                    "primary": {"capabilities": [], "online": False},
+                    "peer": {"capabilities": ["read"], "online": False},
+                    "replacement": {"capabilities": ["write", "read", "move"]},
+                },
+                "expected_revision": 1,
+            })
+            with case.live(case.cli("resume")) as replacement:
+                wait_for(case.cwd / "moved.effect", replacement)
+                wait_rows(case, f"SELECT task, epoch, state FROM {case.schema}invocation "
+                          "WHERE task = 'moved'", [("moved", "1" if case.pg else 1, finished)],
+                          replacement, "moved acceptance")
+                current = {row[0]: row for row in case.attempts()}
+                require(
+                    current["kept"] == first["kept"] and current["revoked"] == first["revoked"]
+                    and current["moved"][3:6] == ("replacement", 1, 2),
+                    f"capability edit changed an admitted grant or missed current policy: {current}",
+                )
+                found = json.loads(discover(case, "after_kept"))
+                workers = {w["worker_slot"]: w["worker_incarnation"]
+                           for w in found["current_workers"]}
+                require(
+                    found["placement_revision"] == 2 and workers.keys() == {"replacement"}
+                    and first["kept"][2] not in found["compatible_registered_workers"]
+                    and first["revoked"][2] not in found["compatible_registered_workers"],
+                    f"drained incarnations remain eligible: {found}",
+                )
+                original_worker = placement_denial(case, "after_kept", first["kept"][2])
+                require(original_worker["status"] == "denied"
+                        and original_worker["code"] == "worker_not_accepted",
+                        f"drained primary was not stopped: {original_worker}")
+
+                # The ordinary grant survives the edit and completes on its
+                # original fence; its consumer is admitted under revision 2.
+                releases[0].touch()
+                wait_for(case.cwd / "after_kept.effect", replacement)
+                wait_rows(case, f"SELECT task, epoch, state FROM {case.schema}invocation "
+                          "WHERE task IN ('after_kept', 'kept') ORDER BY task",
+                          [(t, "1" if case.pg else 1, finished) for t in ("after_kept", "kept")],
+                          original, "original grant acceptance")
+
+                # Explicit revocation is task recovery, not a policy change.
+                ack = json.loads(case.run("revoke one admitted task",
+                                          [case.journey.flow, "cancel", "revoked", *case.storage]))
+                require(ack == {"version": 1, "task": "revoked", "disposition": held},
+                        f"wrong revocation acknowledgement: {ack}")
+                revoked_view = {row[0]: row for row in case.attempts()}["revoked"]
+                require(revoked_view[:-1] == first["revoked"][:-1] and revoked_view[-1] == held,
+                        f"revocation did not keep the original fence as a hold: {revoked_view}")
+                releases[1].touch()
+                late, late_err = original.communicate(timeout=15)
+                require(original.returncode == 2,
+                        f"late revoked runner: {original.returncode}\n{late}\n{late_err}")
+                drained = json.loads(case.result("replacement drains remaining work",
+                                                 replacement, (1,)))
+        # The revoked fence can be refused at renewal or at final acceptance;
+        # neither path may publish the late result.
+        diagnostics = ("local worker renewal refused by the native fence",
+                       "completion refused by the native fence",
+                       "local worker authority could not be confirmed")
+        require(any(d in late_err for d in diagnostics)
+                and not any(t in late + late_err for t in case.journey.sentinels),
+                f"late revoked result was not refused by its fence: {late_err!r}")
+    finally:
+        for release in releases:
+            release.touch()
+    # PostgreSQL scalar keeps its bounded report on a definitive fence refusal;
+    # it must show the hold, not the late value.
+    late_report = json.loads(late) if late.strip() else None
+    require(late_report is None or (case.pg and late_report["tasks"]["revoked"] == {"status": held}),
+            f"refused runner reported a late outcome: {late!r}")
+    require(drained.pop("placement_revision") == 2, "wrong drained policy revision")
+    statuses = {task: entry["status"] for task, entry in drained["tasks"].items()}
+    require(statuses == {"kept": "succeeded", "after_kept": "succeeded", "moved": "succeeded",
+                         "revoked": "held", "after_revoked": "blocked"},
+            f"wrong drained outcomes: {drained}")
+    require(drained["tasks"]["after_kept"]["value"] == 12, "consumer read the wrong receipt")
+    settled = {row[0]: row for row in case.attempts()}
+    require(
+        settled["kept"][:-1] == first["kept"][:-1] and settled["kept"][-1] == finished
+        and settled["revoked"] == revoked_view
+        and settled["after_kept"][3:] == ("replacement", 1, 2, finished)
+        and settled.keys() == {"kept", "revoked", "moved", "after_kept"},
+        f"drain did not keep the original grant or admit by current policy: {settled}",
+    )
+    case.effects(("kept", "revoked", "moved", "after_kept"))
+    receipts = case.rows(receipt_sql)
+    states = case.rows(states_sql)
+
+    # A later capability edit does not clear the hold or redispatch it.
+    case.set_policy({
+        "requires": requires,
+        "profiles": {
+            "primary": {"capabilities": [], "online": False},
+            "peer": {"capabilities": ["read"]},
+            "replacement": {"capabilities": ["write", "read", "move"]},
+        },
+        "expected_revision": 2,
+    })
+    again = json.loads(case.run("later edit keeps the revocation hold", case.sdk("resume"),
+                                codes=(1,)))
+    require(again.pop("placement_revision") == 3 and again == drained,
+            f"later policy edit changed the revoked hold: {again}")
+    require(case.attempts() == list(settled.values()) and case.rows(receipt_sql) == receipts
+            and case.rows(states_sql) == states, "later edit changed retained authority")
+    case.effects(("kept", "revoked", "moved", "after_kept"))
+    print("Drain and capability update: original fence accepted after revision 2; moved and "
+          "after_kept admitted under revision 2; revoked held and never redispatched", flush=True)
+
+
+PIN_DAG = """\
+from pathlib import Path
+
+from flow_sdk.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("ab") as effect:
+        effect.write(b"once\\n")
+
+
+@task
+def pinned():
+    record("pinned")
+    return 21
+
+
+@task
+def free():
+    record("free")
+    return 22
+"""
+
+
+def check_hard_pin_failover(case):
+    """WP12: a hard pin waits; only configured eligible failover admits it."""
+    case.source.write_text(PIN_DAG, encoding="utf-8")
+    finished = "complete" if case.pg else "accepted"
+    pin_sql = f"SELECT task, epoch, state FROM {case.schema}invocation WHERE task = 'pinned'"
+    waiting = [("pinned", "0" if case.pg else 0, "ready")]
+    receipt_table = f"{case.schema}acceptance" if case.pg else "accepted"
+    free_sql = f"SELECT * FROM {receipt_table} WHERE task = 'free'"
+
+    def config(route, standby=None, **extra):
+        profiles = {
+            "pin": {"capabilities": ["device"], "online": False},
+            "other": {"capabilities": ["device"]},
+        }
+        if standby is not None:
+            profiles["standby"] = {"capabilities": standby}
+        return {
+            "groups": {"pinned_group": {"tasks": ["pinned"], "children": []}},
+            "group_routes": {"pinned_group": route},
+            "requires": {"pinned": ["device"]},
+            "profiles": profiles,
+        } | extra
+
+    def denial(incarnation):
+        return placement_denial(case, "pinned", incarnation)
+
+    def online_workers():
+        found = json.loads(discover(case, "pinned"))
+        return found, {w["worker_slot"]: w["worker_incarnation"] for w in found["current_workers"]}
+
+    # The named worker is absent. An idle, capable, online peer is outside the
+    # pin and must not claim it.
+    case.set_policy(config(["pin"], retain_offline=True))
+    report = json.loads(case.run("hard pin waits for its absent worker", case.cli("run"),
+                                 codes=(1,)))
+    require(report.pop("placement_revision") == 1
+            and {t: e["status"] for t, e in report["tasks"].items()}
+            == {"pinned": "pending", "free": "succeeded"}, f"wrong pinned wait: {report}")
+    require(case.rows(pin_sql) == waiting and [r[0] for r in case.attempts()] == ["free"],
+            "hard pin failed open or consumed an epoch")
+    free_receipt = case.rows(free_sql)
+    found, workers = online_workers()
+    require(workers.keys() == {"other"} and found["compatible_registered_workers"] == []
+            and [(p["worker_slot"], p["compatible"]) for p in found["offline_profiles"]]
+            == [("pin", True)], f"pin discovery confused offline capacity: {found}")
+    require(denial(workers["other"]) == {"status": "denied", "code": "incompatible",
+                                         "reasons": [{"code": "slot_mismatch"}]},
+            "the capable peer was not denied by the hard pin")
+
+    # Without an explicit offline opt-in, the same wait is refused, not routed.
+    before = case.snapshot()
+    case.set_policy(config(["pin"], expected_revision=1))
+    case.run("refuse a pin with only offline capacity", case.cli("resume"), codes=(2,),
+             error="offline capacity")
+    require(case.snapshot() == before, "refused pin changed retained state")
+
+    # Configured failover to an ineligible standby still waits.
+    case.set_policy(config(["pin", "standby"], [], expected_revision=1, retain_offline=True))
+    report = json.loads(case.run("ineligible failover waits", case.cli("resume"), codes=(1,)))
+    require(report.pop("placement_revision") == 2
+            and report["tasks"]["pinned"] == {"status": "pending"}, f"failover failed open: {report}")
+    require(case.rows(pin_sql) == waiting and [r[0] for r in case.attempts()] == ["free"],
+            "ineligible failover admitted the pinned task")
+    _, workers = online_workers()
+    require(workers.keys() == {"other", "standby"}
+            and denial(workers["standby"]) == {"status": "denied", "code": "incompatible",
+                                               "reasons": [{"capability": "device",
+                                                            "code": "missing_capability"}]}
+            and denial(workers["other"])["reasons"] == [{"code": "slot_mismatch"}],
+            "failover or peer lost its hard-policy reason")
+
+    # An eligible configured failover admits the exact waiting invocation once.
+    case.set_policy(config(["pin", "standby"], ["device"], expected_revision=2))
+    report = json.loads(case.run("eligible failover claims", case.cli("resume")))
+    require(report.pop("placement_revision") == 3
+            and report["tasks"]["pinned"]["value"] == 21, f"failover did not finish: {report}")
+    rows = {row[0]: row for row in case.attempts()}
+    require(rows["pinned"][3:] == ("standby", 1, 3, finished)
+            and rows.keys() == {"pinned", "free"} and case.rows(free_sql) == free_receipt,
+            f"failover used the wrong slot or changed the peer receipt: {rows}")
+    case.effects(("free", "pinned"))
+    print("Hard pin: waited at epoch 0 beside an idle capable peer; ineligible failover waited; "
+          "eligible failover admitted once at revision 3", flush=True)
+
+
 def check_cases(journey, postgres):
     check_cli(Case(journey, "placement_cli", postgres))
     check_sdk(Case(journey, "placement_sdk", postgres))
@@ -1627,6 +1963,12 @@ def check_cases(journey, postgres):
     check_eligible_fallback(journey, postgres)
     check_preferred_worker(Case(journey, "placement_preferred", postgres))
     check_busy_fallback(Case(journey, "placement_busy_fallback", postgres))
+    check_drain_failover(journey, postgres)
+
+
+def check_drain_failover(journey, postgres):
+    check_drain_revocation(Case(journey, "placement_drain", postgres))
+    check_hard_pin_failover(Case(journey, "placement_hard_pin", postgres))
 
 
 def main():
@@ -1642,6 +1984,7 @@ def main():
     selector.add_argument("--prepared", action="store_true", help="only exercise prepared acceptance faults on PostgreSQL")
     selector.add_argument("--offline-update", action="store_true", help="only exercise the scalar offline policy update")
     selector.add_argument("--definition-update", action="store_true", help="only exercise exact worker definition eligibility and replacement")
+    selector.add_argument("--drain-failover", action="store_true", help="only exercise drain/capability update, revocation and hard-pin failover (WP10, WP12)")
     args = parser.parse_args()
     if args.prepared and not args.postgres:
         parser.error("--prepared requires --postgres")
@@ -1679,12 +2022,16 @@ def main():
                     elif args.offline_update or args.definition_update:
                         check_offline_policy_update(Case(journey, "placement_offline_update", True),
                                                    definitions=args.definition_update)
+                    elif args.drain_failover:
+                        check_drain_failover(journey, True)
                     else:
                         check_cases(journey, True)
             else:
                 if args.offline_update or args.definition_update:
                     check_offline_policy_update(Case(journey, "placement_offline_update", False),
                                                definitions=args.definition_update)
+                elif args.drain_failover:
+                    check_drain_failover(journey, False)
                 else:
                     check_cases(journey, False)
     except (

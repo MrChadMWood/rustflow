@@ -460,6 +460,47 @@ install a roster. Retained discovery lists the current accepted roster, and
 historical attempt inspection still identifies its original incarnation and
 policy. These commands do not detect whether a worker process is still alive.
 
+### Drain a slot, change capabilities or revoke one task
+
+To drain a configured slot or withdraw a capability while its task is still
+running, resume with the exact source and a complete replacement that marks
+the slot `"online": false` (or removes the capability) and gives the remaining
+work compatible online coverage. Use the inspected `expected_revision`. The
+original runner may still be executing; the replacement installs the new
+revision while it runs. From that commit on, every new claim, including a
+consumer that becomes ready later, uses the new revision. The original
+incarnations are no longer accepted (`inspect-placement` reports
+`worker_not_accepted`) and admit nothing more. An already admitted task is not
+revoked by the edit: it renews and completes on its original fence and
+placement revision, and the replacement waits for its receipt instead of
+claiming it again.
+
+A policy edit never removes execution authority from an admitted task. To do
+that, cancel it explicitly with [`flow cancel`](ordinary-cancel.md). An
+admitted task becomes `held`; its original fence refuses the late result, so
+the original runner exits `2` (on PostgreSQL its bounded report shows the hold),
+and tasks that require it are `blocked`. Later policy revisions neither clear
+the hold nor dispatch the task again. Cancellation does not stop the running
+body or undo its effects.
+
+### Pin a task to one slot and configure failover
+
+A group route naming a single slot is a hard pin. If that slot is offline,
+the task waits; another online worker that is idle and otherwise capable
+cannot claim it (`slot_mismatch`). The waiting task has no attempt and stays at
+epoch zero. A fresh run or resume that would leave pinned work with only
+offline capacity is refused unless you set `"retain_offline": true`.
+
+To provide failover, list alternative slots in the route, for example
+`"group_routes": {"pinned_group": ["pin", "standby"]}`, or explicitly reroute
+the group in a replacement policy. Failover is still subject to every hard
+rule: a standby that lacks a required capability is denied
+(`missing_capability`) and the task keeps waiting. Once an eligible standby is
+online in an accepted revision, it claims the exact waiting invocation once.
+Discovery and inspection report the offline pinned slot separately from
+registered workers; neither reports process liveness. Placement never falls
+back to an ineligible worker.
+
 Configured scalar Python on SQLite supports
 [one checkpoint-deferring root](ordinary-resume.md#resume-an-authored-checkpoint).
 Replacement keeps the writer's placement revision, the exact checkpoint and
@@ -491,6 +532,8 @@ Use `--offline-update` for just the SQLite policy update with an active
 attempt and a queued offline-only task.
 Use `--definition-update` for the focused exact worker support, offline
 distinction and original-fence replacement journey.
+Use `--drain-failover` for the drain, capability update, explicit revocation,
+hard pin and failover journeys on either backend.
 For same-slot replacement, duplicate-launch refusal, and restart of a stopped
 cohort, run `python3 -B tests/installed/ordinary_worker_registration.py
 /absolute/path/to/preview.whl` with the wheel's matching CPython. Run again with
