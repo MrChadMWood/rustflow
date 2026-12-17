@@ -1,5 +1,6 @@
-//! SQLite trigger progress, durable intents, and logical run dispatch. Neither
-//! catalog changes nor task planning/execution are part of these commands.
+//! SQLite trigger progress, durable intents, and logical run dispatch.
+//! Fenced sensor acceptance retains exact targets; explicit delivery prepares
+//! their roots. Native claims remain separate from trigger progress.
 
 use super::{
     CommandError, Deployment, MAX_DISCOVERY_PAGE, Rejection, Result, SqliteTaskStore, require,
@@ -32,13 +33,19 @@ pub use dispatch::{CatalogSensorRequestPage, CatalogSensorRequestStatus};
 #[cfg(target_os = "linux")]
 mod mapped_sensor;
 #[cfg(target_os = "linux")]
+pub use mapped_sensor::MappedSensorTarget;
+#[cfg(target_os = "linux")]
 mod sensor;
 #[cfg(target_os = "linux")]
 pub use sensor::{MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, sensor_output_contract};
 #[cfg(target_os = "linux")]
 pub(super) mod sensor_acceptance;
+#[cfg(target_os = "linux")]
+mod sensor_target_slice;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use sensor_acceptance as sensor_fixture;
+#[cfg(target_os = "linux")]
+pub use sensor_target_slice::SensorTargetSlice;
 #[cfg(all(
     target_os = "linux",
     any(

@@ -83,7 +83,7 @@ impl SensorEvaluationOrigin<'_> {
         task: &str,
         definition: &str,
         targets: &[&CatalogTaskCut],
-        mapped: Option<&MappedPolicy>,
+        mapped: Option<&MappedPolicy<'_>>,
     ) -> Result<Invocation> {
         require(is_catalog_sensor(self.trigger) && !is_reset_id(self.occurrence))?;
         require(mapped_sensor::reserves_trigger(self.trigger) == mapped.is_some())?;
@@ -113,7 +113,7 @@ impl SensorEvaluationOrigin<'_> {
         &self,
         id: &InvocationId,
         targets: &[&CatalogTaskCut],
-        mapped: Option<&MappedPolicy>,
+        mapped: Option<&MappedPolicy<'_>>,
     ) -> Result<String> {
         let source = self.input_digest(id)?;
         let pins = catalog_target_pins(targets)?;
@@ -180,7 +180,7 @@ impl SensorEvaluationOrigin<'_> {
         reference: &ArtifactRef,
         artifacts: &LocalArtifacts,
         deadline: Instant,
-        mapped: Option<&MappedPolicy>,
+        mapped: Option<&MappedPolicy<'_>>,
     ) -> Result<TriggerEvaluation> {
         let bytes = artifacts
             .read_verified(reference, WIRE.bytes as u64, deadline)
@@ -188,7 +188,7 @@ impl SensorEvaluationOrigin<'_> {
         self.decode(&bytes, mapped)
     }
 
-    fn decode(&self, bytes: &[u8], mapped: Option<&MappedPolicy>) -> Result<TriggerEvaluation> {
+    fn decode(&self, bytes: &[u8], mapped: Option<&MappedPolicy<'_>>) -> Result<TriggerEvaluation> {
         let wire = json::parse(bytes, WIRE).map_err(|_| Rejection::Invalid)?;
         let result: SensorResult = serde_json::from_value(wire).map_err(|_| Rejection::Invalid)?;
         require(result.format == FORMAT && result.requests.len() <= MAX_TRIGGER_REQUESTS)?;
@@ -237,7 +237,7 @@ pub(super) fn check_identity(
     invocation: &Invocation,
     completion: &Completion,
     targets: Option<&[&CatalogTaskCut]>,
-    mapped: Option<&MappedPolicy>,
+    mapped: Option<&MappedPolicy<'_>>,
 ) -> Result<()> {
     let selected = if let Some(targets) = targets {
         invocation

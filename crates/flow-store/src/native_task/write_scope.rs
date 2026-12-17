@@ -110,6 +110,22 @@ pub(super) fn has_queued_overlap(conn: &Connection, id: &InvocationId) -> Result
         params![id.run, id.revision, id.task], |r| r.get(0))?)
 }
 
+/// Current activity for a trusted explicit slice before its root is declared.
+/// Whole-asset declarations overlap it; accepted failures and holds continue
+/// to count for as long as the native reservation is unreleased.
+#[cfg(target_os = "linux")]
+pub(super) fn asset_slice_in_flight(conn: &Connection, asset: &str, slice: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM declared_write d
+         JOIN invocation i USING (run, revision, task)
+         LEFT JOIN write_reservation r USING (run, revision, task)
+         WHERE d.kind = 'asset' AND d.name = ?1 AND d.slice IN ('', ?2)
+           AND (i.state = 'ready' OR r.released = 0))",
+        params![asset, slice],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn check_claim_except(
     conn: &Connection,
     id: &InvocationId,

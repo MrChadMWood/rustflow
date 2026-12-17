@@ -480,6 +480,16 @@ fn validate_history_at(
         }
         super::checkpoint::validate_landing_clocks(conn)?;
         require(campaign_preview == super::backfill_campaign::history::present(conn)?)?;
+        // Scoped sensor intents have no inactive restore/activation contract.
+        // In particular, a pending intent must not gain dispatch authority
+        // merely by copying it into a fresh incarnation.
+        if conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sensor_target_slice)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(Rejection::Conflict.into());
+        }
         // The retained mapped admission has no inactive-history consumer yet.
         if super::mapped_window_sink::present(conn)? {
             return Err(CommandError::Format);
