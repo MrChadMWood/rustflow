@@ -257,7 +257,7 @@ fn exercise_batch(stock: &Path, installed_flow: Option<&Path>, followup: Followu
         &owner,
         DAY,
         "wake",
-        "flow-local: DAILY_OPERATOR_ADMISSION_UNCONFIRMED",
+        "flow-local: DAILY_OPERATOR_ADMISSION_CONFLICT",
     );
     let durable = || {
         scheduled_capture::durable_bytes(&fixture.scratch.0).map(|f| f.filter(|b| !b.is_empty()))
@@ -912,7 +912,7 @@ fn wheel_retains_exact_reserved_batch_occurrence_without_admitting_it() {
         &owner,
         DAY,
         "wake",
-        "flow-local: DAILY_OPERATOR_ADMISSION_UNCONFIRMED",
+        "flow-local: DAILY_OPERATOR_ADMISSION_CONFLICT",
     );
 
     let commands =

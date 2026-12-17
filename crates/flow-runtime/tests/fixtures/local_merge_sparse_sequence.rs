@@ -848,7 +848,7 @@ fn capture_sequence<const N: usize>(
         );
         refused(
             schedule_command("wake-once", &path, &[]),
-            "DAILY_OPERATOR_ADMISSION_UNCONFIRMED",
+            "DAILY_OPERATOR_ADMISSION_STALE",
         );
         assert_eq!(store.checkpoint(STREAM).unwrap(), checkpoint);
         assert!(
