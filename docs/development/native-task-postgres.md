@@ -835,12 +835,14 @@ durable expiry scan and recovers the invocation to a hold. Many full pages
 then contain only blocked children; a mixed page ends on a filtered key
 despite returning independent work. The scanner claims and accepts that work,
 and another session holding the same discovery cannot claim it again. An
-ordinary predecessor acceptance makes an earlier child eligible behind the
-cursor. The scanner finishes the old sweep, disconnects, and a fresh worker
-incarnation starts again at `None`. Its fenced claim gets the predecessor's
-exact accepted commit and digest. Readback checks the retained ordinary
-bundles, receipts and one outbox event per acceptance; the unresolved hold
-and late completion refusal survive the scan.
+expired retry-safe lease is recovered only after the scanner crosses its
+lower key, and an ordinary predecessor acceptance unblocks another earlier
+key. The scanner finishes the old sweep, disconnects, and a fresh worker
+incarnation starts again at `None`. It claims and accepts the recovered retry
+through native `run_ordinary` at the next epoch; the original attempt cannot
+complete late. Its claim of the unblocked child gets the predecessor's exact
+accepted commit and digest. Readback checks the ordinary bundles, receipts,
+one outbox event per acceptance, and unchanged held invocation and attempt rows.
 
 `ordinary_retry_exact_restart_fences_and_restore` also passes a delayed
 [ordinary preview retry](../formats/postgres-ordinary-retry.md) as a filtered
@@ -851,7 +853,9 @@ ordinary acceptance. This is native command coverage, not an installed
 worker's polling/reconnect or timed retry path. These fixtures do not
 measure scheduling latency or cross-workload fairness, and do not cover
 delivery of actual wake notifications, trigger-rule variants, mapped data
-selection, admission of dynamic graphs, or cross-run input selection.
+selection, admission of dynamic graphs, or cross-run input selection. The
+installed PostgreSQL preview polls and recovers leases for a verified retained
+plan of up to 64 tasks; it does not use this multi-page general queue path.
 
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
