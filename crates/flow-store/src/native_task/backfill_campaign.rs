@@ -556,11 +556,11 @@ fn stage_binding(conn: &Connection, run: &str) -> Result<Option<(InvocationId, S
     ).optional()?)
 }
 
+/// Invocation, campaign key, member index and any owner repair record.
+type FetchBinding = (InvocationId, String, i64, Option<repair::RepairBinding>);
+
 /// The original stage fetch or an owner repair fetch for one member.
-fn fetch_binding(
-    conn: &Connection,
-    run: &str,
-) -> Result<Option<(InvocationId, String, i64, Option<repair::RepairBinding>)>> {
+fn fetch_binding(conn: &Connection, run: &str) -> Result<Option<FetchBinding>> {
     if run.starts_with(REPAIR_RUN_PREFIX) {
         return Ok(repair::repair_binding(conn, run)?.map(|binding| {
             (

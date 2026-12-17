@@ -2278,6 +2278,47 @@ offline. Authenticated bytes that fail row validation instead record an
 immutable failed stage, release the active fetch slot, and block apply at
 that day.
 
+##### Repair one failed day
+
+A failed day blocks apply for itself and every later selected day; a new
+campaign over the same destination scope, including one that selects only
+later days, is refused. To repair the day, the owner writes a mode-0600
+authorization naming the exact failed stage and the corrected bytes:
+
+```json
+{
+  "failed_stage_commit": "<receipt.completion.commit from the failed stage>",
+  "replacement": "sha256:<digest of the corrected day file>",
+  "actor": "local-owner",
+  "reason": "corrected-vendor-export"
+}
+```
+
+```sh
+flow backfill repair "$profile" 1 "$authorization" "$corrected_day_json"
+```
+
+The corrected file is a private row array in the same format. An empty
+repair is exactly `[]`. A crossed commit, another day, a digest mismatch,
+invalid rows or an unknown field is refused before any native write. The
+repair runs one fenced, retry-safe fetch under the campaign's active-fetch
+limit and accepts only the authorized bytes. The original failed stage,
+its attempt and receipt are kept. `inspect` still shows the failed
+`stage_commit` with `stage_succeeded: false`, plus a `repair` object with
+the authorization, state and repair commit. `stage` then returns the
+repair receipt. An exact replay of `repair` returns the original result
+using only the authorization. A different authorization for the same day
+is refused.
+
+Resume with the usual `apply` commands. The repaired day is still the first
+unsettled day, so later days wait until it settles. Accepted unaffected
+days keep their original stage receipts and are not fetched again.
+Each day has at most one repair, and only a stage that failed definitively
+can be repaired. The pinned `source_snapshot` stays unchanged. The repair
+is recorded beside it. A repaired campaign is outside the supported
+inactive restore copy, so `recovery-status` and `recovery-deactivate`
+refuse it.
+
 The active limit counts reserved fetch days, including a day waiting to
 recover, and allows one live fence per reserved day. The staged budget
 continues to reserve one allowance per unsettled window position.

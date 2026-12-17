@@ -138,7 +138,23 @@ completed-empty stage has its original receipt and no apply binding. Stopped
 inspection exposes this evidence in bounded pages without requiring the
 source, destination, CAS or running workers.
 
-Partial, failed, unresolved or mixed execution histories are outside this
+An explicit owner repair can replace one definitively failed stage
+(`issue_daily_campaign_stage_repair`, format 96 `daily_campaign_stage_repair`).
+The authorization names the exact accepted failed commit, the replacement
+digest, actor and reason; its digest is the repair invocation's run, revision
+and inputs. The repair is a separate retry-safe fetch, claimed only on the
+campaign stage route, counted against the active-fetch limit, and accepted
+only with the authorized bytes (exactly `[]` for empty). The failed stage
+row, attempt and receipt are unchanged. The day's effective stage is the
+repair receipt only through this record. Ordered apply, its protected
+selection and settlement then use that receipt from the unchanged settled
+prefix. Later days wait until the repaired day settles, and unaffected
+accepted days keep their receipts. A day can have at most one repair.
+Replay of the same authorization is exact. Another authorization, a
+crossed commit or day, a successful stage, or cancellation refuses before
+any write. A repaired campaign is outside the inactive copy boundary below.
+
+Partial, failed, repaired, unresolved or mixed execution histories are outside this
 passive boundary. Both the original's deactivation and the new identity fence
 native writes; neither establishes physical stop. Activation remains refused
 until there is supported old-side fencing and an exact destination handoff.
@@ -148,6 +164,7 @@ cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-repair
 ```
 
 #### Held work against retry, rerun and new backfills (R32-W15)

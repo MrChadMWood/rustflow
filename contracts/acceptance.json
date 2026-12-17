@@ -1431,8 +1431,13 @@
         "R32-M5-02",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -j1 -p flow-store --test daily_backfill_campaign authorized_stage_repair_keeps_failure_and_reopens_only_the_failed_day -- --exact && TMPDIR=\"${TMPDIR:?set a private scratch directory}\" python3 -B tests/installed/daily_backfill_campaign.py /absolute/path/to/preview.whl --stage-repair",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and private TMPDIR, and an exact source-built Linux preview wheel with its matching CPython.",
+        "covers": "Installed SQLite UTC daily campaign over five pinned days. Day 1's authenticated bytes fail row validation and record a definitive failed stage. Day 0 applies; days 1-3 return waiting from apply, day 1's stage replays the failure, day 4 cannot stage past the window, and a new campaign selecting only later days over the same destination scope is refused for provisioning and every operation, with native invocations, attempts, acceptances, reservations, consumption, campaign rows and the destination unchanged. A crossed failed commit, another day, a successful day, a replacement digest mismatch, invalid replacement rows, an unknown field and a non-private authorization are refused with no state change. The exact owner authorization (failed commit, replacement digest, actor, reason) runs one fenced repair fetch and accepts only the authorized bytes under a new invocation and commit. Exact replay needs only the authorization; a second authorization is refused. Inspection keeps the original failed stage_commit with stage_succeeded false beside the repair record, and the failed accepted row and original stage row stay. On resume, accepted unaffected days return their original stage receipts with the source offline, day 2 still waits until the repaired day applies, then days 1-4 apply in order on the repair receipt and original receipts; day 0's apply replays unchanged, and the destination shows ordered final values with operations only for nonempty days. The native test additionally covers concurrent-route claims (ordinary claim refused), refusal of a failed outcome or wrong value for the repair fence, active-fetch accounting, and reopen.",
+        "limitations": "One local SQLite campaign route with the local key/value adapter and one host; this route has no PostgreSQL backend. At most one repair per day, only for a definitive invalid_pinned_rows stage failure, with the owner identified by a private local file rather than a deployment-issued authority. A repaired campaign is outside the inactive restore copy (recovery-status and deactivation refuse). No dense-calendar policy beyond the campaign's previous-day order, no skip or fail-before-execution policy on this route, and no catalog or static-snapshot view of the repair."
+      }
     },
     {
       "acceptance_id": "R32-W25",

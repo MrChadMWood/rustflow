@@ -455,13 +455,16 @@ def repair_journey(flow, env, root):
                 [(first + i,) for i in (0, 1, 2, 4)], "incorrect destination operation set")
         require(target.execute("SELECT key, value FROM target_rows ORDER BY key").fetchall() ==
                 [("fix", 7), ("order:0", 3), ("order:1", 4)], "destination did not apply in order")
-    # Inactive restore does not carry repair evidence yet: deactivation refuses
-    # and the original authority stays active.
-    active = run("recovery-status", "--db", db_path)
-    run("recovery-deactivate", "--db", db_path, "--expect-incarnation", active["incarnation"],
-        refused=True)
-    require(run("recovery-status", "--db", db_path) == active, "refused deactivation changed authority")
+    # Inactive restore does not carry repair evidence yet: the recovery
+    # preview refuses status and deactivation, and the campaign stays usable.
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as native:
+        incarnation, = native.execute("SELECT incarnation FROM deployment").fetchone()
+    settled = repair_state(db_path, destination)
+    run("recovery-status", "--db", db_path, refused=True)
+    run("recovery-deactivate", "--db", db_path, "--expect-incarnation", incarnation, refused=True)
+    require(repair_state(db_path, destination) == settled, "refused recovery changed state")
     call("cancel", "work-finished")
+    require(call("inspect")["position"]["cancel_reason"] == "work-finished", "campaign became unusable")
     print("installed stage repair: later days waited, exact repair resumed in order, failure retained")
 
 
