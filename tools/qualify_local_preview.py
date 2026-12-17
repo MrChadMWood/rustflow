@@ -553,6 +553,11 @@ JOURNEYS = (
             ),
             journey("ordinary_postgres_preprovision", "--pairs", "1"),
             journey("ordinary_postgres_independent_hosts", name="postgres-independent-hosts"),
+            journey("ordinary_fault_boundaries", "--cancel-race", name="fault-cancel-race"),
+            journey("ordinary_fault_boundaries", "--cancel-race", "--postgres", name="postgres-fault-cancel-race"),
+            journey("ordinary_fault_boundaries", "--paused-worker", name="fault-paused-worker"),
+            journey("ordinary_fault_boundaries", "--paused-worker", "--postgres", name="postgres-fault-paused-worker"),
+            journey("ordinary_fault_boundaries", "--backend-loss", "--postgres", name="postgres-fault-backend-loss"),
             journey(
                 "ordinary_postgres_orders_merge", "--restart-held",
                 name="postgres-ordered-hold-restart",
