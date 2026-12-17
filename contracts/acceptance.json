@@ -2540,7 +2540,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh && python3 -B tests/installed/protected_once_inbox.py \"$wheel\" && python3 -EBs tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --once-cases",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image for the native script; an exact source-built Linux preview wheel at the same cut with its matching CPython for the installed journeys, which start their own disposable Unix-socket PostgreSQL 16.4 server from the same cached image.",
@@ -2562,7 +2562,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh && python3 -B tests/installed/protected_once_inbox.py \"$wheel\" && python3 -EBs tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --once-cases",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image for the native script; an exact source-built Linux preview wheel at the same cut with its matching CPython for the installed journeys, which start their own disposable Unix-socket PostgreSQL 16.4 server from the same cached image.",
