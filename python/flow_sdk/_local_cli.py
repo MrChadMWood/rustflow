@@ -206,6 +206,10 @@ def main(argv=None):
         help="include passive lineage from one source in the stock observation journal",
     )
     export_sqlite.add_argument(
+        "--transform-metadata", action="append", metavar="PRIVATE_POLICY",
+        help="publish one exact observed transform to a new private catalog directory",
+    )
+    export_sqlite.add_argument(
         "--supplied-inputs", action="append", nargs=3, metavar=("ASSET", "MATERIALIZATION_ID", "COMMIT"),
         help="select the exact accepted SQLite scalar-chain asset and its supplied DATA inputs",
     )
@@ -1430,7 +1434,7 @@ def main(argv=None):
         elif options.command == "catalog" and options.operation == "export-sqlite":
             # The native argument stream uses section markers. A literal after
             # argparse's '--' must not turn into a section the caller did not select.
-            if any(asset in ("--archive", "--invocations", "--observation",
+            if any(asset in ("--archive", "--invocations", "--observation", "--transform-metadata",
                              "--supplied-inputs", "--ordinary-ancestry", "--receipt-lineage",
                              "--retained-upstream", "--inactive-linked-incarnation",
                              "--inactive-placed-named-incarnation", "--inactive-attested-capture",
@@ -1474,6 +1478,11 @@ def main(argv=None):
                     export_sqlite.error("select one observation source")
                 [(workspace, catalog_intent, source_intent)] = options.observation
                 args.extend(("--observation", os.path.abspath(workspace), catalog_intent, source_intent))
+            if options.transform_metadata is not None:
+                if len(options.transform_metadata) != 1 or options.observation is None:
+                    export_sqlite.error("--transform-metadata requires one policy and one --observation selection")
+                [policy] = options.transform_metadata
+                args.extend(("--transform-metadata", os.path.abspath(policy)))
             if options.ordinary_ancestry is not None:
                 if (len(options.ordinary_ancestry) != 1 or options.assets or options.observation
                         or options.invocations or options.supplied_inputs):

@@ -1061,16 +1061,34 @@ impl Snapshot<'_> {
     /// Exact context keys come from a completed H1 inventory, not an asserted
     /// side-index or unbounded raw-facet query language.
     pub fn indexed_inspect(&self, catalog: &str) -> Result<Value, Error> {
-        self.indexed_view(catalog, None)
+        self.indexed_view(catalog, None, None)
     }
 
     /// Bounded, source-scoped, observation-only handoff. One held Snapshot
     /// pins both the edge claims and their authenticated progress receipt.
     pub fn indexed_lineage_snapshot(&self, catalog: &str, source: &str) -> Result<Value, Error> {
-        self.indexed_view(catalog, Some(source))
+        self.indexed_view(catalog, Some(source), None)
     }
 
-    fn indexed_view(&self, catalog: &str, source: Option<&str>) -> Result<Value, Error> {
+    pub fn indexed_lineage_transform(
+        &self,
+        catalog: &str,
+        source: &str,
+        expected_cut: &str,
+        selection: &wire::TransformSelection,
+    ) -> Result<Value, Error> {
+        if self.cut.to_string() != expected_cut {
+            return Err(Error("OBSERVATION_TRANSFORM_UNAVAILABLE"));
+        }
+        self.indexed_view(catalog, Some(source), Some(selection))
+    }
+
+    fn indexed_view(
+        &self,
+        catalog: &str,
+        source: Option<&str>,
+        selection: Option<&wire::TransformSelection>,
+    ) -> Result<Value, Error> {
         require_contracts(&self.header)?;
         let operation = self.read_operation()?;
         let result = (|| {
@@ -1083,7 +1101,7 @@ impl Snapshot<'_> {
                 return Err(Error("INVALID_OBSERVATION_CURSOR"));
             }
             let scoped = source
-                .map(|intent| self.lineage_scope(catalog, intent, &cat, &mut b))
+                .map(|intent| self.lineage_scope(catalog, intent, &cat, selection, &mut b))
                 .transpose()?;
             let last = if scoped.is_none() {
                 latest_native_at_cut(
@@ -1222,6 +1240,23 @@ impl Snapshot<'_> {
                     self.profile.query_rows,
                     &mut b,
                 )?;
+                if let Some(selection) = selection
+                    && !value["edge_claims"]
+                        .as_array()
+                        .ok_or(Error("CORRUPT_STORE"))?
+                        .iter()
+                        .any(|claim| {
+                            claim["event_family"] == "RunEvent"
+                                && claim["logical_conflict"] == false
+                                && claim["observed_event_time"]
+                                    == value["transform"]["body"]["event_time"]
+                                && claim["occurrences"].as_array().is_some_and(|ids| {
+                                    ids.iter().any(|id| id == &selection.occurrence)
+                                })
+                        })
+                {
+                    return Err(Error("OBSERVATION_TRANSFORM_UNAVAILABLE"));
+                }
                 read_operation::response(self.profile, &value)?;
                 return Ok(value);
             }
@@ -1249,6 +1284,7 @@ impl Snapshot<'_> {
         catalog: &str,
         intent: &str,
         cat: &Value,
+        selection: Option<&wire::TransformSelection>,
         b: &mut Budget,
     ) -> Result<
         (
@@ -1283,6 +1319,7 @@ impl Snapshot<'_> {
         )?;
         let mut applied = Value::Null;
         let mut diagnostic = Value::Null;
+        let mut transform = None;
         let mut occurrences = std::collections::BTreeSet::new();
         let mut cursor = latest;
         for walked in 0..=self.profile.query_rows {
@@ -1314,7 +1351,32 @@ impl Snapshot<'_> {
                 // conflict witnesses from another catalog. Only occurrences
                 // applied in this exact source/catalog chain can leave it.
                 for row in d["occurrences"].as_array().ok_or(Error("CORRUPT_STORE"))? {
-                    occurrences.insert(wire::lineage_occurrence_id(&row["physical"], b)?);
+                    let occurrence = wire::lineage_occurrence_id(&row["physical"], b)?;
+                    if let Some(selection) = selection
+                        && turn["receipt"]["intent_id"] == selection.turn_intent
+                        && occurrence == selection.occurrence
+                    {
+                        let unavailable = Error("OBSERVATION_TRANSFORM_UNAVAILABLE");
+                        if transform.is_some()
+                            || turn["record"]["record_id"] != selection.turn_record_id
+                            || row["payload_digest"] != selection.payload_digest
+                            || row["logical_conflict"] != false
+                        {
+                            return Err(unavailable);
+                        }
+                        let raw = decode_capture(&d["capture_bytes"], b)?;
+                        let bytes = event_range(&raw, row)?;
+                        if bytes.len() > 16 * 1024
+                            || identity::blob_digest(bytes) != selection.payload_digest
+                        {
+                            return Err(unavailable);
+                        }
+                        let summary = r.parse_event(bytes, b)?.indexed_summary(b)?;
+                        transform = Some(
+                            object!({"receipt":receipt(),"body":wire::transform_metadata(&summary, selection, b)?}),
+                        );
+                    }
+                    occurrences.insert(occurrence);
                 }
             }
             cursor = if d["previous_source_turn"].is_null() {
@@ -1333,9 +1395,12 @@ impl Snapshot<'_> {
             };
         }
         b.memory(4096)?;
-        let value = object!({"version":1,"scope":"OBSERVATION_WORKSPACE_ONLY","workspace_id":self.header["workspace_id"],"incarnation":self.header["incarnation"],
+        let mut value = object!({"version":1,"scope":"OBSERVATION_WORKSPACE_ONLY","workspace_id":self.header["workspace_id"],"incarnation":self.header["incarnation"],
             "catalog_intent":catalog,"source_intent":intent,"source_id":r.value()["source"]["source_id"],"source_registration_record_id":source["record"]["record_id"],
             "as_of_cut":self.cut.to_string(),"latest_source_turn":diagnostic,"applied_progress":applied,"native_authority":false});
+        if selection.is_some() {
+            value["transform"] = transform.ok_or(Error("OBSERVATION_TRANSFORM_UNAVAILABLE"))?;
+        }
         Ok((value, occurrences, r))
     }
 }

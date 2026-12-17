@@ -521,6 +521,48 @@ function showCaptureWindow(parent, point) {
     add(section, "p", "This bounded native page does not establish destination finality, whether other inputs have been consumed, or permission to retry.");
 }
 
+function showObservedTransform(parent, transform) {
+    const {pin, body} = transform;
+    const section = add(parent, "section", "");
+    const title = "Owner-selected observed transform";
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    const dl = add(section, "dl", "");
+    field(dl, "Observation cut", transform.as_of_cut);
+    field(dl, "Raw occurrence", pin.occurrence);
+    field(dl, "Raw payload digest", pin.payload_digest);
+    field(dl, "Applied turn record", pin.receipt.record_id);
+    field(dl, "Event time", body.event_time);
+    field(dl, "SQL dialect", body.sql.dialect);
+    field(dl, "Prior target version (input facet)", body.before);
+    field(dl, "Resulting target version (output facet)", body.after);
+    add(section, "h4", "Reported SQL");
+    add(section, "pre", body.sql.query);
+    list(section, "Reported field relationships", body.edges, (li, edge) => {
+        const info = add(li, "dl", "");
+        const [kind, namespace, name, column] = edge.from;
+        field(info, "Source endpoint", `${kind} ${[namespace, name, column].filter(v => v !== null).join(" / ")}`);
+        field(info, "Output field", edge.to_field);
+        field(info, "Relationship", edge.relation);
+        field(info, "Subtypes", edge.subtypes.map(pair => pair.join(" / ")).join("; ") || null);
+    });
+    const merge = body.merge;
+    if (merge) {
+        const info = add(section, "dl", "");
+        field(info, "Reported operation", merge.operation);
+        field(info, "Producer capture method", merge.capture_method);
+        field(info, "Match predicate", merge.match_predicate);
+        list(section, "Producer-reported ordered MERGE branches", merge.branches, (li, branch) => {
+            const entry = add(li, "dl", "");
+            field(entry, "When", branch.when);
+            field(entry, "Action", branch.action);
+            field(entry, "Predicate", branch.predicate);
+            field(entry, "Assignments", branch.assignments.map(([key, value]) => `${key} = ${value}`).join("; ") || null);
+        });
+    } else add(section, "p", "No ordered MERGE metadata reported for this occurrence.");
+    add(section, "p", "Producer-reported metadata does not establish executed SQL, branch outcomes, row causality, or native authority.");
+}
+
 function showCaptureLineage(parent, point) {
     const section = add(parent, "section", "");
     const title = "Verified source-to-landing lineage";
@@ -757,6 +799,7 @@ async function start() {
             const {scope} = root.observation.find(cut => cut.scope.source_intent === v.observation_source);
             field(dl, "Observed source", `${scope.source_id} / ${scope.source_registration_record_id}`);
         }
+        if (v.transform) showObservedTransform(detail, v.transform);
         if (kind === "asset") list(detail, "Partitions, versions, schemas and checks", v.partitions, (li, p) => {
             add(li, "strong", p.key);
             const info = add(li, "dl", "");
