@@ -4,8 +4,8 @@ This explicit Linux SQLite route runs one ordinary Python evaluator. There is no
 timer, background discovery, or delivery in the evaluator command. With no
 explicit evaluator or dispatcher running, trigger progress is inert. Use a
 deployment-owned directory, the stock wheel's `flow-local`, and the same
-installation's Python. Initialize a fresh native store; stock SQLite format 94
-adds the immutable evaluator acceptance binding.
+installation's Python. Initialize a fresh native store; stock SQLite format 95
+retains both the immutable evaluator acceptance binding and scoped target requests.
 
 The wheel registers `flow` on `PATH`. Sensor commands use the separate bundled
 native executable. To run the examples below, put its directory on `PATH` for
@@ -154,6 +154,44 @@ deduplication happen in the native store's own transaction. This does not
 reserve a target slice across stores, suppress activity under another trigger,
 or treat pending target delivery as a producer observation.
 
+## Reserve one explicit target slice
+
+Use evaluation profile `version: 4`, the single-target and `mapped_condition`
+fields from version 3, trigger `ordinary-sensor-v1:mapped-slice-v1:<name>`,
+and `target_slice: {"asset":"load-output","partition":"day-1"}`. Supply one
+canonical, deployment-owned native asset key and an explicit partition key.
+Use the same keys for every participating trigger targeting that slice in this
+database. The evaluator cannot supply or change that scope. The target remains
+the same ordinary scalar task; the declaration does not publish a materialization
+or verify that an external effect occurred.
+
+The mapped source decision still uses the original workspace cut. False and
+unknown decisions advance the evaluator cursor if accepted and create no request
+or reservation. If the evaluator takes an eligible proposal, the SQLite writer
+checks the original cursor and binds the accepted intent to the slice in one
+transaction. A different request for the same slice receives
+`SENSOR_TARGET_IN_FLIGHT` if there is a pending scoped intent, a queued native
+write, or an unreleased native write reservation for the slice. Whole-asset
+native writes also overlap it. This refusal leaves the cursor and accepted
+requests unchanged. Use a fresh occurrence to retry after the slice settles.
+Requests for other slices can still progress.
+
+Dispatch with the same version 1 dispatch profile, using the retained request
+key and exact plan and inputs. Dispatch creates the original logical run and
+projects its scope to the normal native write declaration atomically, then uses
+the ordinary claim and acknowledgment. Success releases the native reservation;
+an expired uncertain claim remains held. Exact rediscovery can still link the
+original intent, and occurrence replay still returns the original report and
+receipt. A changed scope for the original request or a crossed target at
+dispatch is refused.
+
+This policy covers this opt-in route in one active Linux SQLite store. It
+checks the current native exclusion at request acceptance in addition to the
+pinned producer report. It does not schedule other kinds of triggers, infer
+scope from inputs or code, arbitrate aliases across databases, or provide
+campaign coverage. Inactive restore and activation refuse a store with
+retained scoped requests.
+
 Acceptance is not delivery or task execution. After evaluator exit or restart,
 the existing native dispatcher scans pending intents, creates or finds the
 original logical run, plans its exact catalog root, and acknowledges it.
@@ -196,6 +234,9 @@ installed sensor, request inspection and dispatch commands. It holds one
 evaluator after it has read the eligible proposal, accepts another at the
 same cut and cursor, and checks that the contender is stale. It also checks
 pending rediscovery, original delivery and post-delivery replay.
+The same fixture also exercises scoped requests: competing triggers share one
+slice despite different target cuts, while an independent slice progresses.
+It checks the intent-to-claim handoff, uncertainty and release after success.
 
 ## Dispatch one accepted request
 
