@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Exclusion-only release without repeat (R32-P32, R32-W20) through an exact
+# Exclusion-only release without repeat (R32-P32) and a separately recorded
+# deliberate repeat with one explicit replacement run (R32-W20) through an exact
 # installed wheel: its `flow` console script and SDK, on owner-private SQLite
 # and on a disposable PostgreSQL 16.4 server reached over an owner-private,
 # peer-authenticated Unix socket. Run from the repository root:
@@ -29,6 +30,10 @@ cargo test --offline --locked -j2 -p flow-cli --test exclusion_release --no-run
 
 TMPDIR=$work cargo test --offline --locked -j2 -p flow-cli --test exclusion_release \
     installed_exclusion_release_preserves_once_and_operation_admission \
+    -- --ignored --exact --nocapture
+# W20: a separately recorded deliberate repeat and its one explicit replacement.
+TMPDIR=$work cargo test --offline --locked -j2 -p flow-cli --test exclusion_release \
+    installed_deliberate_repeat_runs_one_explicit_replacement \
     -- --ignored --exact --nocapture
 
 mkdir -m700 "$work/s"
@@ -61,4 +66,7 @@ export RECOVERY_PG_SOCKET=$work/s
 TMPDIR=$work cargo test --offline --locked -j2 -p flow-cli --test exclusion_release \
     postgres_exclusion_release_preserves_once_and_operation_admission \
     -- --ignored --nocapture --test-threads 1
-echo "PASS installed exclusion-only release on SQLite and PostgreSQL 16.4"
+TMPDIR=$work cargo test --offline --locked -j2 -p flow-cli --test exclusion_release \
+    postgres_deliberate_repeat_runs_one_explicit_replacement \
+    -- --ignored --nocapture --test-threads 1
+echo "PASS installed exclusion-only release and deliberate repeat on SQLite and PostgreSQL 16.4"

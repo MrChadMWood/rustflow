@@ -383,7 +383,9 @@ mod tests {
         );
         assert!(matches!(
             DispatchGateSealing::seal_dispatch_without_authorization(&mut store, &seal),
-            Err(CommandError::Rejected(Rejection::Conflict))
+            Ok(flow_model::native_dispatch_gate::SealDecision::Refused(
+                flow_model::native_dispatch_gate::SealRefusal::NotSealable
+            ))
         ));
         assert!(
             store

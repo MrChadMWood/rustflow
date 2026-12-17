@@ -14,6 +14,13 @@ class NativeCommandError(RuntimeError):
         super().__init__(result.get("error", {}).get("code", "NATIVE_COMMAND_FAILED"))
 
 
+class RepeatOnceUnknown(NativeCommandError):
+    """The deliberate repeat may have committed. Inspect repeat_once_history before acting."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"}})
+
+
 class ExclusionReleaseUnknown(NativeCommandError):
     """Release may have committed. Inspect the original exclusion-release history."""
 
@@ -130,13 +137,23 @@ def _recovery_envelope(
     return completed.returncode, result
 
 
+_MUTATIONS = {
+    "release-without-repeat": (
+        ExclusionReleaseUnknown, "EXCLUSION_RELEASE_DENIED", "UNSUPPORTED_EXCLUSION_RELEASE",
+    ),
+    "repeat-once": (
+        RepeatOnceUnknown, "DELIBERATE_REPEAT_DENIED", "UNSUPPORTED_DELIBERATE_REPEAT",
+    ),
+}
+
+
 def _protected_response(executable: str, action: str, args: list[str]) -> Any:
-    if action not in ("hold", "exclusion-release", "release-without-repeat"):
+    if action not in ("hold", "exclusion-release", "once-recovery", *_MUTATIONS):
         raise ValueError("INVALID_ARGUMENTS")
-    mutation = action == "release-without-repeat"
+    mutation = _MUTATIONS.get(action)
 
     def unknown() -> Exception:
-        return ExclusionReleaseUnknown() if mutation else ValueError("INVALID_NATIVE_RESPONSE")
+        return mutation[0]() if mutation else ValueError("INVALID_NATIVE_RESPONSE")
 
     status, result = _recovery_envelope(
         executable, action, args, unknown,
@@ -148,12 +165,12 @@ def _protected_response(executable: str, action: str, args: list[str]) -> Any:
     if status > 0 and type(error) is dict and type(error.get("code")) is str:
         code = error["code"]
         if mutation:
-            unsupported = "UNSUPPORTED_EXCLUSION_RELEASE"
+            _, denied, unsupported = mutation
             expected = (3, "UNSUPPORTED") if code == unsupported else (2, "INVALID")
             if (
                 (status, result.get("operation_status")) == expected
                 and "data" in result and result["data"] is None
-                and code in ("INVALID_ARGUMENTS", "EXCLUSION_RELEASE_DENIED", unsupported)
+                and code in ("INVALID_ARGUMENTS", denied, unsupported)
             ):
                 raise NativeCommandError({"error": {"code": code}})
         elif code in ("INVALID_ARGUMENTS", "READ_FAILED", "CORRUPT_STORE"):
@@ -270,6 +287,85 @@ def release_without_repeat(
     raise ExclusionReleaseUnknown()
 
 
+def repeat_once(
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
+    *,
+    namespace: str,
+    incarnation: str,
+    run: str,
+    revision: str,
+    task: str,
+    attempt: str,
+    hold_generation: int,
+    replacement_run: str,
+    replacement_revision: str,
+    replacement_task: str,
+    actor: str,
+    reason: str,
+    risk: str,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any]:
+    """Record one deliberate repeat for an exact held once-only original.
+
+    ``risk`` must be ``"possible_overlap_and_duplicate_effects"``: an old
+    process or delayed request may still act. The named replacement must
+    already be submitted. Recording neither releases exclusion nor dispatches;
+    the decision is spent only by one explicit replacement run. An exact
+    replay returns the retained record; a different decision is denied. On
+    RepeatOnceUnknown, inspect repeat_once_history before acting.
+    """
+    target = _target(native_db)
+    if type(hold_generation) is not int or not 0 < hold_generation < 2**63:
+        raise ValueError("INVALID_ARGUMENTS")
+    if risk != "possible_overlap_and_duplicate_effects":
+        raise ValueError("INVALID_ARGUMENTS")
+    invocation = {"run": _recovery_key(run), "revision": _recovery_key(revision), "task": _recovery_key(task)}
+    replacement = {
+        "run": _recovery_key(replacement_run),
+        "revision": _recovery_key(replacement_revision),
+        "task": _recovery_key(replacement_task),
+    }
+    if replacement == invocation or replacement_run.startswith("trigger-run-v1:"):
+        raise ValueError("INVALID_ARGUMENTS")
+    authority = {"namespace": _recovery_key(namespace), "incarnation": _recovery_key(incarnation)}
+    data = _protected_response(
+        _recovery_path(native_executable), "repeat-once",
+        [*target, *authority.values(), *invocation.values(), _recovery_key(attempt),
+         str(hold_generation), *replacement.values(), _recovery_key(actor), _recovery_key(reason), risk],
+    )
+    if (
+        _valid_once_recovery(data, invocation)
+        and data["action"] == "deliberate_repeat"
+        and data["authority"] == authority
+        and data["replacement"] == replacement
+        and data["original"]["summary"]["attempt"] == attempt
+        and _history_generation(data["original"]["summary"]["generation"]) == hold_generation
+        and data["actor"] == actor and data["reason"] == reason
+    ):
+        return data
+    raise RepeatOnceUnknown()
+
+
+def repeat_once_history(
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    namespace: str | None = None,
+    incarnation: str | None = None,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read the retained once-recovery audit (deliberate repeat or non-start).
+
+    History is not a claimability check or permission to run. A
+    ``PostgresRecoverySocket`` also needs ``namespace`` and ``incarnation``.
+    """
+    return _history(
+        "once-recovery", native_db, run, revision, task, namespace, incarnation, native_executable
+    )
+
+
 def exclusion_release_history(
     native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     run: str,
@@ -339,6 +435,8 @@ def _history(
                 return record
             if action == "exclusion-release" and _valid_exclusion_release(record, invocation):
                 return record
+            if action == "once-recovery" and _valid_once_recovery(record, invocation):
+                return record
     raise ValueError("INVALID_NATIVE_RESPONSE")
 
 
@@ -357,4 +455,57 @@ def _valid_exclusion_release(record: Any, invocation: dict[str, str]) -> bool:
     return (
         0 < generation < _history_generation(record["resolution_generation"])
         and hold["summary"]["epoch"] == 1
+    )
+
+
+def _valid_once_recovery(record: Any, invocation: dict[str, str]) -> bool:
+    if not _has_fields(record, "authority", "original", "replacement", "actor", "reason", "action", "evidence"):
+        return False
+    authority, original, replacement = record["authority"], record["original"], record["replacement"]
+    if (
+        not _valid_recovery_audit_actor(record)
+        or not _hold_details_generation(original, invocation, authority["namespace"])
+        or original["summary"]["epoch"] != 1
+        or not _has_fields(replacement, "run", "revision", "task")
+        or not all(_is_recovery_key(key) for key in replacement.values())
+        or replacement == invocation
+        or replacement["run"].startswith("trigger-run-v1:")
+    ):
+        return False
+    assets = [scope for scope in original["scopes"] if scope["kind"] == "asset"]
+    whole = {scope["asset"] for scope in assets if scope["partition"] is None}
+    if not assets or any(scope["partition"] is not None and scope["asset"] in whole for scope in assets):
+        return False
+    evidence = record["evidence"]
+    if record["action"] == "deliberate_repeat":
+        return evidence == {"risk": "possible_overlap_and_duplicate_effects"}
+    if (
+        record["action"] != "non_start"
+        or not _has_fields(evidence, "authority", "original", "actor", "reason")
+        or not _valid_recovery_audit_actor(evidence)
+        or evidence["authority"]["namespace"] != authority["namespace"]
+        or not _hold_details_generation(evidence["original"], invocation, authority["namespace"])
+    ):
+        return False
+    sealed, held = evidence["original"], original
+    sealed_summary, held_summary = sealed["summary"], held["summary"]
+    sealed_reason, held_reason = sealed_summary["reason"]["kind"], held_summary["reason"]["kind"]
+    return (
+        sealed["scopes"] == held["scopes"]
+        and all(sealed_summary[key] == held_summary[key] for key in ("attempt", "epoch", "generation"))
+        and (sealed_reason, held_reason) in (
+            ("prior_dispatch_unresolved", "prior_dispatch_unresolved"),
+            ("prior_dispatch_unresolved", "cancelled_after_admission"),
+            ("cancelled_after_admission", "cancelled_after_admission"),
+        )
+    )
+
+
+def _valid_recovery_audit_actor(record: dict[str, Any]) -> bool:
+    authority = record["authority"]
+    return (
+        _has_fields(authority, "namespace", "incarnation")
+        and all(_is_recovery_key(key) for key in authority.values())
+        and _is_recovery_key(record["actor"])
+        and _is_recovery_key(record["reason"])
     )

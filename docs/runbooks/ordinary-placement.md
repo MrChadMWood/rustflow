@@ -164,6 +164,11 @@ preferred one first) claims the whole invocation, and native acceptance
 publishes every output atomically, exactly as without placement. A partial or
 failed bundle publishes none of them.
 
+A producer of two to four assets may also declare the one fixed
+[staging retry](local-preview.md#retry-one-classified-staging-failure). The
+retried attempt is claimed by the same admitted slot under revision 1, with a
+new fence and the original reservation; it is not a placement replacement.
+
 The report is the usual materialization report plus `placement`:
 `placement_revision`, the exact `invocation` and one `workers` row per profile
 with `worker`, `online`, `compatible`, `reasons`, `admitted` and, for online
@@ -600,6 +605,34 @@ configured run. Two replacements using the same expected revision cannot both
 install a roster. Retained discovery lists the current accepted roster, and
 historical attempt inspection still identifies its original incarnation and
 policy. These commands do not detect whether a worker process is still alive.
+
+A configured policy without routes is still shared mode. To add a worker while
+a configured run executes, resume with a complete replacement that adds a
+profile selecting the relevant groups (`"allow": {"groups": [...]}`); no route
+or task list is needed. The new revision's workers claim queued work in those
+groups at once, while the original runner finishes its admitted task on its
+original fence and then exits incomplete (`1`), because its incarnations are
+no longer accepted. An unconfigured run adds workers with plain
+[`flow resume`](ordinary-resume.md#add-workers-to-a-running-dag).
+
+### Move an ordered task group (WP08)
+
+To move a group of ordered tasks to other workers, resume with a complete
+replacement that routes the group (or a new group with the same members) to
+the new slots. Wait for the replacement revision before relying on the move:
+until it commits, the original incarnations may still admit ready work under
+the earlier revision. The move does not reset the chain. Accepted tasks keep
+their receipts and are not run again, an admitted task completes on its
+original fence and revision, and the replacement admits each later task
+once, with the exact accepted predecessor values as its inputs. Moving the
+group back later re-runs nothing. Holds are equally preserved
+(see [no-repeat recovery](#drain-a-slot-change-capabilities-or-revoke-one-task)).
+
+Installed verification:
+`python3 -B tests/installed/ordinary_ordered_reassignment.py WHEEL` (add
+`--postgres` for PostgreSQL). For ordered capture scopes with an explicit
+initial boundary on PostgreSQL, see
+[placed ordered destinations](postgres-preview.md#place-the-ordered-destinations).
 
 ### Drain a slot, change capabilities or revoke one task
 

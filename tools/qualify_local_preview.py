@@ -147,6 +147,7 @@ def preview_databases():
         ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
         ("PREVIEW_MATERIALIZATION_PARTIAL", "materialization_partial"),
         ("PREVIEW_MATERIALIZATION_PLACED", "materialization_placed"),
+        ("PREVIEW_MATERIALIZATION_STAGING_RETRY", "materialization_staging_retry"),
         ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
         *(
             (f"PREVIEW_{family}{suffix}", f"{family.lower()}{suffix.lower()}")
@@ -579,6 +580,11 @@ JOURNEYS = (
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
             journey("ordinary_postgres_placed_orders_merge", name="postgres-ordered-placed-hold"),
+            journey("ordinary_postgres_ordered_reassignment", name="postgres-ordered-reassignment"),
+            journey("ordinary_ordered_reassignment"),
+            postgres("ordinary_ordered_reassignment"),
+            journey("ordinary_shared_join"),
+            postgres("ordinary_shared_join"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

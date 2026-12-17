@@ -589,7 +589,12 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         materialization_assets is not None
         and (
             materialization_assets != options.get("assets")
-            or "retry" in options
+            # Only a standalone batch pins the one fixed staging retry; the
+            # runner, not the child, classifies its CAS install errors.
+            or ("retry" in options and (
+                len(tasks) != 1 or inputs or options.get("after")
+                or options["retry"].keys() != {"delay_ms"}
+            ))
             or (inputs and options.get("after"))
         )
     ):

@@ -44,6 +44,9 @@ const RELEASED: u8 = 6;
 const DELIVERY_WON: u8 = 7;
 /// Stop reply: the route refuses assessed release; nothing was written.
 const RELEASE_REFUSED: u8 = 9;
+/// Seal replies: definitively refused before any write; no seal exists.
+const SEAL_REFUSED: u8 = 12;
+const SEAL_REFUSED_GATE_AUTHORIZED: u8 = 13;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -179,6 +182,9 @@ pub fn serve_stop_once(
 }
 
 /// Handle only the bounded seal request on an accepted private connection.
+/// Reply `8` acknowledges a new or retained seal; `1` denied, `2` invalid,
+/// `3` stale, `12` refused and `13` refused because the gate was authorized
+/// (both definite: nothing was written), and `5` unconfirmed.
 pub fn serve_seal_once(
     mut stream: UnixStream,
     grant: &super::unix_seal::PeerSealGrant,
@@ -203,6 +209,8 @@ pub fn serve_seal_once(
             Ok(_) => SEALED,
             Err(SealGateError::Denied) => 1,
             Err(SealGateError::StaleSelection) => 3,
+            Err(SealGateError::Refused) => SEAL_REFUSED,
+            Err(SealGateError::GateAuthorized) => SEAL_REFUSED_GATE_AUTHORIZED,
             Err(SealGateError::ReadRejected | SealGateError::SealUnconfirmed) => 5,
         }
     } else {

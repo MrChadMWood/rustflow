@@ -4,12 +4,12 @@
 use super::*;
 use crate::test_scratch::Scratch;
 
+/// Composed fixture profile: candidate limits, wall-clock lifetimes raised
+/// (see `crate::test_profiles`). Deadline controls use explicit expiry.
 pub(in crate::workspace) fn profile() -> OperationalProfile {
-    flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/builder-linux.json"),
-        true,
-    )
-    .unwrap()
+    crate::test_profiles::fixture_profile(include_bytes!(
+        "../../../profiles/candidates/builder-linux.json"
+    ))
 }
 
 pub(super) fn pending(

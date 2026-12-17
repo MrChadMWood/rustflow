@@ -186,14 +186,14 @@ pub(super) fn decode_policy(value: Option<i32>) -> Result<Option<RetryPolicy>, E
         .transpose()
 }
 
-struct Scheduled {
-    attempt: String,
-    worker: String,
-    deployment: String,
-    eligible: i64,
+pub(super) struct Scheduled {
+    pub(super) attempt: String,
+    pub(super) worker: String,
+    pub(super) deployment: String,
+    pub(super) eligible: i64,
 }
 
-fn scheduled(
+pub(super) fn scheduled(
     tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
 ) -> Result<Option<Scheduled>, Error> {
@@ -232,6 +232,21 @@ pub(super) fn claimable(
     if invocation.retry.is_none() {
         return Ok(invocation.state == "ready");
     }
+    if invocation.invocation.id.run == preview_materialization::RUN {
+        // The standalone batch's classified staging retry keeps its original
+        // reservation; the audit alone decides when a new claim is eligible.
+        return match (invocation.state.as_str(), invocation.epoch) {
+            ("ready", 0) => Ok(true),
+            ("retry_waiting", 1) if scoped => {
+                let audit = scheduled(tx, invocation)?.ok_or(Error::Invariant)?;
+                if audit.deployment != deployment.incarnation {
+                    return Err(Error::Invariant);
+                }
+                Ok(clock_ms(tx)? >= audit.eligible)
+            }
+            _ => Err(Error::Invariant),
+        };
+    }
     local_preview::require_preview(tx, deployment)?;
     if scoped {
         return Err(Rejection::Conflict.into());
@@ -264,6 +279,7 @@ pub(super) fn validate_completion(
     bundle: Option<&flow_model::result_bundle::ResultBundle>,
 ) -> Result<(), Error> {
     if invocation.retry.is_some()
+        && invocation.invocation.id.run != preview_materialization::RUN
         && !(match completion.status {
             OutcomeStatus::Failed => {
                 bundle.is_none() && matches_scalar_failure(&completion.outcome)

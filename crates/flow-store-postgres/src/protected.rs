@@ -319,7 +319,12 @@ impl<'a> ClaimRequest<'a> {
             return Err(Error::Invariant);
         }
         ordinary_object::check_cutoff_route(tx, deployment, &invocation)?;
-        if materialization && invocation.epoch != 0 {
+        if materialization
+            && invocation.epoch != 0
+            && !(invocation.epoch == 1
+                && invocation.retry.is_some()
+                && invocation.state == "retry_waiting")
+        {
             return Err(Error::Invariant);
         }
         if invocation.once_only != once_only || invocation.gated_dispatch != gated {
@@ -382,7 +387,13 @@ impl<'a> ClaimRequest<'a> {
             &predecessors,
         )?;
         placement::check_claim(tx, policy.revision, &invocation, worker_incarnation, &slot)?;
-        let Some(scoped) = write_scope::check_claim(tx, id, None)? else {
+        // A retried standalone materialization batch keeps its reservation.
+        let transfer = if materialization {
+            preview_materialization::retained_generation(tx, &invocation, invocation.epoch + 1)?
+        } else {
+            None
+        };
+        let Some(scoped) = write_scope::check_claim(tx, id, transfer)? else {
             return Ok(None);
         };
         coverage::validate_pin(tx, &invocation.invocation, &deployment.namespace)?;
@@ -431,7 +442,7 @@ impl<'a> ClaimRequest<'a> {
             worker_incarnation,
             lease_ms,
             policy.revision,
-            scoped,
+            scoped && transfer.is_none(),
         )?
         else {
             return Ok(None);

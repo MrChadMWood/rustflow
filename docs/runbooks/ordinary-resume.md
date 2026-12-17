@@ -53,6 +53,35 @@ flow inspect --db run.sqlite
   dispatch, even if its static declarations match. Do not use `resume` for a
   code fix or a new revision.
 
+### Add workers to a running DAG
+
+An unconfigured run uses default shared mode: any compatible worker may claim
+any ready task. To add capacity while the original `flow run` is still
+executing, start the same `resume` command (or `flow_sdk.local.resume`) on the
+same store with the exact source and, for object graphs, the same
+`--artifact-root`. No route, pool or worker name is needed.
+
+```sh
+flow run dag.py --db run.sqlite --workers 1 &
+flow resume dag.py --db run.sqlite --workers 1
+```
+
+Each participant registers a fresh worker incarnation (automatic workers share
+the default logical name) and claims ready tasks through the same per-task
+claims. Bodies already admitted elsewhere are not claimed again, so every body
+runs once. A joiner can consume built-in JSON objects and named JSON slots
+produced by another participant. Every participant waits for the whole run
+and returns the same final report. A `resume` after every task has succeeded
+returns the retained report without registering a worker. On PostgreSQL,
+nodes on other hosts join the same way through a host-local socket relay
+(see the [PostgreSQL limits](postgres-preview.md#limits)).
+For a configured run, add a profile in a complete replacement placement
+instead (see [local placement](ordinary-placement.md#activate-placement)).
+
+Installed verification (R32-WP01):
+`python3 -B tests/installed/ordinary_shared_join.py WHEEL`, and again with
+`--postgres` for a disposable PostgreSQL 16 socket.
+
 ### What a runner crash cannot lose
 
 The local runner keeps no progress only in memory, on SQLite or PostgreSQL.

@@ -1002,7 +1002,10 @@ fn configured_runtime_pins_refuse_mismatch_and_explain_both_directions() {
         .find(|report| report.invocation.task == "b")
         .unwrap()
         .compatibility;
-    assert_eq!(b_rows.compatible_registered_workers, std::slice::from_ref(new));
+    assert_eq!(
+        b_rows.compatible_registered_workers,
+        std::slice::from_ref(new)
+    );
     let old_row = b_rows
         .registered_workers
         .iter()

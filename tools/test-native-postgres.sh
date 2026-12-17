@@ -169,6 +169,8 @@ docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE native
 docker exec "$cid" createdb -U postgres native_gated_restored
 docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error --no-owner --no-privileges --dbname=native_gated_restored /tmp/native-gate.dump
 run_case native_gated_restored protected_consumption_postgres seal_history_survives_postgres_restore
+docker exec "$cid" createdb -U postgres native_seal_refusal
+run_case native_seal_refusal protected_consumption_postgres seal_port_refuses_authorized_gate_and_conflicting_seal_before_any_write
 docker exec "$cid" createdb -U postgres native_gated_runtime
 run_case native_gated_runtime protected_consumption_postgres gated_runtime_requires_fresh_postgres_acknowledgement
 docker exec "$cid" createdb -U postgres native_pending_protected_claim

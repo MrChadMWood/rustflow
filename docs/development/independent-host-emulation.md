@@ -104,7 +104,7 @@ PostgreSQL server.
 | Case | Status | What the host wording needs | Emulation verdict |
 | --- | --- | --- | --- |
 | R32-B | now bound | Nodes joining one run through one backend profile, worker loss and a late stale completion | Satisfied by emulation. Bound to the journey above. |
-| R32-WP01 | NOT_RUN | Compatible new workers participate without custom routing; its binding lacks cross-host PostgreSQL | The R32-B journey shows unrouted new nodes participating across hosts. The remaining limitations (registration lifecycle, named task-group profiles) are not about hosts. Not rebound here. |
+| R32-WP01 | bound (same host) | Compatible new workers participate without custom routing | The R32-B journey shows unrouted new nodes participating across hosts. The case is bound to the same-host `ordinary_shared_join.py` journey (SQLite and PostgreSQL), which adds mid-run joiners for scalar, JSON and named routes and a named group profile. |
 | R32-WP05 | NOT_RUN | Cross-worker dependency under the consumer's own task route | Emulable. R32-B shows a cross-host scalar handoff (seed on node-a, join on node-b) but not separate task routes or placement. |
 | R32-P01 | PASS (same host) | Concurrent claims; limitations exclude independent hosts and separate processes | Emulable. R32-B shows separate-process, cross-host claim ownership but not an observed contended claim. A cross-host variant of `ordinary_claim_race.py` is a small next step. |
 | R32-P15, R32-C, R32-P06, R32-P14 | mixed | Cancellation, rerun, repair and retry semantics; "cross-host" appears only as an exclusion | Emulable, but the route-specific journeys must be rerun across hosts. No case text requires distinct hardware. |

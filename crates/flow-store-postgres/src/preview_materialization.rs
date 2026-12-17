@@ -67,7 +67,21 @@ impl PostgresTasks {
         client: Client,
         plan: &PreviewMaterialization,
     ) -> Result<Self, Error> {
-        Self::initialize_materialization_graph(client, plan, None, None).map(|(store, _)| store)
+        Self::initialize_materialization_graph(client, plan, None, None, None)
+            .map(|(store, _)| store)
+    }
+
+    /// Initialize a standalone all-required batch of 2–4 outputs with an
+    /// immutable one-retry fixed-delay policy. Only a classified staging error
+    /// recorded on the live fence spends it; a later claim after the delay
+    /// takes a new attempt and fence under the original reservation.
+    pub fn initialize_preview_materialization_with_retry(
+        client: Client,
+        plan: &PreviewMaterialization,
+        retry: RetryPolicy,
+    ) -> Result<Self, Error> {
+        Self::initialize_materialization_graph(client, plan, None, None, Some(retry))
+            .map(|(store, _)| store)
     }
 
     /// Atomically initialize one standalone all-required producer bound to a
@@ -82,6 +96,34 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         binding: &TaskPlacement,
         snapshot: &PolicySnapshot,
+    ) -> Result<(Self, i64, BTreeMap<String, String>), Error> {
+        Self::initialize_placed_preview_materialization_with(client, plan, binding, snapshot, None)
+    }
+
+    /// The placed standalone batch with the staging retry policy of
+    /// [`Self::initialize_preview_materialization_with_retry`].
+    pub fn initialize_placed_preview_materialization_with_retry(
+        client: Client,
+        plan: &PreviewMaterialization,
+        binding: &TaskPlacement,
+        snapshot: &PolicySnapshot,
+        retry: RetryPolicy,
+    ) -> Result<(Self, i64, BTreeMap<String, String>), Error> {
+        Self::initialize_placed_preview_materialization_with(
+            client,
+            plan,
+            binding,
+            snapshot,
+            Some(retry),
+        )
+    }
+
+    fn initialize_placed_preview_materialization_with(
+        client: Client,
+        plan: &PreviewMaterialization,
+        binding: &TaskPlacement,
+        snapshot: &PolicySnapshot,
+        retry: Option<RetryPolicy>,
     ) -> Result<(Self, i64, BTreeMap<String, String>), Error> {
         let id = &plan.invocation.id;
         validate(
@@ -98,8 +140,13 @@ impl PostgresTasks {
         )?;
         snapshot.verify_offline_definitions(&plan.invocation.definition)?;
         let bytes = binding.encode_for_submit()?;
-        let (store, placed) =
-            Self::initialize_materialization_graph(client, plan, None, Some((&bytes, snapshot)))?;
+        let (store, placed) = Self::initialize_materialization_graph(
+            client,
+            plan,
+            None,
+            Some((&bytes, snapshot)),
+            retry,
+        )?;
         let (revision, incarnations) = placed.ok_or(Error::Invariant)?;
         Ok((store, revision, incarnations))
     }
@@ -119,6 +166,7 @@ impl PostgresTasks {
             Some(InstalledMaterializationGraphPlan::Shared(
                 MaterializationGraphPlan::Shared(RetainedMaterializationDag::Root(dag)),
             )),
+            None,
             None,
         )
         .map(|(store, _)| store)
@@ -142,6 +190,7 @@ impl PostgresTasks {
                 MaterializationGraphPlan::Shared(dag),
             )),
             None,
+            None,
         )
         .map(|(store, _)| store)
     }
@@ -164,6 +213,7 @@ impl PostgresTasks {
             plan,
             Some(InstalledMaterializationGraphPlan::Shared(dag)),
             None,
+            None,
         )
         .map(|(store, _)| store)
     }
@@ -179,7 +229,7 @@ impl PostgresTasks {
     ) -> Result<Self, Error> {
         let dag = InstalledMaterializationGraphPlan::two_scalar(plan, roots, followers)
             .map_err(|_| Rejection::Invalid)?;
-        Self::initialize_materialization_graph(client, plan, Some(dag), None)
+        Self::initialize_materialization_graph(client, plan, Some(dag), None, None)
             .map(|(store, _)| store)
     }
 
@@ -192,7 +242,7 @@ impl PostgresTasks {
     ) -> Result<Self, Error> {
         let dag = InstalledMaterializationGraphPlan::dependent(plan, chain)
             .map_err(|_| Rejection::Invalid)?;
-        Self::initialize_materialization_graph(client, plan, Some(dag), None)
+        Self::initialize_materialization_graph(client, plan, Some(dag), None, None)
             .map(|(store, _)| store)
     }
 
@@ -202,7 +252,9 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
         placed: Option<(&[u8], &PolicySnapshot)>,
+        retry: Option<RetryPolicy>,
     ) -> Result<(Self, Option<(i64, BTreeMap<String, String>)>), Error> {
+        validate(retry.is_none_or(|policy| dag.is_none() && plan.supports_staging_retry(policy)))?;
         validate(
             (dag.is_none() && placed.is_none())
                 || (!plan.is_completed_empty()
@@ -271,7 +323,7 @@ impl PostgresTasks {
             producer_after,
             Some(&writes),
             Some(&contract),
-            None,
+            retry.map(|policy| placement::CompletionPin::PreviewRetry(Some(policy))),
         )? {
             return Err(Error::Invariant);
         }
@@ -336,6 +388,70 @@ impl PostgresTasks {
             lease_ms,
             protected::ClaimRoute::PreviewMaterialization,
         )
+    }
+
+    /// Called by the trusted local driver only after an actual CAS install of
+    /// the standalone batch failed on the exact live fence. With remaining
+    /// pinned budget, end the attempt as `retry_scheduled` with its immutable
+    /// audit and leave the invocation waiting for the policy delay. `true`
+    /// acknowledges history only (including an exact replay), never dispatch
+    /// authority; `false` means no policy or budget and changes nothing.
+    pub fn record_preview_materialization_staging_retry(
+        &mut self,
+        fence: &Fence,
+    ) -> Result<bool, Error> {
+        let id = &fence.invocation;
+        validate(valid_fence(fence) && self.deployment.namespace == NAMESPACE && id.run == RUN)?;
+        self.command(|tx| {
+            if fence.deployment != self.deployment {
+                return Err(Rejection::Stale.into());
+            }
+            let head = placement::lock_head_state(tx, false)?;
+            let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
+            let graph = read_graph(tx, &self.deployment, &head)?;
+            if graph.dag.is_some() || graph.binding(id)?.1 != Role::Producer {
+                return Err(Rejection::Conflict.into());
+            }
+            let Some(policy) = invocation.retry else {
+                return Ok(false);
+            };
+            if !graph.plan.supports_staging_retry(policy) {
+                return Err(Error::Invariant);
+            }
+            if let Some(audit) = ordinary_retry::scheduled(tx, &invocation)?
+                && fence.epoch == 1
+                && audit.attempt == fence.attempt
+                && audit.worker == fence.worker_incarnation
+                && audit.deployment == fence.deployment.incarnation
+            {
+                read_producer(tx, &self.deployment, &graph, true)?;
+                return Ok(true);
+            }
+            if read_producer(tx, &self.deployment, &graph, true)?.status != "in_flight" {
+                return Err(Rejection::Stale.into());
+            }
+            let (attempt, now) = active_fence(tx, Some(&invocation), fence)?;
+            if attempt.preview_completion.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            if fence.epoch > i64::from(policy.max_retries) {
+                return Ok(false);
+            }
+            let eligible = policy
+                .eligible_for_retry(now, fence.epoch)
+                .ok_or(Error::Invariant)?;
+            if tx.execute(
+                "UPDATE flow_native_v1.attempt
+                 SET state = 'retry_scheduled', retry_recorded_ms = $2, retry_eligible_ms = $3
+                 WHERE id = $1 AND state = 'active'",
+                &[&attempt.id, &now, &eligible],
+            )? != 1
+            {
+                return Err(Error::Invariant);
+            }
+            set_invocation_state(tx, id, "retry_waiting")?;
+            Ok(true)
+        })
     }
 
     /// Fence a completed-empty worker whose reply was lost. The exact live
@@ -944,6 +1060,12 @@ fn read_graph(
         Some(&contract),
         placeable,
     )?;
+    if producer
+        .retry
+        .is_some_and(|policy| !plan.supports_staging_retry(policy))
+    {
+        return Err(Error::Invariant);
+    }
     let placement_revision = match (producer.placement.is_some(), head.revision) {
         (false, None) => None,
         (true, Some(1)) => Some(1),
@@ -1042,7 +1164,7 @@ fn check_binding(
     if &invocation.invocation != expected
         || (invocation.placement.is_some() && !placeable)
         || invocation.predecessors != after
-        || invocation.retry.is_some()
+        || (invocation.retry.is_some() && !placeable)
         || invocation.protected
         || invocation.gated_dispatch
         || invocation.once_only
@@ -1059,23 +1181,58 @@ fn check_binding(
     Ok(invocation)
 }
 
+/// The sole original reservation a retried standalone batch keeps across its
+/// attempts, for a claim or completion of `epoch` > 1.
+pub(super) fn retained_generation(
+    tx: &mut impl TransactionSql,
+    invocation: &LockedInvocation,
+    epoch: i64,
+) -> Result<Option<i64>, Error> {
+    let id = &invocation.invocation.id;
+    if id.run != RUN || epoch < 2 || invocation.retry.is_none() {
+        return Ok(None);
+    }
+    ordinary_retry::scheduled(tx, invocation)?.ok_or(Error::Invariant)?;
+    Ok(Some(
+        tx.query_opt(
+            "SELECT generation FROM flow_native_v1.write_reservation
+             WHERE (run, revision, task, epoch) = ($1, $2, $3, 1) AND NOT released",
+            &params(id),
+        )?
+        .ok_or(Error::Invariant)?
+        .try_get(0)?,
+    ))
+}
+
 fn read_attempt(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
     placement_revision: Option<i64>,
 ) -> Result<Option<Row>, Error> {
+    read_attempt_at(tx, deployment, id, 1, placement_revision)
+}
+
+/// The attempt of one epoch with the invocation's sole reservation, which a
+/// retried standalone batch retains from its first attempt.
+fn read_attempt_at(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    id: &InvocationId,
+    epoch: i64,
+    placement_revision: Option<i64>,
+) -> Result<Option<Row>, Error> {
     let row = tx.query_opt(
         "SELECT t.id, t.worker, t.state, t.deadline_ms, r.released, a.commit_id
          FROM flow_native_v1.attempt t JOIN flow_native_v1.worker w ON w.incarnation = t.worker
          LEFT JOIN flow_native_v1.write_reservation r
-            ON (t.run, t.revision, t.task, t.epoch) = (r.run, r.revision, r.task, r.epoch)
+            ON (t.run, t.revision, t.task) = (r.run, r.revision, r.task)
          LEFT JOIN (flow_native_v1.acceptance a JOIN flow_native_v1.outcome_outbox o USING (commit_id))
             ON a.attempt = t.id AND NOT a.captured AND NOT a.reconciled AND a.consumption IS NULL
-         WHERE (t.run, t.revision, t.task, t.epoch) = ($1, $2, $3, 1)
+         WHERE (t.run, t.revision, t.task, t.epoch) = ($1, $2, $3, $6)
            AND w.deployment = $4 AND t.placement_revision IS NOT DISTINCT FROM $5::bigint
            AND t.dispatch_gate IS NULL",
-        &[&id.run, &id.revision, &id.task, &deployment.incarnation, &placement_revision],
+        &[&id.run, &id.revision, &id.task, &deployment.incarnation, &placement_revision, &epoch],
     )?;
     if let Some(row) = &row
         && (!valid_key(row.try_get(0)?)
@@ -1094,6 +1251,17 @@ fn accepted(
     attempt: &Row,
     commit: &str,
 ) -> Result<(Completion, Option<Vec<u8>>), Error> {
+    accepted_at(tx, deployment, id, 1, attempt, commit)
+}
+
+fn accepted_at(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    id: &InvocationId,
+    epoch: i64,
+    attempt: &Row,
+    commit: &str,
+) -> Result<(Completion, Option<Vec<u8>>), Error> {
     let row = tx.query_one(LOOKUP, &[&commit])?;
     let bytes = row.try_get(11)?;
     let completed = preview_completion::checked_receipt(row, NAMESPACE)?.completion;
@@ -1102,7 +1270,7 @@ fn accepted(
         || !valid_digest(&completed.outcome)
         || fence.deployment != *deployment
         || fence.invocation != *id
-        || fence.epoch != 1
+        || fence.epoch != epoch
         || fence.attempt != attempt.try_get::<_, &str>(0)?
         || fence.worker_incarnation != attempt.try_get::<_, &str>(1)?
     {
@@ -1273,7 +1441,7 @@ fn read_producer(
             scalar_receipts.push(completion);
         }
     }
-    if invocation.epoch == 1
+    if invocation.epoch >= 1
         && (predecessors::successful(tx, id, &invocation.predecessors)?.is_none()
             || (chain.is_some() && scalar_receipts.len() != 2))
     {
@@ -1286,7 +1454,7 @@ fn read_producer(
             AND (SELECT count(*) FROM flow_native_v1.acceptance) = $3
             AND (SELECT count(*) FROM flow_native_v1.outcome_outbox) = $3
             AND (SELECT count(*) FROM flow_native_v1.deployment_incarnation) = 1",
-            &[&attempts, &invocation.epoch, &acceptances],
+            &[&attempts, &invocation.epoch.min(1), &acceptances],
         )?
         .try_get::<_, bool>(0)?
     {
@@ -1312,13 +1480,49 @@ fn read_producer(
     {
         return Err(Error::Invariant);
     }
-    let row = read_attempt(tx, deployment, id, graph.placement_revision)?;
+    // A retried standalone batch: the first attempt is the immutable scheduled
+    // audit of the classified staging failure, under the same placement.
+    let scheduled = ordinary_retry::scheduled(tx, invocation)?;
+    let retried = match (invocation.retry, invocation.epoch, scheduled.is_some()) {
+        (None, 0 | 1, false) | (Some(_), 0 | 1, false) => false,
+        (Some(_), 1, true) => {
+            if !matches!(invocation.state.as_str(), "retry_waiting" | "cancel_held") {
+                return Err(Error::Invariant);
+            }
+            true
+        }
+        (Some(_), 2, true) => true,
+        _ => return Err(Error::Invariant),
+    };
+    if retried {
+        {
+            let audit = scheduled.as_ref().ok_or(Error::Invariant)?;
+            let first = read_attempt(tx, deployment, id, graph.placement_revision)?
+                .ok_or(Error::Invariant)?;
+            if audit.deployment != deployment.incarnation
+                || first.try_get::<_, &str>(0)? != audit.attempt
+                || first.try_get::<_, &str>(2)? != "retry_scheduled"
+                // The shared reservation is checked with the current attempt.
+                || first.try_get::<_, Option<bool>>(4)?.is_none()
+                || first.try_get::<_, Option<&str>>(5)?.is_some()
+            {
+                return Err(Error::Invariant);
+            }
+        }
+    }
+    let row = read_attempt_at(
+        tx,
+        deployment,
+        id,
+        invocation.epoch,
+        graph.placement_revision,
+    )?;
     let mut materialized = None;
     let mut completed_empty = None;
     let mut mixed_outputs = None;
     let status = match (invocation.epoch, invocation.state.as_str(), row) {
         (0, "ready", None) => "pending",
-        (1, state, Some(row)) => match (
+        (epoch @ 1..=2, state, Some(row)) => match (
             state,
             row.try_get::<_, &str>(2)?,
             row.try_get::<_, Option<bool>>(4)?,
@@ -1332,8 +1536,12 @@ fn read_producer(
                 }
             }
             ("held" | "cancel_held", "held", Some(false), None) => "held",
+            ("retry_waiting", "retry_scheduled", Some(false), None) if epoch == 1 => {
+                "retry_waiting"
+            }
+            ("cancel_held", "retry_scheduled", Some(false), None) if epoch == 1 => "held",
             ("complete", "complete", Some(released), Some(commit)) => {
-                let (completed, bytes) = accepted(tx, deployment, id, &row, commit)?;
+                let (completed, bytes) = accepted_at(tx, deployment, id, epoch, &row, commit)?;
                 match (completed.status, bytes, released) {
                     (OutcomeStatus::Failed, None, false)
                         if completed.outcome == failed_outcome() =>

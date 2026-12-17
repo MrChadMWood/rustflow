@@ -768,6 +768,40 @@ class LocalMaterialization(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue()), report)
 
     @_both_backends
+    def test_standalone_batch_pins_only_one_fixed_staging_retry(self):
+        retried = _MULTI_SOURCE.replace("@task(", "@task(retry={'delay_ms': 250}, ")
+        self.source.write_text(retried, encoding="utf-8")
+        waiting = {**_FAILED, "status": "retry_waiting"}
+        with patch.object(local.subprocess, "run", return_value=_reply(_MULTI_SUCCESS)) as run:
+            self.assertEqual(
+                local.materialize(self.source, artifact_root=self.root, **self.selection),
+                _MULTI_SUCCESS,
+            )
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+                "version": 1, "source": retried, "artifacts": True,
+                "tasks": [{
+                    "name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER],
+                    "retry": {"delay_ms": 250},
+                }],
+            })
+            run.return_value = _reply(waiting)
+            self.assertEqual(local.inspect_materialization(_ASSET, **self.selection), waiting)
+        with patch.object(local.subprocess, "run") as run:
+            for source, error in (
+                (_MULTI_SOURCE.replace("@task(", "@task(retry={'delay_ms': 1, 'max_retries': 2}, "),
+                 "extended retry"),
+                (_MULTI_SOURCE.replace("@task(", "@task(retry={'delay_ms': 1, 'backoff': 'exponential'}, "),
+                 "extended retry"),
+                (_DAG_SOURCE.replace("@task(assets=", "@task(retry={'delay_ms': 1}, assets="),
+                 "multi-task materialize does not support retry"),
+            ):
+                with self.subTest(source=source):
+                    self.source.write_text(source, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, error):
+                        local.materialize(self.source, artifact_root=self.root, **self.selection)
+            run.assert_not_called()
+
+    @_both_backends
     def test_asset_declaration_still_uses_ordinary_run(self):
         self.source.write_text(_MULTI_SOURCE, encoding="utf-8")
         db = None if self.postgres else _DB
@@ -791,7 +825,7 @@ class LocalMaterialization(unittest.TestCase):
                 (_SOURCE.replace(f"@task({declaration})", "@task"), "one to four declared assets"),
                 (_SOURCE.replace(declaration, "assets=['a:a', 'a:b', 'a:c', 'a:d', 'a:e']"),
                  "one to four declared assets"),
-                (_SOURCE.replace(declaration, f"{declaration}, retry={{'delay_ms': 1}}"), "no inputs, after, or retry"),
+                (_SOURCE.replace(declaration, f"{declaration}, retry={{'delay_ms': 1}}"), "materialize retry requires"),
                 (_SOURCE + "\n@task\ndef upstream():\n    return 1\n", "depend on the producer via after"),
                 (_SOURCE.replace(declaration, f"{declaration}, after=['produce']"), "contains a cycle"),
                 (_SOURCE.replace(declaration, f"{declaration}, inputs={{'x': 'produce'}}")
