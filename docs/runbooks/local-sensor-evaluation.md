@@ -7,6 +7,16 @@ deployment-owned directory, the stock wheel's `flow-local`, and the same
 installation's Python. Initialize a fresh native store; stock SQLite format 94
 adds the immutable evaluator acceptance binding.
 
+The wheel registers `flow` on `PATH`. Sensor commands use the separate bundled
+native executable. To run the examples below, put its directory on `PATH` for
+this shell using the Python from the wheel's environment:
+
+```sh
+flow_local=$(/private/venv/bin/python -I -B -c \
+  'from importlib.metadata import distribution; print(distribution("rustflow-local-preview").locate_file("flow_sdk/_bin/flow-local"))')
+export PATH="$(dirname "$flow_local"):$PATH"
+```
+
 ```sh
 flow-local sensor initialize /private/sensor/tasks.db \
   workspace:r128:f408e4db11eeed42cbbef7db64882fba
