@@ -140,6 +140,8 @@ pub(crate) enum Error {
     Materialization,
     MaterializationStaging,
     PlacementConfig,
+    PlacementRoutes(String),
+    PlacementDomainCoverage(String),
     PlacementConflict,
     DomainConflict,
     PlacementImpossible(String),
@@ -162,7 +164,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement TASK (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement (TASK | --worker WORKER_INCARNATION) (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
             }
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) | Self::AllMapping(error) => {
                 return error.to_string().into();
@@ -202,6 +204,8 @@ impl Error {
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::MaterializationStaging => "materialization output staging failed in the local artifact store",
             Self::PlacementConfig => "invalid ordinary placement configuration",
+            Self::PlacementRoutes(detail) => return format!("invalid ordinary placement configuration: {detail}").into(),
+            Self::PlacementDomainCoverage(detail) => return format!("impossible configuration: {detail}").into(),
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::DomainConflict => "placement domain operation not confirmed; inspect the current domain, token and eligible workers",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
@@ -295,7 +299,7 @@ enum Args {
     },
     DiscoverPlacement {
         backend: Backend,
-        task: String,
+        selector: DiscoverySelector,
     },
     PlacementDomain(placement::domain_operator::Command),
     InspectRetained {
@@ -316,6 +320,13 @@ enum Args {
 enum RestoreTarget {
     Task { task: String, slot: Option<String> },
     Materialization(String),
+}
+
+/// Retained placement discovery in either direction: the workers for one
+/// task, or the tasks for one registered worker incarnation.
+enum DiscoverySelector {
+    Task(String),
+    Worker(String),
 }
 
 #[derive(Clone, Copy)]
@@ -384,12 +395,18 @@ impl Args {
                 (None, None)
             }
             Some("discover-placement") => {
-                discover_placement = Some(
+                let mut key = || {
                     args.next()
                         .and_then(|value| value.into_string().ok())
-                        .filter(|task| valid_key(task))
-                        .ok_or(Error::Usage)?,
-                );
+                        .filter(|key| valid_key(key))
+                        .ok_or(Error::Usage)
+                };
+                let first = key()?;
+                discover_placement = Some(if first == "--worker" {
+                    DiscoverySelector::Worker(key()?)
+                } else {
+                    DiscoverySelector::Task(first)
+                });
                 (None, None)
             }
             Some("placement-domain") => {
@@ -532,8 +549,8 @@ impl Args {
                 worker,
                 epoch: placement_epoch,
             })
-        } else if let Some(task) = discover_placement {
-            Ok(Self::DiscoverPlacement { backend, task })
+        } else if let Some(selector) = discover_placement {
+            Ok(Self::DiscoverPlacement { backend, selector })
         } else {
             Ok(Self::Inspect { backend })
         }
@@ -1144,7 +1161,10 @@ fn command() -> Result<u8> {
             write_response(&placement::retained_report(report, epoch))?;
             Ok(0)
         }
-        Args::DiscoverPlacement { backend, task } => {
+        Args::DiscoverPlacement {
+            backend,
+            selector: DiscoverySelector::Task(task),
+        } => {
             #[derive(Serialize)]
             struct Response {
                 version: u8,
@@ -1155,6 +1175,13 @@ fn command() -> Result<u8> {
                 version: 1,
                 report: backend.discover_placement(&task)?,
             })?;
+            Ok(0)
+        }
+        Args::DiscoverPlacement {
+            backend,
+            selector: DiscoverySelector::Worker(worker),
+        } => {
+            write_response(&placement::worker_discovery(&backend, &worker)?)?;
             Ok(0)
         }
         Args::PlacementDomain(command) => command.execute(),

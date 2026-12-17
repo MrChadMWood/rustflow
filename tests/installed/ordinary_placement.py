@@ -340,6 +340,16 @@ def check_retained_placement(case, final, *, slot="replacement"):
             [{"worker_slot": "primary", "compatible": not reasons, "reasons": reasons}]
             if slot == "replacement" else []
         )
+        # Every current worker is explained, including the excluded peer.
+        peer_reasons = (
+            [{"code": "slot_mismatch"}] if task == "a_held"
+            else [{"code": "missing_capability", "capability": "write"}]
+        )
+        registered_workers = [
+            {"worker_incarnation": incarnation, "compatible": incarnation == current_workers[slot],
+             "reasons": [] if incarnation == current_workers[slot] else peer_reasons}
+            for incarnation in sorted(current_workers.values())
+        ]
         require(
             report == {
                 "version": 1, "deployment": placed["deployment"],
@@ -347,6 +357,7 @@ def check_retained_placement(case, final, *, slot="replacement"):
                 "definition": definition, "placement_revision": 2,
                 "current_workers": placed["current_workers"],
                 "compatible_registered_workers": [current_workers[slot]],
+                "registered_workers": registered_workers,
                 "offline_profiles": offline_profiles,
                 "attempts": [{
                     "attempt": attempt, "attempt_epoch": epoch, "placement_revision": admitted,

@@ -77,11 +77,31 @@ reported offline. `QualifiedOnline` means one or more common profiles are
 reported online. Changing only availability cannot change any hard reason.
 
 This pure report does not resolve live registrations, set queue state, select
-an owner, or authorize dispatch. The existing ordinary local preflight still
-refuses rather than durably queues offline work. To complete WP07, a future
-owned-domain path must obtain the complete candidate cohort and availability
-from trusted deployment inputs and demonstrate durable queueing while common
-capacity is offline, followed by admission under current owner and task fences.
+an owner, or authorize dispatch.
+
+The installed ordinary runner explains configured coverage before it opens a
+store (`crates/flow-cli/src/bin/local_preview/placement.rs`). It lists every
+task with contradictory inherited routes (task, groups and slots), every task
+without a route under `strict_routes`, and the offending name for unknown
+group references and cycles. For PostgreSQL owned domains it runs
+`explain_domain_coverage` over the complete authored cohort, online and
+offline: an `Impossible` domain is refused with each profile's blocking
+reasons per member, and an owner slot outside the common profiles is refused
+with the profiles that could own the domain. `flow explain` gives the same
+refusals. A compatible offline owner leaves the domain queued, and in shared
+mode `retain_offline` durably queues eligible offline-only work at epoch zero
+(see the [runbook](../runbooks/ordinary-placement.md#retain-work-for-offline-profiles)).
+
+### Explicit resolution of overlapping routes (WP18)
+
+The installed configuration's `task_routes` map is the explicit resolution for
+overlapping group routes: it becomes the snapshot's `task_routes`, which
+`HardPolicy::compile` applies before any inherited group route, so claims on
+both backends enforce it. `strict_routes` sets `require_explicit_routes`.
+Policy replacement uses the existing compare-and-set on the placement head:
+of two concurrent replacements expecting the same revision exactly one
+installs, the other is refused without registering workers, and an attempt
+admitted under the earlier revision completes on its own fence.
 
 ### Fixed owned domains for native PostgreSQL scalar admission
 
@@ -410,6 +430,19 @@ RUSTFLOW_TEST_POSTGRES_WORKER_REPLACEMENT='<fresh disposable PostgreSQL connecti
 ```
 
 ## Retained pair inspection and runtime pin authority (WP06)
+
+Retained discovery answers both directions from one read snapshot.
+`discover_local_preview_placements` (SQLite and PostgreSQL) reads every task
+of the configured graph, or one selected task, at the current head. For each
+task `PolicySnapshot::discover_task` returns `registered_workers`, the hard
+result and reasons for every accepted incarnation, alongside the existing
+compatible list and offline profiles. The installed
+`flow discover-placement --worker INCARNATION` projects those rows onto one
+registered incarnation, with its own admitted attempts; a replaced incarnation
+is reported as not accepted. Runtime pins remain `unknown` as described below:
+these queries explain definition support, routes, allow-lists, exclusions and
+capability labels (including derived decoder, project and artifact-access
+labels), not observed runtimes.
 
 The native SQLite `SqliteTaskStore::explain_retained_placement(id,
 worker_incarnation)` reads one snapshot on an attached store, including one

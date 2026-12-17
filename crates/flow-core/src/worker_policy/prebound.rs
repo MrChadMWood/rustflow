@@ -37,7 +37,17 @@ pub struct PolicySnapshot {
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct RetainedTaskCompatibility {
     pub compatible_registered_workers: Vec<String>,
+    /// Every accepted registered incarnation with its hard-policy result, so
+    /// an excluded worker is explained rather than omitted.
+    pub registered_workers: Vec<RegisteredWorkerCompatibility>,
     pub offline_profiles: Vec<OfflineProfileCompatibility>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct RegisteredWorkerCompatibility {
+    pub worker_incarnation: String,
+    pub compatible: bool,
+    pub reasons: Vec<CompatibilityReason>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -47,7 +57,7 @@ pub struct OfflineProfileCompatibility {
     pub reasons: Vec<CompatibilityReason>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum CompatibilityReason {
     UnknownTask,
@@ -264,10 +274,17 @@ impl PolicySnapshot {
                 .reasons(&required))
         };
         let mut compatible_registered_workers = Vec::new();
+        let mut registered_workers = Vec::with_capacity(self.workers.len());
         for (incarnation, worker) in &self.workers {
-            if reasons(worker)?.is_empty() {
+            let reasons = reasons(worker)?;
+            if reasons.is_empty() {
                 compatible_registered_workers.push(incarnation.clone());
             }
+            registered_workers.push(RegisteredWorkerCompatibility {
+                worker_incarnation: incarnation.clone(),
+                compatible: reasons.is_empty(),
+                reasons: reasons.into_iter().map(CompatibilityReason::from).collect(),
+            });
         }
         let offline_profiles = self
             .offline_profiles
@@ -283,6 +300,7 @@ impl PolicySnapshot {
             .collect::<Result<_, PlacementCheckError>>()?;
         Ok(RetainedTaskCompatibility {
             compatible_registered_workers,
+            registered_workers,
             offline_profiles,
         })
     }
