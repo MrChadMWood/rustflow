@@ -291,7 +291,8 @@ into a durable hold. The body can still return after the copy activates; the
 original worker cannot publish to the inactive source. The restored graph
 retains the same held attempt and accepted receipts. An exact resume on the
 new incarnation can run independent work without retrying the held body.
-The installed check uses one private PostgreSQL server and two databases:
+The installed check uses one private PostgreSQL server with temporary storage
+and two databases. The server stays running during the live cutover:
 
 ```sh
 python3 -EBs tests/installed/ordinary_recovery.py "$wheel" --postgres --live-source
@@ -320,7 +321,7 @@ deployment identities differ; the native final acceptance path independently
 returns `Stale` for the same fence and commit key. The probe constructs the
 fixture's expected `None` completion with that original fence. The installed
 runner itself stays on the source and returns only after the probe. The
-fixture verifies unchanged source and target metadata across both refusals
+fixture verifies unchanged source and target metadata across the probe
 and the late return, then resumes independent work on the target while
 preserving the original hold and receipts.
 

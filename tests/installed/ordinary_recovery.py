@@ -622,7 +622,9 @@ def main():
                 )
                 pg = Journey(root, Path(docker).resolve())
                 flow, _ = install(root, wheel, pg.env)
-                with pg.server(args.image, persistent=True) as version:
+                # Only the ordinary/linked regression crashes and starts the
+                # server again. The live cutover keeps one server running.
+                with pg.server(args.image, persistent=not args.live_source) as version:
                     if args.live_source:
                         check_live_source_restore(
                             Case(root, flow, pg.env, pg, linked=False), probe
