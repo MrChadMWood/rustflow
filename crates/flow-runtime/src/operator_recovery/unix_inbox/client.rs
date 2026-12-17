@@ -1,6 +1,7 @@
 use super::{
     DELIVERY_WON, HELD_RESOLUTION, HELD_RESOLUTION_RECORDED, IO_TIMEOUT, MAX_REQUEST, RECONCILE,
-    RELEASE_REFUSED, RELEASED, SEAL, SEALED, STOP, Selection, remaining,
+    RELEASE_REFUSED, RELEASED, SEAL, SEAL_REFUSED, SEAL_REFUSED_GATE_AUTHORIZED, SEALED, STOP,
+    Selection, remaining,
     replacement::{
         ELIGIBILITY, ELIGIBLE, MAX_REPLACEMENT_REQUEST, REPEAT, REPEAT_RECORDED, ReplacementFrame,
     },
@@ -81,6 +82,9 @@ pub fn submit_seal(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result
         1 => Err(Error("DISPATCH_SEAL_DENIED")),
         2 => Err(INVALID),
         3 => Err(Error("STALE_RECOVERY_SELECTION")),
+        // Definite: the native command refused before writing; no seal exists.
+        SEAL_REFUSED => Err(Error("DISPATCH_SEAL_REFUSED")),
+        SEAL_REFUSED_GATE_AUTHORIZED => Err(Error("DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED")),
         _ => Err(unknown),
     }
 }

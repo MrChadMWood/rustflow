@@ -1776,9 +1776,10 @@ the record command replays the original attempt's receipt (epoch 1, one
 append). A distinct landing is then admitted once on that inbox, and the
 reconciled landing through a fresh target incarnation is refused. On the
 authorized, undelivered B3 hold, the installed `seal-non-start` (console and
-SDK) reports `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` (the seal service reports
-every native refusal as unconfirmed) and `flow recovery seal` then shows no
-seal; `reconcile-inbox` reports `UNRESOLVED_DESTINATION`. Neither writes a
+SDK) reports the definite `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` (the
+native seal command refuses an authorized gate before any write) and
+`flow recovery seal` shows no seal; `reconcile-inbox` reports
+`UNRESOLVED_DESTINATION`. Neither writes a
 record. The reserved but never
 authorized variant cannot be produced through public commands, so the seal
 success path is checked by the source-built CLI test only (through the

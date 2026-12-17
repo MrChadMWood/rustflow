@@ -1246,9 +1246,16 @@ Use the same owner, socket and native database requirements as above. Omit
 `writes` and a `seal` object such as `{"attempt":"ATTEMPT","hold_generation":42,
 "epoch":1,"hold_reason":"cancelled_after_admission"}`. The other accepted hold
 reason is `prior_dispatch_unresolved`. The wire selector contains neither the
-grant nor evidence. Other action frames are rejected. A lost reply or
-`DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` calls for a passive `flow recovery seal`
-read, not an automatic retry. Neither sealing nor reading its audit releases
+grant nor evidence. Other action frames are rejected. The native seal command
+classifies its refusals inside the write transaction, before the gate advance
+or seal insert, and rolls back. The service replies `13`
+(`DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED`: the gate was authorized, so
+non-start cannot be proven) or `12` (`DISPATCH_SEAL_REFUSED`: route, plan,
+inactive deployment or a different retained seal). Both are definite: no seal
+was written. A store mismatch found by the command is `STALE_RECOVERY_SELECTION`.
+A lost reply or `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` (an unconfirmed native
+outcome) calls for a passive `flow recovery seal` read, not an automatic
+retry. Neither sealing nor reading its audit releases
 exclusion or permits another attempt. PostgreSQL listener provisioning is not
 included. See the [Python SDK equivalent](python.md#sealing-a-dispatch-gate).
 
