@@ -151,12 +151,14 @@ TMPDIR=/absolute/private/btrfs/scratch CARGO_BUILD_JOBS=2 \
 ```
 
 The stock wheel's [`validate-asset-yaml`](../../runbooks/ordinary-yaml.md#validate-generated-asset-declarations)
-remains passive. The installed ordinary YAML runner consumes the ordinary
-task projection; it does not take an AssetWorkflow manifest through checked
-Definition construction and bind its declared asset ports and exact mappings
-to native invocation, admission, and completion. That bridge needs the
-ordinary native launch route to carry those contracts through its retained
-plan and lifecycle.
+remains passive. [`flow materialize --yaml`](../../runbooks/ordinary-yaml.md#materialize-one-required-asset-from-yaml-on-sqlite)
+joins AssetWorkflow authoring to the stock SQLite materializer for one required
+unpartitioned bytes output. Before opening a writer, the native materializer
+reparses the exact YAML frame, checks the Definition and verifies its port and
+coordinate against the publication contract. The ordinary source verifier
+independently checks the executable before the existing native claim. Installed
+mapped-input execution still needs the authored output and input ports to bind
+an owner-pinned mapping to the exact accepted input at admission.
 
 ### Ordinary object handoff: first implementation cut
 

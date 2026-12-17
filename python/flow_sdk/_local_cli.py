@@ -458,6 +458,7 @@ def main(argv=None):
         allow_abbrev=False,
     )
     materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+    materialize.add_argument("--yaml", metavar="ASSETS.yaml", help="one required asset on SQLite")
     _add_backend(materialize, db_help="new SQLite database", required=False)
     materialize.add_argument(
         "--artifact-root", metavar="ABS", help="existing private artifact store"
@@ -1025,6 +1026,11 @@ def main(argv=None):
     if options.command == "plan" and options.yaml is None and options.json:
         plan.error("--json requires --yaml")
     if options.command == "materialize":
+        if options.yaml is not None and (
+            options.postgres or options.asset is not None or options.empty_asset is not None
+            or options.completed_empty or options.dry_run
+        ):
+            materialize.error("--yaml requires SQLite and no selection or alternate completion mode")
         if options.asset is not None and len(options.asset) > 2:
             materialize.error("expected one key or two distinct keys")
         if options.empty_asset is not None:
@@ -1118,6 +1124,7 @@ def main(argv=None):
                     options.db,
                     postgres=options.postgres,
                     artifact_root=options.artifact_root,
+                    yaml=options.yaml,
                     completed_empty=options.completed_empty,
                     empty_asset=None if options.empty_asset is None else options.empty_asset[0],
                     **selection,
@@ -1606,6 +1613,8 @@ def main(argv=None):
             print("flow: no usable cancellation acknowledgement", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
+    except local.AssetYamlError as exc:
+        print(json.dumps(exc.diagnostic, separators=(",", ":")), file=sys.stderr)
     except (ValueError, local.LocalCommandError) as exc:
         print(f"flow: {exc}", file=sys.stderr)
     except OSError:
