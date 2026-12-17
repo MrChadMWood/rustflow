@@ -54,6 +54,11 @@ pub enum InboxStopError {
     ReadRejected,
     /// Delivery is durable. Use a separate reconciliation decision.
     DeliveryWon,
+    /// The store definitively refuses an assessed release for this hold's
+    /// route (for example a gated original). Decided before any write: no
+    /// inbox stop record and no native decision exist. Use reconciliation,
+    /// a non-start seal or a held-resolution decision instead.
+    ReleaseRefused,
     /// Stop may have committed but was not verified. No native release attempted.
     StopUnconfirmed,
     /// The stop is durable; consult passive release history for the native decision.
@@ -103,6 +108,14 @@ pub fn stop_and_release_selected(
     store
         .check_reconciliation_authority()
         .map_err(|_| StaleSelection)?;
+    // A definite route refusal must be known before the destination stop is
+    // written; otherwise a refused release would strand a stopped operation.
+    if store
+        .assessed_release_route_refused(&held.hold)
+        .map_err(|_| ReadRejected)?
+    {
+        return Err(ReleaseRefused);
+    }
 
     let stopped = match destination
         .writer

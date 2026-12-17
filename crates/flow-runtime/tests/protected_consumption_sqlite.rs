@@ -2567,6 +2567,68 @@ fn inbox_dispatch_accepts_only_the_retained_delivery() {
     );
 }
 
+/// A gated original never takes an assessed release. The stop adapter must
+/// decide that before it writes the destination stop record, so a refusal is
+/// definite and leaves the inbox able to report the original delivery later.
+#[test]
+fn assessed_inbox_stop_refuses_a_gated_original_before_any_write() {
+    use flow_runtime::operator_recovery::{
+        unix_inbox::InboxHoldSelector,
+        unix_inbox_stop::{InboxStop, InboxStopError, InboxStopGrant, stop_and_release_selected},
+    };
+    use flow_store::destination_inbox::Inbox;
+
+    let (fixture, mut store) = Fixture::new();
+    let request = fixture.request();
+    let plan = store.plan_capture_inputs(&request).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let load = invocation("gated-stop", plan.digest().into(), intent.contract_digest());
+    let declaration = store
+        .submit_gated_consumption(&load, &request, OPERATION, &fixture.writes)
+        .unwrap();
+    let fence = store
+        .reserve_gated_consumption(&load.id, &fixture.worker, LEASE, &declaration, &intent)
+        .unwrap()
+        .unwrap();
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    store.cancel(&load.id).unwrap();
+    let hold = store.inspect_hold(&load.id).unwrap().unwrap();
+    assert!(store.assessed_release_route_refused(&hold).unwrap());
+
+    let path = fixture.root.join("gated-stop-inbox.sqlite");
+    let scope = intent.scope_digest();
+    let mut writer = Inbox::initialize(&path, &scope, &fixture.writes).unwrap();
+    let mut destination = InboxStop::open(&path, &scope, fixture.writes.clone()).unwrap();
+    let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+    let selector = InboxHoldSelector {
+        deployment: store.deployment().clone(),
+        invocation: load.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        generation: hold.summary.generation,
+    };
+    let grant = InboxStopGrant {
+        uid: rustix::process::geteuid().as_raw(),
+        actor: StableKey::new("stop-operator").unwrap(),
+        reason: StableKey::new("inbox-blocked").unwrap(),
+        hold: selector.clone(),
+        destination_scope: scope.clone(),
+        writes: fixture.writes.clone(),
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            stop_and_release_selected(&server, &grant, &mut store, &mut destination, &selector),
+            Err(InboxStopError::ReleaseRefused)
+        );
+        assert_eq!(writer.terminal(&intent).unwrap(), None);
+        assert_eq!(store.inspect_hold(&load.id).unwrap().as_ref(), Some(&hold));
+        assert_eq!(store.lookup_hold_release(&load.id).unwrap(), None);
+    }
+    // Nothing stopped the operation: the original delivery still applies and
+    // remains available to separate reconciliation.
+    writer.apply(&intent, &fixture.writes).unwrap();
+    assert_eq!(writer.effect_count().unwrap(), 1);
+}
+
 #[test]
 fn assessed_inbox_stop_releases_exclusion_without_granting_repeat() {
     use flow_runtime::operator_recovery::{

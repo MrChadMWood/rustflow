@@ -55,6 +55,33 @@ mod private_postgres_reader;
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "../protected_resolution.rs"]
 mod protected_resolution;
+// The installed console shares the source-built Linux operator services
+// unchanged, but routes only append-inbox reconciliation and non-start seal.
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "../commands/recovery"]
+mod installed_inbox_recovery {
+    use crate::protected_resolution::{number, stable};
+    use flow_model::Error;
+    use std::path::Path;
+    const INVALID: Error = Error("INVALID_ARGUMENTS");
+    #[allow(
+        dead_code,
+        reason = "the other socket services belong to the native flow binary"
+    )]
+    mod inbox_service;
+
+    pub(crate) fn execute(
+        action: &str,
+        args: &[std::ffi::OsString],
+    ) -> Result<serde_json::Value, Error> {
+        match action {
+            "serve-inbox-once" | "reconcile-inbox" | "serve-seal-once" | "seal-non-start" => {
+                inbox_service::execute(action, args)
+            }
+            _ => Err(INVALID),
+        }
+    }
+}
 #[cfg(target_os = "linux")]
 #[path = "../restore_operator.rs"]
 mod restore_operator;
@@ -100,7 +127,7 @@ fn main() -> std::process::ExitCode {
     }
     #[cfg(not(test))]
     if kind.as_deref().is_some_and(|verb| verb == "recovery") {
-        return protected_resolution::installed(args);
+        return protected_resolution::installed(args, installed_inbox_recovery::execute);
     }
     let limit = if kind
         .as_deref()

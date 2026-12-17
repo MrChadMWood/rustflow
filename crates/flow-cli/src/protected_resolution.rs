@@ -236,6 +236,26 @@ pub(crate) fn exclusion_record(record: &ExclusionReleaseRecord) -> Value {
     })
 }
 
+pub(crate) fn seal_record(
+    record: &flow_model::native_dispatch_gate::DispatchGateSealRecord,
+) -> Value {
+    json!({
+        "authority":record.authority,"original":details(&record.original),"actor":record.actor.as_str(),
+        "reason":record.reason.as_str(),"decision":"sealed_without_authorization",
+    })
+}
+
+pub(crate) fn reconciliation_record(
+    record: &flow_model::native_consumption::ConsumptionReconciliationRecord,
+) -> Value {
+    json!({
+        "authority":record.authority,"original":details(&record.original.hold),"actor":record.actor.as_str(),
+        "reason":record.reason.as_str(),"resolution_generation":record.result.resolution_generation.to_string(),
+        "receipt":record.result.receipt,"operation":record.confirmation.operation(),
+        "selection_digest":record.confirmation.selection_digest(),"destination_receipt_digest":record.confirmation.receipt_digest(),
+    })
+}
+
 /// `--limit N [--after GENERATION]` for one bounded hold-discovery page.
 pub(crate) fn list_page(rest: &[OsString]) -> Result<(u32, Option<i64>), Error> {
     let (limit, after) = match rest {
@@ -277,8 +297,12 @@ pub(crate) fn details(hold: &HoldDetails) -> Value {
 
 #[cfg(all(target_os = "linux", not(test)))]
 #[allow(dead_code, reason = "installed adapter is used only by flow-local")]
-pub(crate) fn installed(mut args: impl Iterator<Item = OsString>) -> std::process::ExitCode {
+pub(crate) fn installed(
+    mut args: impl Iterator<Item = OsString>,
+    inbox_operator: fn(&str, &[OsString]) -> Result<Value, Error>,
+) -> std::process::ExitCode {
     use flow_model::command;
+    use flow_model::native_consumption::ConsumptionReconciliationHistory;
     use std::{io::Write, process::ExitCode};
 
     // At most verb + fourteen operands (PostgreSQL release) + --json, and one
@@ -295,8 +319,38 @@ pub(crate) fn installed(mut args: impl Iterator<Item = OsString>) -> std::proces
             "flow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
             "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
-            "flow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]"
+            "flow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
+            "flow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
+            "flow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
+            "flow recovery reconcile-inbox|seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION [--json]"
         )})),
+        [verb, rest @ ..]
+            if matches!(
+                verb.to_str(),
+                Some("serve-inbox-once" | "reconcile-inbox" | "serve-seal-once" | "seal-non-start")
+            ) =>
+        {
+            inbox_operator(verb.to_str().unwrap_or_default(), rest)
+        }
+        [verb, db, run, revision, task] if verb == "reconciliation" || verb == "seal" => {
+            invocation(run, revision, task).and_then(|id| {
+                let store = SqliteTaskStore::open_read_only(Path::new(db)).map_err(read_error)?;
+                let record = if verb == "seal" {
+                    store
+                        .lookup_dispatch_gate_seal(&id)
+                        .map_err(read_error)?
+                        .as_ref()
+                        .map(seal_record)
+                } else {
+                    store
+                        .lookup_consumption_reconciliation(&id)
+                        .map_err(read_error)?
+                        .as_ref()
+                        .map(reconciliation_record)
+                };
+                Ok(json!({"invocation":id,"found":record.is_some(),"record":record}))
+            })
+        }
         [verb, db] if verb == "authority" => local_authority(Path::new(db)),
         [verb, db, page @ ..] if verb == "list" => list_page(page).and_then(|(limit, after)| {
             let store = SqliteTaskStore::open_read_only(Path::new(db)).map_err(read_error)?;

@@ -202,10 +202,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
                 "exclusion-release" => store
                     .lookup_exclusion_release(&id)?
                     .map(|record| protected_resolution::exclusion_record(&record)),
-                "seal" => store.lookup_dispatch_gate_seal(&id)?.map(|record| json!({
-                    "authority":record.authority,"original":details(&record.original),"actor":record.actor.as_str(),
-                    "reason":record.reason.as_str(),"decision":"sealed_without_authorization",
-                })),
+                "seal" => store
+                    .lookup_dispatch_gate_seal(&id)?
+                    .map(|record| protected_resolution::seal_record(&record)),
                 "eligibility" => store.lookup_non_start_eligibility(&id)?.map(|record| json!({
                     "authority":record.authority,"original":record.original,"attempt":record.attempt.as_str(),
                     "hold_generation":record.hold_generation.to_string(),"replacement":record.replacement,
@@ -225,12 +224,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
                         "replacement":record.replacement,"risk":risk})
                 }),
                 "once-recovery" => store.lookup_once_recovery(&id)?.map(once_recovery),
-                _ => store.lookup_consumption_reconciliation(&id)?.map(|record| json!({
-                    "authority":record.authority,"original":details(&record.original.hold),"actor":record.actor.as_str(),
-                    "reason":record.reason.as_str(),"resolution_generation":record.result.resolution_generation.to_string(),
-                    "receipt":record.result.receipt,"operation":record.confirmation.operation(),
-                    "selection_digest":record.confirmation.selection_digest(),"destination_receipt_digest":record.confirmation.receipt_digest(),
-                })),
+                _ => store
+                    .lookup_consumption_reconciliation(&id)?
+                    .map(|record| protected_resolution::reconciliation_record(&record)),
             };
             json!({"invocation":id,"found":record.is_some(),"record":record})
         }

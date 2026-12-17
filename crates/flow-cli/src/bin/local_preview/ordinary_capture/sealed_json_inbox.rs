@@ -169,6 +169,8 @@ fn recover_expired(
         if let Some(hold) = hold {
             response["hold_generation"] = hold["generation"].clone();
             response["hold"] = hold;
+            // What an operator grant pins for reconciliation or a seal.
+            response["destination_scope"] = json!(scope.digest());
         }
         super::write_response(&response)?;
         Ok(0)
@@ -250,6 +252,7 @@ fn initialize(reader: &SqliteTaskStore, path: &Path, uid: u32) -> Result<u8> {
         "consumer": INBOX,
         "target": INBOX,
         "target_incarnation": incarnation,
+        "destination_scope": scope.digest(),
         "policy": blob_digest(POLICY),
         "reader": blob_digest(READER),
     }))?;
