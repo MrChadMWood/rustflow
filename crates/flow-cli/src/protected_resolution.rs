@@ -43,14 +43,114 @@ pub(crate) fn number<T: std::str::FromStr>(raw: &OsString) -> Result<T, Error> {
     value.parse().map_err(|_| INVALID)
 }
 
+/// An explicit Unix-socket PostgreSQL endpoint. No DSN, password, libpq
+/// environment or TCP fallback is read.
+#[cfg(unix)]
+pub(crate) struct PostgresSocket<'a> {
+    pub(crate) dir: &'a Path,
+    pub(crate) port: u16,
+    pub(crate) database: &'a str,
+    pub(crate) role: &'a str,
+}
+
+#[cfg(unix)]
+impl<'a> PostgresSocket<'a> {
+    pub(crate) fn parse(
+        dir: &'a OsString,
+        port: &OsString,
+        database: &'a OsString,
+        role: &'a OsString,
+    ) -> Result<Self, Error> {
+        let dir = Path::new(dir);
+        let port: u16 = number(port)?;
+        if !dir.is_absolute() || port == 0 {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            dir,
+            port,
+            database: stable(database)?,
+            role: stable(role)?,
+        })
+    }
+
+    /// Read-only session for history and hold inspection.
+    pub(crate) fn reader(
+        &self,
+        deployment: flow_model::native_task::Deployment,
+    ) -> Result<flow_store_postgres::PostgresTasks, Error> {
+        use postgres::{Config, NoTls, config::SslMode};
+        use std::time::Duration;
+        let client = Config::new()
+            .host_path(self.dir)
+            .port(self.port)
+            .dbname(self.database)
+            .user(self.role)
+            .ssl_mode(SslMode::Disable)
+            .connect_timeout(Duration::from_secs(5))
+            .options("-c default_transaction_read_only=on -c statement_timeout=5000")
+            .connect(NoTls)
+            .map_err(|_| Error("READ_FAILED"))?;
+        flow_store_postgres::PostgresTasks::attach(client, deployment).map_err(pg_error)
+    }
+
+    /// Writable owner session. The socket directory and endpoint must belong
+    /// to the effective Unix user, as must the private socket directory
+    /// (mode 0700); the role's server-side privileges remain the access
+    /// boundary. Untrusted endpoints are denied before connecting.
+    #[cfg(target_os = "linux")]
+    fn owner(
+        &self,
+        deployment: flow_model::native_task::Deployment,
+    ) -> Result<flow_store_postgres::PostgresTasks, Error> {
+        use std::os::unix::fs::MetadataExt;
+        const DENIED: Error = Error("EXCLUSION_RELEASE_DENIED");
+        let uid = rustix::process::geteuid().as_raw();
+        let dir = std::fs::symlink_metadata(self.dir).map_err(|_| DENIED)?;
+        if !dir.is_dir() || dir.uid() != uid || dir.mode() & 0o7777 != 0o700 {
+            return Err(DENIED);
+        }
+        let reader = crate::private_postgres_reader::SocketReader {
+            socket_dir: self.dir.to_path_buf(),
+            socket_owner_uid: uid,
+            port: self.port,
+            database: self.database.into(),
+            reader_role: self.role.into(),
+        };
+        if !reader.is_valid() {
+            return Err(DENIED);
+        }
+        let client = reader.connect_owner("rustflow_exclusion_release", Error("READ_FAILED"))?;
+        flow_store_postgres::PostgresTasks::attach(client, deployment).map_err(pg_error)
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn pg_error(error: flow_store_postgres::Error) -> Error {
+    match error {
+        flow_store_postgres::Error::Invariant => Error("CORRUPT_STORE"),
+        _ => Error("READ_FAILED"),
+    }
+}
+
+/// Release exclusion only. `NATIVE_DB` is an owner-private SQLite path, or
+/// `--postgres-socket DIR PORT DB ROLE` for an owner-private local socket.
 #[cfg(target_os = "linux")]
 pub(crate) fn release_without_repeat(args: &[OsString]) -> Result<Value, Error> {
     use flow_model::{
         native_hold::ExclusionReleaseSelection, native_task::Deployment,
         protected_admission::StableKey,
     };
+    let (postgres, db, args) = match args {
+        [flag, dir, port, database, role, rest @ ..] if flag == "--postgres-socket" => (
+            Some(PostgresSocket::parse(dir, port, database, role)?),
+            None,
+            rest,
+        ),
+        [db, rest @ ..] => (None, Some(db), rest),
+        [] => return Err(INVALID),
+    };
     let [
-        db,
         namespace,
         incarnation,
         run,
@@ -79,7 +179,17 @@ pub(crate) fn release_without_repeat(args: &[OsString]) -> Result<Value, Error> 
     if request.hold_generation <= 0 {
         return Err(INVALID);
     }
-    let path = Path::new(db);
+    if let Some(postgres) = postgres {
+        let mut store = postgres.owner(request.authority.clone())?;
+        let record = store
+            .release_without_repeat(&request)
+            .map_err(|err| match err {
+                flow_store_postgres::Error::Rejected(_) => Error("EXCLUSION_RELEASE_DENIED"),
+                _ => Error("EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY"),
+            })?;
+        return Ok(exclusion_record(&record));
+    }
+    let path = Path::new(db.ok_or(INVALID)?);
     crate::private_operator_config::validate_private_database(
         path,
         rustix::process::geteuid().as_raw(),
@@ -95,6 +205,10 @@ pub(crate) fn release_without_repeat(args: &[OsString]) -> Result<Value, Error> 
     Ok(exclusion_record(&record))
 }
 
+#[allow(
+    dead_code,
+    reason = "the native flow binary reads through its recovery reader"
+)]
 pub(crate) fn exclusion_history(path: &Path, id: &InvocationId) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
     let record = store.lookup_exclusion_release(id).map_err(read_error)?;
@@ -107,7 +221,7 @@ pub(crate) fn local_authority(path: &Path) -> Result<Value, Error> {
     Ok(json!(store.deployment()))
 }
 
-fn exclusion_record(record: &ExclusionReleaseRecord) -> Value {
+pub(crate) fn exclusion_record(record: &ExclusionReleaseRecord) -> Value {
     json!({
         "action":"release_without_repeat",
         "authority":record.authority,"original":details(&record.hold),
@@ -141,8 +255,9 @@ pub(crate) fn installed(mut args: impl Iterator<Item = OsString>) -> std::proces
     use flow_model::command;
     use std::{io::Write, process::ExitCode};
 
-    // At most verb + ten operands + --json, and one extra to detect overflow.
-    let mut args: Vec<_> = args.by_ref().take(13).collect();
+    // At most verb + fourteen operands (PostgreSQL release) + --json, and one
+    // extra to detect overflow.
+    let mut args: Vec<_> = args.by_ref().take(17).collect();
     let json_mode = args.last().is_some_and(|arg| arg == "--json");
     if json_mode {
         args.pop();
@@ -151,7 +266,9 @@ pub(crate) fn installed(mut args: impl Iterator<Item = OsString>) -> std::proces
         [help] if help == "--help" || help == "-h" => Ok(json!({"text": concat!(
             "flow recovery authority NATIVE_DB [--json]\n",
             "flow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
-            "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]"
+            "flow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
+            "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
+            "flow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]"
         )})),
         [verb, db] if verb == "authority" => local_authority(Path::new(db)),
         [verb, db, run, revision, task] if verb == "hold" || verb == "exclusion-release" => {
@@ -164,6 +281,41 @@ pub(crate) fn installed(mut args: impl Iterator<Item = OsString>) -> std::proces
                 let record = store.inspect_hold(&id).map_err(read_error)?;
                 Ok(json!({"invocation":id,"found":record.is_some(),
                     "record":record.as_ref().map(details)}))
+            })
+        }
+        [
+            verb,
+            flag,
+            dir,
+            port,
+            database,
+            role,
+            namespace,
+            incarnation,
+            run,
+            revision,
+            task,
+        ] if flag == "--postgres-socket" && (verb == "hold" || verb == "exclusion-release") => {
+            invocation(run, revision, task).and_then(|id| {
+                let deployment = flow_model::native_task::Deployment {
+                    namespace: stable(namespace)?.into(),
+                    incarnation: stable(incarnation)?.into(),
+                };
+                let store = PostgresSocket::parse(dir, port, database, role)?.reader(deployment)?;
+                let record = if verb == "hold" {
+                    store
+                        .inspect_hold(&id)
+                        .map_err(pg_error)?
+                        .as_ref()
+                        .map(details)
+                } else {
+                    store
+                        .lookup_exclusion_release(&id)
+                        .map_err(pg_error)?
+                        .as_ref()
+                        .map(exclusion_record)
+                };
+                Ok(json!({"invocation":id,"found":record.is_some(),"record":record}))
             })
         }
         [verb, rest @ ..] if verb == "release-without-repeat" => release_without_repeat(rest),

@@ -1070,5 +1070,12 @@ or keys. A changed kind, envelope or guard set is `Invariant`. A new incarnation
 cannot re-record the old authority's decision. The schema marker is constraint
 `write_exclusion_release_kind_v2`. Attach refuses a database without it with
 `UnsupportedFormat`; initialize a fresh dedicated database. There is no
-migration. The `rustflow recovery` and SDK exclusion-release commands remain
-SQLite-only; PostgreSQL answers `UNSUPPORTED_EXCLUSION_RELEASE`.
+migration. The public `flow recovery release-without-repeat`, `hold` and
+`exclusion-release` commands and the SDK `release_without_repeat`,
+`inspect_recovery_hold` and `exclusion_release_history` reach this API through
+`--postgres-socket DIR PORT DB ROLE` (SDK `PostgresRecoverySocket`). The release
+requires an owner-private socket directory (mode 0700, owned by the caller's
+effective UID); otherwise it answers `EXCLUSION_RELEASE_DENIED` before
+connecting. The role's server-side privileges remain the access boundary.
+`flow recovery authority` stays SQLite-only; read the PostgreSQL identity with
+`flow recovery-status --postgres`.

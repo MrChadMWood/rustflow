@@ -1547,6 +1547,23 @@ activation the new incarnation keeps the original authority's record and
 cannot re-record it. `ready_gated_once` is a hint and can list a
 guard-blocked candidate. Reservation refuses it.
 
+The public `flow recovery release-without-repeat` command and the SDK
+`release_without_repeat` use the same store call on both backends: an
+owner-private SQLite path, or `--postgres-socket DIR PORT DB ROLE` for a local
+PostgreSQL socket in an owner-private (mode 0700) directory owned by the
+caller. `flow-cli/tests/exclusion_release.rs` runs one journey on both
+backends through the native CLI, and with
+`tests/installed/protected_exclusion_release.sh WHEEL` through the exact
+installed console script and SDK. It queues a gated replacement or a rerun of
+the same operation before release and checks after release that neither is
+offered or admitted while independent work on the released resource completes.
+On the gated route a risk-labelled once-recovery decision recorded before the
+release survives as separate history, cannot be reserved, and the release
+does not dispatch it. Stale selectors, an unauthorized reservation, a sealed
+non-start, a changed actor or reason and, on PostgreSQL, a socket directory
+that is not owner-private are denied without a record; exact replay and two
+concurrent CLI calls return one record.
+
 #### Regrouping checks (R32-P33/W25)
 
 `flow-runtime/tests/regroup_cases_sqlite.rs` and
