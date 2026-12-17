@@ -577,6 +577,11 @@ JOURNEYS = (
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
             journey("ordinary_postgres_placed_orders_merge", name="postgres-ordered-placed-hold"),
+            journey("ordinary_postgres_ordered_reassignment", name="postgres-ordered-reassignment"),
+            journey("ordinary_ordered_reassignment"),
+            postgres("ordinary_ordered_reassignment"),
+            journey("ordinary_shared_join"),
+            postgres("ordinary_shared_join"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
