@@ -1700,7 +1700,12 @@
         "R32-M6-01"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" tools/test-resource-expiry-cases.sh && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" tools/test-regroup-cases.sh && TMPDIR=/tmp/opencode python3 -EBs tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --paused-held",
+        "inputs": "A clean source checkout with locked Cargo dependencies and an absolute private CARGO_TARGET_DIR; Docker with the cached postgres:16.4 image; for the installed subset, an exact Linux CPython 3.14 preview wheel and matching GIL-enabled CPython.",
+        "covers": "SQLite (P39): a real group and pool policy edit leaves a held gated write-once admission guard and hold intact; an eligible replacement completes unrelated work but cannot claim the held invocation or bypass its write-once identity. PostgreSQL: after a gated write-once attempt and an operation-keyed protected claim are held, the original worker and newly registered workers cannot claim, reserve or protected-claim either; a regrouped B2+B1 operation and a new-run backfill of the held partition are refused while disjoint B2 runs; two placement revisions that move the group and workers to another pool complete ordinary work while the originals stay refused, and attempts, reservations and holds are unchanged after reopen. The regroup cases (P33/W25) refuse regrouped candidates on both stores while held, after release and after success. Installed on PostgreSQL, redelivery of a held protected merge from a fresh CLI worker returns the original hold without a new attempt and the successor is not admitted.",
+        "limitations": "Placement and regrouping are native checks; placed protected dispatch is not a public PostgreSQL route, and under an active PostgreSQL placement policy new unplaced protected work is denied rather than routed. The installed subset covers only a fresh worker incarnation. No task-domain ownership handoff of protected work, independent hosts, or physical stop."
+      }
     },
     {
       "acceptance_id": "R32-WP12",
@@ -2216,7 +2221,12 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" tools/test-resource-expiry-cases.sh && TMPDIR=/tmp/opencode python3 -EBs tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --paused-held",
+        "inputs": "A clean source checkout with locked Cargo dependencies and an absolute private CARGO_TARGET_DIR; an exact Linux CPython 3.14 preview wheel and matching GIL-enabled CPython; Docker with the cached postgres:16.4 image for a loopback-only native fixture and the installed Unix-socket fixture.",
+        "covers": "Natively on PostgreSQL 16.4, a separate worker process claims a protected resource and stays alive without an open transaction while its lease is forced past expiry; recovery holds the exact attempt, epoch, generation, reason and writes. A new run cannot claim the resource and a replacement cannot reclaim the original, while unrelated work completes. The live original then submits success on its old fence and receives Stale; a fresh session sees the same hold and no late receipt. Installed, the wheel's ordered-deliver for a protected SQLite inbox merge is authorized, then stopped (not killed) before its destination write with no PostgreSQL transaction open. After lease expiry ordered-recover reports held with the original fence; the write reservation stays unreleased, redelivery from a fresh process returns the same hold, and the ordered successor is not admitted. When the original continues, its business write commits to the destination after the hold, its native confirmation is refused (exit 2), and the hold, reservation, attempts and consumption are unchanged. The held report carries only the native hold. The journey then survives a PostgreSQL restart and unavailable-destination lookup, and only the original receipt settles the same attempt and releases its reservation.",
+        "limitations": "One local PostgreSQL deployment; a controlled lock and SIGSTOP stand in for a slow or paused worker, and the native lease is forced rather than lost to a network partition. No SQLite installed protected route, independent-host workers, physical stop, or exclusion of nonparticipating clients: the destination accepted the late write, and native fencing only prevents acceptance and repeat permission."
+      }
     },
     {
       "acceptance_id": "R32-P17",
