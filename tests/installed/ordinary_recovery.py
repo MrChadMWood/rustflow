@@ -467,7 +467,35 @@ def check_journey(case):
     check_effects(case.cwd, effects)
 
 
-def check_live_source_restore(case):
+def probe_live_source_authority(case, probe, deployment, attempt):
+    fence = {
+        "deployment": {
+            "namespace": deployment["namespace"],
+            "incarnation": deployment["incarnation"],
+        },
+        "invocation": {key: attempt[key] for key in ("run", "revision", "task")},
+        "worker_incarnation": attempt["worker"],
+        "attempt": attempt["id"],
+        "epoch": attempt["epoch"],
+    }
+    output = case.pg.command(
+        "native live-source authority refusal on the activated target",
+        [probe, "--ignored", "--exact", "--nocapture",
+         "activated_copy_refuses_live_source_authority"],
+        env={
+            **case.pg.env,
+            "RUSTFLOW_TEST_P21_TARGET": case.env_for(case.target)["RUSTFLOW_POSTGRES_DSN"],
+            "RUSTFLOW_TEST_POSTGRES_SOCKET": str(case.pg.socket_file),
+            "RUSTFLOW_TEST_P21_LIVE_FENCE": json.dumps(fence),
+        },
+        timeout=10,
+    )
+    require("Live source authority refused on active target:" in output,
+            "native live-source authority probe did not run")
+    print(output, end="", flush=True)
+
+
+def check_live_source_restore(case, stale_fence_probe):
     source, target = case.source, case.target
     cwd = case.cwd
     release = cwd / "release"
@@ -516,6 +544,14 @@ def check_live_source_restore(case):
             require(incumbent.poll() is None and not (cwd / "late_return.effect").exists(),
                     "the original runner did not survive target activation")
             target_before = case.snapshot(target)
+            if stale_fence_probe:
+                probe_live_source_authority(case, stale_fence_probe, active, attempt)
+                require(incumbent.poll() is None and not release.exists()
+                        and not (cwd / "late_return.effect").exists(),
+                        "the original runner did not stay live through the native probe")
+                require(case.snapshot(target) == target_before
+                        and case.snapshot(source) == source_before,
+                        "the stale target commands changed source or target metadata")
         finally:
             release.touch()
             try:
@@ -556,9 +592,13 @@ def main():
     )
     parser.add_argument("--live-source", action="store_true",
                         help="keep a PostgreSQL source runner alive during restore")
+    parser.add_argument("--stale-fence-probe", type=Path,
+                        help="exact-cut local_preview_postgres test executable for --live-source")
     args = parser.parse_args()
     if args.live_source and not args.postgres:
         parser.error("--live-source requires --postgres")
+    if args.stale_fence_probe and not args.live_source:
+        parser.error("--stale-fence-probe requires --live-source")
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -566,6 +606,7 @@ def main():
         parser.error("provide an existing .whl file outside this checkout")
     backend = "PostgreSQL" if args.postgres else "SQLite"
     try:
+        probe = args.stale_fence_probe.resolve(strict=True) if args.stale_fence_probe else None
         with tempfile.TemporaryDirectory(prefix="rf-recovery-") as tmp:
             root = Path(tmp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
@@ -581,9 +622,13 @@ def main():
                 )
                 pg = Journey(root, Path(docker).resolve())
                 flow, _ = install(root, wheel, pg.env)
-                with pg.server(args.image, persistent=True) as version:
+                # Only the ordinary/linked regression crashes and starts the
+                # server again. The live cutover keeps one server running.
+                with pg.server(args.image, persistent=not args.live_source) as version:
                     if args.live_source:
-                        check_live_source_restore(Case(root, flow, pg.env, pg, linked=False))
+                        check_live_source_restore(
+                            Case(root, flow, pg.env, pg, linked=False), probe
+                        )
                     else:
                         for linked in (False, True):
                             check_journey(Case(root, flow, pg.env, pg, linked=linked))
