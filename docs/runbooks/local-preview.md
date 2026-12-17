@@ -3916,6 +3916,25 @@ The reader needs no database, task source, service or enrollment sidecar.
 It verifies evidence against your retained pin; neither a manifest on disk
 nor a pin generated from an arbitrary copy can establish acknowledgement.
 
+To also verify the original ACK in a quiescent, inactive SQLite database, pass
+its absolute owner-private path. For example, use a supported
+[SQLite recovery copy](ordinary-recovery.md#sqlite) before activation:
+
+```sh
+flow history inspect-batch /srv/rustflow/history-archive /srv/rustflow/ack-pin.json \
+  --inactive-db /srv/rustflow/restore/native.sqlite
+```
+
+Use the original archive directory or a retained copy with both exact objects.
+The database must still have the reservation's namespace and incarnation.
+The read checks the ACK pin and every typed row against one read-only SQL
+snapshot, before applying any run filter. The result identifies this proof as
+`inactive_sqlite_ack_and_caller_retained_manifest_pin`. An active database,
+missing ACK, changed SQL row or missing archive object fails the whole read.
+Neither the original enrollment sidecar nor source database is needed when
+checking the copy. This verifies one batch; it does not establish copy custody,
+verify a catalog root, resume publication or authorize activation or deletion.
+
 ### Pack and inspect acknowledged history batches
 
 On stock Linux, keep 2–4 distinct `manifest` pins from acknowledged

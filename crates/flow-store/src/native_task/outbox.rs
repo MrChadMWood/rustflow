@@ -19,6 +19,24 @@ pub(super) enum HistoryReservation {
 }
 
 impl SqliteTaskStore {
+    /// Read the original ACK and exact outcome rows from an inactive SQLite
+    /// snapshot that still has the batch's reservation incarnation.
+    pub fn read_inactive_history_ack(&self, id: &str) -> Result<OutcomeBatch> {
+        require(valid_digest(id) && self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let inactive = tx.query_row(
+            "SELECT NOT active FROM deployment
+             WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2",
+            params![self.deployment.namespace, self.deployment.incarnation],
+            |row| row.get::<_, bool>(0),
+        )?;
+        require(inactive)?;
+        let batch = load_batch(&tx, &self.deployment.namespace, id)?.ok_or(CommandError::Format)?;
+        require(batch.source == self.deployment && batch.manifest.is_some())?;
+        tx.commit()?;
+        Ok(batch)
+    }
+
     /// Return a bounded page of pending commit IDs, which identify immutable
     /// receipts. A discovery result may be delivered again until acknowledged.
     pub fn pending_outcomes(&self, limit: u32) -> Result<Vec<String>> {
