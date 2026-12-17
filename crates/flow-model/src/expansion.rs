@@ -79,6 +79,24 @@ impl KeyedRowContract {
         row: &Value,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<PreparedKeyedRow, Error> {
+        self.prepare_with(row, charge, |input| {
+            value::canonical_bytes(input, self.value_limits).map(drop)
+        })
+    }
+
+    /// The stock managed JSON return carries ordinary structural JSON values.
+    pub(crate) fn prepare_json(&self, row: &Value) -> Result<PreparedKeyedRow, Error> {
+        self.prepare_with(row, &mut |_| Ok(()), |input| {
+            identity::canonical(input, self.value_limits).map(drop)
+        })
+    }
+
+    fn prepare_with(
+        &self,
+        row: &Value,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+        validate_input: impl Fn(&Value) -> Result<(), Error>,
+    ) -> Result<PreparedKeyedRow, Error> {
         // Charge bounded traversal before canonicalization or normalization.
         let mut left = self.limits.nodes;
         visit(row, self.limits, 0, &mut left, charge)?;
@@ -98,10 +116,7 @@ impl KeyedRowContract {
         }
         for name in &self.inputs {
             charge(1)?;
-            value::canonical_bytes(
-                inputs.get(name).ok_or(Error("INVALID_EXPANSION_INPUTS"))?,
-                self.value_limits,
-            )?;
+            validate_input(inputs.get(name).ok_or(Error("INVALID_EXPANSION_INPUTS"))?)?;
         }
         let mut normalized = String::new();
         for scalar in key.nfc() {

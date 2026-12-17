@@ -50,6 +50,9 @@ else:
     except local.LocalRunIncomplete as exc:
         print(json.dumps(exc.report))
         sys.exit(1)
+    except local.LocalCommandError as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(2)
 print(json.dumps(report))
 """
 
