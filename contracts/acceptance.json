@@ -1103,7 +1103,7 @@
         "R32-M3-03",
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/protected_once_inbox.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/noop_merge_consumption.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_ordered_inbox.py \"$wheel\" --reconcile --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --restart-held --image postgres:16.4",
         "inputs": "An exact source-built Linux preview wheel at the same cut with its matching GIL-enabled CPython, owner-private SQLite and artifact scratch, and Docker with the cached postgres:16.4 image; the PostgreSQL journeys start their own disposable Unix-socket PostgreSQL 16.4 server.",
@@ -1127,7 +1127,7 @@
         "R32-M5-02",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/noop_merge_consumption.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --late-receipt-trigger --image postgres:16.4",
         "inputs": "An exact source-built Linux preview wheel at the same cut with its matching GIL-enabled CPython, owner-private SQLite and artifact scratch, and Docker with the cached postgres:16.4 image; the PostgreSQL journeys start their own disposable Unix-socket PostgreSQL 16.4 server.",
@@ -1181,7 +1181,7 @@
         "R32-M4-02",
         "R32-M4-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" tools/test-target-writer-cases.sh && TMPDIR=/tmp/opencode python3 -B tests/installed/competing_target_writers.py \"$wheel\"",
         "inputs": "Linux, cached locked Cargo dependencies, an absolute private CARGO_TARGET_DIR, Docker with the cached postgres:16.4 image (the script starts a disposable loopback-only container), and for the installed journey an exact source-built preview wheel at the same cut with its matching GIL-enabled CPython.",
