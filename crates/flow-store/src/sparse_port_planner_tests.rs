@@ -1,4 +1,4 @@
-//! Bounded S11 planner and S15 readback; no dispatch or schema change.
+//! Bounded S11 planner and S15 readback.
 use super::{
     weekly_planner_tests::{fixture_tzif, read_asset_key, read_workflow, register_producer},
     *,
@@ -27,6 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod mapped_execution;
 #[path = "sparse_mapped_plan_record.rs"]
 pub(super) mod mapped_plan_record;
+#[path = "mapped_condition_sensor_tests.rs"]
+mod mapped_sensor;
 
 const SOURCE: [(i64, &str); 5] = [
     (259200, "a-east"),
@@ -411,6 +413,25 @@ fn check_stock_condition(
         );
     }
     assert_eq!(read(accepted_query).unwrap(), accepted_report);
+    let mut sensor = mapped_sensor::Journey::new(&workspace);
+    let original_sensor = sensor.accept_update(
+        || Snapshot::open(path, profile).unwrap(),
+        accepted_query,
+        [
+            MappedConditionQuery {
+                at: at(active),
+                since: active as u64,
+                ..query
+            },
+            MappedConditionQuery {
+                at: at(completed),
+                since: active as u64,
+                ..query
+            },
+            query,
+        ],
+        &accepted_report,
+    );
     if let Some(flow) = std::env::var_os("RF_MAPPED_CONDITION_FLOW") {
         use std::{io::Write, os::unix::fs::OpenOptionsExt};
 
@@ -528,6 +549,20 @@ fn check_stock_condition(
     }
     assert_eq!(read(query).unwrap(), current_report);
     assert_eq!(read(accepted_query).unwrap(), accepted_report);
+    sensor.replay_after_advance(
+        || Snapshot::open(path, profile).unwrap(),
+        original_sensor,
+        accepted_query,
+        MappedConditionQuery {
+            at: query.at,
+            since: active as u64,
+            ..accepted_query
+        },
+        MappedConditionQuery {
+            at: latest_query.at,
+            ..accepted_query
+        },
+    );
     assert_eq!(
         read(MappedConditionQuery {
             since: second_cut as u64,

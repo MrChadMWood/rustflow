@@ -34,15 +34,25 @@ impl Snapshot<'_> {
         &self,
         query: MappedConditionQuery<'_>,
     ) -> Result<Value, Error> {
+        self.mapped_condition_evidence(query)
+            .map(|(report, _)| report)
+    }
+
+    /// Only the native reader can derive the logical update key. A passive
+    /// report, or a digest of caller-supplied JSON, cannot stand in for this read.
+    pub(crate) fn mapped_condition_evidence(
+        &self,
+        query: MappedConditionQuery<'_>,
+    ) -> Result<(Value, Option<String>), Error> {
         let operation = self.read_operation()?;
         let result = (|| {
             self.asset_reader_live()?;
             let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-            let report = self.explain_mapped_condition_inner(query)?;
+            let (report, update) = self.explain_mapped_condition_inner(query)?;
             self.asset_reader_live()?;
             read_operation::response(self.profile, &report)?;
             tx.commit().map_err(db_error)?;
-            Ok(report)
+            Ok((report, update))
         })();
         operation.finish(&self.connection, result)
     }
@@ -50,7 +60,7 @@ impl Snapshot<'_> {
     fn explain_mapped_condition_inner(
         &self,
         query: MappedConditionQuery<'_>,
-    ) -> Result<Value, Error> {
+    ) -> Result<(Value, Option<String>), Error> {
         let c = &self.connection;
         let p = self.profile;
         let cut = query.at.cut;
@@ -314,21 +324,52 @@ impl Snapshot<'_> {
                 })
             },
         )?;
+        let update = report
+            .eligible()
+            .find_map(|candidate| match candidate.coverage {
+                Coverage::NewlyAccepted { pin, .. } if candidate.slice == &assigned => Some(pin),
+                _ => None,
+            })
+            .map(|pin| {
+                // A retry or an overlapping delta can rediscover this exact
+                // update. Neither the comparison cuts nor the target are part
+                // of its identity: a changed target must conflict on that key.
+                let operands = serde_json::to_vec(&(
+                    "rustflow/mapped-sensor-update/v1",
+                    cut.namespace,
+                    owner.incarnation.as_str(),
+                    query.workflow,
+                    &input,
+                    relation,
+                    target.selection(),
+                    query.asset_binding,
+                    pin,
+                ))
+                .map_err(|_| EVIDENCE_MISMATCH)?;
+                Ok(format!(
+                    "mapped-update-v1:{}",
+                    flow_model::identity::blob_digest(&operands)
+                ))
+            })
+            .transpose()?;
         read_operation::native_owned_memory(c, 4096 + 4096 * report.candidates().len())?;
         let candidates: Vec<_> = report.candidates().iter().map(candidate_json).collect();
-        Ok(object!({
-            "version":1, "expression":report.expression(),
-            "scope":"ORIGINAL_WORKFLOW_PRODUCER_CHILD",
-            "workspace_id":cut.namespace, "incarnation":query.at.incarnation,
-            "read_cut":cut.sequence.to_string(), "since":query.since.to_string(),
-            "workflow_id":query.workflow, "workspace_plan":&initial["records"]["plan"]["record_id"],
-            "consumer_command_id":consumer_command, "producer_command_id":producer_command,
-            "input":input, "upstream":upstream, "relation":relation, "anchor":target.selection(),
-            "asset_binding":query.asset_binding, "producer_assignment":source.selection(),
-            "any_updated":truth(report.quantify_input(0, Quantifier::Any, Candidate::newly_accepted).ok_or(UNSUPPORTED)?),
-            "any_in_flight":truth(report.quantify_input(0, Quantifier::Any, Candidate::in_flight).ok_or(UNSUPPORTED)?),
-            "candidates":candidates, "execution_authorized":false
-        }))
+        Ok((
+            object!({
+                "version":1, "expression":report.expression(),
+                "scope":"ORIGINAL_WORKFLOW_PRODUCER_CHILD",
+                "workspace_id":cut.namespace, "incarnation":query.at.incarnation,
+                "read_cut":cut.sequence.to_string(), "since":query.since.to_string(),
+                "workflow_id":query.workflow, "workspace_plan":&initial["records"]["plan"]["record_id"],
+                "consumer_command_id":consumer_command, "producer_command_id":producer_command,
+                "input":input, "upstream":upstream, "relation":relation, "anchor":target.selection(),
+                "asset_binding":query.asset_binding, "producer_assignment":source.selection(),
+                "any_updated":truth(report.quantify_input(0, Quantifier::Any, Candidate::newly_accepted).ok_or(UNSUPPORTED)?),
+                "any_in_flight":truth(report.quantify_input(0, Quantifier::Any, Candidate::in_flight).ok_or(UNSUPPORTED)?),
+                "candidates":candidates, "execution_authorized":false
+            }),
+            update,
+        ))
     }
 }
 

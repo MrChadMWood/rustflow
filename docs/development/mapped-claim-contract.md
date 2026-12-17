@@ -185,9 +185,45 @@ selectors refuse rather than falling back to a newer cut.
 
 The reader supports a single explicitly assigned input in an un-restored
 workspace. Monthly windows use the existing version-1 profile above.
-Cross-workflow coverage, activity in other runs, automatic materialization
-discovery, queued reservations and same-tick proposals are outside this
-read. The response grants no sensor, queue or execution authority.
+Cross-workflow coverage, activity in other runs, and queued reservations are
+outside this read. The passive response grants no sensor, queue or execution
+authority.
+
+### Native SQLite mapped sensor acceptance
+
+A trusted owner can use `SensorEvaluationOrigin::mapped_catalog_invocation`
+with a `Snapshot`, the exact mapped query above, and one approved ordinary
+scalar `CatalogTaskCut`. The native deployment namespace must match the
+workspace ID; the workspace and native deployment incarnations are pinned
+separately. Use a trigger in `ordinary-sensor-v1:mapped-condition-v1:<name>`.
+The generic ordinary sensor completion and detached trigger writer cannot
+accept this trigger's evaluations.
+
+The evaluator can propose the returned request using the existing sensor
+result format, or propose none. Only a newly accepted, idle update for the
+assigned child yields a permitted request. False and unknown explain why
+there is no such request. The native completion rereads the authenticated
+workspace cuts and compares every proposal to the exact permitted key and
+catalog cut. Repeated identical proposals collapse to one before native
+acceptance; any extra or crossed proposal rejects the entire completion.
+Separate occurrences rediscovering that update in the same trigger link
+the original immutable intent, even after dispatch. Reusing its key with a
+different target conflicts. Cursor CAS, intent links, catalog publication and
+the evaluator receipt use the existing atomic completion transaction.
+
+`SqliteTaskStore::complete_mapped_catalog_sensor` returns the receipt and
+condition report. For replay, obtain the original native cursor with
+`catalog_sensor_cursor` and reopen the original workspace `at` and `since`
+on a Snapshot. Both workspace cuts must authenticate and the reconstructed
+report must match the original invocation commitment; the current native
+cursor revision is independent of the workspace baseline. Exact replay
+needs no evaluator CAS read. If the original workspace evidence cannot be
+reopened, replay refuses. The owner still provides the original target and
+native completion metadata. Request listing and explicit dispatch use the
+existing native catalog sensor paths.
+
+This path has no installed CLI or autonomous loop, no PostgreSQL or general
+sensor targets, and no authority over activity beyond the original child.
 
 ## Native lifecycle
 
