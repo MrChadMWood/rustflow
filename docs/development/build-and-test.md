@@ -78,14 +78,29 @@ elapsed-time tests where the behavior under test is clock advancement or a
 handoff across a real delay. Do not substitute virtual time for process-kill or
 commit/rollback boundaries, where the actual durable cut is the evidence.
 
+Composed native debug fixtures (the `flow-store` genuine dependency, collection,
+discovery, port-registry, routing and daily-predecessor fixtures) keep one
+reader or writer open across many unoptimized proof phases. Their oracles are
+work, bytes, rows, identity and rollback, not elapsed time, so on a loaded host
+the candidate 1024 ms reader lifetime or owner invocation deadline used to
+expire them first and report a false `ARTIFACT_DEADLINE` or
+`INVOCATION_DEADLINE`. They bind a fresh workspace to the private
+`crate::test_profiles` fixture profile instead: the candidate with only
+`reader_lifetime_ms` and `invocation_deadline_ms` raised to finite values and a
+recomputed profile identity; every work and space limit is unchanged. Deadline
+oracles inside those fixtures back-date the reader opening anchor or advance
+the active operation's clock sample, so they stay deterministic under load. Do
+not reach a fixture deadline by sleeping, and do not raise a lifetime to hide a
+test whose subject is the deadline itself.
+
 In the native backup-retention fixture, the inode/availability checks use a
 private, finite reader lifetime so SQLite page-copy time does not obscure
 those checks. The separate copied-cut deadline test crosses the unchanged
 storage profile's reader deadline during page copy and requires refusal with
 no published backup or source change. The mapped provenance fixture uses one
 reader per independent corruption trial, keeping refusal, rollback and exact
-accepted replay on that reader; its warmed-cache expiry check still crosses
-the original reader deadline without reopening.
+accepted replay on that reader; its warmed-cache expiry check advances that
+same operation's clock sample to the reader deadline without reopening.
 
 ## Fixture-dependent native controls
 
