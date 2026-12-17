@@ -1485,6 +1485,41 @@ allowlisted claim projection, not event input/output cross products or raw
 facets. It refuses over 64 distinct endpoints, 128 occurrence-edge pairs,
 64 pairs per endpoint, or the existing byte caps rather than truncating.
 
+For R32-W17, this stopped view shows an observed `DIRECT` value edge
+separately from `INDIRECT` edges to the dataset endpoint. The view labels
+each edge with the event family, lineage evidence, reported relation,
+event time and physical occurrence ID. It doesn't display transformation
+subtypes such as `JOIN` and `FILTER`, SQL text or dialect, before/after
+version facets, or the optional ordered `rustflow_transform` facet.
+
+With the stock wheel installed, Btrfs `TMPDIR`, and Playwright/Chromium
+available, run:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/installed_observed_transform_browser_test.py "$INSTALLED_FLOW"
+```
+
+The fixture uses two standard JSONL RunEvents with the same edge claims,
+one with an optional declared ordered MERGE summary. It replays the
+original applied receipt with the producer offline, checks exact SQL and
+facet contents using `flow observation inspect`, and matches each displayed
+occurrence ID to the exact receipt's raw event offset and payload digest.
+The HTTP phase runs with the native and observation stores removed and
+checks that the browser uses only GETs for the sealed generation. The
+`COMPLETE` events leave native admission and completion counts at zero in
+the observation workspace.
+
+The remaining stopped W17 gap is the publication boundary.
+`flow observation lineage-snapshot` deliberately supplies only attributed
+edge claims to the exporter; `flow observation intent` and `inspect` retain
+the raw receipt and facet evidence in the local observation workspace,
+outside the static document root. There is no installed selector authorizing
+publication of exact per-occurrence SQL or optional branch metadata on
+plain static HTTP. A stopped view of that evidence would need a separately
+approved, bounded export tied to the same occurrence and observation cut.
+The occurrence ID is an attribution key, not a raw-event URL or evidence
+of branch execution or row causality.
+
 The source uses one read-only transaction, pins the loaded active deployment
 as its first read, then traverses the accepted run prefix and exact invocation
 attempt keys. For named preview assets it reuses the existing materialization
