@@ -7,11 +7,13 @@ use super::{
 use crate::private_operator_config::{
     read_private_config, read_private_file, validate_private_database,
 };
+use crate::runner::mapped::operator::{ConditionExplanation, PREPARED_WORKSPACE_PROFILE};
 use flow_model::{
     Error,
     identity::{blob_digest, is_event_id},
     native_task::{Completion, Invocation, OutcomeStatus, Receipt, Rejection, TaskCommands},
     native_trigger::TriggerCursor,
+    profile,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::{
@@ -54,6 +56,7 @@ struct Config {
     target_task: Option<String>,
     target_inputs: Option<PathBuf>,
     targets: Option<Vec<TargetConfig>>,
+    mapped_condition: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -131,9 +134,9 @@ fn initialize(db: &Path, namespace: &str) -> Result<Value, Error> {
     )
 }
 
-fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
+fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
-    let config: Config = read_private_config(profile, uid, 8192).map_err(|_| CONFIG)?;
+    let config: Config = read_private_config(path, uid, 8192).map_err(|_| CONFIG)?;
     if !python.is_absolute() || !is_event_id("workspace", &config.namespace) {
         return Err(CONFIG);
     }
@@ -143,11 +146,13 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
         config.target_task,
         config.target_inputs,
         config.targets,
+        config.mapped_condition.as_ref(),
     ) {
-        (1, Some(plan), Some(task), Some(inputs), None) => {
+        (1, Some(plan), Some(task), Some(inputs), None, None)
+        | (3, Some(plan), Some(task), Some(inputs), None, Some(_)) => {
             vec![TargetConfig { plan, task, inputs }]
         }
-        (2, None, None, None, Some(targets))
+        (2, None, None, None, Some(targets), None)
             if (2..=MAX_CATALOG_SENSOR_TARGETS).contains(&targets.len()) =>
         {
             targets
@@ -207,6 +212,30 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
     let source = std::str::from_utf8(&source).map_err(|_| CONFIG)?;
     let source_pin = blob_digest(source.as_bytes());
 
+    let selection = config
+        .mapped_condition
+        .as_deref()
+        .map(|path| -> Result<_, Error> {
+            Ok((
+                read_private_config::<ConditionExplanation>(path, uid, 4096).map_err(|_| CONFIG)?,
+                profile::parse(PREPARED_WORKSPACE_PROFILE, true)?,
+            ))
+        })
+        .transpose()?;
+    // Use short readers at the two trust boundaries. Do not hold the
+    // workspace reader's guard or consume its lifetime during user code.
+    let open_mapped = || {
+        selection
+            .as_ref()
+            .map(|(selection, profile)| -> Result<_, Error> {
+                let [target] = cuts.as_slice() else {
+                    return Err(CONFIG);
+                };
+                Ok((selection.open(uid, profile)?, selection.query()?, *target))
+            })
+            .transpose()
+    };
+
     let mut store = SqliteTaskStore::open(&config.database).map_err(|_| NATIVE)?;
     let deployment = store.deployment().clone();
     if deployment.namespace != config.namespace || deployment.incarnation != config.incarnation {
@@ -222,25 +251,50 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
         cursor: &cursor,
         source_input: &source_pin,
     };
-    let invocation = origin
-        .catalog_invocation(&config.evaluator_task, &entry.invocation.definition, &cuts)
-        .map_err(native_error)?;
+    let task = &config.evaluator_task;
+    let definition = &entry.invocation.definition;
+    let (invocation, permitted) = if let Some((snapshot, query, target)) = open_mapped()? {
+        origin
+            .mapped_catalog_invocation(task, definition, &snapshot, query, target)
+            .map_err(native_error)?
+    } else {
+        (
+            origin
+                .catalog_invocation(task, definition, &cuts)
+                .map_err(native_error)?,
+            None,
+        )
+    };
+    let accept = |store: &mut SqliteTaskStore,
+                  completion: &Completion,
+                  bundle: &ResultBundle,
+                  verified| {
+        let (receipt, condition) = if let Some((snapshot, query, target)) = open_mapped()? {
+            let (receipt, report) = store
+                .complete_mapped_catalog_sensor(
+                    &origin,
+                    (&snapshot, query, target),
+                    &invocation,
+                    completion,
+                    bundle,
+                    verified,
+                )
+                .map_err(native_error)?;
+            (receipt, Some(report))
+        } else {
+            let receipt = store
+                .complete_catalog_sensor(&origin, &cuts, &invocation, completion, bundle, verified)
+                .map_err(native_error)?;
+            (receipt, None)
+        };
+        accepted_report(store, &origin, &receipt, condition)
+    };
     if let Some(receipt) = retained {
         let bundle = store
             .lookup_bundle(&receipt.completion.commit)
             .map_err(native_error)?
             .ok_or(NATIVE)?;
-        let receipt = store
-            .complete_catalog_sensor(
-                &origin,
-                &cuts,
-                &invocation,
-                &receipt.completion,
-                &bundle,
-                None,
-            )
-            .map_err(native_error)?;
-        return accepted_report(&store, &origin, &receipt);
+        return accept(&mut store, &receipt.completion, &bundle, None);
     }
 
     let mut packet = json!({
@@ -257,6 +311,15 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
     } else {
         packet["catalog_cuts"] = json!(pins);
     }
+    if selection.is_some() {
+        packet["mapped_request"] = match permitted {
+            Some(request) => {
+                let cut = request.catalog_cut().map_err(|_| NATIVE)?.ok_or(NATIVE)?;
+                json!({"key":request.key,"catalog_cut":cut})
+            }
+            None => Value::Null,
+        };
+    }
     let packet = serde_json::to_vec(&packet).map_err(|_| CONFIG)?;
     let poll = WireValue::bytes(&packet).map_err(|_| CONFIG)?;
     child::verify_declarations(python, &evaluator).map_err(|_| BINDING)?;
@@ -267,22 +330,17 @@ fn evaluate(profile: &Path, python: &Path) -> Result<Value, Error> {
         .map_err(|_| NATIVE)?;
     std::env::set_current_dir(config.database.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
     let (completion, bundle) = run(&mut store, entry, &invocation, python, &cas, poll)?;
-    let receipt = match bundle {
-        Some(bundle) => store.complete_catalog_sensor(
-            &origin,
-            &cuts,
-            &invocation,
+    match bundle {
+        Some(bundle) => accept(
+            &mut store,
             &completion,
             &bundle,
             Some((&cas, Instant::now() + Duration::from_secs(5))),
         ),
-        None => store.complete(&completion),
-    }
-    .map_err(native_error)?;
-    if receipt.completion.status == OutcomeStatus::Succeeded {
-        accepted_report(&store, &origin, &receipt)
-    } else {
-        Ok(json!({"status":"failed","receipt":receipt}))
+        None => {
+            let receipt = store.complete(&completion).map_err(native_error)?;
+            Ok(json!({"status":"failed","receipt":receipt}))
+        }
     }
 }
 
@@ -290,6 +348,7 @@ fn accepted_report(
     store: &SqliteTaskStore,
     origin: &SensorEvaluationOrigin<'_>,
     receipt: &Receipt,
+    condition: Option<Value>,
 ) -> Result<Value, Error> {
     // The successful receipt has already been bound to this evaluation by
     // the native writer. Read the immutable requests, including after ACK.
@@ -305,7 +364,11 @@ fn accepted_report(
             Ok(json!({"key":request.key,"catalog_cut":cut}))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    Ok(json!({"status":"accepted","receipt":receipt,"requests":requests}))
+    let mut report = json!({"status":"accepted","receipt":receipt,"requests":requests});
+    if let Some(condition) = condition {
+        report["condition"] = condition;
+    }
+    Ok(report)
 }
 
 fn run(
@@ -378,6 +441,7 @@ fn native_error(err: CommandError) -> Error {
         CommandError::Rejected(Rejection::Stale) => Error("SENSOR_CURSOR_OR_FENCE_STALE"),
         CommandError::Rejected(Rejection::Conflict) => Error("SENSOR_CONFLICT"),
         CommandError::Rejected(Rejection::Invalid) => BINDING,
+        CommandError::Selection(error) => error,
         _ => NATIVE,
     }
 }

@@ -34,7 +34,7 @@ const NATIVE: Error = Error("MAPPED_OPERATOR_NATIVE_UNCONFIRMED");
 const LOADER_REFUSED: Error = Error("MAPPED_NATIVE_LOADER_REFUSED");
 const PROFILE: &[u8] =
     include_bytes!("../../../../../../profiles/candidates/builder-linux-dx008.json");
-const MONTHLY_PROFILE: &[u8] =
+pub(crate) const PREPARED_WORKSPACE_PROFILE: &[u8] =
     include_bytes!("../../../../../../profiles/candidates/prepared-python-linux-dx008.json");
 
 #[derive(Deserialize)]
@@ -68,7 +68,7 @@ struct MonthlyExplanation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConditionExplanation {
+pub(crate) struct ConditionExplanation {
     version: u8,
     workspace: PathBuf,
     workspace_id: String,
@@ -80,6 +80,45 @@ struct ConditionExplanation {
     materialization: Option<String>,
     at: String,
     since: String,
+}
+
+impl ConditionExplanation {
+    pub(crate) fn open<'a>(
+        &self,
+        uid: u32,
+        profile: &'a profile::OperationalProfile,
+    ) -> Result<Snapshot<'a>, Error> {
+        if self.version != 2 {
+            return Err(REFUSED);
+        }
+        private_directory(&self.workspace, uid)?;
+        Snapshot::open(&self.workspace, profile)
+    }
+
+    pub(crate) fn query(&self) -> Result<MappedConditionQuery<'_>, Error> {
+        let sequence = |value: &str| {
+            value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| n.to_string() == value)
+                .ok_or(REFUSED)
+        };
+        Ok(MappedConditionQuery {
+            at: MappedHistoryCut {
+                cut: PortCut {
+                    namespace: &self.workspace_id,
+                    sequence: sequence(&self.at)?,
+                },
+                incarnation: &self.incarnation,
+            },
+            since: sequence(&self.since)?,
+            workflow: &self.workflow_id,
+            task: &self.task,
+            input: &self.input,
+            asset_binding: &self.asset_binding,
+            materialization: self.materialization.as_deref(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -215,7 +254,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
 
 fn explain(path: &Path, uid: u32) -> Result<Value, Error> {
     let request: Explanation = read_private_config(path, uid, 4096).map_err(|_| REFUSED)?;
-    let profile = profile::parse(MONTHLY_PROFILE, true)?;
+    let profile = profile::parse(PREPARED_WORKSPACE_PROFILE, true)?;
     match request {
         Explanation::Monthly(request) if request.version == 1 => {
             private_directory(&request.workspace, uid)?;
@@ -226,33 +265,9 @@ fn explain(path: &Path, uid: u32) -> Result<Value, Error> {
                 &request.window,
             )
         }
-        Explanation::Condition(request) if request.version == 2 => {
-            let sequence = |value: &str| {
-                value
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|n| n.to_string() == value)
-                    .ok_or(REFUSED)
-            };
-            private_directory(&request.workspace, uid)?;
-            Snapshot::open(&request.workspace, &profile)?.explain_mapped_condition(
-                MappedConditionQuery {
-                    at: MappedHistoryCut {
-                        cut: PortCut {
-                            namespace: &request.workspace_id,
-                            sequence: sequence(&request.at)?,
-                        },
-                        incarnation: &request.incarnation,
-                    },
-                    since: sequence(&request.since)?,
-                    workflow: &request.workflow_id,
-                    task: &request.task,
-                    input: &request.input,
-                    asset_binding: &request.asset_binding,
-                    materialization: request.materialization.as_deref(),
-                },
-            )
-        }
+        Explanation::Condition(request) => request
+            .open(uid, &profile)?
+            .explain_mapped_condition(request.query()?),
         _ => Err(REFUSED),
     }
 }

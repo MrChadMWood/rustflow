@@ -23,6 +23,9 @@ use flow_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(target_os = "linux")]
+#[path = "mapped_condition_sensor_installed.rs"]
+mod installed_sensor;
 #[path = "sparse_mapped_execution.rs"]
 mod mapped_execution;
 #[path = "sparse_mapped_plan_record.rs"]
@@ -432,6 +435,34 @@ fn check_stock_condition(
         ],
         &accepted_report,
     );
+    #[cfg(target_os = "linux")]
+    let installed = std::env::var_os("RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL").map(|flow| {
+        installed_sensor::Journey::run(
+            flow,
+            path,
+            accepted_query,
+            [
+                (
+                    MappedConditionQuery {
+                        at: at(active),
+                        since: active as u64,
+                        ..query
+                    },
+                    "false_in_flight",
+                ),
+                (
+                    MappedConditionQuery {
+                        at: at(completed),
+                        since: active as u64,
+                        ..query
+                    },
+                    "unknown_coverage",
+                ),
+                (query, "false_current"),
+            ],
+            &accepted_report,
+        )
+    });
     if let Some(flow) = std::env::var_os("RF_MAPPED_CONDITION_FLOW") {
         use std::{io::Write, os::unix::fs::OpenOptionsExt};
 
@@ -563,6 +594,10 @@ fn check_stock_condition(
             ..accepted_query
         },
     );
+    #[cfg(target_os = "linux")]
+    if let Some(installed) = installed {
+        installed.replay(latest_query);
+    }
     assert_eq!(
         read(MappedConditionQuery {
             since: second_cut as u64,

@@ -222,8 +222,10 @@ reopened, replay refuses. The owner still provides the original target and
 native completion metadata. Request listing and explicit dispatch use the
 existing native catalog sensor paths.
 
-This path has no installed CLI or autonomous loop, no PostgreSQL or general
-sensor targets, and no authority over activity beyond the original child.
+The [installed local sensor route](../runbooks/local-sensor-evaluation.md#evaluate-one-mapped-update)
+uses this same acceptance path. It has no autonomous loop, PostgreSQL
+acceptance or general sensor targets, and no authority over activity beyond
+the original child.
 
 ## Native lifecycle
 
