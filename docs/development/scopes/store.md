@@ -50,8 +50,10 @@ The stock SQLite worker selects the retained successful producer receipt through
 snapshot, original receipt and key-to-ID projection in one read transaction.
 Submitting the keyed graph atomically marks its SQLite format in `user_version`
 and installs the keyed attachment. Open requires the marked format and its
-matching schema, including before sealing and for a sealed empty result. The
-ordinary preview format is unchanged. The
+matching schema, including before sealing and for a sealed empty result. Preview
+reads and native claims also check that the marker and attachment agree in their
+own transactions, so an already-open store cannot fall back to the ordinary
+route when either witness is lost. The ordinary preview format is unchanged. The
 [installed keyed route](../../runbooks/local-preview.md#run-keyed-children-from-one-ordinary-json-result)
 does not include selected rerun, inactive restore, configured placement, or
 PostgreSQL.

@@ -375,17 +375,21 @@ pub(super) fn present(tx: &Connection) -> Result<bool> {
 }
 
 pub(super) fn attachment(tx: &Connection) -> Result<Option<String>> {
-    if !present(tx)? {
-        return Ok(None);
-    }
-    let complete: bool = tx.query_row(
-        "SELECT count(*) = 3 FROM main.sqlite_schema WHERE type = 'table'
-         AND name IN ('keyed_child_declaration', 'keyed_child_binding', 'keyed_child_seal')",
-        [],
-        |row| row.get(0),
+    // Recheck both witnesses in the caller's snapshot. In particular, an
+    // already-open handle must not reinterpret an unmarked attachment as
+    // ordinary when granting the first producer fence.
+    let (marked, objects, tables): (bool, u32, u32) = tx.query_row(
+        "SELECT (SELECT user_version = ?1 FROM pragma_user_version),
+                count(*), count(*) FILTER (WHERE type = 'table')
+         FROM main.sqlite_schema
+         WHERE name IN ('keyed_child_declaration', 'keyed_child_binding', 'keyed_child_seal')",
+        [VERSION],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    if !complete {
-        return Err(CommandError::Format);
+    match (marked, objects, tables) {
+        (false, 0, 0) => return Ok(None),
+        (true, 3, 3) => {}
+        _ => return Err(CommandError::Format),
     }
     let digest: Option<String> = tx
         .query_row(

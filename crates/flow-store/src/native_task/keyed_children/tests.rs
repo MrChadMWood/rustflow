@@ -594,6 +594,44 @@ fn keyed_child_format_refuses_lost_attachment_even_without_child_rows() {
 }
 
 #[test]
+fn keyed_child_live_handles_refuse_unmarked_attachment() {
+    let mut fixture = Fixture::new();
+    let read = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+    let other = connect(&fixture.db).unwrap();
+    other
+        .pragma_update(None, "user_version", FORMAT_VERSION)
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::open_read_only(&fixture.db),
+        Err(CommandError::Format)
+    ));
+    let claim = fixture
+        .store
+        .claim(&fixture.root.id, &fixture.worker, MAX_LEASE_MS);
+    assert!(
+        matches!(claim, Err(CommandError::Format)),
+        "unmarked attachment returned {claim:?}"
+    );
+    assert!(matches!(
+        read.local_preview_snapshot(),
+        Err(CommandError::Format)
+    ));
+    let stored = read_invocation(&other, &fixture.root.id).unwrap().unwrap();
+    assert_eq!((stored.state.as_str(), stored.epoch), ("ready", 0));
+    assert_eq!(
+        other
+            .query_row("SELECT count(*) FROM attempt", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+
+    other.pragma_update(None, "user_version", VERSION).unwrap();
+    assert_eq!(read.local_preview_snapshot().unwrap().len(), 1);
+    assert_eq!(fixture.claim_root().invocation, fixture.root.id);
+}
+
+#[test]
 fn keyed_child_original_stores_refuse_exact_linked_rerun_and_inactive_restore() {
     let (root, objects, template) = authored();
     let graph = [PreviewSubmission {
