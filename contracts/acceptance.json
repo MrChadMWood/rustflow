@@ -2220,7 +2220,7 @@
         "R32-M3-01",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" tools/test-resource-expiry-cases.sh && TMPDIR=/tmp/opencode python3 -EBs tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --paused-held",
         "inputs": "A clean source checkout with locked Cargo dependencies and an absolute private CARGO_TARGET_DIR; an exact Linux CPython 3.14 preview wheel and matching GIL-enabled CPython; Docker with the cached postgres:16.4 image for a loopback-only native fixture and the installed Unix-socket fixture.",
