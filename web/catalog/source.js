@@ -30,6 +30,41 @@ const receipt = v => shape(v, "intent_id", "record_id", "committed_sequence")
     && entityId(v.intent_id) && entityId(v.record_id) && decimal(v.committed_sequence);
 const check = (ok, message = "Invalid catalog data") => { if (!ok) throw new Error(message); };
 
+const transformPin = p => shape(p, "target", "occurrence", "payload_digest", "receipt")
+    && typeof p.target === "string" && p.target.startsWith("ol:") && digest(p.target.slice(3))
+    && digest(p.occurrence) && digest(p.payload_digest) && receipt(p.receipt);
+
+function observedTransform(detail, cut) {
+    const v = detail.transform;
+    const bounded = (s, max) => typeof s === "string" && s.trim().length > 0 && new TextEncoder().encode(s).length <= max;
+    const kind = s => ["DIRECT", "INDIRECT"].includes(s);
+    const field = s => bounded(s, 256);
+    if (!shape(v, "as_of_cut", "pin", "body") || v.as_of_cut !== cut.as_of_cut
+        || !transformPin(v.pin) || canonical(v.pin) !== canonical(cut.transform)) return false;
+    const b = v.body;
+    return shape(b, "event_time", "sql", "before", "after", "edges", "merge")
+        && bounded(b.event_time, 64) && shape(b.sql, "query", "dialect")
+        && bounded(b.sql.query, 4096) && nullable(s => bounded(s, 128), b.sql.dialect)
+        && field(b.before) && field(b.after)
+        && detail.lineage.some(edge => edge.evidence_id === v.pin.occurrence && edge.at === b.event_time
+            && edge.confidence === "reported")
+        && list(b.edges, 32, edge => shape(edge, "from", "to_field", "relation", "evidence", "subtypes")
+            && Array.isArray(edge.from) && edge.from.length === 4 && bounded(edge.from[0], 16)
+            && field(edge.from[1]) && field(edge.from[2]) && nullable(field, edge.from[3]) && nullable(field, edge.to_field)
+            && ["DIRECT", "INDIRECT", "DIRECT_AND_INDIRECT", "UNSPECIFIED"].includes(edge.relation)
+            && ["EXPLICIT_LINEAGE", "COLUMN_LINEAGE"].includes(edge.evidence)
+            && list(edge.subtypes, 16, pair => Array.isArray(pair) && pair.length === 2
+                && kind(pair[0]) && [pair[0], "DIRECT_AND_INDIRECT"].includes(edge.relation) && bounded(pair[1], 64)))
+        && b.edges.length > 0
+        && nullable(m => shape(m, "operation", "match_predicate", "capture_method", "branches")
+            && m.operation === "MERGE" && bounded(m.match_predicate, 1024)
+            && ["declared", "parsed", "observed"].includes(m.capture_method)
+            && list(m.branches, 8, branch => shape(branch, "when", "action", "predicate", "assignments")
+                && field(branch.when) && field(branch.action) && nullable(s => bounded(s, 1024), branch.predicate)
+                && list(branch.assignments, 16, pair => Array.isArray(pair) && pair.length === 2
+                    && field(pair[0]) && bounded(pair[1], 1024))) && m.branches.length > 0, b.merge);
+}
+
 function reference(v, gen, directory, cap) {
     const prefix = `generations/${gen}/${directory}/`;
     return shape(v, "path", "sha256", "size") && typeof v.path === "string" && v.path.startsWith(prefix)
@@ -379,7 +414,10 @@ function rootSchema(v) {
     if (paired) check(cuts.length === 2 && v.mode === "export");
     if (!cuts.length) check(i.observed.length === 0);
     for (const cut of cuts) {
-        check(shape(cut, "scope", "as_of_cut", "applied_progress", "latest_source_turn") && decimal(cut.as_of_cut)
+        const keys = ["scope", "as_of_cut", "applied_progress", "latest_source_turn"];
+        const hasTransform = cut != null && Object.hasOwn(cut, "transform");
+        if (hasTransform) keys.push("transform");
+        check(shape(cut, ...keys) && decimal(cut.as_of_cut)
             && shape(cut.scope, "workspace_id", "incarnation", "catalog_intent", "source_intent", "source_id", "source_registration_record_id")
             && Object.values(cut.scope).every(text) && c.observed === "partial" && c.observed_watermark === null);
         const a = cut.applied_progress;
@@ -393,6 +431,12 @@ function rootSchema(v) {
                 && digest(a.progress.manifest_digest) && decimal(a.progress.publication_sequence)
                 && decimal(a.progress.next_segment) && typeof a.progress.closed === "boolean");
         }
+        if (hasTransform) check(!paired && v.mode === "export" && a !== null && transformPin(cut.transform)
+            && cmpDecimal(cut.transform.receipt.committed_sequence, a.receipt.committed_sequence) <= 0
+            && (cut.transform.receipt.committed_sequence !== a.receipt.committed_sequence
+                || canonical(cut.transform.receipt) === canonical(a.receipt))
+            && cmpDecimal(a.receipt.committed_sequence, cut.as_of_cut) <= 0
+            && i.observed.some(range => range.first <= cut.transform.target && cut.transform.target <= range.last));
     }
     if (paired) {
         const [a, b] = cuts;
@@ -1089,6 +1133,8 @@ function catalogAt(root, base) {
             if (hasAttestedCapture) fields.push("attested_capture");
             const pairedObservation = kind === "observed" && Array.isArray(root.observation);
             if (pairedObservation) fields.push("observation_source");
+            const hasTransform = kind === "observed" && root.observation?.transform?.target === id;
+            if (hasTransform) fields.push("transform");
             if (hasSuppliedInputs) fields.push("supplied_inputs");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
@@ -1096,6 +1142,15 @@ function catalogAt(root, base) {
             check(kind === "run" ? nullable(a => list(a, 64, attempt), v.attempts)
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
+            if (hasTransform) {
+                const cut = root.observation;
+                const tuple = JSON.parse(v.label);
+                check(Array.isArray(tuple) && tuple.length === 5 && tuple[0] === "DATASET"
+                    && text(tuple[1]) && text(tuple[2]) && tuple[3] === null && tuple[4] === null);
+                const identity = ["rustflow.static-observed-endpoint/1", cut.scope, tuple];
+                const target = `ol:sha256:${await sha256(new TextEncoder().encode(canonical(identity)))}`;
+                check(id === target && observedTransform(v, cut), "Invalid observed transform witness");
+            }
             if (pairedObservation) {
                 const cut = root.observation.find(cut => cut.scope.source_intent === v.observation_source);
                 check(cut, "Invalid observation source");

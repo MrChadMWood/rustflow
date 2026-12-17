@@ -5,6 +5,8 @@ mod sealed_s3;
 pub use sealed_s3::SealedS3;
 mod lineage_read;
 pub use lineage_read::{lineage_claims, lineage_occurrence_id};
+mod transform_read;
+pub use transform_read::{TransformSelection, transform_metadata};
 
 pub const CAPABILITY: &str = "observation-indexed-projection-development";
 pub const CAPABILITY_VERSION: u64 = 7;
