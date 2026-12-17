@@ -571,7 +571,10 @@ fn keyed_child_format_refuses_lost_attachment_even_without_child_rows() {
              {trigger};"
             ))
             .unwrap();
-        assert!(present(&fixture.store.conn).unwrap());
+        assert!(matches!(
+            present(&fixture.store.conn),
+            Err(CommandError::Format)
+        ));
         assert!(matches!(
             SqliteTaskStore::open(&fixture.db),
             Err(CommandError::Format)
@@ -601,6 +604,7 @@ fn keyed_child_live_handles_refuse_unmarked_attachment() {
     other
         .pragma_update(None, "user_version", FORMAT_VERSION)
         .unwrap();
+    assert!(matches!(present(&other), Err(CommandError::Format)));
     assert!(matches!(
         SqliteTaskStore::open_read_only(&fixture.db),
         Err(CommandError::Format)
@@ -674,6 +678,26 @@ fn keyed_child_original_stores_refuse_exact_linked_rerun_and_inactive_restore() 
             read.verify_local_preview_linked_resume(&root.id.revision),
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
+        fixture
+            .store
+            .conn
+            .pragma_update(None, "user_version", FORMAT_VERSION)
+            .unwrap();
+        assert!(matches!(
+            select(&read),
+            Err(local_preview::PreviewRerunError::Native(
+                CommandError::Format
+            ))
+        ));
+        assert!(matches!(
+            read.verify_local_object_plan(&graph, &objects),
+            Err(CommandError::Format)
+        ));
+        fixture
+            .store
+            .conn
+            .pragma_update(None, "user_version", VERSION)
+            .unwrap();
 
         fixture.store.deactivate().unwrap();
         let incarnation = fixture.store.deployment().incarnation.clone();
@@ -704,6 +728,26 @@ fn keyed_child_original_stores_refuse_exact_linked_rerun_and_inactive_restore() 
                 .is_some(),
             sealed
         );
+
+        fixture
+            .store
+            .conn
+            .pragma_update(None, "user_version", FORMAT_VERSION)
+            .unwrap();
+        assert!(matches!(
+            read.local_preview_recovery_status(),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            fixture
+                .store
+                .validate_local_preview_restore(&incarnation, Some(&fixture.cas)),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            read.lookup_local_keyed_children(&fixture.digest, &receipt),
+            Err(CommandError::Format)
+        ));
     }
 }
 

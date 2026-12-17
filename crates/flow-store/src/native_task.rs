@@ -426,7 +426,6 @@ impl SqliteTaskStore {
         #[cfg(target_os = "linux")]
         if matches!(schema, NativeSchema::Configured) {
             mapped_admission::validate_attachment(&tx)?;
-            keyed_children::attachment(&tx)?;
         }
         tx.commit()?;
         Self::load(conn, schema)

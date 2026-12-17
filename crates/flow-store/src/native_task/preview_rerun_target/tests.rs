@@ -59,6 +59,36 @@ fn linked_plan() -> PreviewRerun {
 }
 
 #[test]
+fn live_link_and_retry_proofs_refuse_keyed_marker_without_attachment() {
+    let scratch = Scratch::new("preview-rerun-unattached-keyed-marker");
+    let path = scratch.path().join("target.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let link = linked_plan();
+    store.submit_local_preview_rerun(&link).unwrap();
+    let read = SqliteTaskStore::open_read_only(&path).unwrap();
+    let root = &link.invocations().unwrap()[0];
+    let retry = link.tasks[0].retry;
+    assert_eq!(read.local_preview_rerun_link().unwrap(), Some(link));
+    read.verify_preview_retry(root, &[], retry).unwrap();
+
+    store
+        .conn
+        .pragma_update(
+            None,
+            "user_version",
+            crate::native_task::keyed_children::VERSION,
+        )
+        .unwrap();
+    let link_read = read.local_preview_rerun_link();
+    let retry_read = read.verify_preview_retry(root, &[], retry);
+    assert!(
+        matches!(link_read, Err(CommandError::Format))
+            && matches!(retry_read, Err(CommandError::Format)),
+        "inconsistent keyed format returned link {link_read:?}, retry proof {retry_read:?}"
+    );
+}
+
+#[test]
 fn linked_json_pins_one_contract_and_closes_the_native_graph() {
     let scratch = Scratch::new("preview-rerun-json-target");
     let path = scratch.path().join("target.db");

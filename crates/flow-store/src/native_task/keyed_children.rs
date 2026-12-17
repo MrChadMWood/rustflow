@@ -371,7 +371,7 @@ impl Declaration {
 }
 
 pub(super) fn present(tx: &Connection) -> Result<bool> {
-    Ok(tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == VERSION)
+    Ok(attachment(tx)?.is_some())
 }
 
 pub(super) fn attachment(tx: &Connection) -> Result<Option<String>> {
