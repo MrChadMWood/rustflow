@@ -70,7 +70,7 @@ mod version_check_gate;
 mod worker_checkpoint;
 mod write_scope;
 pub use flow_model::native_trigger::{CatalogTaskCut, TriggerRun};
-pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
+pub use placement::{ExactPlacedOrdinary, PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
     MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
