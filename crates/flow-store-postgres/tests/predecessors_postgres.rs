@@ -9,6 +9,7 @@ use flow_model::native_task::{
     PredecessorEvidence, ReadyPage, Recovery, Rejection, TaskCommands,
 };
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
+use flow_runtime::native_worker::run_ordinary;
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
 
@@ -355,6 +356,10 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
     let parent = invocation("parent-early", "first");
     let held_parent = invocation("parent-held", "first");
     let child = invocation("blocked-0001", "first");
+    let retry = Invocation {
+        loss_policy: LossPolicy::RetrySafe,
+        ..invocation("a-retry", "first")
+    };
     let independent = invocation("blocked-2047-independent", "first");
     let mixed_end = invocation("blocked-2048", "first");
     let tail = invocation("tail", "first");
@@ -388,23 +393,40 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
     let lost_bundle = bundle(ReturnValue::Null);
     let lost_request = request(lost, &lost_bundle);
     // Find the expired lease on the database clock without an expiry hint.
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        let expired = consumer.expired(1).unwrap();
-        if !expired.is_empty() {
-            assert_eq!(expired, std::slice::from_ref(&held_parent.id));
-            assert_eq!(
-                consumer.recover_expired(&expired[0]).unwrap(),
-                Recovery::Held
+    let recover = |consumer: &mut PostgresTasks, id: &InvocationId, expected| {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let expired = consumer.expired(1).unwrap();
+            if let Some(candidate) = expired.first() {
+                assert_eq!(candidate, id);
+                assert_eq!(consumer.recover_expired(candidate).unwrap(), expected);
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "lease did not expire on the database clock"
             );
-            break;
+            thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            Instant::now() < until,
-            "lease did not expire on the database clock"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    };
+    recover(&mut consumer, &held_parent.id, Recovery::Held);
+    let held_state = |admin: &mut Client| {
+        admin
+            .query_one(
+                "SELECT to_jsonb(i)::text, to_jsonb(a)::text
+                 FROM flow_native_v1.invocation i
+                 JOIN flow_native_v1.attempt a USING (run, revision, task)
+                 WHERE (i.run, i.revision, i.task) = ($1, $2, $3)",
+                &[
+                    &held_parent.id.run,
+                    &held_parent.id.revision,
+                    &held_parent.id.task,
+                ],
+            )
+            .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
+            .unwrap()
+    };
+    let original_hold = held_state(&mut admin);
 
     // Preserve the large indexed continuation check. One independent task
     // sorts just before the final blocked key in the last full window.
@@ -444,6 +466,8 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
         .claim(&parent.id, &writer, 60_000)
         .unwrap()
         .unwrap();
+    producer.submit(&retry).unwrap();
+    let lost_retry = producer.claim(&retry.id, &writer, 1).unwrap().unwrap();
     let mut after = None;
     for end in (WINDOW..FRONTIER).step_by(WINDOW as usize) {
         let page = consumer.ready(after.as_ref(), WINDOW).unwrap();
@@ -464,6 +488,9 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
                     .is_none()
             );
             assert_indexed_candidate_window(&mut admin, page.next.as_ref().unwrap(), WINDOW);
+            // Only recover after the scanner has crossed this lower key. Even
+            // if the lease expired before the read, the dispatch was not READY.
+            recover(&mut consumer, &retry.id, Recovery::Ready);
         }
         after = page.next;
     }
@@ -514,15 +541,41 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
     assert_eq!(
         fresh,
         ReadyPage {
-            ready: vec![child.id.clone()],
+            ready: vec![retry.id.clone(), child.id.clone()],
             scanned: WINDOW,
-            next: Some(invocation("blocked-0064", "first").id),
+            next: Some(invocation("blocked-0063", "first").id),
         }
     );
+    let retried = run_ordinary(
+        &mut reopened,
+        &fresh.ready[0],
+        &replacement,
+        60_000,
+        |admitted| {
+            assert_eq!(admitted.fence.invocation, retry.id);
+            assert_eq!(admitted.fence.worker_incarnation, replacement);
+            assert_eq!(admitted.fence.epoch, lost_retry.fence.epoch + 1);
+            assert_ne!(admitted.fence.attempt, lost_retry.fence.attempt);
+            false
+        },
+        serde_json::to_vec,
+    )
+    .unwrap()
+    .expect("reopened worker claims the recovered retry");
+    assert_eq!(retried.receipt.completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(retried.receipt.completion.outcome, blob_digest(b"false"));
+    assert_eq!(
+        producer.lookup(&retried.receipt.completion.commit).unwrap(),
+        Some(retried.receipt.clone()),
+    );
+    assert!(matches!(
+        producer.complete_bundle(&request(lost_retry, &lost_bundle), &lost_bundle),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
     let child_result = accept(
         &mut reopened,
         &replacement,
-        &fresh.ready[0],
+        &fresh.ready[1],
         &[PredecessorEvidence {
             task: parent.id.task,
             commit: completion.commit,
@@ -546,30 +599,33 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
         Err(Error::Rejected(Rejection::Stale))
     ));
     assert_eq!(reopened.lookup(&lost_request.commit).unwrap(), None);
+    assert_eq!(held_state(&mut admin), original_hold);
     let accepted = [
         child_result,
         independent_result,
         (parent_receipt, parent_bundle),
         tail_result,
     ];
-    assert_eq!(
-        reopened.pending_outcomes(16).unwrap(),
+    let mut commits = vec![retried.receipt.completion.commit.as_str()];
+    commits.extend(
         accepted
-            .each_ref()
+            .iter()
             .map(|(receipt, _)| receipt.completion.commit.as_str()),
     );
+    commits.sort_unstable();
+    assert_eq!(reopened.pending_outcomes(16).unwrap(), commits);
     for (receipt, result) in accepted {
         let commit = &receipt.completion.commit;
         assert_eq!(reopened.lookup_bundle(commit).unwrap(), Some(result));
         assert_eq!(reopened.lookup(commit).unwrap(), Some(receipt));
     }
-    // Four unique acceptances plus the original held attempt, no redispatch.
+    // Five acceptances, the expired retry-safe attempt and the untouched hold.
     assert_eq!(
         admin
             .query_one("SELECT count(*) FROM flow_native_v1.attempt", &[])
             .unwrap()
             .get::<_, i64>(0),
-        5,
+        7,
     );
 }
 
