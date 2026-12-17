@@ -11,7 +11,8 @@ from contextlib import closing
 from pathlib import Path
 
 from asset_yaml_fragments import AXIS, FIRST, SECOND, span
-from local_preview import db_snapshot, require
+from local_preview import ROOT, db_snapshot, require
+from ordinary_rerun import install
 
 
 ASSET = "Sales:Europe/totals"
@@ -178,9 +179,24 @@ assert result.returncode == 2 and not result.stdout, result
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--flow", type=Path, required=True, help="installed flow executable")
-    parser.add_argument("--python", type=Path, required=True, help="interpreter in the same installation")
+    parser.add_argument("wheel", type=Path, nargs="?")
+    parser.add_argument("--flow", type=Path, help="installed flow executable")
+    parser.add_argument("--python", type=Path, help="interpreter in the same installation")
     args = parser.parse_args()
+    if args.wheel is not None:
+        if args.flow is not None or args.python is not None:
+            parser.error("provide a wheel or an installed --flow and --python pair")
+        wheel = args.wheel.resolve()
+        if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+            parser.error("provide an existing .whl outside this checkout")
+    elif args.flow is None or args.python is None:
+        parser.error("provide a wheel or an installed --flow and --python pair")
     with tempfile.TemporaryDirectory(prefix="asset-yaml-materialize-") as work:
-        check_installed(args.flow.absolute(), args.python.absolute(), Path(work))
+        root = Path(work).resolve()
+        if args.wheel is not None:
+            env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+            flow, python = install(root, wheel, env)
+        else:
+            flow, python = args.flow.absolute(), args.python.absolute()
+        check_installed(flow, python, root)
     print("PASS installed AssetWorkflow fragments and SQLite materialization")
