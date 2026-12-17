@@ -221,7 +221,6 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
     def report(label, expected, argv=inspect, code=0):
         return check_report(invoke(label, argv, cwd, code=code), expected)
 
-    stopped = False
     engine_fd = body_fd = None
     with subprocess.Popen(
         run, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -255,7 +254,6 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
             # Freeze the coordinator, then let the body return its result into
             # the suspended runner. Nothing can commit it.
             signal.pidfd_send_signal(engine_fd, signal.SIGSTOP)
-            stopped = True
             wait_until(lambda: process_state(engine) == "T", "the stopped coordinator", 5)
             frozen = facts()
             require(
@@ -279,18 +277,21 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
             signal.pidfd_send_signal(engine_fd, signal.SIGKILL)
             require(cli.wait(timeout=10) == 137, "native coordinator did not die by SIGKILL")
         finally:
+            (cwd / "go").touch()
+            if cli.poll() is None:
+                # A failed check must not wait for the runner: end only the
+                # verified engine (or the wrapper before it was identified).
+                if engine_fd is not None:
+                    try:
+                        signal.pidfd_send_signal(engine_fd, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    cli.kill()
+                cli.wait(timeout=30)
             for fd in (engine_fd, body_fd):
                 if fd is not None:
                     os.close(fd)
-            (cwd / "go").touch()
-            if cli.poll() is None:
-                if stopped:
-                    cli.kill()
-                try:
-                    cli.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    cli.kill()
-                    raise
 
     require(facts() == frozen, "runner loss changed the store")
     effects("a_seed", "b_gate")
