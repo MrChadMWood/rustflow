@@ -7,6 +7,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from local_preview import ROOT
+from ordinary_rerun import install
+from ordinary_yaml_fragments import check_installed as check_ordinary
+
 FIRST = "partition_mapping:sha256:" + "a" * 64
 SECOND = "partition_mapping:sha256:" + "c" * 64
 AXIS = "partition_time_axis:sha256:" + "b" * 64
@@ -125,8 +129,28 @@ def check_installed(flow, root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--flow", type=Path, required=True, help="wheel-installed flow executable")
+    parser.add_argument("wheel", type=Path, nargs="?")
+    parser.add_argument("--flow", type=Path, help="reuse an already installed flow executable")
     args = parser.parse_args()
+    if (args.wheel is None) == (args.flow is None):
+        parser.error("provide exactly one wheel or --flow")
+    if args.wheel is not None:
+        wheel = args.wheel.resolve()
+        if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+            parser.error("provide an existing .whl outside this checkout")
     with tempfile.TemporaryDirectory(prefix="asset-yaml-fragments-") as work:
-        check_installed(args.flow.absolute(), Path(work))
+        root = Path(work).resolve()
+        if args.wheel is not None:
+            env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+            flow, _ = install(root, wheel, env)
+        else:
+            flow = args.flow.absolute()
+        passive = root / "passive"
+        passive.mkdir()
+        check_installed(flow, passive)
+        if args.wheel is not None:
+            ordinary = root / "ordinary"
+            ordinary.mkdir()
+            check_ordinary(flow, ordinary)
+            print("PASS installed ordinary YAML fragments")
     print("PASS installed passive AssetWorkflow fragment validation")
