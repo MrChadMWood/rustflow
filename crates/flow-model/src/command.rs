@@ -79,9 +79,10 @@ pub fn validate_outcomes(outcomes: &Value) -> Result<(), Error> {
 
 pub fn category(error: Error) -> (&'static str, u8) {
     match error.0 {
-        "EFFECT_UNCERTAIN" | "SHUTDOWN_UNRESOLVED" | "EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY" => {
-            ("UNCERTAIN", 6)
-        }
+        "EFFECT_UNCERTAIN"
+        | "SHUTDOWN_UNRESOLVED"
+        | "EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY"
+        | "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY" => ("UNCERTAIN", 6),
         "READ_FAILED" | "WRITE_FAILED" | "ENCODE_FAILED" | "ENTROPY_FAILED" | "STORAGE_IO" => {
             ("IO", 10)
         }

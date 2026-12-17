@@ -114,6 +114,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         #[cfg(not(target_os = "linux"))]
         return Err(Error("UNSUPPORTED_EXCLUSION_RELEASE"));
     }
+    if action == "repeat-once" {
+        #[cfg(target_os = "linux")]
+        return protected_resolution::repeat_once(rest).map(output);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_DELIBERATE_REPEAT"));
+    }
     if action == "serve-combined-once" {
         #[cfg(target_os = "linux")]
         return combined_service::execute(rest).map(output);
@@ -223,7 +229,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
                         "actor":record.actor.as_str(),"reason":record.reason.as_str(),
                         "replacement":record.replacement,"risk":risk})
                 }),
-                "once-recovery" => store.lookup_once_recovery(&id)?.map(once_recovery),
+                "once-recovery" => store
+                    .lookup_once_recovery(&id)?
+                    .map(|record| protected_resolution::once_recovery_record(&record)),
                 _ => store
                     .lookup_consumption_reconciliation(&id)?
                     .map(|record| protected_resolution::reconciliation_record(&record)),
@@ -325,28 +333,4 @@ fn combined_history(connection: Connection<'_>, id: InvocationId) -> Result<Outp
             json!({"invocation":id,"found":record.is_some(),"record":record}),
         ))
     }
-}
-
-fn once_recovery(record: flow_model::once_recovery::OnceRecoveryRequest) -> Value {
-    use flow_model::once_recovery::OnceRecoveryAction;
-    let (action, evidence) = match record.action {
-        OnceRecoveryAction::NonStart { seal } => (
-            "non_start",
-            json!({
-                "authority":seal.authority,"original":details(&seal.original),
-                "actor":seal.actor.as_str(),"reason":seal.reason.as_str(),
-            }),
-        ),
-        OnceRecoveryAction::DeliberateRepeat { risk } => {
-            let risk = match risk {
-                RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects => {
-                    "possible_overlap_and_duplicate_effects"
-                }
-            };
-            ("deliberate_repeat", json!({"risk":risk}))
-        }
-    };
-    json!({"authority":record.authority,"original":details(&record.original),
-        "replacement":record.replacement,"actor":record.actor.as_str(),"reason":record.reason.as_str(),
-        "action":action,"evidence":evidence})
 }
