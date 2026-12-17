@@ -91,6 +91,32 @@ The exact YAML bytes, including fragment boundaries, are pinned for resume.
 RustFlow reads the emitted file; it does not invoke the generator. This form
 supports ordinary producer declarations only.
 
+### Validate generated asset declarations
+
+Use `flow validate-asset-yaml FILE` for passive validation of an AssetWorkflow
+manifest. It reads one regular UTF-8 YAML file up to 64 KiB and returns one
+JSON manifest on success. It does not import callables or check them against
+the graph, resolve mapping IDs against a registry, or create a Definition or
+run. `flow plan`, `flow run`, and `flow resume` keep their ordinary YAML scope.
+
+The asset grammar also accepts up to 64 `fragments` in that file, each
+containing a `producers` or `partition_predecessors` map, or both. Top-level
+maps are merged first, followed by the fragments in sequence. Producers can
+reference one another across sections, but each task key must be declared
+once. An asset's identity is its normalized namespace and ordered path; case
+and spaces in admitted keys are significant. Two outputs declaring the same
+asset produce `DUPLICATE_ASSET_DECLARATION` with both output-key locations.
+
+Fields for one named `partition_predecessors` group may be split across
+sections. A repeated identical `mapping_relation_id` keeps the original
+pin; different exact IDs on that group give `CONFLICTING_PREDECESSOR_MAPPING`.
+Other repeated fields are errors. The mapping diagnostic includes
+`conflicting_values` in the same order as `first_source` and `source`.
+Those two locations cover the original quoted values when quoted. On
+conflict the command exits nonzero, prints the diagnostic on stderr and
+emits no manifest. Locations are offsets into the original file, including
+its original line endings.
+
 ### Infer input bindings by name
 
 Ordinary YAML can add `infer_inputs: true` at the top level. Each producer can

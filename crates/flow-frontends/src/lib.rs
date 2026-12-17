@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod asset_authoring;
+mod asset_fragments;
 pub mod batch;
 pub mod blueprint;
 pub mod document;
@@ -84,6 +85,8 @@ const CODES: &[&str] = &[
     "INVALID_ASSET_DECLARATION",
     "DUPLICATE_ASSET_DECLARATION",
     "INVALID_KEYED_EXPANSIONS",
+    "CONFLICTING_PREDECESSOR_MAPPING",
+    "INVALID_ASSET_REFERENCE",
 ];
 pub fn rejection_index(code: &str) -> Option<u32> {
     CODES
@@ -150,7 +153,7 @@ pub fn validate(source: &str, mode: Mode, admission: Admission) -> Result<String
         code: error.code,
         diagnostic: document::error_report(&error, admission.response_bytes).ok(),
     };
-    let (root, mut budget, _) = document::construct_admitted(
+    let (mut root, mut budget, _) = document::construct_admitted(
         source,
         admission.parser,
         admission.integer_digits,
@@ -160,11 +163,11 @@ pub fn validate(source: &str, mode: Mode, admission: Admission) -> Result<String
     .map_err(document_failure)?;
     let parser_remaining = budget.remaining;
     budget.remaining = budget.remaining.min(admission.schema_work);
-    render(&root, mode, &mut budget, admission, parser_remaining)
+    render(&mut root, mode, &mut budget, admission, parser_remaining)
 }
 
 pub(crate) fn render(
-    root: &document::Node,
+    root: &mut document::Node,
     mode: Mode,
     budget: &mut typed_scalar::Budget,
     admission: Admission,
@@ -185,18 +188,22 @@ pub(crate) fn render(
             .min(parser_remaining.saturating_sub(schema_start.saturating_sub(remaining)))
     };
     let report = match mode {
-        Mode::AssetWorkflow => asset_authoring::report(
-            root,
-            budget,
-            response_limit(budget.remaining),
-            flow_model::Limits {
-                bytes: admission.retained_bytes,
-                depth: admission.parser.depth,
-                nodes: admission.nodes,
-                integer_digits: admission.integer_digits,
-            },
-        )
-        .map_err(document_failure)?,
+        Mode::AssetWorkflow => {
+            asset_fragments::merge(root, budget)
+                .map_err(|error| document_failure(document::anchor_error(root, error, budget)))?;
+            asset_authoring::report(
+                root,
+                budget,
+                response_limit(budget.remaining),
+                flow_model::Limits {
+                    bytes: admission.retained_bytes,
+                    depth: admission.parser.depth,
+                    nodes: admission.nodes,
+                    integer_digits: admission.integer_digits,
+                },
+            )
+            .map_err(|error| document_failure(document::anchor_error(root, error, budget)))?
+        }
         Mode::CandidateSteps => {
             let checked = document::validate(root, budget)
                 .map_err(|error| document_failure(document::anchor_error(root, error, budget)))?;

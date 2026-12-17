@@ -1,6 +1,9 @@
 //! Linux native ordinary-task preview. Do not route through the legacy CLI.
 
 #[cfg(target_os = "linux")]
+#[path = "../asset_yaml_validation.rs"]
+mod asset_yaml_validation;
+#[cfg(target_os = "linux")]
 #[path = "../backfill_operator.rs"]
 mod backfill_operator;
 #[cfg(target_os = "linux")]
@@ -80,6 +83,12 @@ fn main() -> std::process::ExitCode {
     use std::io::Write;
     let mut args = std::env::args_os().skip(1);
     let kind = args.next();
+    if kind
+        .as_deref()
+        .is_some_and(|verb| verb == "validate-asset-yaml")
+    {
+        return asset_yaml_validation::execute(&args.take(2).collect::<Vec<_>>());
+    }
     #[cfg(not(test))]
     if kind.as_deref().is_some_and(|verb| verb == "recovery") {
         return protected_resolution::installed(args);
