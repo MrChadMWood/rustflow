@@ -400,6 +400,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.write_reservation') IS NOT NULL
                AND to_regclass('flow_native_v1.write_reservation_unreleased') IS NOT NULL
                AND to_regclass('flow_native_v1.write_exclusion_release') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.write_exclusion_release')
+                   AND conname = 'write_exclusion_release_kind_v2' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.consumption_reconciliation') IS NOT NULL
                AND to_regclass('flow_native_v1.protected_key') IS NOT NULL
                AND to_regclass('flow_native_v1.once_guard') IS NOT NULL

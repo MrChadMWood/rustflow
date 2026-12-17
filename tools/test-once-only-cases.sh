@@ -38,12 +38,13 @@ ready
 version=$(docker exec "$cid" psql -XAtw -h 127.0.0.1 -U postgres -c 'SHOW server_version_num')
 [[ $version == 160004 ]] || { echo "expected PostgreSQL 16.4, got $version" >&2; exit 1; }
 echo "server_version_num: $version"
-for db in once_lease once_completed once_release; do
+for db in once_lease once_completed once_release once_release_restore; do
     docker exec "$cid" createdb -h 127.0.0.1 -U postgres "$db"
 done
 run_case once_lease lease_loss_keeps_admission_and_hold_and_new_runs_cannot_bypass_it
 run_case once_completed completed_once_scope_is_not_repeated_but_new_logical_operations_follow_policy
 run_case once_release exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate
+run_case once_release_restore exclusion_release_race_and_inactive_restore_keep_one_decision
 echo "hard restart (SIGKILL) of the PostgreSQL server"
 docker kill --signal=KILL "$cid" >/dev/null
 docker start "$cid" >/dev/null

@@ -1033,3 +1033,41 @@ distinct versus repeated/regrouped claims, and dump/restore. It checks that
 lookup cannot see an uncommitted decision, that it returns the original audit
 before and after restore activation, and that lookup and restore reject corrupt
 bindings. It does not establish physical stop or test a production operator adapter.
+
+### Exclusion-only release without repeat
+
+`PostgresTasks::release_without_repeat(&ExclusionReleaseSelection)` is the
+trusted local operator's exclusion-only release, matching SQLite. It names the
+exact invocation, held attempt, hold generation, actor and reason; it needs no
+adapter or assessment digest. Under the invocation lock and active incarnation
+it releases exclusion only when retained immutable admission already covers the
+original possible dispatch: the complete once-guard set of an ungated or
+authorized gated once-only attempt, or the owned operation/application keys of
+an ungated protected binding without consumption. It refuses reserved or sealed
+gates, gated destination-confirmation consumption and plain scoped writes with
+`Conflict`; those use the assessed release, once recovery or held resolution.
+A changed hold is `Stale`. Exact replay under the same authority returns the
+original record; a different actor or reason, or the assessed kind on the same
+hold, is `Conflict`. Two operators racing on one hold serialize on the
+invocation; the later one sees the committed decision.
+
+The release shares `write_exclusion_release` with the assessed kind and uses the
+same generation sequence. A NULL `evidence` marks the exclusion-only kind, and
+its fingerprint uses its own domain. The original attempt, any failed result,
+its once guards and protected keys stay, so queued gated replacements, queued
+reruns, ordinary writers on the guarded scope and the original itself still
+cannot start. Released resources can be claimed by independent work.
+`recover_expired` reports `ExclusionReleased`. The release records no once
+recovery or repeat decision; a deliberate repeat stays separate history.
+
+`lookup_exclusion_release` returns only the exclusion-only kind and
+`lookup_hold_release` only the assessed kind. Both read inactive staged copies
+and the new identity after activation and keep the original authority. History
+and restore validation recheck the kind: an assessed row must not cover a gated
+original, and an exclusion-only row must still be covered by the retained guards
+or keys. A changed kind, envelope or guard set is `Invariant`. A new incarnation
+cannot re-record the old authority's decision. The schema marker is constraint
+`write_exclusion_release_kind_v2`. Attach refuses a database without it with
+`UnsupportedFormat`; initialize a fresh dedicated database. There is no
+migration. The `rustflow recovery` and SDK exclusion-release commands remain
+SQLite-only; PostgreSQL answers `UNSUPPORTED_EXCLUSION_RELEASE`.

@@ -140,6 +140,8 @@ docker exec "$cid" createdb -U postgres native_once_cases_completed
 run_case native_once_cases_completed once_only_cases_postgres completed_once_scope_is_not_repeated_but_new_logical_operations_follow_policy
 docker exec "$cid" createdb -U postgres native_once_cases_release
 run_case native_once_cases_release once_only_cases_postgres exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate
+docker exec "$cid" createdb -U postgres native_once_cases_release_restore
+run_case native_once_cases_release_restore once_only_cases_postgres exclusion_release_race_and_inactive_restore_keep_one_decision
 docker kill --signal=KILL "$cid" >/dev/null
 docker start "$cid" >/dev/null
 ready
