@@ -205,14 +205,35 @@ fn restored_live_backup_refuses_original_authority() {
         "a logically restored live backup reported active authority"
     );
     assert_eq!(copied, original.deployment);
-    assert!(matches!(
-        Control::attach(socket, &config, original.deployment.clone(), until()),
-        Err(Error::Rejected(Rejection::Inactive))
+    // Attach is a passive identity check; every command must refuse.
+    let mut control = call(Control::attach(
+        socket,
+        &config,
+        original.deployment.clone(),
+        until(),
     ));
-    assert!(matches!(
-        Acceptance::attach(socket, &config, original.deployment.clone(), until()),
-        Err(Error::Rejected(Rejection::Inactive))
+    let owned_claim = control.claim_ordinary(
+        &original.invocation,
+        &original.worker_incarnation,
+        1_000,
+        until(),
+    );
+    assert!(
+        matches!(owned_claim, Err(Error::Rejected(Rejection::Inactive))),
+        "original owned claim: {owned_claim:?}"
+    );
+    // A refused exchange retires its session; reattach for the next command.
+    let mut control = call(Control::attach(
+        socket,
+        &config,
+        original.deployment.clone(),
+        until(),
     ));
+    let owned_renew = control.renew(&original, 1_000, until());
+    assert!(
+        matches!(owned_renew, Err(Error::Rejected(Rejection::Inactive))),
+        "original owned renewal: {owned_renew:?}"
+    );
     let mut old = call(PostgresTasks::attach(
         connect(&target),
         original.deployment.clone(),
@@ -247,6 +268,17 @@ fn restored_live_backup_refuses_original_authority() {
         matches!(complete, Err(Error::Rejected(Rejection::Inactive))),
         "original completion: {complete:?}"
     );
+    let mut writer = call(Acceptance::attach(
+        socket,
+        &config,
+        late.fence.deployment.clone(),
+        until(),
+    ));
+    let accepted = writer.complete_preview_inline(&late, Some(&bundle), until());
+    assert!(
+        matches!(accepted, Err(Error::Rejected(Rejection::Inactive))),
+        "original owned acceptance: {accepted:?}"
+    );
     let register = old.register_worker("survivor");
     assert!(
         matches!(register, Err(Error::Rejected(Rejection::Inactive))),
@@ -254,7 +286,7 @@ fn restored_live_backup_refuses_original_authority() {
     );
     assert_eq!(call(old.lookup(&late.commit)), None);
     println!(
-        "Live backup authority refused on inactive restore: attach=Inactive accept=Inactive \
+        "Live backup authority refused on inactive restore: owned claim/renew/accept=Inactive \
          claim=Inactive renew=Inactive complete=Inactive register=Inactive; copy={} fence={} commit={}",
         copied.incarnation,
         serde_json::to_string(&late.fence).unwrap(),
