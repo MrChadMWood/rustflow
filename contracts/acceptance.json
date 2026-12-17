@@ -1299,7 +1299,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "PASS",
+      "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
@@ -1321,7 +1321,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "PASS",
+      "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
@@ -2465,7 +2465,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "PASS",
+      "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
@@ -2487,7 +2487,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "PASS",
+      "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
@@ -2509,7 +2509,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "PASS",
+      "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
@@ -2531,7 +2531,7 @@
       "task_ids": [
         "R32-M3-01"
       ],
-      "verification_status": "PASS",
+      "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=/absolute/private/target tools/test-once-only-cases.sh",
         "inputs": "A clean source checkout with the locked Rust toolchain, fresh private SQLite scratch, and a disposable loopback-only PostgreSQL 16.4 container from the cached postgres:16.4 image.",
