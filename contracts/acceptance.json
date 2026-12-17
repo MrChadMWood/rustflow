@@ -1253,12 +1253,12 @@
         "R32-M5-02",
         "R32-M5-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "\"$CATALOG_BROWSER_PYTHON\" -B web/catalog/installed_observed_transform_browser_test.py \"$INSTALLED_FLOW\"",
-        "inputs": "Linux, the console script from an exact offline-installed preview wheel, and a Python with Playwright and Chromium installed.",
-        "covers": "An owner-selected stopped SQLite catalog distinguishes reported DIRECT value derivation from INDIRECT match and filter influence, exact SQL and dialect, before/after target versions and optional ordered MERGE branches. The browser uses GET only with both stores removed. Default export withholds the metadata, and export and browser controls refuse crossed occurrence evidence.",
-        "limitations": "Producer-reported OpenLineage claims on a bounded local route. This does not bind those claims to an actual native ordered destination execution or establish row effects or shared-host qualification."
+        "command": "\"$CATALOG_BROWSER_PYTHON\" -B web/catalog/postgres_ordered_browser_test.py \"$wheel\" && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/installed_observed_transform_browser_test.py \"$INSTALLED_FLOW\"",
+        "inputs": "Linux, the exact preview wheel and its offline-installed console script, a disposable PostgreSQL 16.4 fixture, and Python with Playwright and Chromium installed.",
+        "covers": "The stopped native catalog pins the accepted stock SQLite orders merge to its historical destination receipt, shows exact SQLite SQL and dialect, separates match and filter influences from value derivations, and distinguishes write and retain branches. A no-op has no new value derivation. Held, missing, crossed, corrupt or substituted evidence cannot establish a native transform. Separately, the owner-selected stopped OpenLineage view distinguishes producer-reported DIRECT and INDIRECT relationships, SQL and optional ordered branches using exact raw occurrence pins. Browser reads are GET-only.",
+        "limitations": "The native recipe describes only the fixed stock orders upsert. The reported OpenLineage view carries producer claims. No general SQL inference, per-row attribution, or shared-host qualification is established."
       }
     },
     {
