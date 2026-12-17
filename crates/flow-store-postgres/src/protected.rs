@@ -201,6 +201,15 @@ impl<'a> ClaimRequest<'a> {
         tx: &mut impl TransactionSql,
         deployment: &Deployment,
     ) -> Result<Option<Admission>, Error> {
+        self.decide_with_submission(tx, deployment, None)
+    }
+
+    pub(super) fn decide_with_submission(
+        self,
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+        expected_submission: Option<PreviewSubmission<'_>>,
+    ) -> Result<Option<Admission>, Error> {
         let Self {
             id,
             worker_incarnation,
@@ -245,6 +254,9 @@ impl<'a> ClaimRequest<'a> {
         let Some(invocation) = lock_invocation(tx, id)? else {
             return Ok(None);
         };
+        if expected_submission.is_some_and(|expected| !invocation.matches_submission(expected)) {
+            return Err(Rejection::Conflict.into());
+        }
         if checkpoint.is_some() {
             if !invocation.checkpoint_v1 {
                 return Err(Rejection::Conflict.into());

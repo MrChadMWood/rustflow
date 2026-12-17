@@ -883,6 +883,65 @@ to resolve each discovered `(run, revision)` to its exact executable plan and
 route, then use the existing transactional claim. Neither fixture qualifies
 that installed binding, cross-run scheduling fairness, or independent hosts.
 
+### Configured scalar claim and multi-run enrollment boundary
+
+Before allocating an attempt, the configured scalar command compares the
+selected plan task's invocation, predecessor list and retry policy with the
+locked invocation row. The runner supplies those pins from its verified
+graph, rather than from discovery. The transaction still checks the active
+deployment, configured placement revision, worker registration and all hard
+eligibility predicates. A stale policy gives a miss; crossed or mismatching
+plan pins refuse before allocating a fence. The normal Python child and
+fenced acceptance continue to use the original plan and evidence.
+
+The private retained DB-host registrar does not provide multi-run enrollment.
+Its one plan hash and invocation are selected before launch; its replacement
+requires the original prepared object receipt and exact same-plan consumer.
+Configured placement installs or replaces the policy for one closed preview
+graph. Definition compatibility is keyed by `(task, definition)`, with
+deployment-wide task/group routes. Generic native submission retains execution
+and placement digests, not an owner approval or an executable lookup record.
+The bounded installed scalar predecessor and prepared-completion handlers
+also require an installed preview deployment and the reserved run. A list of
+private files alone would therefore supply neither owner enrollment nor a
+complete fenced worker lifecycle for multiple runs.
+
+The smallest proposed complete route is an explicit, single-deployment
+operator path for reviewed inline scalar Hold plans:
+
+1. Plan approvers supply an exact immutable record per
+   `(namespace, run, revision)` with raw plan digest, decoder/route and
+   approved task placement pins. A deployment operator authorizes those
+   records for a bound deployment incarnation and placement-policy revision.
+   Decide who can approve and revoke each run and how readers obtain the
+   current grant before introducing the path. Start with one deployment
+   operator responsible for policy, and refuse conflicting task/group
+   rules rather than combining separate owners' policy declarations.
+2. The resolver uses only approved records in a bounded operator-supplied
+   set. It can reuse owner-private file reads, raw digest verification,
+   `Plan::read_ordinary_postgres`, `Plan::digest` and the existing
+   task/input/predecessor lowering. The lowering needs an explicit approved
+   run identity; stock lowering continues to use `local-preview-v1`.
+   Missing or changed bytes, crossed run/revision, unsupported routes, and
+   a stale deployment or policy never reach claim. A ready key cannot
+   supply a pathname or a plan digest.
+3. The bounded worker reuses candidate paging, the exact comparison under
+   the claim lock, native eligibility, separate renewal, and the ordinary
+   Python child contract. It also needs a bounded predecessor reader and a
+   prepared acceptance/readback path for those exact non-preview invocation
+   and deployment identities. Preserve verification of predecessor commits,
+   outcomes, and result bytes, including refusal of crossed receipts.
+4. Retain approvals and plan bytes for the supported replay window. If the
+   deployment uses private files for custody, availability of those original
+   bytes and a fresh grant must be required after restoration under a new
+   incarnation. If PostgreSQL owns the records instead, define their
+   immutable submission and inactive-restore checks together. The current
+   direct Python launcher is for mutually trusted code; separate untrusted
+   plan owners require a reviewed isolation and credential boundary.
+
+The present `flow run` and `flow resume` continue to use one dedicated
+database for one retained graph.
+
 The installed `ordinary_postgres_retry_safe_loss` fixture stops the runner and
 crash-restarts its private PostgreSQL server while the original retry-safe lease
 is still live. Stock `flow resume` verifies the same retained plan, runs an
