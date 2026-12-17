@@ -420,7 +420,8 @@ class ArtifactWorkerTests(unittest.TestCase):
 
     def test_multi_request_rejects_producer_retry_and_mixed_edges(self):
         for parameters, inputs, option in (
-            ((), {}, "retry={'delay_ms': 1}"),
+            ((), {}, "retry={'delay_ms': 1, 'backoff': 'exponential'}"),
+            ((), {}, "retry={'delay_ms': 1, 'max_retries': 2}"),
             (("seed",), {"seed": None}, "retry={'delay_ms': 1}"),
             (("seed",), {"seed": None}, "after=['gate']"),
         ):
@@ -428,6 +429,16 @@ class ArtifactWorkerTests(unittest.TestCase):
             frame = frame.replace(b"assets=[", option.encode() + b", assets=[", 1)
             with self.subTest(option=option, inputs=inputs), self.assertRaises(ValueError):
                 _local_worker._request(frame)
+
+    def test_standalone_multi_request_accepts_the_one_fixed_staging_retry(self):
+        # The runner, not the child, classifies a CAS staging error; a
+        # RetryTask from the producer is never retryable for materialization.
+        frame = _multi_frame("return None").replace(
+            b"assets=[", b"retry={'delay_ms': 1}, assets=[", 1
+        )
+        request = _local_worker._request(frame)
+        self.assertEqual(request[3], True)
+        self.assertEqual(request[5], _ASSETS)
 
     def test_multi_accepts_exact_bytes_dict_at_each_supported_arity(self):
         for count in (2, 3, 4):

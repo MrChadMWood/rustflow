@@ -896,7 +896,7 @@ fn check_placed_binding(
     let canonical_after = serde_json::to_string(after).map_err(|_| CommandError::Format)?;
     if &stored.invocation != expected
         || (stored.placement.is_some() && !placeable)
-        || stored.retry.is_some()
+        || (stored.retry.is_some() && !placeable)
          || stored.predecessors != canonical_after
         || !write_scope::matches_declaration(tx, id, writes)?
         || !tx.query_row(
@@ -980,6 +980,13 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
         )?;
         // Checks that only an all-required batch under its sole policy is placed.
         super::placed_revision(tx, &plan, &stored)?;
+        // Only the standalone all-required batch may pin a staging retry.
+        if stored
+            .retry
+            .is_some_and(|policy| !super::retry::supports(&plan, policy))
+        {
+            return Err(CommandError::Format);
+        }
         if plan.is_completed_empty() {
             return Ok(Role::CompletedEmptyProducer);
         }
@@ -994,7 +1001,8 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
             .map_err(|_| CommandError::Format)?
             .digest();
         if !tx.query_row(
-            "SELECT scope_count = 1 AND inputs = ?4 AND output_contract = ?5 FROM invocation
+            "SELECT scope_count = 1 AND inputs = ?4 AND output_contract = ?5
+             AND retry_delay_ms IS NULL FROM invocation
              WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task, no_inputs(), digest],
             |r| r.get::<_, bool>(0),

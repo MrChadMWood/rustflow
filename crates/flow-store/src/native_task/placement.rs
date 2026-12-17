@@ -18,7 +18,7 @@ pub(super) enum CompletionPin<'a> {
     #[cfg(target_os = "linux")]
     KeyedChild,
     #[cfg(target_os = "linux")]
-    PreviewMaterialization,
+    PreviewMaterialization(Option<RetryPolicy>),
     #[cfg(target_os = "linux")]
     MonthlyMaterialization,
     #[cfg(target_os = "linux")]
@@ -636,7 +636,7 @@ impl SqliteTaskStore {
                 == matches!(
                     pin,
                     Some(
-                        CompletionPin::PreviewMaterialization
+                        CompletionPin::PreviewMaterialization(_)
                             | CompletionPin::PreviewMaterializationFollower
                     )
                 ),
@@ -691,6 +691,8 @@ impl SqliteTaskStore {
             Some(CompletionPin::PreviewRetry(retry)) => Some(*retry),
             #[cfg(target_os = "linux")]
             Some(CompletionPin::FreshPreview(retry)) => *retry,
+            #[cfg(target_os = "linux")]
+            Some(CompletionPin::PreviewMaterialization(retry)) => *retry,
             _ => None,
         };
         #[cfg(target_os = "linux")]
@@ -733,7 +735,7 @@ impl SqliteTaskStore {
                 CompletionPin::PreviewRetry(_)
                 | CompletionPin::FreshPreview(_)
                 | CompletionPin::KeyedChild
-                | CompletionPin::PreviewMaterialization
+                | CompletionPin::PreviewMaterialization(_)
                 | CompletionPin::MonthlyMaterialization
                 | CompletionPin::PreviewMaterializationFollower
                 | CompletionPin::PreviewLocalTextCheck

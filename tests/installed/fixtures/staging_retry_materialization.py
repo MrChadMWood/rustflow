@@ -1,0 +1,42 @@
+"""Installed materialization fixture with one pinned staging retry."""
+
+import hashlib
+import os
+import time
+from pathlib import Path
+
+from flow_sdk.local import task
+
+
+@task(assets=["ns:a", "ns:b"], retry={"delay_ms": 300})
+def producer():
+    a = bytes(range(256)) * 4
+    b = bytes(reversed(range(256))) * 4
+    effect = Path("producer.effect")
+    with effect.open("ab") as record:
+        record.write(b"producer\n")
+        record.flush()
+        os.fsync(record.fileno())
+    attempt = effect.read_text(encoding="ascii").count("producer\n")
+    mode = Path("mode").read_text(encoding="ascii").strip()
+    [workspace] = Path("cas").iterdir()
+    # A directory at the second destination makes its CAS install fail after
+    # the first output is durable, without permissions, timing or a second writer.
+    obstruction = workspace / f"blob-{hashlib.sha256(b).hexdigest()}"
+    if mode == "invalid":
+        return {"ns:a": a}
+    if mode == "lease-loss":
+        Path("runner.pid").write_text(str(os.getppid()), encoding="ascii")
+        while not Path("go").exists():
+            time.sleep(0.05)
+        # The original fence now tries to publish a valid batch after its lease.
+        return {"ns:b": b, "ns:a": a}
+    if mode == "persistent" or attempt == 1:
+        obstruction.mkdir(exist_ok=True)
+        return {"ns:b": b, "ns:a": a}
+    assert mode in ("transient", "placed-transient") and attempt == 2
+    obstruction.rmdir()
+    if mode == "transient":
+        # Longer than the 35-second native lease: only renewal keeps it live.
+        time.sleep(38)
+    return {"ns:b": b, "ns:a": a}

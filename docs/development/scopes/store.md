@@ -33,10 +33,40 @@ observation is passive and does not settle the attempt.
 The original live fence can still accept the same complete bundle once all
 bytes are durable. Replay returns the same receipt. Afterwards, other bytes
 under that commit conflict, while another commit or a failed completion is
-stale, and no new claim is admitted. Unreferenced bytes stay orphans. The
-installed `materialize` runner does not retry staging. After a staging error it
-leaves the original attempt unsettled, as described in the local preview
-runbook. Exact backup repair applies only to an accepted batch.
+stale, and no new claim is admitted. Unreferenced bytes stay orphans. Without
+a pinned retry, the installed `materialize` runner does not retry staging.
+After a staging error it leaves the original attempt unsettled, as described
+in the local preview runbook. Exact backup repair applies only to an accepted
+batch.
+
+### Classified staging retry of a standalone batch (R32-M4-02)
+
+A standalone all-required batch of two to four outputs (placed or not) may pin
+one fixed-delay retry at create-only submission. On SQLite the policy is the
+ordinary retry columns, widened by a schema check to exactly this shape
+(`retry_max = 1`, fixed, no predecessors); on PostgreSQL
+`invocation_ordinary_retry` admits it only in the dedicated materialization
+database, with `epoch <= 2`. `record_preview_materialization_staging_retry`
+on the exact live fence of an `in_flight` producer ends that attempt with the
+ordinary retry audit (`preview_retry_failure`/`retry_failed` on SQLite,
+`retry_scheduled` on PostgreSQL) and leaves the invocation waiting; it changes
+nothing and returns `false` without a policy or with the budget spent, and an
+exact replay is history only. The runner calls it only after an actual CAS
+install error. Only a claim after the eligible time takes epoch 2 with a new
+attempt and lease. That claim does not reserve again: the epoch-1 reservation
+and anchors stay unreleased across both attempts, and acceptance of epoch 2
+releases that sole reservation. Inspection reports `retry_waiting`, then the
+epoch-2 attempt, and validates the retained audit and placement revision of
+the first. A stale epoch-1 completion is rejected, a lost lease is held, and a
+definitive failure or invalid bundle never retries.
+
+Focused checks are `native_task::preview_materialization::tests::staging_retry`
+(SQLite) and
+`staging_retry_takes_one_new_fence_after_the_delay_under_the_same_reservation`
+in `flow-store-postgres --test preview_materialization_postgres` (ignored, needs
+`RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_STAGING_RETRY`).
+`tests/installed/ordinary_materialization_staging_retry.py` covers the
+installed journey on both backends.
 
 User writes outside managed artifacts are separate external effects. A native
 failure or hold after such a write records native state only. It neither undoes
@@ -139,7 +169,7 @@ inspection exposes this evidence in bounded pages without requiring the
 source, destination, CAS or running workers.
 
 An explicit owner repair can replace one definitively failed stage
-(`issue_daily_campaign_stage_repair`, format 96 `daily_campaign_stage_repair`).
+(`issue_daily_campaign_stage_repair`, format 97 `daily_campaign_stage_repair`).
 The authorization names the exact accepted failed commit, the replacement
 digest, actor and reason; its digest is the repair invocation's run, revision
 and inputs. The repair is a separate retry-safe fetch, claimed only on the

@@ -9,6 +9,7 @@ mod mixed;
 mod partial_physical;
 mod placed;
 mod restore_target;
+mod staging_retry;
 
 const ASSET: &str = "warehouse:preview/rows";
 const SIBLING: &str = "warehouse:preview/summary";
