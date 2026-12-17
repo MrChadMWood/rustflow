@@ -48,6 +48,136 @@ fn wait_blocked(admin: &mut Client, waiter: i32, blocker: i32) {
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database and Unix socket"]
+fn placed_scalar_checks_selected_task_before_admission() {
+    use flow_store_postgres::owned_control::Control;
+    use std::{path::Path, time::Instant};
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let mut config = url.parse::<tokio_postgres::Config>().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let mut admin = connect(&url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&url)));
+    let deployment = store.deployment().clone();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let attach = || {
+        call(Control::attach(
+            Path::new(&socket),
+            &config,
+            deployment.clone(),
+            deadline(),
+        ))
+    };
+    let parent = task("parent");
+    let child = task("child");
+    let predecessors = [parent.id.task.clone()];
+    let plan = [
+        PreviewSubmission {
+            invocation: &parent,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: &predecessors,
+            retry: None,
+        },
+    ];
+    let bindings = plan
+        .iter()
+        .map(|task| {
+            let name = &task.invocation.id.task;
+            (
+                name.clone(),
+                TaskPlacement {
+                    task: name.clone(),
+                    capabilities: ["executor:python".into()].into(),
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let policy = PolicySnapshot {
+        tasks: bindings.keys().cloned().collect(),
+        workers: BTreeMap::from([(
+            "loader".into(),
+            WorkerFacts {
+                slot: "loader".into(),
+                supported: plan
+                    .iter()
+                    .map(|task| DefinitionRevision {
+                        task: task.invocation.id.task.clone(),
+                        revision: task.invocation.definition.clone(),
+                    })
+                    .collect(),
+                capabilities: ["executor:python".into()].into(),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    let (v1, _) = call(store.configure_local_preview(&plan, &bindings, None, &policy));
+    let (v2, workers) = call(store.configure_local_preview(&plan, &bindings, Some(v1), &policy));
+    let worker = &workers["loader"];
+    let mut control = attach();
+    assert_eq!(
+        control.preview_ready(None, deadline()).unwrap().ready,
+        std::slice::from_ref(&parent.id)
+    );
+    assert!(
+        call(control.claim_placed_scalar(&parent.id, plan[0], worker, 60_000, v1, deadline()))
+            .is_none()
+    );
+    let wrong_inputs = Invocation {
+        inputs: blob_digest(b"different inputs"),
+        ..parent.clone()
+    };
+    for expected in [
+        plan[1],
+        PreviewSubmission {
+            invocation: &wrong_inputs,
+            ..plan[0]
+        },
+        PreviewSubmission {
+            predecessors: &["unselected".into()],
+            ..plan[0]
+        },
+        PreviewSubmission {
+            retry: Some(RetryPolicy::fixed(1)),
+            ..plan[0]
+        },
+    ] {
+        assert!(matches!(
+            attach().claim_placed_scalar(&parent.id, expected, worker, 60_000, v2, deadline()),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert_eq!(counts(&mut admin).3, 0);
+    let attempt =
+        call(control.claim_placed_scalar(&parent.id, plan[0], worker, 60_000, v2, deadline()))
+            .unwrap();
+    assert_eq!(attempt.fence.epoch, 1);
+    let commit = format!("local:{}", attempt.fence.attempt);
+    let bundle = succeed(&mut store, attempt, ReturnValue::Bool(false));
+    assert_eq!(
+        control.preview_ready(None, deadline()).unwrap().ready,
+        std::slice::from_ref(&child.id)
+    );
+    let child_attempt =
+        call(control.claim_placed_scalar(&child.id, plan[1], worker, 60_000, v2, deadline()))
+            .unwrap();
+    assert_eq!(child_attempt.fence.epoch, 1);
+    assert_eq!(child_attempt.predecessors[0].commit, commit);
+    assert_eq!(
+        child_attempt.predecessors[0].outcome,
+        bundle.outcome_digest()
+    );
+    succeed(&mut store, child_attempt, ReturnValue::Null);
+    assert_eq!(counts(&mut admin).3, 2);
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database and Unix socket"]
 fn placed_checkpoint_keeps_the_writer_and_fences_continuation() {
     use flow_store_postgres::owned_control::{Acceptance, Control};
     use std::{path::Path, time::Instant};

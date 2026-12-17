@@ -8,6 +8,7 @@ use flow_model::native_task::{
     Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
 use flow_model::ordinary_retry::RetryPolicy;
+use flow_model::preview_submission::PreviewSubmission;
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 use transaction_sql::TransactionSql;
 
@@ -70,7 +71,7 @@ mod version_check_gate;
 mod worker_checkpoint;
 mod write_scope;
 pub use flow_model::native_trigger::{CatalogTaskCut, TriggerRun};
-pub use placement::{ExactPlacedOrdinary, PlacementDenial, PolicySnapshot, TaskPlacement};
+pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
     MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
@@ -656,6 +657,14 @@ struct LockedInvocation {
     deadline_at_ms: Option<i64>,
     checkpoint_v1: bool,
     all_done: Option<bool>,
+}
+
+impl LockedInvocation {
+    fn matches_submission(&self, expected: PreviewSubmission<'_>) -> bool {
+        &self.invocation == expected.invocation
+            && self.predecessors == expected.predecessors
+            && self.retry == expected.retry
+    }
 }
 
 fn cap_lease(lease_until_ms: i64, cutoff: Option<i64>) -> i64 {

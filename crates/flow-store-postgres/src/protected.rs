@@ -8,10 +8,6 @@ use flow_model::{
 
 pub(super) enum ClaimRoute<'a> {
     Ordinary,
-    ExactPlacedOrdinary {
-        expected: ExactPlacedOrdinary<'a>,
-        binding: &'a [u8],
-    },
     OwnedOrdinary(owned_domain::DomainGrant<'a>),
     #[cfg(target_os = "linux")]
     StockNamed {
@@ -205,6 +201,15 @@ impl<'a> ClaimRequest<'a> {
         tx: &mut impl TransactionSql,
         deployment: &Deployment,
     ) -> Result<Option<Admission>, Error> {
+        self.decide_with_submission(tx, deployment, None)
+    }
+
+    pub(super) fn decide_with_submission(
+        self,
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+        expected_submission: Option<PreviewSubmission<'_>>,
+    ) -> Result<Option<Admission>, Error> {
         let Self {
             id,
             worker_incarnation,
@@ -219,12 +224,7 @@ impl<'a> ClaimRequest<'a> {
             &mut Option<local_preview::stock_named::Resolved>,
         )> = None;
         let mut domain = None;
-        let mut exact = None;
         let (protected, once_only, gated) = match route {
-            ClaimRoute::ExactPlacedOrdinary { expected, binding } => {
-                exact = Some((expected, binding));
-                (None, false, false)
-            }
             ClaimRoute::OwnedOrdinary(grant) => {
                 domain = Some(grant);
                 (None, false, false)
@@ -247,11 +247,6 @@ impl<'a> ClaimRequest<'a> {
         };
         let ordered = protected.as_ref().is_some_and(|claim| claim.ordered);
         let policy = placement::lock_head_state(tx, false)?;
-        if let Some((expected, _)) = &exact
-            && (policy.revision != Some(expected.policy_revision) || policy.installed_preview)
-        {
-            return Ok(None);
-        }
         if !owned_domain::admits(tx, &policy, id, worker_incarnation, domain)? {
             return Ok(None);
         }
@@ -259,17 +254,8 @@ impl<'a> ClaimRequest<'a> {
         let Some(invocation) = lock_invocation(tx, id)? else {
             return Ok(None);
         };
-        if let Some((expected, binding)) = exact
-            && (invocation.invocation != *expected.invocation
-                || invocation.predecessors != expected.predecessors
-                || invocation.placement.as_deref() != Some(binding)
-                || !invocation.ordinary
-                || invocation.checkpoint_v1
-                || invocation.all_done != Some(false)
-                || invocation.retry.is_some()
-                || invocation.deadline_at_ms.is_some())
-        {
-            return Ok(None);
+        if expected_submission.is_some_and(|expected| !invocation.matches_submission(expected)) {
+            return Err(Rejection::Conflict.into());
         }
         if checkpoint.is_some() {
             if !invocation.checkpoint_v1 {

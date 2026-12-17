@@ -31,63 +31,9 @@ pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, Ta
 use flow_store::native_task::{
     AdmittedPlacementSelector, PlacementWorkerSelector, RetainedPlacementDiscovery,
     RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
-    local_preview::{RUN, output_contract},
 };
 
-/// Exact pins lowered from an independently approved ordinary scalar plan.
-/// This is a claim precondition, not an approval record or a way to turn a
-/// readiness result into executable authority.
-pub struct ExactPlacedOrdinary<'a> {
-    pub deployment: &'a Deployment,
-    pub invocation: &'a Invocation,
-    pub predecessors: &'a [String],
-    pub placement: &'a TaskPlacement,
-    pub policy_revision: i64,
-}
-
 impl PostgresTasks {
-    /// Claim a discovered candidate only if it matches the independently
-    /// selected native plan task. Compare the retained pins and accepted
-    /// policy head under the same locks as ordinary admission. This entry is
-    /// for prebound, unscoped scalar tasks outside installed preview plans.
-    pub fn claim_exact_placed_ordinary(
-        &mut self,
-        candidate: &InvocationId,
-        expected: ExactPlacedOrdinary<'_>,
-        worker: &str,
-        lease_ms: u32,
-    ) -> Result<Option<Admission>, Error> {
-        let id = &expected.invocation.id;
-        validate(
-            expected.invocation.is_valid()
-                && expected.invocation.definition == id.revision
-                && expected.invocation.output_contract == output_contract()
-                && expected.invocation.loss_policy == LossPolicy::Hold
-                && expected.placement.task == id.task
-                && expected.policy_revision > 0
-                && id.run != RUN
-                && id.run != preview_materialization::RUN
-                && !id
-                    .run
-                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
-                && canonical_predecessors(id, expected.predecessors).as_deref()
-                    == Some(expected.predecessors),
-        )?;
-        if expected.deployment != &self.deployment || candidate != id {
-            return Ok(None);
-        }
-        let binding = expected.placement.encode_for_submit()?;
-        self.claim_inner(
-            candidate,
-            worker,
-            lease_ms,
-            protected::ClaimRoute::ExactPlacedOrdinary {
-                expected,
-                binding: &binding,
-            },
-        )
-    }
-
     /// Discover exact selectors for one task in the installed ordinary policy
     /// and its admitted attempts, without consulting source or starting workers.
     pub fn discover_local_preview_placement(

@@ -327,12 +327,16 @@ impl Control {
     pub fn claim_placed_scalar(
         &mut self,
         id: &InvocationId,
+        expected: PreviewSubmission<'_>,
         worker: &str,
         lease_ms: u32,
         revision: i64,
         until: Instant,
     ) -> Result<Option<Admission>, Error> {
         validate(id.run == RUN && revision > 0)?;
+        if id != &expected.invocation.id {
+            return Err(Rejection::Conflict.into());
+        }
         let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
             return Ok(None);
         };
@@ -342,7 +346,7 @@ impl Control {
                 return Ok(None);
             }
             require_placed_scalar(tx, deployment)?;
-            request.decide(tx, deployment)
+            request.decide_with_submission(tx, deployment, Some(expected))
         })
     }
 

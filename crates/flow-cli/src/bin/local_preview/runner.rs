@@ -2637,6 +2637,16 @@ struct Entry<'a> {
     retained_objects: BTreeMap<String, flow_model::artifact_ref::ArtifactRef>,
 }
 
+impl Entry<'_> {
+    fn submission(&self) -> PreviewSubmission<'_> {
+        PreviewSubmission {
+            invocation: &self.invocation,
+            predecessors: &self.predecessors,
+            retry: self.task.retry,
+        }
+    }
+}
+
 struct Graph<'a> {
     artifacts: bool,
     objects: Option<ObjectPlan>,
@@ -2747,14 +2757,7 @@ impl<'a> Graph<'a> {
     }
 
     fn submissions(&self) -> Vec<PreviewSubmission<'_>> {
-        self.entries
-            .iter()
-            .map(|entry| PreviewSubmission {
-                invocation: &entry.invocation,
-                predecessors: &entry.predecessors,
-                retry: entry.task.retry,
-            })
-            .collect()
+        self.entries.iter().map(Entry::submission).collect()
     }
 
     fn selected(
@@ -3068,13 +3071,14 @@ where
     fn claim(
         &mut self,
         id: &InvocationId,
+        entry: &Entry<'_>,
         worker: &str,
         started: Instant,
         revision: Option<i64>,
     ) -> Result<Option<Admission>> {
         match self {
             Self::Standard(store) => Ok(store.claim(id, worker, child::LEASE_MS)?),
-            Self::Postgres(store) => store.claim(id, worker, started, revision),
+            Self::Postgres(store) => store.claim(id, entry.submission(), worker, started, revision),
         }
     }
 
@@ -3381,7 +3385,7 @@ where
                         .map(|claim| claim.map(|(claim, bytes)| (claim, Some(bytes))))
                 } else {
                     store
-                        .claim(&id, &worker, started, revision)
+                        .claim(&id, entry, &worker, started, revision)
                         .map(|claim| claim.map(|claim| (claim, None)))
                 };
                 let (claim, checkpoint) = match claimed {

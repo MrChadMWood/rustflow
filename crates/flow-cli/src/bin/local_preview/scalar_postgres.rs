@@ -17,6 +17,7 @@ use flow_model::{
         Admission, Completion, Deployment, Fence, InvocationId, LossPolicy, ReadyPage, Receipt,
         Rejection,
     },
+    preview_submission::PreviewSubmission,
     result_bundle::{NamedReturnBundle, ResultBundle},
 };
 use flow_store::{
@@ -496,6 +497,7 @@ impl Worker {
     pub(super) fn claim(
         &mut self,
         id: &InvocationId,
+        expected: PreviewSubmission<'_>,
         worker: &str,
         started: Instant,
         revision: Option<i64>,
@@ -532,7 +534,7 @@ impl Worker {
         }
         match (self.route, revision) {
             (Route::PlacedScalar, Some(revision)) => {
-                control.claim_placed_scalar(id, worker, LEASE_MS, revision, until)
+                control.claim_placed_scalar(id, expected, worker, LEASE_MS, revision, until)
             }
             (Route::Json { placed: true }, Some(revision)) => {
                 control.claim_placed_json(id, worker, LEASE_MS, revision, until)
