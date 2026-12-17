@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from asset_yaml_materialization import check_installed as check_materialization
 from local_preview import ROOT
 from ordinary_rerun import install
 from ordinary_yaml_fragments import check_installed as check_ordinary
@@ -142,7 +143,7 @@ if __name__ == "__main__":
         root = Path(work).resolve()
         if args.wheel is not None:
             env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-            flow, _ = install(root, wheel, env)
+            flow, python = install(root, wheel, env)
         else:
             flow = args.flow.absolute()
         passive = root / "passive"
@@ -153,4 +154,7 @@ if __name__ == "__main__":
             ordinary.mkdir()
             check_ordinary(flow, ordinary)
             print("PASS installed ordinary YAML fragments")
+            materialization = root / "materialization"
+            materialization.mkdir()
+            check_materialization(flow, python, materialization)
     print("PASS installed passive AssetWorkflow fragment validation")
