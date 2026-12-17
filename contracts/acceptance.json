@@ -2269,7 +2269,7 @@
         "limitations": "The owned-scalar binding uses settled history on same-host private PostgreSQL and a native stale-authority probe. It does not support activation or establish independent-host restore."
       },
       "adjustments": [
-        "The maintained postgres-recovery-live-source selector separately verifies the installed unconfigured scalar route. The source runner remains alive through deactivation, inactive dump/load and target activation under a fresh incarnation. The late body return leaves source and target unchanged. The target retains the original held attempt and old receipts, and exact resume accepts only independent work. One private PostgreSQL server; no stale target attach by a live remote worker or shared failover claim."
+        "The maintained postgres-recovery-live-source selector verifies the installed unconfigured scalar route. To also probe the original authority, build the exact local_preview_postgres test executable from this source and run tests/installed/ordinary_recovery.py with the same wheel, --postgres --live-source --stale-fence-probe \"$LOCAL_PREVIEW_POSTGRES_TEST\". With the source runner alive through inactive dump/load and fresh target activation, the native probe presents its original deployment, worker and fence to the target. Old attach, claim, completion envelope and final acceptance refuse. The probe and the later source return leave both databases unchanged; exact target resume accepts only independent work and retains the original hold and receipts. One same-host PostgreSQL server; independent-host recovery and shared failover remain unqualified."
       ]
     },
     {
