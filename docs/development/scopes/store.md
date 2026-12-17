@@ -184,7 +184,7 @@ Replay of the same authorization is exact. Another authorization, a
 crossed commit or day, a successful stage, or cancellation refuses before
 any write. A repaired campaign is outside the inactive copy boundary below.
 
-A campaign can declare a prior-day `predecessor` policy (format 98
+A campaign can declare a prior-day `predecessor` policy (format 99
 `daily_campaign_disposition`): `satisfied_by` is `task_success` (the previous
 member's stage succeeded and its day settled, including completed empty) or
 `materialization` (its stage accepted a materialization of the day slot that
