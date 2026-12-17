@@ -1929,7 +1929,7 @@
         "R32-M1-02",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --offline --locked -j1 -p flow-store --lib native_task::preview_retry::tests::retry_safe_preview_requires_the_original_expired_prefix_and_fences_old_completions -- --exact && python3 -B tests/installed/ordinary_renewal.py \"$wheel\" --runner-loss && python3 -B tests/installed/ordinary_renewal.py \"$wheel\" --retry-safe-loss && python3 -B tests/installed/ordinary_renewal.py \"$wheel\" --yaml-retry-safe-loss && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_retry_safe_loss.py \"$wheel\" --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_retry_safe_loss.py \"$wheel\" --image postgres:16.4 --yaml && TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py \"$wheel\" --renewal --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_cancel.py \"$wheel\" --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_fault_boundaries.py \"$wheel\" --paused-worker && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_fault_boundaries.py \"$wheel\" --paused-worker --postgres --image postgres:16.4",
         "inputs": "Use Linux, locked Cargo dependencies, private scratch and a verified preview wheel built from the exact source under test, with its matching GIL-enabled CPython. The local PostgreSQL fixtures require Docker and a cached PostgreSQL 16 image. See docs/runbooks/ordinary-recovery.md and docs/runbooks/postgres-preview.md.",
@@ -1956,7 +1956,7 @@
         "R32-M1-02",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "RUSTFLOW_TEST_P03_FLOW_LOCAL=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}/debug/flow-local\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib --test local_preview_native native_task::ordinary_object::tests::process_loss::native_managed_completion_survives_process_loss_at_wal_commit -- --exact && TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py \"$wheel\" --renewal --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_placed_json_renewal.py \"$wheel\" --image postgres:16.4",
         "inputs": "Linux, cached locked Cargo inputs, writable private local SQLite/CAS scratch space, and an absolute private CARGO_TARGET_DIR. The integration-test target builds the source flow-local used by the SQLite fixture. For PostgreSQL use Docker, the cached postgres:16.4 image, a verified wheel built from the exact source under test, and its matching GIL-enabled CPython. See docs/development/native-worker.md.",
@@ -2400,7 +2400,7 @@
         "R32-M1-02",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py \"$wheel\" --renewal --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_placed_json_renewal.py \"$wheel\" --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_fault_boundaries.py \"$wheel\" --backend-loss --postgres --image postgres:16.4",
         "inputs": "An exact source-built Linux preview wheel with its matching GIL-enabled CPython, Docker, a cached postgres:16.4 image, and private Unix-socket scratch space. The backend-loss lane uses a disposable server with container storage so it can restart. See docs/runbooks/postgres-preview.md.",
