@@ -57,8 +57,8 @@ docker exec "$container" bash -ceu '
     echo "server_version_num: $version"
 '
 export RECOVERY_PG_SOCKET=$work/s
+# Matches the installed and the native-CLI PostgreSQL journeys.
 TMPDIR=$work cargo test --offline --locked -j2 -p flow-cli --test exclusion_release \
-    installed_postgres_exclusion_release_preserves_once_and_operation_admission \
     postgres_exclusion_release_preserves_once_and_operation_admission \
     -- --ignored --nocapture --test-threads 1
 echo "PASS installed exclusion-only release on SQLite and PostgreSQL 16.4"

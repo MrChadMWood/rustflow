@@ -121,7 +121,13 @@ impl<'a> PostgresSocket<'a> {
             return Err(DENIED);
         }
         let client = reader.connect_owner("rustflow_exclusion_release", Error("READ_FAILED"))?;
-        flow_store_postgres::PostgresTasks::attach(client, deployment).map_err(pg_error)
+        // An unknown or inactive deployment identity is a definitive refusal.
+        flow_store_postgres::PostgresTasks::attach(client, deployment).map_err(
+            |error| match error {
+                flow_store_postgres::Error::Rejected(_) => DENIED,
+                other => pg_error(other),
+            },
+        )
     }
 }
 

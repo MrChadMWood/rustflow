@@ -1076,6 +1076,6 @@ migration. The public `flow recovery release-without-repeat`, `hold` and
 `--postgres-socket DIR PORT DB ROLE` (SDK `PostgresRecoverySocket`). The release
 requires an owner-private socket directory (mode 0700, owned by the caller's
 effective UID); otherwise it answers `EXCLUSION_RELEASE_DENIED` before
-connecting. The role's server-side privileges remain the access boundary.
+connecting. An unknown or inactive deployment identity is also denied. The role's server-side privileges remain the access boundary.
 `flow recovery authority` stays SQLite-only; read the PostgreSQL identity with
 `flow recovery-status --postgres`.
