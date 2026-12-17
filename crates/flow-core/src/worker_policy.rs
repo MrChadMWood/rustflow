@@ -3,8 +3,8 @@
 mod groups;
 pub mod prebound;
 mod runtime;
-pub use runtime::{MAX_RUNTIME_BYTES, RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
 pub use groups::{GroupError, GroupScope, GroupSelector, TaskGroup, TaskGroups, TaskSelection};
+pub use runtime::{MAX_RUNTIME_BYTES, RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

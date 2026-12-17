@@ -46,8 +46,8 @@ pub(super) enum CompletionPin<'a> {
 use flow_core::worker_policy::prebound::{
     PlacementCheckError, RetainedTaskCompatibility, check_accepted, check_claim_accepted,
 };
-pub use flow_core::worker_policy::{RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
+pub use flow_core::worker_policy::{RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
 use serde::Serialize;
 
 /// Selectors for a task in a configured ordinary graph at one retained read cut.
@@ -971,15 +971,13 @@ pub(super) fn check_claim(
     let observed = registered_runtime_bytes(tx, incarnation)?;
     let Some((revision, bytes)) = current_policy(tx)? else {
         // Unconfigured mode has no declarations, but a bound requirement still holds.
-        let reasons = flow_core::worker_policy::prebound::check_runtime(
-            placement,
-            observed.as_deref(),
-        )
-        .map_err(|_| CommandError::Format)?;
+        let reasons =
+            flow_core::worker_policy::prebound::check_runtime(placement, observed.as_deref())
+                .map_err(|_| CommandError::Format)?;
         if !reasons.is_empty() {
-            return Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(
-                reasons,
-            )));
+            return Err(CommandError::PlacementDenied(
+                PlacementDenial::Incompatible(reasons),
+            ));
         }
         return Ok(None);
     };

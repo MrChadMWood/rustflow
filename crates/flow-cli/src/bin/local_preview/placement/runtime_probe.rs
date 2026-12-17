@@ -37,8 +37,11 @@ pub(in crate::runner) struct Probed {
 /// Run one interpreter's bounded self-report. Any failure is a refusal for
 /// that slot: a worker that cannot import the SDK cannot execute tasks.
 pub(super) fn observe(python: &Path, slot: &str) -> Result<RuntimeObservation> {
-    let refused =
-        || Error::PlacementRoutes(format!("slot {slot} interpreter did not report a usable RustFlow runtime"));
+    let refused = || {
+        Error::PlacementRoutes(format!(
+            "slot {slot} interpreter did not report a usable RustFlow runtime"
+        ))
+    };
     if !python.is_absolute() || !python.is_file() {
         return Err(refused());
     }
@@ -70,7 +73,10 @@ pub(super) fn observe(python: &Path, slot: &str) -> Result<RuntimeObservation> {
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let bytes = reader.join().map_err(|_| refused())?.map_err(|_| refused())?;
+    let bytes = reader
+        .join()
+        .map_err(|_| refused())?
+        .map_err(|_| refused())?;
     if !status.is_some_and(|status| status.success()) || bytes.len() as u64 > MAX_REPORT_BYTES {
         return Err(refused());
     }
@@ -79,7 +85,8 @@ pub(super) fn observe(python: &Path, slot: &str) -> Result<RuntimeObservation> {
         .filter(|text| text.starts_with('{'))
         .ok_or_else(refused)?;
     let observed: RuntimeObservation =
-        serde_json::from_str(text.strip_suffix('\n').ok_or_else(refused)?).map_err(|_| refused())?;
+        serde_json::from_str(text.strip_suffix('\n').ok_or_else(refused)?)
+            .map_err(|_| refused())?;
     observed.encode().map_err(|_| refused())?;
     Ok(observed)
 }

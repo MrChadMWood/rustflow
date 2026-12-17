@@ -1059,6 +1059,7 @@ fn owned_object_domain_accepts_verified_bytes_once_across_retained_handoff() {
             (
                 task.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: task.clone(),
                     capabilities: ["artifact:managed".into(), "decoder:json-v1".into()].into(),
                 },

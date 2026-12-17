@@ -231,6 +231,15 @@ Existing unconfigured named graphs still refuse generic activation and
 retrofitting; passive named recovery continues to accept only unconfigured
 history. Private named origins and versioned S3 are outside the configured route.
 
+Each fresh configured worker incarnation retains the launcher's bounded runtime
+measurement (implementation, Python release, system, machine, installed SDK
+version) in its registration row (`worker.runtime`; SQLite format 98, PostgreSQL
+constraint `worker_runtime_v1`). It is insert-only, outside the policy snapshot,
+and never derived from task code. A bound task's optional runtime pins are part
+of its immutable placement binding; the claim transaction compares them with the
+claiming incarnation's retained measurement and refuses a mismatched or
+unmeasured runtime before admission.
+
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
 In an explicitly opted-in native `flow` build, `asset exact-upstream` reads

@@ -195,9 +195,9 @@ pub use trigger::{
 
 const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
-const FORMAT_VERSION: i32 = 72;
+const FORMAT_VERSION: i32 = 73;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 97;
+const ORDINARY_FORMAT_VERSION: i32 = 98;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");

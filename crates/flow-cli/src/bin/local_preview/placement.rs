@@ -486,7 +486,10 @@ impl Config {
             })
             || (self.domains.is_some()
                 && (!self.runtime.is_empty()
-                    || self.profiles.values().any(|profile| profile.python.is_some())))
+                    || self
+                        .profiles
+                        .values()
+                        .any(|profile| profile.python.is_some())))
         {
             return Err(Error::PlacementConfig);
         }
@@ -885,7 +888,10 @@ impl Config {
             || self.retain_offline
             || self.domains.is_some()
             || !self.runtime.is_empty()
-            || self.profiles.values().any(|profile| profile.python.is_some())
+            || self
+                .profiles
+                .values()
+                .any(|profile| profile.python.is_some())
         {
             return Err(Error::PlacementUnsupported);
         }
@@ -1100,7 +1106,12 @@ mod tests {
         Probed {
             pythons: slots
                 .iter()
-                .map(|(slot, _)| ((*slot).into(), PathBuf::from(format!("/venv/{slot}/bin/python"))))
+                .map(|(slot, _)| {
+                    (
+                        (*slot).into(),
+                        PathBuf::from(format!("/venv/{slot}/bin/python")),
+                    )
+                })
                 .collect(),
             observed: slots
                 .iter()
@@ -1130,7 +1141,12 @@ mod tests {
         assert!(prepared.eligible["py313"].is_empty());
         assert_eq!(prepared.eligible["py314"], BTreeSet::from(["a".into()]));
         assert_eq!(
-            prepared.bindings["a"].runtime.as_ref().unwrap().python.as_deref(),
+            prepared.bindings["a"]
+                .runtime
+                .as_ref()
+                .unwrap()
+                .python
+                .as_deref(),
             Some("3.14")
         );
         // Measurements go to registration, not into the policy snapshot.
@@ -1175,7 +1191,10 @@ mod tests {
             json!({"profiles":{"p":{"python":"venv/bin/python"}}}),
         ] {
             assert!(
-                matches!(explain(&invalid.to_string(), Some("a"), None), Err(Error::PlacementConfig)),
+                matches!(
+                    explain(&invalid.to_string(), Some("a"), None),
+                    Err(Error::PlacementConfig)
+                ),
                 "{invalid}"
             );
         }

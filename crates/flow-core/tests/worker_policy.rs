@@ -367,7 +367,10 @@ fn runtime_pins_explain_both_directions_and_refuse_claims() {
         .iter()
         .map(|entry| (entry.worker_incarnation.as_str(), entry))
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(by_worker["w-blind"].reasons, [CompatibilityReason::RuntimeUnobserved]);
+    assert_eq!(
+        by_worker["w-blind"].reasons,
+        [CompatibilityReason::RuntimeUnobserved]
+    );
     assert_eq!(by_worker["w-blind"].runtime, None);
     assert_eq!(
         by_worker["w-313"].reasons,
@@ -376,7 +379,10 @@ fn runtime_pins_explain_both_directions_and_refuse_claims() {
             observed: "3.13.15".into()
         }]
     );
-    assert_eq!(by_worker["w-313"].runtime.as_ref(), Some(&runtimes["w-313"]));
+    assert_eq!(
+        by_worker["w-313"].runtime.as_ref(),
+        Some(&runtimes["w-313"])
+    );
     assert!(by_worker["w-314"].compatible);
     // The unpinned task is compatible everywhere, observed or not.
     let unpinned = decoded
@@ -402,8 +408,15 @@ fn runtime_pins_explain_both_directions_and_refuse_claims() {
     ));
     let matching = runtimes["w-314"].encode().unwrap();
     assert!(
-        check_claim_accepted(&bytes, Some(&pinned), &pin, "w-314", "py314", Some(&matching))
-            .is_ok()
+        check_claim_accepted(
+            &bytes,
+            Some(&pinned),
+            &pin,
+            "w-314",
+            "py314",
+            Some(&matching)
+        )
+        .is_ok()
     );
     // Declaration reasons come first and runtime reasons are appended.
     let other = binding(

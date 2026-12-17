@@ -45,15 +45,30 @@ pub struct RuntimeRequirement {
 pub enum RuntimeMismatch {
     /// The requirement exists but this incarnation retains no observation.
     Unobserved,
-    Implementation { required: String, observed: String },
-    Interpreter { required: String, observed: String },
-    Sdk { required: String, observed: String },
+    Implementation {
+        required: String,
+        observed: String,
+    },
+    Interpreter {
+        required: String,
+        observed: String,
+    },
+    Sdk {
+        required: String,
+        observed: String,
+    },
 }
 
 fn token(value: &str) -> bool {
     value.len() <= MAX_TOKEN_BYTES
-        && value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
         && !value.contains("..")
         && value
             .bytes()
@@ -79,7 +94,11 @@ impl RuntimeObservation {
         ]
         .into_iter()
         .all(|value| token(value))
-            && self.python.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && self
+                .python
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_digit)
     }
 
     /// Canonical bounded bytes retained with the worker registration.
@@ -178,9 +197,21 @@ mod tests {
             python: Some(python.into()),
             ..RuntimeRequirement::default()
         };
-        assert!(require("3.14").reasons(Some(&observed("3.14.7"))).is_empty());
-        assert!(require("3.14.7").reasons(Some(&observed("3.14.7"))).is_empty());
-        assert!(require("3.15").reasons(Some(&observed("3.15.0a1"))).is_empty());
+        assert!(
+            require("3.14")
+                .reasons(Some(&observed("3.14.7")))
+                .is_empty()
+        );
+        assert!(
+            require("3.14.7")
+                .reasons(Some(&observed("3.14.7")))
+                .is_empty()
+        );
+        assert!(
+            require("3.15")
+                .reasons(Some(&observed("3.15.0a1")))
+                .is_empty()
+        );
         for (required, python) in [("3.1", "3.14.7"), ("3.14", "3.13.15"), ("3.14.6", "3.14.7")] {
             assert_eq!(
                 require(required).reasons(Some(&observed(python))),
@@ -190,10 +221,7 @@ mod tests {
                 }]
             );
         }
-        assert_eq!(
-            require("3.14").reasons(None),
-            [RuntimeMismatch::Unobserved]
-        );
+        assert_eq!(require("3.14").reasons(None), [RuntimeMismatch::Unobserved]);
         for invalid in ["3", "3.14.7.1", "3.x", "", "3..14", "3.14+"] {
             assert!(!require(invalid).valid(), "{invalid}");
         }

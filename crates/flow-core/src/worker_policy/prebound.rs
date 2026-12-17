@@ -104,7 +104,9 @@ impl From<Ineligible> for CompatibilityReason {
                 RuntimeMismatch::Interpreter { required, observed } => {
                     Self::InterpreterMismatch { required, observed }
                 }
-                RuntimeMismatch::Sdk { required, observed } => Self::SdkMismatch { required, observed },
+                RuntimeMismatch::Sdk { required, observed } => {
+                    Self::SdkMismatch { required, observed }
+                }
             },
         }
     }
@@ -159,7 +161,11 @@ impl TaskPlacement {
             return Err(InvalidStoredFacts);
         }
         let binding: Self = serde_json::from_slice(bytes).map_err(|_| InvalidStoredFacts)?;
-        if binding.encode_for_submit().map_err(|_| InvalidStoredFacts)? != bytes {
+        if binding
+            .encode_for_submit()
+            .map_err(|_| InvalidStoredFacts)?
+            != bytes
+        {
             return Err(InvalidStoredFacts);
         }
         Ok(binding)

@@ -644,7 +644,9 @@ pub(super) fn check_claim(
         )
         .map_err(placement_error)?;
         if !reasons.is_empty() {
-            return Err(Error::PlacementDenied(PlacementDenial::Incompatible(reasons)));
+            return Err(Error::PlacementDenied(PlacementDenial::Incompatible(
+                reasons,
+            )));
         }
         return Ok(());
     };
