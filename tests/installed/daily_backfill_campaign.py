@@ -263,6 +263,206 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
     print(f"installed campaign settled {count} days; original hold and receipts verified")
 
 
+def repair_state(db_path, destination):
+    """Native admission, acceptance and destination facts a refused command could change."""
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as native:
+        tables = {
+            table: native.execute(f"SELECT * FROM {table} ORDER BY 1, 2, 3").fetchall()
+            for table in ("invocation", "attempt", "accepted", "write_reservation", "consumed_input",
+                          "daily_campaign", "daily_campaign_stage", "daily_campaign_stage_repair",
+                          "daily_campaign_apply")
+        }
+    with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as target:
+        tables["target_receipt"] = target.execute("SELECT * FROM target_receipt ORDER BY 1").fetchall()
+        tables["target_rows"] = target.execute("SELECT * FROM target_rows ORDER BY 1").fetchall()
+        tables["target_binding"] = target.execute("SELECT * FROM target_binding").fetchall()
+    return tables
+
+
+def repair_journey(flow, env, root):
+    """R32-W24: selected later days cannot bypass a definitively failed day;
+    an explicit owner repair re-enables ordered resume and keeps the failure."""
+    workspace = root / "campaign"
+    destination = root / "target.sqlite"
+    profile = root / "profile.json"
+    source = root / "source"
+    first = 20_000
+    pinned_invalid = b'{"not":"the pinned row array"}'
+    daily_rows = [
+        [("order:0", 1), ("order:1", 1)],
+        pinned_invalid,
+        [("order:0", 3)],
+        [],
+        [("order:1", 4)],
+    ]
+    snapshot = write_source(source, range(first, first + len(daily_rows)), daily_rows)
+
+    def run(*args, refused=False):
+        result = subprocess.run(
+            [flow, *map(str, args)], cwd=root, env=env, capture_output=True, check=False,
+        )
+        if refused:
+            require(result.returncode != 0 and not result.stdout, (args, result.stdout))
+            return None
+        require(result.returncode == 0, result.stderr.decode())
+        return json.loads(result.stdout)
+
+    def call(operation, *args, path=profile):
+        return run("backfill", operation, path, *args)
+
+    space = run("capture", "init", workspace)
+    identity = run("backfill", "init-target", destination)["identity"]
+    options = {
+        "workspace": str(workspace),
+        "source": str(source),
+        "target_path": str(destination),
+        "destination_identity": identity,
+        "target_scope": {
+            "namespace": space["namespace"], "consumer": "daily-merge", "target": "orders-table",
+            "target_incarnation": "original", "generation": 1,
+        },
+        "campaign": {
+            "version": 1, "name": "orders-history", "first_day": first,
+            "last_day": first + len(daily_rows) - 1,
+            "source_snapshot": snapshot, "reprocessing": "all_selected",
+            "ordering": "previous_day_from_scope_origin",
+            "admission": {
+                "request_page_days": 17, "max_active_fetches": 2, "max_unsettled_stage_days": 3,
+                "max_stage_bytes_per_day": 1024 * 1024, "max_unsettled_stage_bytes": 3 * 1024 * 1024,
+            },
+        },
+    }
+    private(profile, json.dumps(options).encode())
+    db_path = workspace / "native.sqlite"
+    require(call("provision")["requested"] == 5, "campaign was not provisioned")
+    require(call("queue")["queued_through"] == 5, "campaign page was not queued")
+    staged0 = call("stage", 0)
+    failed = call("stage", 1)
+    require(failed["status"] == "failed" and failed["reason"] == "invalid_pinned_rows", failed)
+    failed_commit = failed["receipt"]["completion"]["commit"]
+    staged2 = call("stage", 2)
+    require(staged0["status"] == staged2["status"] == "staged", (staged0, staged2))
+    require(call("stage", 3)["status"] == "waiting", "staging window ignored the unsettled day")
+    applied0 = call("apply", 0)
+    require(applied0["status"] == "settled" and applied0["confirmation"]["changed_rows"] == 2, applied0)
+    staged3 = call("stage", 3)
+    require(staged3["status"] == "completed_empty", staged3)
+
+    # Selected later days cannot bypass the required failed day.
+    blocked = repair_state(db_path, destination)
+    for index in (1, 2, 3):
+        require(call("apply", index)["status"] == "waiting", f"day {index} bypassed the failed day")
+    require(call("stage", 1) == failed, "the definitive failure did not replay")
+    require(call("stage", 4)["status"] == "waiting", "the failed day released its staging slot")
+    later = root / "later-selection.json"
+    private(later, json.dumps({**options, "campaign": {
+        **options["campaign"], "name": "orders-history-later", "first_day": first + 2}}).encode())
+    run("backfill", "provision", later, refused=True)
+    for operation, operands in (("queue", []), ("stage", [0]), ("apply", [0])):
+        run("backfill", operation, later, *operands, refused=True)
+    require(repair_state(db_path, destination) == blocked,
+            "a blocked apply or later-day selection changed admission or the destination")
+
+    # Only an exact owner authorization for the failed commit can repair it.
+    corrected = json.dumps([{"key": "order:0", "value": 2}, {"key": "order:1", "value": 2},
+                            {"key": "fix", "value": 7}], separators=(",", ":")).encode()
+    replacement = root / "day-1-corrected.json"
+    private(replacement, corrected)
+    invalid_copy = root / "day-1-invalid.json"
+    private(invalid_copy, pinned_invalid)
+    other = root / "day-1-other.json"
+    private(other, b'[{"key":"order:0","value":99}]')
+    authorization = {"failed_stage_commit": failed_commit, "replacement": digest(corrected),
+                     "actor": "local-owner", "reason": "corrected-vendor-export"}
+
+    def authorize(label, mode=0o600, **changes):
+        path = root / f"repair-{label}.json"
+        private(path, json.dumps({**authorization, **changes}).encode())
+        os.chmod(path, mode)
+        return path
+
+    exact = authorize("exact")
+    refusals = [
+        (1, authorize("day-0-commit", failed_stage_commit=staged0["receipt"]["completion"]["commit"]),
+         replacement),
+        (2, authorize("day-2-commit", failed_stage_commit=staged2["receipt"]["completion"]["commit"]),
+         replacement),
+        (2, exact, replacement),
+        (0, exact, replacement),
+        (1, exact, other),
+        (1, authorize("invalid-rows", replacement=digest(pinned_invalid)), invalid_copy),
+        (1, authorize("unknown-field", extra="x"), replacement),
+        (1, authorize("shared", mode=0o644), replacement),
+    ]
+    for index, path, data in refusals:
+        run("backfill", "repair", profile, index, path, data, refused=True)
+        require(repair_state(db_path, destination) == blocked, f"refused repair {path.name} wrote state")
+
+    repaired = call("repair", 1, exact, replacement)
+    require(repaired["status"] == "repaired" and repaired["failed_receipt"] == failed["receipt"]
+            and repaired["authorization"] == authorization, repaired)
+    stage1 = repaired["stage"]
+    require(stage1["status"] == "staged" and stage1["artifact"]["digest"] == digest(corrected)
+            and stage1["receipt"]["completion"]["commit"] != failed_commit
+            and stage1["receipt"]["completion"]["fence"]["invocation"]
+            != failed["receipt"]["completion"]["fence"]["invocation"], stage1)
+    replacement.rename(root / "offline-replacement.json")
+    require(call("repair", 1, exact, replacement) == repaired, "exact repair did not replay")
+    run("backfill", "repair", profile, 1, authorize("second", reason="another-export"),
+        root / "offline-replacement.json", refused=True)
+    require(call("stage", 1) == stage1, "stage did not return the accepted repair")
+
+    # History keeps the original failure beside the repair.
+    member = call("inspect", 1)["members"][0]
+    require(member["stage_commit"] == failed_commit and member["stage_succeeded"] is False
+            and member["repair"] == {"authorization": authorization, "state": "accepted",
+                                     "stage_commit": stage1["receipt"]["completion"]["commit"]},
+            member)
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as native:
+        require(native.execute("SELECT succeeded FROM accepted WHERE commit_id = ?",
+                               (failed_commit,)).fetchone() == (0,), "failed receipt was rewritten")
+        require(native.execute("SELECT count(*) FROM daily_campaign_stage").fetchone() == (4,),
+                "the repair replaced the original stage row")
+
+    # Resume re-evaluates the repaired day first. Unaffected accepted days
+    # keep their original receipts without rereading the source.
+    source.rename(root / "offline-source")
+    require(call("stage", 0) == staged0 and call("stage", 2) == staged2 and call("stage", 3) == staged3,
+            "an unaffected day was refetched or changed")
+    require(call("apply", 2)["status"] == "waiting", "day 2 bypassed its repaired predecessor")
+    applied1 = call("apply", 1)
+    require(applied1["status"] == "settled" and applied1["stage_receipt"] == stage1["receipt"]
+            and applied1["confirmation"]["changed_rows"] == 3, applied1)
+    require(call("apply", 0) == applied0, "the earlier accepted apply changed")
+    applied2 = call("apply", 2)
+    require(applied2["stage_receipt"] == staged2["receipt"]
+            and applied2["confirmation"]["changed_rows"] == 1, applied2)
+    require(call("apply", 3) == {"status": "settled", "stage_receipt": staged3["receipt"]},
+            "completed-empty day did not settle on its original receipt")
+    (root / "offline-source").rename(source)
+    require(call("stage", 4)["status"] == "staged" and call("apply", 4)["status"] == "settled",
+            "the last day did not resume")
+    final = call("inspect")
+    require(final["position"]["settled_through"] == 5 and final["position"]["active_fetch_reservations"] == 0,
+            final)
+    require([m["stage_succeeded"] for m in final["members"]] == [True, False, True, True, True]
+            and [("repair" in m) for m in final["members"]] == [False, True, False, False, False],
+            final["members"])
+    with closing(sqlite3.connect(destination)) as target:
+        require(target.execute("SELECT day FROM target_receipt ORDER BY day").fetchall() ==
+                [(first + i,) for i in (0, 1, 2, 4)], "incorrect destination operation set")
+        require(target.execute("SELECT key, value FROM target_rows ORDER BY key").fetchall() ==
+                [("fix", 7), ("order:0", 3), ("order:1", 4)], "destination did not apply in order")
+    # Inactive restore does not carry repair evidence yet: deactivation refuses
+    # and the original authority stays active.
+    active = run("recovery-status", "--db", db_path)
+    run("recovery-deactivate", "--db", db_path, "--expect-incarnation", active["incarnation"],
+        refused=True)
+    require(run("recovery-status", "--db", db_path) == active, "refused deactivation changed authority")
+    call("cancel", "work-finished")
+    print("installed stage repair: later days waited, exact repair resumed in order, failure retained")
+
+
 def held_state(db_path, destination):
     """Every native admission and destination fact a bypass could change."""
     with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as native:
@@ -444,11 +644,16 @@ def main():
     treatment.add_argument("--restore", action="store_true", help="copy and inspect the settled campaign offline")
     treatment.add_argument("--held-bypass", action="store_true",
                            help="rerun and provision new backfills over the held apply")
+    treatment.add_argument("--stage-repair", action="store_true",
+                           help="block later days on a failed stage, then repair it explicitly")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-daily-campaign-") as directory:
         root = Path(directory)
         flow, env = install_sqlite_venv(root, wheel)
+        if args.stage_repair:
+            repair_journey(flow, env, root)
+            return
         installed_journey(flow, env, root, 1_000 if args.large else 5,
                           stage_restart=args.stage_restart, restore=args.restore,
                           held_bypass=args.held_bypass)

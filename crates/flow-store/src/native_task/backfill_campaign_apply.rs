@@ -278,7 +278,39 @@ pub(super) fn stage_result(
     Ok(Some((receipt, value, materialization)))
 }
 
+/// The day's effective stage outcome: the original stage, unless it is an
+/// accepted definitive failure with an accepted owner repair.
 fn accepted_stage_receipt(
+    tx: &Connection,
+    namespace: &str,
+    campaign: &DailyCampaign,
+    index: i64,
+) -> Result<Option<Receipt>> {
+    let original = original_stage_receipt(tx, namespace, campaign, index)?;
+    let Some(failed) = original
+        .as_ref()
+        .filter(|receipt| receipt.completion.status == OutcomeStatus::Failed)
+    else {
+        return Ok(original);
+    };
+    let Some(binding) = repair::member_repair(tx, campaign.trigger(), index)? else {
+        return Ok(original);
+    };
+    repair::verified_repair(tx, campaign, &binding)?;
+    require(binding.authorization.failed_stage_commit == failed.completion.commit)?;
+    let Some(commit) = &binding.stage_commit else {
+        return Ok(original);
+    };
+    let receipt = lookup(tx, namespace, commit)?.ok_or(CommandError::Format)?;
+    require(
+        receipt.completion.fence.invocation == binding.id
+            && receipt.completion.status == OutcomeStatus::Succeeded,
+    )?;
+    Ok(Some(receipt))
+}
+
+/// The receipt of the member's original stage fetch, never a repair.
+pub(super) fn original_stage_receipt(
     tx: &Connection,
     namespace: &str,
     campaign: &DailyCampaign,
