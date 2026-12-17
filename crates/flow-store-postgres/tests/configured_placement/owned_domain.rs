@@ -91,17 +91,14 @@ fn inactive_owned_copy_refuses_original_worker() {
         Err(Error::Rejected(Rejection::Inactive))
     ));
 
-    let mut reader = call(Acceptance::attach(
-        socket,
-        &target_config,
-        fresh.clone(),
-        until(),
-    ));
+    let reader = call(PostgresTasks::attach(connect(&target), fresh.clone()));
     assert_eq!(
-        call(reader.lookup_preview_inline(&accepted, Some(&accepted_bundle), until()))
-            .unwrap()
-            .completion,
+        call(reader.lookup(&accepted.commit)).unwrap().completion,
         accepted
+    );
+    assert_eq!(
+        call(reader.lookup_bundle(&accepted.commit)),
+        Some(accepted_bundle)
     );
     let bundle = ResultBundle::new(
         &fresh.namespace,
@@ -118,13 +115,13 @@ fn inactive_owned_copy_refuses_original_worker() {
         status: OutcomeStatus::Succeeded,
         outcome: bundle.outcome_digest(),
     };
-    assert!(call(reader.lookup_preview_inline(&late, Some(&bundle), until())).is_none());
+    assert_eq!(call(reader.lookup(&late.commit)), None);
     let mut writer = call(Acceptance::attach(socket, &target_config, fresh, until()));
     assert!(matches!(
         writer.complete_installed_inline(&late, Some(&bundle), until),
         Err(Error::Rejected(Rejection::Inactive))
     ));
-    assert!(call(reader.lookup_preview_inline(&late, Some(&bundle), until())).is_none());
+    assert_eq!(call(reader.lookup(&late.commit)), None);
     println!(
         "Original owned admission and late publication refused as Inactive; exact accepted receipt readable"
     );
