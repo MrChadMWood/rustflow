@@ -98,7 +98,11 @@ pub fn category(error: Error) -> (&'static str, u8) {
         | "WORKSPACE_BUSY"
         | "WORKSPACE_EXISTS"
         | "PROFILE_CONFLICT"
-        | "STALE_OWNER" => ("CONFLICT", 7),
+        | "STALE_OWNER"
+        | "ORDERED_SCOPE_ALREADY_INITIAL"
+        | "ORDERED_PREDECESSOR_MISSING"
+        | "ORDERED_BATCH_OUT_OF_ORDER"
+        | "ORDERED_CONTRACT_MISMATCH" => ("CONFLICT", 7),
         "PREREQUISITE_BLOCKED"
         | "APPROVAL_REQUIRED"
         | "WAIT"

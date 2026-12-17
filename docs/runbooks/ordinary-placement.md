@@ -260,7 +260,11 @@ The same protected deliveries can be [placed](postgres-preview.md#place-the-orde
 `orders-merge` and `orders-inbox` tasks, and `ordered-deliver
 --worker-incarnation` claims under it with the same hard checks as ordinary
 placed tasks. A placement change or replacement worker never re-admits a
-held delivery.
+held delivery. A denied worker gets a `not_admitted` report with its
+`placement_denial`. A request out of the scope's order is refused before any
+write, with exit status 7 and a precise `ORDERED_*` code (see
+[ordered refusals](postgres-preview.md#deliver-a-stock-landing-to-the-fixed-local-inbox)); neither
+outcome is an unconfirmed delivery.
 
 Reconciliation is an operator transition, with no new business-task claim
 and no authority to repeat the effect. For an ordinary scheduled task's

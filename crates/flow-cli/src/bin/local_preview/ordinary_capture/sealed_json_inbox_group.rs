@@ -280,7 +280,14 @@ pub(super) fn record(
         &exact,
         boundary(),
     )
-    .map_err(|_| Error::InboxUnconfirmed)?;
+    // Only an ordered refusal is definite (decided before the declaration's
+    // write); any other declaration failure stays unconfirmed.
+    .map_err(|error| match error {
+        flow_store::native_task::CommandError::OrderRefused(refusal) => {
+            Error::OrderRefused(refusal)
+        }
+        _ => Error::InboxUnconfirmed,
+    })?;
     let worker = writer.register_worker(GROUP_RUN)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     match delivery.run(

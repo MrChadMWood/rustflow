@@ -862,3 +862,187 @@ fn grouped_scope_after_completed_empty_gates_first_group_by_its_predicate() {
     // TaskSuccess admits the first group; the materialization predicate waits.
     assert_eq!(results, [(true, Some(1)), (false, Some(0))]);
 }
+
+/// Definite ordered refusals are classified before any write: the declaring
+/// transaction rolls back, so no invocation exists afterwards. A read-only
+/// match is equally definite. The true predecessor is then admitted.
+#[test]
+#[ignore = "requires a disposable PostgreSQL database"]
+fn ordered_declaration_refusals_are_classified_before_any_write() {
+    use flow_core::capture_order::OrderRefusal;
+    use flow_store_postgres::Error;
+    let authority = Deployment {
+        namespace: WS.into(),
+        incarnation: "ordered-refusal-fixture".into(),
+    };
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &authority).unwrap();
+    let mut store = PostgresTasks::attach(client(), authority.clone()).unwrap();
+    let worker = store.register_worker("first").unwrap();
+    let schema = blob_digest(b"schema");
+    seed(&mut store, &worker, &schema);
+    let input = |revision: i64| {
+        [store
+            .materializations(&format!("capture-{revision}"))
+            .unwrap()
+            .remove(0)
+            .id]
+    };
+    let (b2, b3) = (input(2), input(3));
+    let pin = |revision, commit| InitialBoundary { revision, commit };
+    let (p1, p2, p3) = (
+        pin(1, "capture-1"),
+        pin(2, "capture-2"),
+        pin(3, "capture-3"),
+    );
+    let policy = blob_digest(b"source-acceptance-order");
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let scope =
+        |consumer| ConsumptionScope::new(WS, consumer, "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let (strict, grouped) = (scope("strict"), scope("group"));
+    store
+        .bind_ordered_capture_scope(&authority, &strict, "orders", &policy, p1)
+        .unwrap();
+    store
+        .bind_grouped_ordered_capture_scope(&authority, &grouped, "orders", &policy, p1)
+        .unwrap();
+    let exact = |consumer, inputs: &[String], cut, after| {
+        ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            consumer,
+            target: "warehouse",
+            target_incarnation: "v1",
+            generation: NonZeroU64::MIN,
+            source: "orders",
+            cut,
+            policy: &policy,
+            after,
+            limit: u32::try_from(inputs.len()).unwrap(),
+            readers: &readers,
+            exact_inputs: Some(inputs),
+        })
+        .unwrap()
+    };
+    let (exact2, exact3) = (exact("strict", &b2, 2, 1), exact("strict", &b3, 3, 2));
+    let writes = writes("inbox");
+    let definition = blob_digest(b"delivery");
+    for (key, request, boundary, refusal) in [
+        // B3 cannot restart the scope as a new initial boundary,
+        (
+            "b3-initial",
+            &exact3,
+            OrderedCaptureBoundary::Initial,
+            OrderRefusal::ScopeAlreadyInitial,
+        ),
+        // skip its predecessor B2,
+        (
+            "b3-after-b1",
+            &exact3,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: p1,
+                first: p3,
+            }),
+            OrderRefusal::PredecessorMissing,
+        ),
+        // or name a later batch as the prior of B2.
+        (
+            "b2-after-b3",
+            &exact2,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: p3,
+                first: p2,
+            }),
+            OrderRefusal::BatchOutOfOrder,
+        ),
+    ] {
+        let result = store.submit_ordered_gated_consumption(
+            id(key),
+            definition.clone(),
+            &strict,
+            request,
+            boundary,
+            &writes,
+        );
+        assert!(
+            matches!(result, Err(Error::OrderRefused(found)) if found == refusal),
+            "{key}: {result:?}"
+        );
+        assert_eq!(epoch(&mut admin, &id(key)), None, "{key} was declared");
+    }
+    // A scope's contract is immutable: a group on the strict scope and a
+    // strict declaration on the grouped scope are contract mismatches.
+    let group = [b2[0].clone(), b3[0].clone()];
+    let after_origin = OrderedCaptureBoundary::After(CaptureOrderSuffix {
+        prior: p1,
+        first: p2,
+    });
+    let on_strict = store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+        id: &id("group-on-strict"),
+        definition: &definition,
+        scope: &strict,
+        exact: &exact("strict", &group, 3, 1),
+        boundary: after_origin,
+        writes: &writes,
+    });
+    assert!(
+        matches!(
+            on_strict,
+            Err(Error::OrderRefused(OrderRefusal::ContractMismatch))
+        ),
+        "{on_strict:?}"
+    );
+    let on_grouped = store.submit_ordered_gated_consumption(
+        id("strict-on-group"),
+        definition.clone(),
+        &grouped,
+        &exact("group", &b2, 2, 1),
+        OrderedCaptureBoundary::After(CaptureOrderSuffix {
+            prior: p1,
+            first: p2,
+        }),
+        &writes,
+    );
+    assert!(
+        matches!(
+            on_grouped,
+            Err(Error::OrderRefused(OrderRefusal::ContractMismatch))
+        ),
+        "{on_grouped:?}"
+    );
+    for key in ["group-on-strict", "strict-on-group"] {
+        assert_eq!(epoch(&mut admin, &id(key)), None, "{key} was declared");
+    }
+    // The true predecessor is admitted; only the order reason refused.
+    let b2_after_b1 = OrderedCaptureBoundary::After(CaptureOrderSuffix {
+        prior: p1,
+        first: p2,
+    });
+    store
+        .submit_ordered_gated_consumption(
+            id("b2"),
+            definition.clone(),
+            &strict,
+            &exact2,
+            b2_after_b1,
+            &writes,
+        )
+        .unwrap();
+    assert_eq!(epoch(&mut admin, &id("b2")), Some(0));
+    // Redeclaring declared B2 after a later batch is refused in a read-only
+    // match before the retained recipe is compared.
+    assert!(matches!(
+        store.matches_ordered_gated_consumption(
+            &authority,
+            &id("b2"),
+            &definition,
+            &strict,
+            &exact2,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: p3,
+                first: p2,
+            }),
+            p2,
+            &writes,
+        ),
+        Err(Error::OrderRefused(OrderRefusal::BatchOutOfOrder))
+    ));
+}

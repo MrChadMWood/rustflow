@@ -161,6 +161,8 @@ pub(crate) enum Error {
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
+    /// A definite ordered-declaration refusal decided before any write.
+    OrderRefused(flow_core::capture_order::OrderRefusal),
     CaptureConfig,
     CaptureSnapshot,
     NotApproved,
@@ -168,6 +170,17 @@ pub(crate) enum Error {
 }
 
 impl Error {
+    /// Definite ordered refusals use their flow-model command category;
+    /// every other local preview failure keeps the usage/refusal status 2.
+    fn exit_code(&self) -> u8 {
+        match self {
+            Self::OrderRefused(refusal) => {
+                flow_model::command::category(flow_model::Error(refusal.code())).1
+            }
+            _ => 2,
+        }
+    }
+
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
@@ -230,6 +243,16 @@ impl Error {
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
+            Self::OrderRefused(refusal) => {
+                use flow_core::capture_order::OrderRefusal;
+                let reason = match refusal {
+                    OrderRefusal::ScopeAlreadyInitial => "the bound scope already has another initial batch; name the exact accepted predecessor",
+                    OrderRefusal::PredecessorMissing => "the named prior is not this batch's immediate predecessor in the bound scope",
+                    OrderRefusal::BatchOutOfOrder => "the named prior does not precede this batch in source order",
+                    OrderRefusal::ContractMismatch => "the request's strict or grouped contract differs from the bound scope's contract",
+                };
+                return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
+            }
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()
@@ -1070,7 +1093,7 @@ pub fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("flow-local: {}", error.message());
-            ExitCode::from(2)
+            ExitCode::from(error.exit_code())
         }
     }
 }

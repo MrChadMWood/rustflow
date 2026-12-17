@@ -26,6 +26,66 @@ pub enum AcceptancePolicy {
     AtomicGroupInSourceOrder,
 }
 
+/// A definite ordered-declaration refusal. Backends return it only from a
+/// read-only check or from inside a write transaction before any write, so
+/// the transaction rolls back and nothing was declared, reserved or applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderRefusal {
+    /// The request declares the initial boundary, but the bound scope's
+    /// initial boundary is another batch.
+    ScopeAlreadyInitial,
+    /// The named prior is not this batch's immediate nonempty predecessor in
+    /// the bound scope (for example, it skips an accepted batch).
+    PredecessorMissing,
+    /// The named prior does not precede this batch in source order.
+    BatchOutOfOrder,
+    /// The request's acceptance contract (strict or atomic group) differs
+    /// from the scope's immutable contract.
+    ContractMismatch,
+}
+
+impl OrderRefusal {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ScopeAlreadyInitial => "ORDERED_SCOPE_ALREADY_INITIAL",
+            Self::PredecessorMissing => "ORDERED_PREDECESSOR_MISSING",
+            Self::BatchOutOfOrder => "ORDERED_BATCH_OUT_OF_ORDER",
+            Self::ContractMismatch => "ORDERED_CONTRACT_MISMATCH",
+        }
+    }
+
+    /// A declared edge whose prior is not before its first batch.
+    pub fn for_edge(prior: InitialBoundary<'_>, first: InitialBoundary<'_>) -> Option<Self> {
+        (first.revision <= prior.revision).then_some(Self::BatchOutOfOrder)
+    }
+
+    /// Classify a declared edge (`prior` commit, `None` for the initial
+    /// boundary) against the planned unit's requirement. `None` matches.
+    pub fn for_requirement(requirement: &Requirement<'_>, prior: Option<&str>) -> Option<Self> {
+        match (requirement, prior) {
+            (Requirement::DeclaredSourceOrigin(_), None) => None,
+            (Requirement::PriorBatch { batch, .. }, Some(prior)) if batch.commit == prior => None,
+            (Requirement::PriorBatch { .. }, None) => Some(Self::ScopeAlreadyInitial),
+            (_, Some(_)) => Some(Self::PredecessorMissing),
+        }
+    }
+
+    /// Classify a native order-window read or planning error for a declared
+    /// edge whose shape the caller already validated (`coverage_after`). The
+    /// initial boundary mismatch means another initial batch (no prior) or a
+    /// prior outside the scope; a suffix mismatch in the verified read means
+    /// another nonempty batch lies between the named prior and this batch.
+    /// Other errors stay generic.
+    pub fn for_plan_error(error: Error, with_prior: bool) -> Option<Self> {
+        match (error.0, with_prior) {
+            ("CAPTURE_ORDER_INITIAL_BOUNDARY_MISMATCH", false) => Some(Self::ScopeAlreadyInitial),
+            ("CAPTURE_ORDER_INITIAL_BOUNDARY_MISMATCH", true)
+            | ("CAPTURE_ORDER_SUFFIX_BOUNDARY_MISMATCH", true) => Some(Self::PredecessorMissing),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnsatisfiedAction {

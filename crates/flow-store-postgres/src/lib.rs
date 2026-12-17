@@ -85,6 +85,8 @@ pub use trigger::{
 pub enum Error {
     Rejected(Rejection),
     PlacementDenied(PlacementDenial),
+    /// A definite ordered-declaration refusal, decided before any write.
+    OrderRefused(flow_core::capture_order::OrderRefusal),
     Database(postgres::Error),
     #[cfg(all(
         unix,
@@ -128,6 +130,9 @@ impl fmt::Display for Error {
         match self {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
+            Self::OrderRefused(reason) => {
+                write!(f, "ordered declaration refused: {}", reason.code())
+            }
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
             #[cfg(all(
                 unix,

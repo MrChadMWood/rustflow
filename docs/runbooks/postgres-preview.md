@@ -682,6 +682,23 @@ receipt in the same destination scope before reserving an attempt. A fresh
 dispatch grant permits the inbox write. Only the inbox's verified durable
 confirmation permits PostgreSQL to accept consumption.
 
+PostgreSQL refuses an out-of-order request before it writes anything, so the
+refusal is definite: no declaration, attempt, reservation, operation key or
+inbox write exists. `ordered-deliver` then prints no report and exits with the
+CONFLICT status 7 and one of these codes:
+
+| Code | The request |
+| --- | --- |
+| `ORDERED_SCOPE_ALREADY_INITIAL` | omits `--prior-plan` for a landing that is not the scope's initial landing |
+| `ORDERED_PREDECESSOR_MISSING` | names a `--prior-plan` that is not the landing's immediate nonempty predecessor in this scope, for example one that skips a landing |
+| `ORDERED_BATCH_OUT_OF_ORDER` | names a `--prior-plan` that is not earlier than the landing, for example an accepted landing redeclared after a later one |
+| `ORDERED_CONTRACT_MISMATCH` | uses strict delivery on a grouped target, or a group on a strict target |
+
+Correct the pins and request again. A refused worker is not an error: it is a
+`not_admitted` report with its `placement_denial` (exit 0). Only `inbox
+delivery not confirmed; resolve the exact retained plan, do not repeat` leaves
+the outcome uncertain. Then use `ordered-status` with the original pins.
+
 Keep the original delivery's plan, cut, scope incarnation, and any
 `--prior-plan`. Use those same pins with `ordered-status` to read its original
 capture receipt and consumption receipt or hold, without the source,

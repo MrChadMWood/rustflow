@@ -9,7 +9,7 @@ use flow_model::{
 };
 use flow_runtime::{
     capture_inbox::{InboxBinding, dispatch_ordered_local_inbox, orders_inbox_reader},
-    protected_consumption::{Dispatch, DispatchResult},
+    protected_consumption::{Dispatch, DispatchError, DispatchResult},
 };
 use flow_store::{
     destination_inbox::{Inbox, orders},
@@ -492,7 +492,7 @@ pub(super) fn execute(
             }
         },
     )
-    .map_err(|_| Error::InboxUnconfirmed)?;
+    .map_err(definite_refusal)?;
     if let Some(reason) = denial {
         write_response(&json!({
             "version": 1, "status": "not_admitted", "capture_receipt": landing.receipt,
@@ -508,6 +508,19 @@ pub(super) fn execute(
         ),
         DispatchResult::NotAdmitted => report(&landing.receipt, status()?, "not_admitted"),
         DispatchResult::Uncertain => report(&landing.receipt, status()?, "unconfirmed"),
+    }
+}
+
+/// Only a native ordered refusal from a read or from inside a declaration or
+/// claim transaction before any write is definite. Every other dispatch
+/// failure, including a lost reply, stays unconfirmed.
+fn definite_refusal(error: DispatchError<flow_store_postgres::Error>) -> Error {
+    match error {
+        DispatchError::Preflight(flow_store_postgres::Error::OrderRefused(refusal))
+        | DispatchError::Claim(flow_store_postgres::Error::OrderRefused(refusal)) => {
+            Error::OrderRefused(refusal)
+        }
+        _ => Error::InboxUnconfirmed,
     }
 }
 

@@ -308,6 +308,8 @@ fn install_schema(conn: &Connection) -> Result<()> {
 pub enum CommandError {
     Rejected(Rejection),
     PlacementDenied(PlacementDenial),
+    /// A definite ordered-declaration refusal, decided before any write.
+    OrderRefused(flow_core::capture_order::OrderRefusal),
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
     Artifact(flow_model::Error),
@@ -328,6 +330,9 @@ impl fmt::Display for CommandError {
         match self {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
+            Self::OrderRefused(reason) => {
+                write!(f, "ordered declaration refused: {}", reason.code())
+            }
             Self::Sqlite(_) => f.write_str("native task SQLite operation failed"),
             Self::Io(_) => f.write_str("native task database filesystem operation failed"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
