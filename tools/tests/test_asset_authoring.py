@@ -78,7 +78,7 @@ class AssetAuthoring(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.prepared = True
 
-    def prepare_yaml(self, source, modules):
+    def prepare_yaml(self, source, modules, *, source_locations=False):
         manifest = self.root / "workflow.yaml"
         manifest.write_text(source)
         arguments = []
@@ -105,6 +105,7 @@ class AssetAuthoring(unittest.TestCase):
                 "--profile",
                 str(getattr(self, "profile", fixture.PROFILE)),
                 "--candidate-profile",
+                *(["--source-locations"] if source_locations else []),
                 *arguments,
                 "--out",
                 str(self.source),

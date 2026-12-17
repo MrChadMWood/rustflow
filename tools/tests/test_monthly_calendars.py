@@ -153,7 +153,8 @@ class MonthlyCalendars(unittest.TestCase):
         self.assertEqual(self.preview()["data"]["utc_intervals"], preview["utc_intervals"])
 
     def prepare_project(
-        self, yaml=False, *, fail_second=False, declare_total_asset=False, file_second=False
+        self, yaml=False, *, fail_second=False, declare_total_asset=False, file_second=False,
+        source_locations=False,
     ):
         second = "raise RuntimeError('fixture lost the required output')" if fail_second else "return 7"
         entry = f'''from pathlib import Path
@@ -238,7 +239,7 @@ def day_total(first, second, *, context: TaskContext):
                 "    with second.open() as stream:\n"
                 "        return first * 10 + int(stream.read())",
             )
-        return self.prepare_yaml(source, {"tasks": module})
+        return self.prepare_yaml(source, {"tasks": module}, source_locations=source_locations)
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_installed_stopped_explain_of_prepared_yaml_definition(self):
@@ -285,6 +286,15 @@ def day_total(first, second, *, context: TaskContext):
         self.assertEqual(diagnostic["error"]["code"], "UNSUPPORTED_ASSET_YAML_MATERIALIZATION")
         self.assertFalse(diagnostic["execution_authorized"])
         self.assertFalse(diagnostic["apply_authorized"])
+        # The real project still cannot be admitted as an unpartitioned bytes
+        # publication. Repeat the materialization request with its existing
+        # implementation, and make sure neither request opened a stock writer.
+        repeated = installed(
+            "materialize", module, "--yaml", manifest, "--db", db, "--artifact-root", cas,
+        )
+        self.assertEqual(repeated.returncode, 2, repeated)
+        self.assertFalse(repeated.stdout)
+        self.assertEqual(json.loads(repeated.stderr), diagnostic)
         self.assertFalse(list(self.root.glob("stock.sqlite*")))
         self.assertFalse(list(cas.iterdir()))
 
@@ -380,7 +390,7 @@ def day_total(first, second, *, context: TaskContext):
     def test_stock_binds_original_yaml_month_receipts_and_artifact(self):
         self.fixture()
         manifest, (module,) = self.prepare_project(
-            yaml=True, declare_total_asset=True, file_second=True,
+            yaml=True, declare_total_asset=True, file_second=True, source_locations=True,
         )
         intent = "command:r128:" + f"{2154:032x}"
         run = self.call(intent=intent)
@@ -393,6 +403,9 @@ def day_total(first, second, *, context: TaskContext):
         self.assertEqual(tasks["day_total"]["outputs"]["result"]["result"]["payload"]["value"],
                          {"tag": "int", "decimal": "79"})
         effects = self.marker.read_bytes()
+        yaml_digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        yaml_capture = self.workspace / ("source-" + yaml_digest + ".utf8")
+        self.assertEqual(yaml_capture.read_bytes(), manifest.read_bytes())
         for path in (self.source, manifest, module, self.root / "registered-calendar-input.tzif"):
             path.unlink()
 
@@ -405,6 +418,7 @@ def day_total(first, second, *, context: TaskContext):
             definition_id=data["definition_ref"]["definition_id"],
         )
         metadata_uri = (self.workspace / "metadata.sqlite").as_uri() + "?mode=ro"
+        environment = {"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"}
 
         def bind(*flags, config=request, error=None):
             profile.write_text(json.dumps(config))
@@ -413,7 +427,7 @@ def day_total(first, second, *, context: TaskContext):
                 claims = db.execute("SELECT count(*) FROM runtime_admissions").fetchone()
             response = subprocess.run(
                 [str(console), "mapped", "bind-monthly", str(profile), *flags],
-                env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
+                env=environment,
                 capture_output=True, text=True, timeout=15,
             )
             self.observations.append(dict(
@@ -486,6 +500,22 @@ def day_total(first, second, *, context: TaskContext):
         blob.touch(mode=0o600)
         blob.write_bytes(b"8")
         bind("--binding-pin", pin, error="ARTIFACT_DIGEST_MISMATCH")
+        moved.replace(blob)
+
+        moved_yaml = self.root / "retained-yaml"
+        yaml_capture.rename(moved_yaml)
+        bind("--binding-pin", pin, error="SOURCE_BYTES_UNAVAILABLE")
+        explanation_profile = request.copy()
+        del explanation_profile["definition_id"]
+        profile.write_text(json.dumps(explanation_profile))
+        explanation = subprocess.run(
+            [str(console), "mapped", "explain", str(profile)],
+            env=environment, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(explanation.returncode, 0, explanation.stderr)
+        self.assertEqual(json.loads(explanation.stdout)["definition_id"], request["definition_id"])
+        moved_yaml.rename(yaml_capture)
+        self.assertEqual(bind("--binding-pin", pin), report)
 
     @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
     def test_installed_stopped_mapping_keeps_exact_requirements(self):

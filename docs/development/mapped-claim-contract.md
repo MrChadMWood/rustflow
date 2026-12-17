@@ -338,8 +338,10 @@ flow mapped bind-monthly /absolute/private/monthly-binding.json --binding-pin "$
 ```
 
 The first command computes a binding pin; the second compares it with the
-original pin. Both authenticate the retained Definition and captured source,
-resolve the registered membership and mapping at the original owner cut, and
+original pin. Both authenticate the retained Definition and its committed
+construction's captured sources, including a separately retained YAML source
+when prepared with `--source-locations`. They resolve the registered
+membership and mapping at the original owner cut, and
 require every named input to have a successful committed output. The binding
 includes the consumer command, registry cut, mapping, producer attempt and
 completion sequence, and selected output sequence and Result ID. For a managed
@@ -352,18 +354,28 @@ fixture setup above. After preparing and executing authored YAML on the
 development console, it checks a month with one inline and one file input on
 the stock console. It compares the original binding after removing the
 authoring inputs and registering a new relation, then exercises wrong pins
-and missing or corrupted bytes. Binding neither creates a task admission nor
-provides a file descriptor; `mapped explain` remains metadata-only.
+and missing or corrupted bytes, including a missing retained YAML capture
+with the prepared bundle still intact. Binding creates no task admission
+or file descriptor; `mapped explain` does not require the separately retained
+capture or verify input artifact bytes.
 
 Stock execution of that Definition remains unsupported. `flow materialize
 --yaml` checks the full manifest and refuses the mapped shape before opening
 the project or a writer. `flow mapped run-window` admits the stock
 profile's named scalar roots and optional publication, rather than a prepared
 Definition with independently registered inputs. `flow mapped project`
-consumes one owner-approved origin with a fixed scalar projection. The next
-consumer is the [stock YAML materialization runner](../../crates/flow-cli/src/bin/local_preview/materialize.rs):
-it must verify and lower the executable for the selected Definition, recompute
-the native monthly binding in-process, and seal its input bytes for dispatch
-under an invocation whose input contract pins that binding. It must retain the
-invocation and receipt for original replay. A previously printed report or
-caller-supplied revision cannot grant admission.
+consumes one owner-approved origin with a fixed scalar projection.
+
+The next seam is between the [stock YAML runner](../../crates/flow-cli/src/bin/local_preview/materialize.rs)
+and `SqliteTaskStore::submit_materialization_graph` in
+[`preview_materialization.rs`](../../crates/flow-store/src/native_task/preview_materialization.rs).
+The existing submission reconstructs an unpartitioned preview asset and a
+stock `bytes` output contract; it cannot retain the prepared callable's
+Definition, declared codec, original partitioned asset coordinate, and
+predecessor receipts as one native invocation. The worker also starts from a
+stock plan rather than the verified prepared callable, and `publish` claims
+before its normal input exchange. A mapped submission must persist the
+verified executable, binding pin, exact input/receipt map, and output contract
+as one claim prerequisite. Its runner must stage verified bytes and hand off
+those sealed descriptors to the matching callable. Re-entry must look up that
+original submission and outcome instead of creating a fresh deployment.

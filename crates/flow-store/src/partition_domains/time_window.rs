@@ -365,7 +365,7 @@ impl Snapshot<'_> {
             let c = &self.connection;
             let limits = self.profile.limits;
             let mut charge = |n| read_operation::step(c, n);
-            let initial = self.monthly_workflow(workflow_id)?;
+            let initial = self.monthly_workflow(workflow_id, binding.is_some())?;
             let command = &initial["command"];
             if command["workspace"] != workspace {
                 return Err(Error("MONTHLY_MAPPING_WORKSPACE_MISMATCH"));
@@ -547,7 +547,7 @@ impl Snapshot<'_> {
             let id = input["workflow_id"]
                 .as_str()
                 .ok_or(Error("INVALID_TIME_WINDOW_QUERY"))?;
-            let initial = self.monthly_workflow(id)?;
+            let initial = self.monthly_workflow(id, false)?;
             let pins = initial
                 .get("monthly_windows")
                 .expect("validated monthly workflow");
@@ -560,8 +560,13 @@ impl Snapshot<'_> {
         operation.finish(&self.connection, result)
     }
 
-    fn monthly_workflow(&self, id: &str) -> Result<workflows::WorkflowInitialView, Error> {
+    fn monthly_workflow(
+        &self,
+        id: &str,
+        verify_construction_sources: bool,
+    ) -> Result<workflows::WorkflowInitialView, Error> {
         valid_intent(id)?;
+        read_operation::bind_root(&self.connection, self.profile, &self._root)?;
         let initial = workflows::initial(&self.connection, self.profile, id)?
             .ok_or(Error("WORKFLOW_NOT_FOUND"))?;
         if initial["committed_sequence"]
@@ -584,6 +589,27 @@ impl Snapshot<'_> {
                 .and_then(|n| n.parse().ok())
                 .ok_or(Error("CORRUPT_STORE"))?,
         };
+        if verify_construction_sources {
+            // Reopen the inputs of the committed construction, including any
+            // captured YAML resource in its source map. A verified root bundle
+            // alone does not prove that its separately retained sources exist.
+            let construction = initial.construction_proof()?;
+            let captures = constructions::verify_construction_inputs(
+                &self.connection,
+                &self._root,
+                self.profile,
+                &owner,
+                &construction,
+            )?;
+            let root = captures.first().ok_or(Error("SOURCE_BINDING_MISMATCH"))?;
+            constructions::verify_prepared_capture(
+                &self.connection,
+                self.profile,
+                root,
+                &construction["implementation_descriptor"],
+            )?;
+            return Ok(initial);
+        }
         let source = context_records::read(
             &self.connection,
             self.profile,
