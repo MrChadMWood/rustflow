@@ -1460,8 +1460,13 @@
       "task_ids": [
         "R32-M1-04"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -EBs tests/installed/ordinary_placement.py \"$wheel\" && python3 -EBs tests/installed/ordinary_placement.py \"$wheel\" --postgres",
+        "inputs": "Linux, an exact stock preview wheel for the running CPython, and a cached disposable PostgreSQL 16.4 image for the private PostgreSQL route.",
+        "covers": "The preferred worker can run extract but lacks load's required write capability. Load accepts once on the write-capable peer; retained claims and stopped discovery identify only that peer as compatible with load. Separate task/group selector controls confirm that exclusions and capability restrictions are enforced together.",
+        "limitations": "Stock configured ordinary tasks on SQLite and same-host PostgreSQL. Independent-host replacement and broader registration are separate cases."
+      }
     },
     {
       "acceptance_id": "R32-WP03",
@@ -1478,8 +1483,13 @@
         "R32-M1-04",
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -EBs tests/installed/ordinary_placement.py \"$wheel\" && python3 -EBs tests/installed/ordinary_placement.py \"$wheel\" --postgres",
+        "inputs": "Linux, an exact stock preview wheel for the running CPython, and a cached disposable PostgreSQL 16.4 image for the private PostgreSQL route.",
+        "covers": "A compatible idle preferred slot wins even when it is launched second. A hard-denied preference falls back to the eligible slot. When the preferred slot is busy, an eligible peer claims the routed task while a write task remains ready at epoch zero, and existing attempt fences survive fallback.",
+        "limitations": "Stock configured ordinary tasks on SQLite and same-host PostgreSQL. This covers the eligibility invariant under preference and fallback; it does not measure fleet fairness or independent-host scheduling."
+      }
     },
     {
       "acceptance_id": "R32-WP04",
@@ -2192,10 +2202,10 @@
       ],
       "verification_status": "PASS",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-store --lib retained_packed_reader_reopens_its_exact_chain_after_managed_switch && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/managed_native_browser_test.py \"$INSTALLED_FLOW\" && RF_M503_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-store --lib wheel_installed_history_resumes_after_link_loss -- --ignored && RF_M503_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored",
-        "covers": "The installed SQLite report verifies consecutive roots, sealed references and acknowledged batches. Stale pins and missing or corrupt published files refuse. Export interrupted at either immutable link preserves original membership; the report distinguishes absent, pinned and indeterminate evidence. Installed replay around loss immediately before and after the pack layout link preserves the pending export and previous catalog head while reusing exact packed files. The private packed-reader control reopens its retained generation after a managed switch.",
-        "limitations": "Positive reference evidence for two completed local generations and one pending reservation; installed compaction adds one immutable two-batch layout without changing serving. Packed catalog switching remains fixture-only. General reachability, reader leases, power-loss and shared races, and reclamation are unqualified.",
-        "inputs": "Linux, locked Rust dependencies, an exact wheel-installed flow console, a private fixture directory, and Playwright/Chromium for the installed managed catalog journey."
+        "command": "cargo test --offline --locked -p flow-store --lib retained_packed_reader_reopens_its_exact_chain_after_managed_switch && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/managed_native_browser_test.py \"$INSTALLED_FLOW\" && RF_M503_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-store --lib wheel_installed_history_resumes_after_link_loss -- --ignored && RF_M503_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored && python3 -B tools/tests/packed_history.py \"$INSTALLED_FLOW\"",
+        "covers": "The installed SQLite report verifies consecutive roots, sealed references and acknowledged batches. Stale pins and missing or corrupt published files refuse. Export interrupted at either immutable link preserves original membership; the report distinguishes absent, pinned and indeterminate evidence. Installed replay around loss immediately before and after the pack layout link preserves the pending export and previous catalog head while reusing exact packed files. The private packed-reader control reopens its retained generation after a managed switch. In the stock fixture both original acknowledged batches remain readable offline after compaction and a catalog switch to other batches. Newer packs cannot satisfy an original exact pin, and a retry acknowledges the original pending export.",
+        "limitations": "Positive reference evidence for two completed local generations and one pending reservation. Stock packs are immutable and do not themselves switch serving. A switch to a packed catalog remains fixture-only. General reachability, reader leases, power-loss and shared races, and reclamation are unqualified.",
+        "inputs": "Linux, locked Rust dependencies, an exact wheel-installed flow console, a private fixture directory, and Playwright/Chromium for the installed managed catalog journey. Run packed_history.py as a non-root archive owner for its temporary write-refusal control."
       }
     },
     {
