@@ -66,31 +66,34 @@ def publisher(pg, directory, cuts, target_observations):
             ], code=2 if refused else 0, error=UNAVAILABLE if refused else None)
 
         moved = []
+        reopened_merge = None
         try:
             for path in offline:
                 moved.append((path, path.rename(path.with_suffix(".offline"))))
             assert not (pg.root / "capture/cas").exists()
             assert not list(pg.root.glob("source-*.json"))
             before = pg.snapshot(DATABASE)
-            target = pg.root / "offline-merge.sqlite"
             if changed:
-                # The stock journey moved this exact destination after the
-                # changed successor committed. Read its old and new versions.
+                # The stock journey moved the main file to prove offline
+                # native replay. Rejoin its unchanged WAL at the original name.
+                offline_target = pg.root / "offline-merge.sqlite"
+                target = offline_target.rename(pg.root / "merge.sqlite")
+                reopened_merge = (target, offline_target)
+                wal = target.with_suffix(".sqlite-wal")
+                target_before = {path: path.read_bytes() for path in (target, wal) if path.exists()}
                 profile["ordered_merge_destination"] = str(target)
                 with closing(sqlite3.connect(f"{target.as_uri()}?mode=ro", uri=True)) as db:
-                    for facts in (original, changed):
-                        [input_id] = facts[1]["materializations"]
-                        [record] = db.execute("""
-                            SELECT m.target_schema, m.target_version, m.after_body
+                    for count, facts in enumerate((original, changed)):
+                        [(schema, version, body, confirmation)] = db.execute("""
+                            SELECT m.target_schema, m.target_version, m.after_body, t.confirmation
                             FROM inbox_order_merge m JOIN inbox_terminal t USING (operation)
-                            WHERE json_extract(t.confirmation, '$.applied[0]') = ?
-                        """, [input_id]).fetchall()
-                        schema, version, body = record
+                            WHERE m.before_body IS NOT NULL AND m.changed_rows = ?
+                        """, [count]).fetchall()
+                        assert json.loads(confirmation)["applied"] == facts[1]["materializations"]
                         assert version == digest(body)
                         target_observations.append(dict(target_schema=schema, target_version=version))
                 assert target_observations[0]["target_schema"] == target_observations[1]["target_schema"]
                 assert target_observations[0]["target_version"] != target_observations[1]["target_version"]
-                target_before = target.read_bytes()
             reply = json.loads(export(profile))
             cuts.append(reply["generation"])
             sealed = {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()}
@@ -125,11 +128,13 @@ def publisher(pg, directory, cuts, target_observations):
                 ]
                 for path in [moved[0][1], pg.root / "second-merge.sqlite", pg.root / "missing.sqlite", *damaged]:
                     assert not export(dict(profile, ordered_merge_destination=str(path)), refused=True)
-                assert target.read_bytes() == target_before
+                assert all(path.read_bytes() == data for path, data in target_before.items())
                 assert all(os.fsencode(target) not in data for data in sealed.values())
             assert {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()} == sealed
             assert pg.snapshot(DATABASE) == before
         finally:
+            if reopened_merge is not None:
+                reopened_merge[0].rename(reopened_merge[1])
             for path, hidden in reversed(moved):
                 hidden.rename(path)
 
