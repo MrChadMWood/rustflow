@@ -15,7 +15,13 @@ struct PlacedJson<'a, 'plan> {
 
 enum PlacedGraph<'a, 'plan> {
     Scalar(Option<&'a InvocationId>),
-    Owned(Vec<owned_domain::BoundDomain<'a>>),
+    /// Fixed domains over a scalar graph or a fresh local managed-object
+    /// graph. Objects use the same pins, claims and acceptance as shared
+    /// placed objects; only the admitting grant differs.
+    Owned(
+        Vec<owned_domain::BoundDomain<'a>>,
+        Option<PlacedJson<'a, 'plan>>,
+    ),
     Json(PlacedJson<'a, 'plan>),
     #[cfg(target_os = "linux")]
     Named(NamedSubmission<'a>),
@@ -29,7 +35,22 @@ impl PostgresTasks {
         snapshot: &PolicySnapshot,
         domains: &BTreeMap<String, DomainSpec>,
     ) -> Result<(), Error> {
-        validate_scalar_preview_plan(tasks)?;
+        Self::validate_owned_local_objects(tasks, bindings, snapshot, domains, None)
+    }
+
+    /// Validate an owned proposal whose graph may hand off managed local
+    /// objects. `None` is the scalar graph.
+    pub fn validate_owned_local_objects(
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        snapshot: &PolicySnapshot,
+        domains: &BTreeMap<String, DomainSpec>,
+        objects: Option<&ObjectPlan>,
+    ) -> Result<(), Error> {
+        match objects {
+            None => validate_scalar_preview_plan(tasks)?,
+            Some(objects) => ObjectPlanPins::validate_placed_local(tasks, objects)?,
+        }
         owned_domain::bind(tasks, bindings, snapshot, domains)?;
         Ok(())
     }
@@ -44,7 +65,33 @@ impl PostgresTasks {
         domains: &BTreeMap<String, DomainSpec>,
         expected: i64,
     ) -> Result<OwnedPlacement, Error> {
-        validate_scalar_preview_plan(tasks)?;
+        self.reopen_owned_local_objects(tasks, bindings, snapshot, domains, expected, None)
+            .map(|(owned, _)| owned)
+    }
+
+    /// Reopen an owned graph, including its exact retained object plan and
+    /// input pins. Also return the verified task cut so the caller can
+    /// preflight required managed bytes before any worker claims.
+    pub fn reopen_owned_local_objects(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        snapshot: &PolicySnapshot,
+        domains: &BTreeMap<String, DomainSpec>,
+        expected: i64,
+        objects: Option<&ObjectPlan>,
+    ) -> Result<(OwnedPlacement, Vec<TaskSnapshot>), Error> {
+        let pins = match objects {
+            None => {
+                validate_scalar_preview_plan(tasks)?;
+                None
+            }
+            Some(objects) => Some(ObjectPlanPins::placed_local_json(
+                &self.deployment,
+                tasks,
+                objects,
+            )?),
+        };
         let bound = owned_domain::bind(tasks, bindings, snapshot, domains)?;
         let bindings = encode_bindings(tasks, bindings)?;
         self.inspect_preview(|tx| {
@@ -73,9 +120,12 @@ impl PostgresTasks {
             if proposed.encode_for_activation()? != initial {
                 return Err(Rejection::Conflict.into());
             }
-            verify_replacement(tx, &self.deployment, tasks, &bindings, None)?;
+            if ordinary_object::exists(tx)? != pins.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            let cut = verify_replacement(tx, &self.deployment, tasks, &bindings, pins.as_ref())?;
             owned_domain::verify_domains(&bound, &retained)?;
-            Ok(retained)
+            Ok((retained, cut))
         })
     }
 
@@ -91,7 +141,44 @@ impl PostgresTasks {
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
         validate_scalar_preview_plan(tasks)?;
         let bound = owned_domain::bind(tasks, bindings, snapshot, domains)?;
-        self.configure_preview(tasks, bindings, None, snapshot, PlacedGraph::Owned(bound))
+        self.configure_preview(
+            tasks,
+            bindings,
+            None,
+            snapshot,
+            PlacedGraph::Owned(bound, None),
+        )
+    }
+
+    /// Install a fresh owned graph that hands off managed local objects. The
+    /// object plan, input pins and per-task derived capabilities are the
+    /// same as for a shared placed object graph; every invocation must still
+    /// belong to exactly one domain.
+    pub fn configure_owned_local_objects(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        snapshot: &PolicySnapshot,
+        domains: &BTreeMap<String, DomainSpec>,
+        objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<(i64, BTreeMap<String, String>), Error> {
+        let pins = ObjectPlanPins::placed_local_json(&self.deployment, tasks, objects)?;
+        let bound = owned_domain::bind(tasks, bindings, snapshot, domains)?;
+        self.configure_preview(
+            tasks,
+            bindings,
+            None,
+            snapshot,
+            PlacedGraph::Owned(
+                bound,
+                Some(PlacedJson {
+                    pins,
+                    checked_cut: None,
+                    inputs,
+                }),
+            ),
+        )
     }
 
     /// Atomically install a fresh bound DAG and policy, or replace the policy
@@ -209,7 +296,7 @@ impl PostgresTasks {
         graph: PlacedGraph<'_, '_>,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
         let objects = match &graph {
-            PlacedGraph::Json(json) => Some(json),
+            PlacedGraph::Json(json) | PlacedGraph::Owned(_, Some(json)) => Some(json),
             _ => None,
         };
         let checkpoint = match graph {
@@ -220,7 +307,7 @@ impl PostgresTasks {
         let named = matches!(graph, PlacedGraph::Named(_));
         #[cfg(not(target_os = "linux"))]
         let named = false;
-        if matches!(graph, PlacedGraph::Scalar(_) | PlacedGraph::Owned(_)) {
+        if matches!(graph, PlacedGraph::Scalar(_) | PlacedGraph::Owned(_, None)) {
             validate_scalar_preview_plan(tasks)?;
             let first = tasks[0].invocation;
             validate(first.id.run == RUN && first.output_contract == output_contract())?;
@@ -310,7 +397,7 @@ impl PostgresTasks {
             )?;
             if expected.is_none() {
                 match &graph {
-                    PlacedGraph::Json(json) => {
+                    PlacedGraph::Json(json) | PlacedGraph::Owned(_, Some(json)) => {
                         json.pins.insert(tx, &bindings)?;
                         ordinary_inputs::pin(
                             tx,
@@ -318,13 +405,16 @@ impl PostgresTasks {
                             &tasks[0].invocation.id.revision,
                             json.inputs,
                         )?;
+                        if let PlacedGraph::Owned(domains, _) = &graph {
+                            owned_domain::install(tx, domains, &incarnations)?;
+                        }
                     }
                     #[cfg(target_os = "linux")]
                     PlacedGraph::Named(submission) => {
                         stock_named::insert(tx, &self.deployment, *submission, Some(&bindings))?;
                         snapshot_in(tx, &self.deployment)?;
                     }
-                    PlacedGraph::Scalar(_) | PlacedGraph::Owned(_) => {
+                    PlacedGraph::Scalar(_) | PlacedGraph::Owned(_, None) => {
                         insert_plan_with(tx, tasks, &bindings, |task| {
                             if checkpoint == Some(&task.invocation.id) {
                                 placement::CompletionPin::PreviewDeferral(None)
@@ -332,7 +422,7 @@ impl PostgresTasks {
                                 placement::CompletionPin::PreviewRetry(task.retry)
                             }
                         })?;
-                        if let PlacedGraph::Owned(domains) = &graph {
+                        if let PlacedGraph::Owned(domains, None) = &graph {
                             owned_domain::install(tx, domains, &incarnations)?;
                         }
                     }

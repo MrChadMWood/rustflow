@@ -293,5 +293,6 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
     consumption::validate_history(tx, &copied.namespace)?;
     reconciliation::validate_history(tx, &copied.namespace)?;
     retention_gap::validate_history(tx, &copied.namespace)?;
+    plan_approval::validate_history(tx, &copied.namespace)?;
     Ok(())
 }

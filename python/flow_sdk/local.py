@@ -31,6 +31,8 @@ __all__ = [
     "LocalCommandError",
     "LocalRunIncomplete",
     "RetryTask",
+    "approve_run",
+    "approved_runs",
     "cancel",
     "defer",
     "discover_placement",
@@ -57,8 +59,11 @@ __all__ = [
     "resume_linked",
     "restore_artifact",
     "restore_materialization_artifact",
+    "revoke_run",
     "run",
+    "submit_run",
     "task",
+    "work_approved_runs",
 ]
 
 _SOURCE_LIMIT = 64 * 1024
@@ -118,9 +123,9 @@ _PLACED_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom
 _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
-    "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
-    "without retries on the unconfigured route; "
-    "placement permits only a fixed one-retry policy and no --max-attempts"
+    "PostgreSQL output_codec requires run/resume with --artifact-root; the unconfigured "
+    "route accepts built-in JSON v1 without retries, and placement also accepts trusted "
+    "pickle v1 or a packaged custom codec with only a fixed one-retry policy and no --max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
@@ -2247,7 +2252,7 @@ def _execution_request(
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
-    placed_codecs = ("json",) if postgres else (*_BUILTIN_OBJECT_CODECS, "custom")
+    placed_codecs = (*_BUILTIN_OBJECT_CODECS, "custom")
     if placed_objects and (
         not objects or any(
             entry.get("output_codec", {}).get("id", "json") not in placed_codecs
@@ -2263,8 +2268,10 @@ def _execution_request(
                 plan["tasks"], json_only=postgres or repair_source is not None,
             )
         elif object_postgres and not named:
+            # Configured placement accepts the same trusted codecs on both
+            # local backends; unconfigured PostgreSQL objects stay JSON.
             if any(
-                entry.get("output_codec", {}).get("id", "json") != "json"
+                (not placed_objects and entry.get("output_codec", {}).get("id", "json") != "json")
                 or ("retry" in entry and (not placed_objects or len(entry["retry"]) > 1))
                 for entry in plan["tasks"]
             ):
@@ -2297,7 +2304,7 @@ def _execution_request(
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
-    if not postgres and (placed_objects or named) and (modules := _pinned_codec_modules(plan["tasks"])):
+    if (placed_objects or (named and not postgres)) and (modules := _pinned_codec_modules(plan["tasks"])):
         plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
@@ -2357,8 +2364,10 @@ def _run_request(
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
-        if "domains" in placement and (not postgres or artifact_root is not None):
-            raise ValueError("placement domains require dedicated PostgreSQL scalar execution")
+        if "domains" in placement and not postgres:
+            raise ValueError(
+                "placement domains require dedicated PostgreSQL scalar or managed-object execution"
+            )
     args, frame = _execution_request(
         command,
         source,
@@ -3119,7 +3128,11 @@ def _report(
                 obj = info["object"]
                 if info.keys() != {"status", "worker", "object"}:
                     raise ValueError
-                codec = _check_object_reference(obj, json_only=json_objects_only)
+                # Configured PostgreSQL object reports (with a placement
+                # revision) may carry trusted pickle or custom codecs.
+                codec = _check_object_reference(
+                    obj, json_only=json_objects_only and "placement_revision" not in fields,
+                )
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]
@@ -3182,8 +3195,8 @@ def run(
     YAML accepts the same explicit ``output_codec`` declarations as Python
     with a private artifact root. Pickle requires trusted code and storage and
     the same compatible Python and installed packages on SQLite run/resume.
-    Installed custom codecs require unconfigured SQLite. PostgreSQL managed
-    objects use built-in JSON v1.
+    Installed custom codecs require SQLite or configured placement.
+    Unconfigured PostgreSQL managed objects use built-in JSON v1.
     ``deadline_at_ms`` requires unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
@@ -3207,9 +3220,11 @@ def run(
     bound is per command and does not make an uncertain attempt retryable.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
-    placement can use artifact_root for ordinary built-in JSON v1 on SQLite
-    or local Unix-socket PostgreSQL, or trusted pickle v1 or a trusted packaged
-    custom codec on SQLite, without max_attempts. Both local placement routes also accept a stock named JSON
+    placement can use artifact_root for ordinary built-in JSON v1, trusted
+    pickle v1 or a trusted packaged custom codec on SQLite or local
+    Unix-socket PostgreSQL, without max_attempts. On PostgreSQL, a
+    ``placement["domains"]`` mapping can own scalar or such object tasks.
+    Both local placement routes also accept a stock named JSON
     producer with one or two scalar consumers selecting distinct slots.
     Configured single-output objects
     permits classified retries: SQLite supports bounded fixed or exponential
@@ -3783,9 +3798,10 @@ _PLACEMENT_REFUSALS = (
     "invalid ordinary placement configuration",
     "could not confirm placement activation; inspect the current revision and check "
     "the exact source and capability requirements",
-    "configured placement supports ordinary scalar/control, built-in JSON and stock named "
-    "JSON on local SQLite or dedicated-socket PostgreSQL, trusted pickle on local SQLite, "
-    "and fresh all-required materialization of one standalone producer",
+    "configured placement supports ordinary scalar/control, managed objects (built-in JSON, "
+    "trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or "
+    "dedicated-socket PostgreSQL, and fresh all-required materialization of one standalone "
+    "producer; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
 )
 _PLACEMENT_CAPACITY = (
     "impossible configuration: no compatible profile for ",
@@ -4612,8 +4628,9 @@ def resume(
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.
-    PostgreSQL object plans support only built-in JSON v1 and
-    require the original local CAS bytes for pending consumers.
+    Unconfigured PostgreSQL object plans support only built-in JSON v1.
+    PostgreSQL object plans require the original local CAS bytes for pending
+    consumers.
     For an ordinary YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     For YAML managed objects, pass the original artifact root as well. If placed, pass
@@ -4818,4 +4835,120 @@ def rerun(
         allow_artifacts=artifact_root is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
+    )
+
+
+# Operator-approved ordinary runs in one local PostgreSQL database.
+_APPROVED_RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
+_APPROVED_PLAN_LIMIT = 8
+_APPROVED_SCOPE_ERROR = (
+    "approved runs support ordinary inline scalar Python or YAML tasks with Hold or "
+    "retry_safe loss policy; no retry, deadline, checkpoint, hook, asset, object or placement"
+)
+
+
+def _approved_name(run):
+    if type(run) is not str or _APPROVED_RUN.fullmatch(run) is None:
+        raise ValueError("run must be 1-63 lowercase letters, digits, '_' or '-'")
+    return run
+
+
+def _approved_plan(source, yaml=None):
+    plan = _execution_plan(source, yaml=yaml)
+    tasks = plan["tasks"]
+    if any(
+        key in entry
+        for entry in tasks
+        for key in (
+            "retry", "deadline_at_ms", "deferral", "trigger_rule", "assets", "subsettable",
+            "output_codec", "named_outputs", "input_slots", "resources", "semantic_yield",
+        )
+    ):
+        raise ValueError(_APPROVED_SCOPE_ERROR)
+    return plan
+
+
+def _approved_request(operation, *, source=None, run=None, revision=None, yaml=None,
+                      plans=None, workers=1):
+    args = ["approved-runs", operation, "--postgres"]
+    frame = None
+    if operation in ("submit", "approve"):
+        args.extend(("--run", _approved_name(run)))
+        frame = _encode(_approved_plan(source, yaml))
+    elif operation == "revoke":
+        if not _digest(revision):
+            raise ValueError("revision must be the exact retained sha256 plan revision")
+        args.extend(("--run", _approved_name(run), "--revision", revision))
+    elif operation == "work":
+        if type(workers) is not int or workers not in (1, 2):
+            raise ValueError("workers must be 1 or 2")
+        if type(plans) is not dict or not 0 < len(plans) <= _APPROVED_PLAN_LIMIT:
+            raise ValueError(f"supply 1 to {_APPROVED_PLAN_LIMIT} run plans")
+        entries = []
+        for name, plan_source in plans.items():
+            plan_yaml = None
+            if isinstance(plan_source, tuple):
+                plan_source, plan_yaml = plan_source
+            entries.append({"run": _approved_name(name), "plan": _approved_plan(plan_source, plan_yaml)})
+        frame = json.dumps(
+            {"version": 1, "plans": entries}, ensure_ascii=False, separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        args.extend((*_python_args(), "--workers", str(workers)))
+    elif operation != "status":
+        raise ValueError("unknown approved-run operation")
+    return args, frame
+
+
+def _approved_call(request, *, incomplete_ok=False):
+    result = _native(request, capture=True, diagnostic=True)
+    if result.returncode == 0 or (incomplete_ok and result.returncode == 1):
+        try:
+            return json.loads(result.stdout)
+        except ValueError:
+            raise LocalCommandError("unreadable approved-run response") from None
+    message = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+    raise LocalCommandError(message or "approved-run command failed")
+
+
+def submit_run(source, run, *, yaml=None):
+    """Submit one exact plan as approved-route run ``run`` without approving it.
+
+    The database is selected by RUSTFLOW_POSTGRES_DSN (local Unix socket). A
+    fresh database is initialized for approved runs; such a database holds no
+    stock single-plan run. Resubmitting identical bytes is a no-op.
+    """
+    return _approved_call(_approved_request("submit", source=source, run=run, yaml=yaml))
+
+
+def approve_run(source, run, *, yaml=None):
+    """Deployment operator: submit if needed and approve the exact plan.
+
+    The approval is an immutable PostgreSQL record keyed by namespace, run and
+    revision that pins the exact invocation set. Workers claim the run's tasks
+    only while it is approved and unrevoked, checked in each claim transaction.
+    """
+    return _approved_call(_approved_request("approve", source=source, run=run, yaml=yaml))
+
+
+def revoke_run(run, revision):
+    """Deployment operator: revoke an approval. Later claims refuse without
+    creating an attempt; already admitted attempts keep their fence."""
+    return _approved_call(_approved_request("revoke", run=run, revision=revision))
+
+
+def approved_runs():
+    """Read retained approval and revocation records."""
+    return _approved_call(_approved_request("status"))
+
+
+def work_approved_runs(plans, *, workers=1):
+    """Run ready work across several approved runs with one worker cohort.
+
+    ``plans`` maps each run name to its exact source path (or a
+    ``(source, yaml)`` pair). Returns the report; a run that is not approved
+    is refused at claim with no attempt and reported with ``refused``.
+    """
+    return _approved_call(
+        _approved_request("work", plans=plans, workers=workers), incomplete_ok=True,
     )

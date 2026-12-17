@@ -25,6 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "sealed_json_inbox_group.rs"]
+mod group;
+
 const INBOX: &str = "sealed-json-append-inbox-v1";
 const POLICY: &[u8] = b"rustflow/sealed-json-inbox/append-once-per-materialization/v1";
 const READER: &[u8] = b"rustflow/sealed-json-inbox/verified-landing-bytes/v1";
@@ -38,6 +41,11 @@ pub(in crate::runner) fn execute(
 ) -> Result<u8> {
     if let ("append-inbox-init", [destination]) = (verb, args) {
         return initialize(&reader, destination.as_ref(), uid);
+    }
+    match verb {
+        "append-inbox-init-group" => return group::initialize(root, args, uid, reader),
+        "append-inbox-record-group" => return group::record(root, args, uid, reader),
+        _ => (),
     }
     let (recover, [plan, commit, materialization, incarnation, rest @ ..]) =
         (verb == "append-inbox-recover", args)

@@ -40,6 +40,8 @@ use std::{
     reason = "private shared composition; no installed selector"
 )]
 mod admission;
+#[path = "approved_runs.rs"]
+mod approved_runs;
 #[path = "child.rs"]
 mod child;
 #[cfg(test)]
@@ -161,6 +163,8 @@ pub(crate) enum Error {
     InboxUnconfirmed,
     CaptureConfig,
     CaptureSnapshot,
+    NotApproved,
+    ApprovalConflict,
 }
 
 impl Error {
@@ -177,6 +181,8 @@ impl Error {
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
+            Self::NotApproved => "run has no current approval for this exact plan; no attempt was created",
+            Self::ApprovalConflict => "plan does not match the retained run, its approval, or the approved-run database",
             Self::LinkedResumeMismatch => "linked resume requires the retained target and exact original and pinned repair source",
             Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
@@ -216,7 +222,7 @@ impl Error {
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run, or an exact configured resume of non-owned scalar work (SQLite or dedicated local PostgreSQL) or stock named JSON (SQLite only); checkpoints and assets are unsupported",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, built-in JSON and stock named JSON on local SQLite or dedicated-socket PostgreSQL, trusted pickle on local SQLite, and fresh all-required materialization of one standalone producer",
+            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, managed objects (built-in JSON, trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or dedicated-socket PostgreSQL, and fresh all-required materialization of one standalone producer; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
@@ -1104,6 +1110,10 @@ fn command() -> Result<u8> {
             args.next();
             return materialize::run(args);
         }
+        Some("approved-runs") => {
+            args.next();
+            return approved_runs::execute(args);
+        }
         Some("inspect-materialization") => {
             args.next();
             return materialize::inspect(args);
@@ -1479,7 +1489,8 @@ fn command() -> Result<u8> {
                         || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
-                        || !plan.is_json_object_plan()
+                        || !(plan.is_json_object_plan()
+                            || (plan.placement.is_some() && plan.is_placed_object_plan()))
                         || plan.has_extended_retry()
                         || (plan.placement.is_none()
                             && plan.tasks.iter().any(|task| task.retry.is_some()))))
@@ -1517,11 +1528,16 @@ fn command() -> Result<u8> {
                 .as_ref()
                 .is_some_and(placement::Config::has_owned_domains)
                 && (!matches!(backend, Backend::Postgres)
-                    || plan.artifacts
-                    || plan.has_objects()
                     || plan.has_named()
                     || plan.has_deferral()
-                    || artifact_root.is_some())
+                    || stop_after_attempt
+                    // Owned scalar graphs have no artifact root. Owned object
+                    // graphs use the placed local managed-object route.
+                    || if plan.has_objects() {
+                        !plan.is_placed_object_plan() || artifact_root.is_none()
+                    } else {
+                        plan.artifacts || artifact_root.is_some()
+                    })
             {
                 return Err(Error::PlacementUnsupported);
             }
@@ -1541,7 +1557,7 @@ fn command() -> Result<u8> {
                 .as_ref()
                 .map(|config| {
                     let sqlite = matches!(backend, Backend::Sqlite(_));
-                    let placed_objects = (plan.has_named() || plan.is_placed_object_plan(sqlite))
+                    let placed_objects = (plan.has_named() || plan.is_placed_object_plan())
                         && artifact_root.is_some()
                         && !stop_after_attempt;
                     if (!placed_objects && (plan.artifacts || artifact_root.is_some()))
@@ -1624,7 +1640,13 @@ fn command() -> Result<u8> {
                     let endpoint = SocketEndpoint::from_env()?;
                     if let Some(owned) = prepared.as_ref().filter(|config| config.domains.is_some())
                     {
-                        return scalar_postgres::run_owned(&endpoint, &python, mode, &graph, owned);
+                        return scalar_postgres::run_owned(
+                            &endpoint,
+                            &python,
+                            mode,
+                            (&graph, &plan, artifact_root.as_deref()),
+                            owned,
+                        );
                     }
                     if let Some(incarnation) = expected_incarnation {
                         let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;

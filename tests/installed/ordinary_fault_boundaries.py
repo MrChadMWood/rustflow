@@ -1,0 +1,712 @@
+"""Single-host installed fault boundaries for ordinary tasks.
+
+Lanes (select exactly one, optionally with ``--postgres``):
+
+* ``--cancel-race``: cancellation races the body's return and native acceptance
+  on fresh stores. Every task has one defined winner, the cancel acknowledgement
+  agrees with the durable state, and a dispatched task is never reported as a
+  completed (``cancelled``) cancellation.
+* ``--paused-worker``: SIGSTOP the installed native coordinator while its body
+  runs, let its claim expire, continue the run from a second process (default
+  Hold, or opted-in retry-safe replacement), then SIGCONT the original. Its old
+  result is never accepted and the current outcome is unchanged.
+* ``--backend-loss`` (PostgreSQL only): crash or freeze the disposable server
+  while a body runs. The worker does not publish, does not report success and
+  does not start dependents; after the server returns the original attempt is
+  held (or its exact commit is found), never silently repeated.
+
+Process-level fault injection only, on one Linux host.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
+from time import monotonic, sleep, time_ns
+
+from local_preview import NO_VALUE, ROOT, SENTINELS, check_report, command, require
+from postgres_preview import Journey
+from preview_matrix import POSTGRES_IMAGE
+
+BARRIER = '''\
+from os import getpid
+from pathlib import Path
+from time import monotonic, sleep
+
+from flow_sdk.local import task
+
+
+def mark(name):
+    with Path(name).open("ab") as marker:
+        marker.write(b"once\\n")
+
+
+def gate(name, limit):
+    until = monotonic() + limit
+    while not Path("release").exists():
+        if monotonic() >= until:
+            raise RuntimeError("fixture barrier timed out: " + name)
+        sleep(0.002)
+'''
+
+RACE = BARRIER + '''
+
+@task
+def target():
+    mark("target.entered")
+    gate("target", 30)
+    mark("target.returned")
+    return 11
+
+
+@task(inputs={"value": "target"})
+def child(value):
+    mark("child.effect")
+    return value + 1
+'''
+
+# The producer returns a value unique to each execution, so the accepted value
+# identifies which execution won.
+PAUSED = BARRIER + '''
+
+@task
+def a_seed():
+    mark("a_seed.effect")
+    return False
+
+
+@task(inputs={{"flag": "a_seed"}}{options})
+def producer(flag):
+    assert flag is False
+    mark("producer.effect")
+    count = len(Path("producer.effect").read_bytes().splitlines())
+    Path("producer.%d.pid" % count).write_text(str(getpid()), encoding="ascii")
+    gate("producer", {limit})
+    mark("producer.returned")
+    return 100 + count
+
+
+@task(inputs={{"value": "producer"}})
+def consumer(value):
+    mark("consumer.effect")
+    return value
+
+
+@task(inputs={{"flag": "a_seed"}})
+def z_independent(flag):
+    mark("z_independent.effect")
+    return 42
+'''
+
+LEASE_MS = 35_000
+
+
+def now_ms():
+    return time_ns() // 1_000_000
+
+
+def lines(path):
+    return len(path.read_bytes().splitlines()) if path.exists() else 0
+
+
+def wait_until(ready, label, timeout, proc=None):
+    until = monotonic() + timeout
+    while not ready():
+        if proc is not None and proc.poll() is not None:
+            out, err = proc.communicate()
+            raise AssertionError(f"runner exited ({proc.returncode}) before {label}: {err!r}")
+        require(monotonic() < until, f"timed out waiting for {label}")
+        sleep(0.005)
+
+
+def leak_free(label, *streams, sentinels=SENTINELS):
+    for stream in streams:
+        require(not any(token in stream for token in sentinels), f"{label}: sentinel leaked")
+
+
+class Store:
+    """One fresh store for one journey, on either backend."""
+
+    def __init__(self, backend, cwd, storage, env, facts, snapshot, sentinels):
+        self.backend = backend
+        self.cwd = cwd
+        self.storage = storage
+        self.env = env
+        self.facts = facts
+        self.snapshot = snapshot
+        self.sentinels = sentinels
+
+    def invoke(self, label, argv, *, code=0, cwd=None):
+        result = subprocess.run(
+            argv, cwd=cwd or self.cwd, env=self.env, capture_output=True,
+            timeout=150, check=False,
+        )
+        out = result.stdout.decode("utf-8", errors="replace")
+        err = result.stderr.decode("utf-8", errors="replace")
+        leak_free(label, out, err, sentinels=self.sentinels)
+        codes = code if isinstance(code, tuple) else (code,)
+        require(
+            result.returncode in codes,
+            f"{label}: expected exit {code}, got {result.returncode}\nstdout: {out}\nstderr: {err}",
+        )
+        return out
+
+    def popen(self, argv):
+        return subprocess.Popen(
+            argv, cwd=self.cwd, env=self.env, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+
+class Sqlite:
+    name = "SQLite"
+
+    def __init__(self, root, wheel):
+        self.root = root
+        self.env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+        venv = root / "venv"
+        command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, self.env)
+        self.env["PATH"] = os.pathsep.join((str(venv / "bin"), os.defpath))
+        command(
+            "install wheel",
+            [venv / "bin/python", "-I", "-m", "pip", "--isolated",
+             "--disable-pip-version-check", "install", "--no-index", wheel],
+            root, self.env,
+        )
+        self.flow = venv / "bin/flow"
+
+    def store(self, name):
+        cwd = self.root / name
+        cwd.mkdir()
+        db = cwd / "run.sqlite"
+
+        def facts():
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                conn.execute("BEGIN")
+                attempts = {}
+                for task, epoch, state, deadline in conn.execute(
+                    "SELECT task, epoch, state, deadline FROM attempt ORDER BY task, epoch"
+                ):
+                    attempts.setdefault(task, []).append((epoch, state, deadline))
+                receipts = {
+                    task: (epoch, commit)
+                    for task, epoch, commit in conn.execute(
+                        "SELECT task, epoch, commit_id FROM accepted"
+                    )
+                }
+                return attempts, receipts
+
+        def snapshot():
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                return tuple(conn.iterdump())
+
+        def writable():
+            # A stopped coordinator must not be holding the SQLite writer lock.
+            with closing(sqlite3.connect(db, timeout=0.2, isolation_level=None)) as conn:
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError:
+                    return False
+                conn.execute("ROLLBACK")
+                return True
+
+        store = Store(self, cwd, ["--db", db], self.env, facts, snapshot, SENTINELS)
+        store.quiescent = writable
+        return store
+
+
+class Postgres:
+    name = "PostgreSQL"
+
+    def __init__(self, root, wheel, image, *, persistent=False):
+        docker = shutil.which("docker")
+        require(docker is not None, "Docker with a cached PostgreSQL 16 image is required")
+        require(
+            len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+            "set TMPDIR to a shorter path for Unix sockets",
+        )
+        self.root = root
+        self.journey = Journey(root, Path(docker).resolve())
+        self.journey.install(wheel)
+        self.flow = self.journey.flow
+        self.image = image
+        self.persistent = persistent
+
+    def server(self):
+        return self.journey.server(self.image, persistent=self.persistent)
+
+    def store(self, name):
+        pg = self.journey
+        cwd = self.root / name
+        cwd.mkdir()
+        db = "fault_" + name.replace("-", "_")
+        pg.sql("postgres", f"CREATE DATABASE {db}")
+
+        def facts():
+            raw = json.loads(pg.sql(db, """
+                SELECT json_build_object(
+                    'attempts', (SELECT coalesce(jsonb_agg(jsonb_build_array(
+                        task, epoch, state, deadline_ms) ORDER BY task, epoch), '[]')
+                        FROM flow_native_v1.attempt),
+                    'receipts', (SELECT coalesce(jsonb_agg(jsonb_build_array(
+                        c.task, a.epoch, c.commit_id)), '[]')
+                        FROM flow_native_v1.acceptance c
+                        JOIN flow_native_v1.attempt a ON a.id = c.attempt))
+            """))
+            attempts = {}
+            for task, epoch, state, deadline in raw["attempts"]:
+                attempts.setdefault(task, []).append((epoch, state, deadline))
+            return attempts, {task: (epoch, commit) for task, epoch, commit in raw["receipts"]}
+
+        def quiescent():
+            # No other session of this database may be inside a transaction.
+            busy = pg.sql(db, (
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                "AND pid <> pg_backend_pid() AND state <> 'idle'"
+            )).strip()
+            return busy == "0"
+
+        store = Store(
+            self, cwd, ["--postgres"], pg.flow_env(db), facts, lambda: pg.snapshot(db),
+            pg.sentinels,
+        )
+        store.quiescent = quiescent
+        store.database = db
+        return store
+
+
+def coordinator(proc, flow):
+    """The installed flow CLI's single native child, pinned and checked."""
+    children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+    pids = children.read_text().split()
+    require(len(pids) == 1, "expected one coordinator child of flow")
+    pid = int(pids[0])
+    fd = os.pidfd_open(pid)
+    try:
+        exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
+        require(
+            exe.name == "flow-local" and exe.is_relative_to(flow.parents[1]),
+            "refusing to signal a process outside the installed engine",
+        )
+        require(children.read_text().split() == pids, "coordinator changed")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+# --- R32-P15: cancellation races completion -------------------------------
+
+# "before": the run settles before cancellation starts (completion must win).
+# "after": the cancel acknowledgement is received before the body may return
+# (cancellation must win). Numeric offsets start cancel, then release the body
+# after that many seconds; negative ones release first.
+RACE_OFFSETS = ("before", "after", -0.01, 0.0, 0.03, 0.05, 0.06, 0.065, 0.07, 0.075,
+                0.08, 0.085, 0.09, 0.1, 0.12, 0.15, 0.25, 0.5)
+
+
+def race_once(backend, index, offset):
+    store = backend.store(f"race-{index:02d}")
+    flow, cwd = backend.flow, store.cwd
+    source = cwd / "dag.py"
+    source.write_text(RACE, encoding="utf-8")
+    run = store.popen([flow, "run", source, *store.storage, "--workers", "1"])
+    cancel_argv = [flow, "cancel", "target", *store.storage]
+    try:
+        wait_until((cwd / "target.entered").exists, "target body entry", 20, run)
+        if offset == "before":
+            (cwd / "release").touch()
+            run_out, run_err = run.communicate(timeout=60)
+            ack = store.invoke("cancel after settlement", cancel_argv)
+        elif offset == "after":
+            ack = store.invoke("cancel before return", cancel_argv)
+            require(not (cwd / "target.returned").exists(), "body returned before release")
+            (cwd / "release").touch()
+            run_out, run_err = run.communicate(timeout=60)
+        else:
+            if offset < 0:
+                (cwd / "release").touch()
+                sleep(-offset)
+                racer = store.popen(cancel_argv)
+            else:
+                racer = store.popen(cancel_argv)
+                sleep(offset)
+                (cwd / "release").touch()
+            out, err = racer.communicate(timeout=60)
+            leak_free("racing cancel", out.decode(), err.decode(), sentinels=store.sentinels)
+            require(racer.returncode == 0, f"racing cancel failed: {err!r}")
+            ack = out.decode()
+            run_out, run_err = run.communicate(timeout=60)
+    finally:
+        (cwd / "release").touch()
+        if run.poll() is None:
+            try:
+                run.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                run.kill()
+                run.communicate()
+    run_out, run_err = run_out.decode(), run_err.decode()
+    leak_free("racing run", run_out, run_err, sentinels=store.sentinels)
+    ack = json.loads(ack)
+    require(
+        ack.keys() == {"version", "task", "disposition"} and ack["version"] == 1
+        and ack["task"] == "target",
+        f"invalid acknowledgement {ack}",
+    )
+    winner = ack["disposition"]
+    # A dispatched task can never be acknowledged as cancelled before dispatch.
+    require(winner in ("held", "already_accepted"), f"dispatched task acknowledged {winner}")
+    inspect = [flow, "inspect", *store.storage]
+    attempts, receipts = store.facts()
+    require(
+        [row[0] for row in attempts["target"]] == [1],
+        "the race created another target attempt",
+    )
+    require(lines(cwd / "target.entered") == 1, "target body ran more than once")
+    if winner == "already_accepted":
+        expected = {"target": ("succeeded", 11), "child": ("succeeded", 12)}
+        require(run.returncode == 0, f"accepted run exited {run.returncode}: {run_err}")
+        check_report(run_out, expected)
+        require(
+            receipts.keys() == {"target", "child"} and receipts["target"][0] == 1,
+            "accepted winner is missing its epoch-one receipt",
+        )
+        require(lines(cwd / "child.effect") == 1, "dependent did not run exactly once")
+    else:
+        expected = {"target": ("held", NO_VALUE), "child": ("blocked", NO_VALUE)}
+        # The original runner reports the refused late publication, never success.
+        require(run.returncode in (1, 2), f"cancelled run exited {run.returncode}")
+        if run_out.strip():
+            check_report(run_out, expected)
+        require("target" not in receipts, "late result accepted after cancellation won")
+        require(not (cwd / "child.effect").exists(), "dependent ran after cancellation won")
+        require(
+            attempts["target"][0][1] not in ("accepted", "complete"),
+            "cancelled attempt recorded as accepted",
+        )
+    reported = check_report(store.invoke("inspect race", inspect, code=(0, 1)), expected)
+    retained = store.snapshot()
+    repeat = json.loads(store.invoke("repeat cancel", cancel_argv))
+    require(repeat == ack, "repeated cancellation changed the acknowledged winner")
+    require(
+        check_report(store.invoke("reinspect race", inspect, code=(0, 1)), expected) == reported
+        and store.snapshot() == retained,
+        "repeated cancellation or inspection changed state",
+    )
+    return winner
+
+
+def cancel_race(backend):
+    winners = {}
+    for index, offset in enumerate(RACE_OFFSETS):
+        winner = race_once(backend, index, offset)
+        winners[str(offset)] = winner
+        if offset == "before":
+            require(winner == "already_accepted", "settled task was not already accepted")
+        elif offset == "after":
+            require(winner == "held", "acknowledged cancellation lost to a later return")
+    print(f"cancel-race {backend.name} winners={json.dumps(winners)}", flush=True)
+
+
+# --- R32-P02: a paused worker loses its claim, then returns ---------------
+
+def paused_worker(backend, *, retry_safe):
+    name = "paused-retry-safe" if retry_safe else "paused-hold"
+    store = backend.store(name)
+    flow, cwd = backend.flow, store.cwd
+    source = cwd / "dag.py"
+    source.write_text(
+        PAUSED.format(options=', loss_policy="retry_safe"' if retry_safe else "", limit=150),
+        encoding="utf-8",
+    )
+    args = [source, *store.storage, "--workers", "1"]
+    inspect = [flow, "inspect", *store.storage]
+    original = store.popen([flow, "run", *args])
+    fd = None
+    stopped = False
+    try:
+        wait_until((cwd / "producer.1.pid").exists, "original producer body", 30, original)
+        fd = coordinator(original, flow)
+        for _ in range(20):
+            signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            stopped = True
+            sleep(0.2)
+            if store.quiescent():
+                break
+            signal.pidfd_send_signal(fd, signal.SIGCONT)
+            stopped = False
+            sleep(0.3)
+        require(stopped, "could not pause the coordinator outside a transaction")
+        paused_at = now_ms()
+        attempts, receipts = store.facts()
+        first = attempts["producer"]
+        require(
+            len(first) == 1 and first[0][0] == 1 and receipts.keys() == {"a_seed"},
+            "unexpected native state before the pause",
+        )
+        deadline = first[0][2]
+        require(paused_at < deadline <= paused_at + LEASE_MS, "no live claim at pause")
+        # The claim expires while its owner is stopped; no renewal can happen.
+        wait_until(lambda: now_ms() > deadline + 500, "claim expiry while paused", 45)
+        require(store.facts()[0]["producer"] == first, "a stopped owner renewed its claim")
+        if retry_safe:
+            # Let any execution return immediately once it is running.
+            (cwd / "release").touch()
+            expected = {
+                "a_seed": ("succeeded", False), "producer": ("succeeded", 102),
+                "consumer": ("succeeded", 102), "z_independent": ("succeeded", 42),
+            }
+            report = store.invoke("replace expired claim", [flow, "resume", *args])
+        else:
+            expected = {
+                "a_seed": ("succeeded", False), "producer": ("held", NO_VALUE),
+                "consumer": ("blocked", NO_VALUE), "z_independent": ("succeeded", 42),
+            }
+            report = store.invoke("hold expired claim", [flow, "resume", *args], code=1)
+        check_report(report, expected)
+        settled = store.facts()
+        if retry_safe:
+            require(
+                [row[0] for row in settled[0]["producer"]] == [1, 2]
+                and settled[1]["producer"][0] == 2,
+                "replacement did not accept epoch two",
+            )
+            require(lines(cwd / "producer.effect") == 2, "replacement did not run once")
+        else:
+            require("producer" not in settled[1], "held producer has a receipt")
+            require(not (cwd / "release").exists(), "fixture released the held body early")
+            (cwd / "release").touch()
+        retained = store.snapshot()
+        # The original owner returns, with its body able (or already done) to
+        # return value 101 from the expired epoch.
+        signal.pidfd_send_signal(fd, signal.SIGCONT)
+        stopped = False
+        out, err = original.communicate(timeout=90)
+    finally:
+        (cwd / "release").touch()
+        if fd is not None:
+            if stopped:
+                signal.pidfd_send_signal(fd, signal.SIGCONT)
+            os.close(fd)
+        if original.poll() is None:
+            try:
+                original.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                original.kill()
+                original.communicate()
+    out, err = out.decode(), err.decode()
+    leak_free("returned owner", out, err, sentinels=store.sentinels)
+    require(original.returncode != 0, "returned stale owner reported success")
+    if out.strip():
+        # Any report is a projection of the current authority, not its own value.
+        check_report(out, expected)
+    wait_until(lambda: (cwd / "producer.returned").exists(), "stale body return", 30)
+    require(
+        store.facts() == settled and store.snapshot() == retained,
+        "the returned stale owner changed native state",
+    )
+    final = check_report(store.invoke("inspect after return", inspect, code=(0, 1)), expected)
+    effects = {p.stem: lines(p) for p in cwd.glob("*.effect")}
+    require(
+        effects == {
+            "a_seed": 1, "producer": 2 if retry_safe else 1, "z_independent": 1,
+            **({"consumer": 1} if retry_safe else {}),
+        },
+        f"unexpected executions {effects}",
+    )
+    print(
+        f"paused-worker {backend.name} retry_safe={retry_safe} stale_exit={original.returncode} "
+        f"stale_diagnostic={err.strip().splitlines()[-1:]!r} "
+        f"final={json.dumps({k: v['status'] for k, v in final.items()})}",
+        flush=True,
+    )
+
+
+# --- R32-P22: the backend becomes unreachable -----------------------------
+
+LOSS = BARRIER + '''
+
+@task
+def a_seed():
+    mark("a_seed.effect")
+    return False
+
+
+@task(inputs={"flag": "a_seed"})
+def producer(flag):
+    mark("producer.effect")
+    gate("producer", {limit})
+    mark("producer.returned")
+    return 99
+
+
+@task(inputs={"value": "producer"})
+def consumer(value):
+    mark("consumer.effect")
+    return value
+
+
+@task(inputs={"flag": "a_seed"})
+def z_independent(flag):
+    mark("z_independent.effect")
+    return 42
+'''
+
+
+def backend_loss(backend, mode):
+    pg = backend.journey
+    store = backend.store(f"loss-{mode}")
+    flow, cwd = backend.flow, store.cwd
+    source = cwd / "dag.py"
+    source.write_text(LOSS.replace("{limit}", "150"), encoding="utf-8")
+    args = [source, *store.storage, "--workers", "1"]
+    docker = pg.docker
+    run = store.popen([flow, "run", *args])
+    down = False
+    try:
+        wait_until((cwd / "producer.effect").exists, "producer body entry", 30, run)
+        before = store.facts()
+        require(
+            before[1].keys() == {"a_seed"} and before[0]["producer"][0][:2] == (1, "active"),
+            "unexpected state before backend loss",
+        )
+        if mode == "crash":
+            pg.command("crash PostgreSQL", [*docker, "kill", pg.name])
+        else:
+            pg.command("freeze PostgreSQL", [*docker, "pause", pg.name])
+        down = True
+        lost_at = monotonic()
+        if mode == "freeze-return":
+            # The body returns while the backend is frozen: completion cannot
+            # be acknowledged and must not be reported or built upon.
+            (cwd / "release").touch()
+        out, err = run.communicate(timeout=120)
+        stopped_after = monotonic() - lost_at
+    finally:
+        if down:
+            if mode == "crash":
+                pg.command("restart PostgreSQL", [*docker, "start", pg.name])
+            else:
+                pg.command("thaw PostgreSQL", [*docker, "unpause", pg.name])
+            pg.wait_for_server()
+        released_early = (cwd / "release").exists()
+        (cwd / "release").touch()
+        if run.poll() is None:
+            run.kill()
+            run.communicate()
+    out, err = out.decode(), err.decode()
+    leak_free("runner during backend loss", out, err, sentinels=store.sentinels)
+    require(run.returncode not in (0,), "runner reported success without its backend")
+    require(not out.strip(), f"runner published a report without its backend: {out}")
+    require(stopped_after < LEASE_MS / 1000 + 30, "runner did not stop within its bounded budget")
+    require(not (cwd / "consumer.effect").exists(), "dependent started without verified acceptance")
+    require(not (cwd / "z_independent.effect").exists(), "new work admitted without the backend")
+    if not released_early:
+        # The gated body was owned by the lost worker. It must have been stopped
+        # rather than left to return a value no one can verify.
+        sleep(1.0)
+        require(not (cwd / "producer.returned").exists(), "lost worker left its body running")
+
+    attempts, receipts = store.facts()
+    require(len(attempts["producer"]) == 1, "backend loss created another producer attempt")
+    accepted = "producer" in receipts
+    if accepted:
+        # Only possible when the frozen server applies an already sent, fence-
+        # valid completion after it thaws: the exact original commit, epoch 1.
+        require(mode == "freeze-return" and receipts["producer"][0] == 1,
+                "producer accepted outside its original commit")
+    inspect = [flow, "inspect", *store.storage]
+    pending = check_report(store.invoke("inspect after backend return", inspect, code=(0, 1)),
+                           {"a_seed": ("succeeded", False),
+                            "producer": ("succeeded", 99) if accepted else ("pending", NO_VALUE),
+                            "consumer": ("pending", NO_VALUE),
+                            "z_independent": ("pending", NO_VALUE)})
+    del pending
+    # Default Hold: continuing after the backend returns waits out the original
+    # claim, then holds it. Independent work proceeds; nothing repeats.
+    if accepted:
+        expected = {"a_seed": ("succeeded", False), "producer": ("succeeded", 99),
+                    "consumer": ("succeeded", 99), "z_independent": ("succeeded", 42)}
+        code = 0
+    else:
+        expected = {"a_seed": ("succeeded", False), "producer": ("held", NO_VALUE),
+                    "consumer": ("blocked", NO_VALUE), "z_independent": ("succeeded", 42)}
+        code = 1
+    check_report(store.invoke("continue after backend return", [flow, "resume", *args], code=code),
+                 expected)
+    attempts, receipts = store.facts()
+    require(
+        [row[0] for row in attempts["producer"]] == [1]
+        and (("producer" in receipts) == accepted),
+        "continuation repeated or published the producer",
+    )
+    effects = {p.stem: lines(p) for p in cwd.glob("*.effect")}
+    require(
+        effects == {"a_seed": 1, "producer": 1, "z_independent": 1,
+                    **({"consumer": 1} if accepted else {})},
+        f"unexpected executions {effects}",
+    )
+    print(
+        f"backend-loss {mode} runner_exit={run.returncode} stopped_after_s={stopped_after:.1f} "
+        f"diagnostic={err.strip().splitlines()[-1:]!r} "
+        f"accepted_original={accepted} body_returned={(cwd / 'producer.returned').exists()}",
+        flush=True,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    lane = parser.add_mutually_exclusive_group(required=True)
+    lane.add_argument("--cancel-race", action="store_true")
+    lane.add_argument("--paused-worker", action="store_true")
+    lane.add_argument("--backend-loss", action="store_true")
+    parser.add_argument("--postgres", action="store_true", help="use disposable socket-only PG16")
+    parser.add_argument("--image", default=POSTGRES_IMAGE, help="cached PG16 image")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    if args.backend_loss and not args.postgres:
+        parser.error("--backend-loss requires --postgres")
+    lane = "cancel race" if args.cancel_race else "paused worker" if args.paused_worker else "backend loss"
+    label = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-fault-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+
+            def lanes(backend):
+                if args.cancel_race:
+                    cancel_race(backend)
+                elif args.paused_worker:
+                    paused_worker(backend, retry_safe=False)
+                    paused_worker(backend, retry_safe=True)
+                else:
+                    for mode in ("crash", "freeze", "freeze-return"):
+                        backend_loss(backend, mode)
+
+            if args.postgres:
+                backend = Postgres(root, wheel, args.image, persistent=args.backend_loss)
+                with backend.server():
+                    lanes(backend)
+            else:
+                lanes(Sqlite(root, wheel))
+    except (AssertionError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError) as error:
+        print(f"FAIL installed {lane} ({label}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed {lane} ({label}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

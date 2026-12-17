@@ -169,6 +169,40 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    runs = commands.add_parser(
+        "runs",
+        help="operator-approved ordinary runs in one local PostgreSQL database",
+        description=(
+            "Submit, approve, revoke and work operator-approved ordinary runs. One deployment "
+            "operator owns approval for the database; claims require a current approval."
+        ),
+        allow_abbrev=False,
+    )
+    runs_commands = runs.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("submit", "submit one exact plan as a run without approving it"),
+        ("approve", "submit if needed and approve one exact plan for a run"),
+    ):
+        operation = runs_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+        operation.add_argument("--run", required=True, metavar="NAME")
+        _add_yaml(operation)
+        operation.add_argument("--postgres", action="store_true", required=True)
+    revoke = runs_commands.add_parser("revoke", help="revoke one run approval", allow_abbrev=False)
+    revoke.add_argument("--run", required=True, metavar="NAME")
+    revoke.add_argument("--revision", required=True, metavar="SHA256")
+    revoke.add_argument("--postgres", action="store_true", required=True)
+    status = runs_commands.add_parser("status", help="read approval records", allow_abbrev=False)
+    status.add_argument("--postgres", action="store_true", required=True)
+    work = runs_commands.add_parser(
+        "work", help="claim ready work across the supplied approved runs", allow_abbrev=False,
+    )
+    work.add_argument(
+        "--plan", nargs=2, action="append", required=True, metavar=("NAME", "SOURCE"),
+        help="one run and its exact original source (repeat, at most 8)",
+    )
+    work.add_argument("--postgres", action="store_true", required=True)
+    work.add_argument("--workers", type=int, choices=(1, 2), default=1)
     asset_yaml = commands.add_parser(
         "validate-asset-yaml", help="validate an AssetWorkflow YAML file without running it",
         allow_abbrev=False,
@@ -290,12 +324,12 @@ def main(argv=None):
         ("scheduled-wake", "accept one explicit wake for the registered occurrence"),
         ("scheduled-poll", "hand off or resolve one exact retained capture occurrence"),
         ("append-inbox-init", "create a private SQLite materialization inbox"),
-        ("append-inbox-record", "record an exact sealed JSON landing once in the inbox"),
+        ("append-inbox-record", "record an exact sealed JSON landing (or a declared group) once in the inbox"),
         ("append-inbox-recover", "hold an expired inbox delivery without reapplying it"),
         ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
         ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
         ("ordered-placement", "activate one placement revision for the PostgreSQL ordered destinations"),
-        ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
+        ("ordered-deliver", "deliver one exact PostgreSQL orders landing (or a declared group) to the bound inbox"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
         ("ordered-reconcile", "confirm an authorized held delivery from its original local inbox receipt"),
@@ -335,10 +369,18 @@ def main(argv=None):
         elif verb.startswith("append-inbox-"):
             if verb != "append-inbox-recover":
                 operation.add_argument("--destination", metavar="INBOX", required=True)
+                operation.add_argument(
+                    "--grouped", action="store_true",
+                    help="declare (init) or use an atomic source-order group target instead of strict per-landing delivery",
+                )
+            # Repeat --plan/--commit/--materialization once per group member in
+            # source order. Strict delivery, recovery and grouped init name exactly one.
+            operation.add_argument("--plan", metavar="FILE", action="append",
+                                   required=verb != "append-inbox-init")
+            operation.add_argument("--commit", action="append", required=verb != "append-inbox-init")
+            operation.add_argument("--materialization", action="append",
+                                   required=verb != "append-inbox-init")
             if verb != "append-inbox-init":
-                operation.add_argument("--plan", metavar="FILE", required=True)
-                operation.add_argument("--commit", required=True)
-                operation.add_argument("--materialization", required=True)
                 operation.add_argument("--target-incarnation", required=True)
         elif verb == "ordered-sensor-wake":
             operation.add_argument("--plan", metavar="FILE", required=True, help="initial bound owner capture plan")
@@ -357,12 +399,18 @@ def main(argv=None):
                                           help="append fixed nullable-currency audit rows")
             destination_mode.add_argument("--merge-orders", action="store_true",
                                           help="merge one order into the fixed local business row")
+            destination_mode.add_argument(
+                "--grouped", action="store_true",
+                help="declare (init) or use an atomic source-order group contract on the plain inbox",
+            )
             if verb in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
                 operation.add_argument("--destination", metavar="INBOX", required=True)
             if verb != "ordered-init":
                 operation.add_argument("--target-incarnation", required=True)
                 operation.add_argument("--cut", type=int, required=True)
                 operation.add_argument("--prior-plan", metavar="FILE")
+                operation.add_argument("--group-plan", metavar="FILE", action="append", default=[],
+                                       help="further group member landing plan in source order (with --grouped)")
                 operation.add_argument("--reader", metavar="VERSION",
                                        help="exact historical reader: orders-v1 or orders-v2")
                 operation.add_argument("--sensor-evaluation", help="require this retained merge sensor handoff")
@@ -1078,6 +1126,31 @@ def main(argv=None):
             print(f"flow: {exc}", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
+    if options.command == "runs":
+        try:
+            if options.operation == "work":
+                names = [name for name, _ in options.plan]
+                if len(set(names)) != len(names):
+                    raise ValueError("each --plan run name must be distinct")
+                request = local._approved_request(
+                    "work", plans=dict(options.plan), workers=options.workers,
+                )
+            else:
+                request = local._approved_request(
+                    options.operation,
+                    source=getattr(options, "source", None),
+                    run=getattr(options, "run", None),
+                    revision=getattr(options, "revision", None),
+                    yaml=getattr(options, "yaml", None),
+                )
+            status = local._native(request, capture=False).returncode
+        except (ValueError, local.LocalCommandError) as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        except OSError:
+            print("flow: cannot read local source", file=sys.stderr)
+            return 2
+        return status if status >= 0 else 128 - status
     if options.command == "run":
         if options.retained is None:
             if options.source is None:
@@ -1650,11 +1723,31 @@ def main(argv=None):
                         marker, frame = _read_declaration(options.declaration)
                         args.append(marker)
             elif options.operation.startswith("append-inbox-"):
-                if options.operation != "append-inbox-init":
-                    args.extend((os.path.abspath(options.plan), options.commit, options.materialization,
-                                 options.target_incarnation))
-                if options.operation != "append-inbox-recover":
-                    args.append(os.path.abspath(options.destination))
+                grouped = getattr(options, "grouped", False)
+                members = list(zip(options.plan or (), options.commit or (), options.materialization or ()))
+                counts = {len(options.plan or ()), len(options.commit or ()), len(options.materialization or ())}
+                if len(counts) != 1:
+                    raise ValueError("--plan, --commit and --materialization must be repeated together")
+                if options.operation == "append-inbox-init" and not grouped and members:
+                    raise ValueError("a strict inbox target takes no origin landing; use --grouped")
+                if (options.operation == "append-inbox-init" and grouped or
+                        options.operation != "append-inbox-init" and not grouped) and len(members) != 1:
+                    raise ValueError("expected exactly one --plan, --commit and --materialization")
+                if grouped and not members:
+                    raise ValueError("a grouped target requires member landings")
+                if grouped:
+                    args[1] = f"{options.operation}-group"
+                if options.operation == "append-inbox-record" and grouped:
+                    args.extend((options.target_incarnation, os.path.abspath(options.destination)))
+                    for plan, commit, materialization in members:
+                        args.extend((os.path.abspath(plan), commit, materialization))
+                else:
+                    for plan, commit, materialization in members:
+                        args.extend((os.path.abspath(plan), commit, materialization))
+                    if options.operation != "append-inbox-init":
+                        args.append(options.target_incarnation)
+                    if options.operation != "append-inbox-recover":
+                        args.append(os.path.abspath(options.destination))
             elif options.operation == "ordered-sensor-wake":
                 args.extend(("merge-orders", options.reader, os.path.abspath(options.plan),
                              options.target_incarnation, str(options.cut), str(options.expected_revision)))
@@ -1676,6 +1769,12 @@ def main(argv=None):
                     if getattr(options, "sensor_evaluation", None):
                         raise ValueError("--worker-incarnation cannot be combined with --sensor-evaluation")
                     args.extend(("placed-worker", worker))
+                group_plans = getattr(options, "group_plan", [])
+                if group_plans and not options.grouped:
+                    raise ValueError("--group-plan requires --grouped")
+                if options.grouped:
+                    args.extend(("atomic-group", str(len(group_plans)),
+                                 *(os.path.abspath(plan) for plan in group_plans)))
                 args.append(os.path.abspath(options.plan))
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),
