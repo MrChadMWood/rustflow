@@ -10,7 +10,7 @@ use flow_model::native_task::{
 use flow_model::ordinary_retry::RetryPolicy;
 use flow_model::preview_submission::PreviewSubmission;
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
-use transaction_sql::TransactionSql;
+use transaction_sql::{TransactionSql, Verified};
 
 mod bundle;
 #[cfg(target_os = "linux")]
@@ -300,10 +300,14 @@ fn expired_in(tx: &mut impl TransactionSql, limit: u32) -> Result<Vec<Invocation
     invocation_ids(rows)
 }
 
+const INSPECT_DEPLOYMENT: &str = "SELECT 1 FROM flow_native_v1.deployment
+         WHERE singleton AND namespace = $1 AND incarnation = $2";
+const LOCK_ACTIVE_DEPLOYMENT: &str = "SELECT 1 FROM flow_native_v1.deployment
+         WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE";
+
 fn inspect_deployment(tx: &mut impl TransactionSql, deployment: &Deployment) -> Result<(), Error> {
     tx.query_opt(
-        "SELECT 1 FROM flow_native_v1.deployment
-         WHERE singleton AND namespace = $1 AND incarnation = $2",
+        INSPECT_DEPLOYMENT,
         &[&deployment.namespace, &deployment.incarnation],
     )?
     .ok_or(Rejection::Inactive)?;
@@ -315,8 +319,7 @@ fn lock_active_deployment(
     deployment: &Deployment,
 ) -> Result<(), Error> {
     tx.query_opt(
-        "SELECT 1 FROM flow_native_v1.deployment
-         WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE",
+        LOCK_ACTIVE_DEPLOYMENT,
         &[&deployment.namespace, &deployment.incarnation],
     )?
     .ok_or(Rejection::Inactive)?;
@@ -348,7 +351,12 @@ fn require_active_snapshot(tx: &mut impl TransactionSql) -> Result<(), Error> {
     Ok(())
 }
 
+/// Strict format verification. An owned control session runs it in full once
+/// and again whenever its per-transaction catalog fingerprint changes.
 fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
+    if tx.verified(Verified::Format) {
+        return Ok(());
+    }
     let current: bool = tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.deployment_incarnation') IS NOT NULL
@@ -463,7 +471,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if !current {
         return Err(Error::UnsupportedFormat);
     }
-    check_format_triggers(tx)
+    check_format_triggers(tx)?;
+    tx.record_verified(Verified::Format);
+    Ok(())
 }
 
 /// Strict catalog identity for the format marker and receipt triggers.

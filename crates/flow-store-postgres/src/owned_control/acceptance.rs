@@ -14,6 +14,12 @@ pub struct CompletionDeadlines {
 }
 
 impl Acceptance {
+    /// See [`Control::round_trips`].
+    #[doc(hidden)]
+    pub fn round_trips(&self) -> Option<u64> {
+        self.0.round_trips()
+    }
+
     #[cfg(feature = "unix-control")]
     pub fn attach_materialization(
         path: &Path,

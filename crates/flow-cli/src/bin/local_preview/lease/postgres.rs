@@ -1,6 +1,6 @@
 //! Bounded PostgreSQL renewal owner shared by installed and provisioned workers.
 
-use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, supervise_with};
+use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, exchange_budget, supervise_with};
 use crate::runner::{admission::LocalAdmission, child::LEASE_MS};
 use flow_model::native_task::{Admission, Deployment, Rejection};
 use flow_store_postgres::{Error as PgError, owned_control::Control};
@@ -11,7 +11,10 @@ use std::{
 };
 use tokio_postgres::Config;
 
-pub(in crate::runner) const EXCHANGE_BUDGET: Duration = Duration::from_millis(900);
+/// One owned PostgreSQL exchange, derived from the preview lease (see
+/// [`exchange_budget`]). It is not authority: renewals and completions are
+/// also capped by the acknowledged window, and the store fences completion.
+pub(in crate::runner) const EXCHANGE_BUDGET: Duration = exchange_budget(LEASE_MS);
 // The Unix socket and headroom for the current-thread reactor's descriptors.
 pub(in crate::runner) const CONTROL_FDS: u64 = 8;
 

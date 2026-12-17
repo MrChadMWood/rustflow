@@ -311,6 +311,184 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
     ));
 }
 
+/// Round trips per owned exchange, measured on the wire client: each is one
+/// network round trip, so at 50 ms RTT a 6-round-trip poll costs 300 ms.
+/// The format is verified in full once per connection, again whenever the
+/// catalog fingerprint changes, and a changed format is refused at once even
+/// on a connection that verified it before.
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
+fn owned_exchange_round_trips_and_format_reverification() {
+    use flow_store_postgres::owned_control::{Acceptance, Control, PreviewSchedule};
+    use std::{collections::BTreeMap, path::Path, time::Instant};
+
+    // Regression ceilings for one steady-state exchange (cached statements and
+    // a format already verified on this connection).
+    const POLL: u64 = 14;
+    const READY: u64 = 5;
+    const CLAIM: u64 = 16;
+    const RENEW: u64 = 6;
+    const COMPLETE: u64 = 33;
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_EXCHANGE").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let mut config = url.parse::<tokio_postgres::Config>().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let until = || Instant::now() + Duration::from_secs(5);
+    let mut admin = connect(&url);
+    let names = ["first", "second", "third"];
+    let mut tasks = names.map(task);
+    for invocation in &mut tasks {
+        invocation.loss_policy = LossPolicy::RetrySafe;
+    }
+    let deadlines = BTreeMap::new();
+    let submissions = tasks.each_ref().map(|invocation| PreviewSubmission {
+        invocation,
+        predecessors: &[],
+        retry: None,
+    });
+    let launcher = call(Control::open_scalar_preview(
+        socket,
+        &config,
+        &submissions,
+        None,
+        PreviewSchedule {
+            deadlines: &deadlines,
+            checkpoint_root: None,
+            terminal_rules: &Default::default(),
+        },
+        true,
+        until(),
+    ));
+    let deployment = launcher.deployment().clone();
+    let attach = || {
+        call(Control::attach(
+            socket,
+            &config,
+            deployment.clone(),
+            until(),
+        ))
+    };
+    let (mut commands, mut renewal, mut observer) = (attach(), attach(), attach());
+    let mut acceptance = call(Acceptance::attach(
+        socket,
+        &config,
+        deployment.clone(),
+        until(),
+    ));
+    fn measure<T>(control: &mut Control, exchange: impl FnOnce(&mut Control) -> T) -> (u64, T) {
+        let before = control.round_trips().unwrap();
+        let value = exchange(control);
+        (control.round_trips().unwrap() - before, value)
+    }
+
+    let worker = call(commands.register_preview_worker("exchange-worker", until()));
+    let (cold_poll, work) = measure(&mut commands, |c| c.preview_has_work(until()));
+    assert!(call(work));
+    let (poll, work) = measure(&mut commands, |c| c.preview_has_work(until()));
+    assert!(call(work));
+    let (ready, page) = measure(&mut commands, |c| c.preview_ready(None, until()));
+    assert_eq!(call(page).ready.len(), names.len());
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion_for = |admitted: &Admission| Completion {
+        commit: format!("local:{}", admitted.fence.attempt),
+        fence: admitted.fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    // The first attempt prepares each owner's statements; measure the second.
+    let mut steady = (0, 0, 0);
+    for invocation in &tasks[..2] {
+        let (claim, admitted) = measure(&mut commands, |c| {
+            c.claim_ordinary(&invocation.id, &worker, 30_000, until())
+        });
+        let admitted = call(admitted).unwrap();
+        let (renew, renewed) = measure(&mut renewal, |c| c.renew(&admitted.fence, 30_000, until()));
+        assert!(call(renewed) >= admitted.lease_until_ms);
+        let accepted = completion_for(&admitted);
+        let before = acceptance.round_trips().unwrap();
+        call(acceptance.complete_installed_inline(&accepted, Some(&bundle), until));
+        steady = (claim, renew, acceptance.round_trips().unwrap() - before);
+    }
+    let (claim, renew, complete) = steady;
+    eprintln!(
+        "round trips: poll {poll} (first {cold_poll}), ready {ready}, claim {claim}, \
+         renew {renew}, inline completion (two transactions) {complete}"
+    );
+    assert!(
+        cold_poll >= poll + 12,
+        "format checks are not reused: {poll} {cold_poll}"
+    );
+    assert!(poll <= POLL, "poll {poll}");
+    assert!(ready <= READY, "ready {ready}");
+    assert!(claim <= CLAIM, "claim {claim}");
+    assert!(renew <= RENEW, "renew {renew}");
+    assert!(complete <= COMPLETE, "inline completion {complete}");
+
+    // A changed format is refused on owners that verified the old one, before
+    // any decision: a completion, a poll and a snapshot read.
+    let third = call(commands.claim_ordinary(&tasks[2].id, &worker, 30_000, until())).unwrap();
+    let mut prober = attach();
+    call(prober.preview_has_work(until()));
+    call(observer.preview_has_work(until()));
+    let (steady, _) = measure(&mut observer, |c| call(c.preview_has_work(until())));
+    let accepted = |admin: &mut Client| {
+        admin
+            .query_one("SELECT count(*) FROM flow_native_v1.acceptance", &[])
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let retained = accepted(&mut admin);
+    admin
+        .batch_execute("ALTER TABLE flow_native_v1.attempt DISABLE TRIGGER keep_preview_completion")
+        .unwrap();
+    assert!(matches!(
+        acceptance.complete_installed_inline(&completion_for(&third), Some(&bundle), until),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        commands.preview_has_work(until()),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(
+        commands.round_trips().is_none(),
+        "refusal retires the owner"
+    );
+    assert!(matches!(
+        prober.preview_snapshot(until()),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert_eq!(accepted(&mut admin), retained);
+
+    // The restored, equivalent format is verified in full again once on a
+    // still-open owner, then reused.
+    admin
+        .batch_execute(
+            "ALTER TABLE flow_native_v1.attempt ENABLE ALWAYS TRIGGER keep_preview_completion",
+        )
+        .unwrap();
+    let (reverified, _) = measure(&mut observer, |c| call(c.preview_has_work(until())));
+    let (again, _) = measure(&mut observer, |c| call(c.preview_has_work(until())));
+    eprintln!(
+        "format reverification: steady {steady}, changed catalog {reverified}, after {again}"
+    );
+    assert!(
+        reverified > steady && again == steady,
+        "{steady} {reverified} {again}"
+    );
+    assert_eq!(accepted(&mut admin), retained);
+}
+
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn cooperative_deferral_closed_cut_and_competing_continuations() {

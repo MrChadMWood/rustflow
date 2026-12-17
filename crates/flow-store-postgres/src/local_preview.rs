@@ -640,16 +640,19 @@ pub(super) fn preview_deployment(tx: &mut impl TransactionSql) -> Result<Deploym
 }
 
 fn preview_identity(tx: &mut impl TransactionSql) -> Result<(Deployment, bool), Error> {
-    if !tx
-        .query_one(
-            "SELECT to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL
-                AND to_regclass('flow_native_v1.deployment') IS NOT NULL
-                AND to_regclass('flow_native_v1.preview_materialization_v1') IS NULL",
-            &[],
-        )?
-        .try_get::<_, bool>(0)?
-    {
-        return Err(Error::UnsupportedFormat);
+    if !tx.verified(Verified::PreviewTables) {
+        if !tx
+            .query_one(
+                "SELECT to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL
+                    AND to_regclass('flow_native_v1.deployment') IS NOT NULL
+                    AND to_regclass('flow_native_v1.preview_materialization_v1') IS NULL",
+                &[],
+            )?
+            .try_get::<_, bool>(0)?
+        {
+            return Err(Error::UnsupportedFormat);
+        }
+        tx.record_verified(Verified::PreviewTables);
     }
     check_format(tx)?;
     check_preview_objects(tx)?;
@@ -673,12 +676,16 @@ fn preview_identity(tx: &mut impl TransactionSql) -> Result<(Deployment, bool), 
 }
 
 pub(super) fn check_preview_objects(tx: &mut impl TransactionSql) -> Result<(), Error> {
+    if tx.verified(Verified::PreviewObjects) {
+        return Ok(());
+    }
     if !tx
         .query_one(include_str!("local_preview/required_objects.sql"), &[])?
         .try_get::<_, bool>(0)?
     {
         return Err(Error::UnsupportedFormat);
     }
+    tx.record_verified(Verified::PreviewObjects);
     Ok(())
 }
 

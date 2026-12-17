@@ -96,13 +96,16 @@ VALUES = {"seed": 1, "branch_a": 10, "branch_b": 20, "branch_c": 30, "join": 60}
 
 
 class Journey:
-    def __init__(self, pg, world, wheel, out):
+    def __init__(self, pg, world, wheel, out, rtt_ms=0):
         self.pg, self.world, self.out = pg, world, out
+        self.rtt_ms = rtt_ms
         self.procs = {}
         self.hosts = {}
         self.expected_exit = set()
         for index, name in enumerate(("node-a", "node-b", "node-c")):
             self.hosts[name] = world.worker_host(name, index)
+            # Half of the round trip on each direction of the host's link.
+            self.hosts[name].delay(rtt_ms / 2)
         self.record("isolation", world.isolation_report())
         for host in self.hosts.values():
             host.install(wheel)
@@ -283,6 +286,8 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
     parser.add_argument("--out", type=Path, help="directory for retained journey evidence")
+    parser.add_argument("--rtt-ms", type=int, default=0,
+                        help="added worker-to-database round-trip time (netem on each worker link)")
     options = parser.parse_args()
     reexec_in_lab()
     from postgres_preview import Journey as Postgres
@@ -302,7 +307,7 @@ def main():
                 for setting in ("log_statement = 'all'", "log_connections = on", "log_disconnections = on"):
                     pg.sql("postgres", f"ALTER SYSTEM SET {setting}")
                 pg.sql("postgres", "SELECT pg_reload_conf()")
-            journey = Journey(pg, world, wheel, out)
+            journey = Journey(pg, world, wheel, out, options.rtt_ms)
             try:
                 result = journey.run()
             finally:
@@ -313,6 +318,7 @@ def main():
                 "wheel": wheel.name,
                 "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
                 "postgres_server_version_num": version,
+                "added_rtt_ms": options.rtt_ms,
             })
             journey.record("result", result)
             print(json.dumps(result, indent=1), flush=True)

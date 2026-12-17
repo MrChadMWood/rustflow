@@ -20,7 +20,32 @@ const RENEW_EVERY: Duration = Duration::from_secs(10);
 // attempt alive indefinitely. This cannot preempt the syscall itself.
 const SUPERVISION_LIMIT: Duration = Duration::from_secs(12 * 60);
 pub(super) const STAGING_LIMIT: Duration = Duration::from_secs(30);
-const SQL_RESERVE: Duration = Duration::from_secs(5);
+
+/// The upper bound for one control-store exchange (attach, poll, claim,
+/// renewal or one completion transaction), derived from the lease: one
+/// seventh of it, 5 s for the 35 s preview lease. It bounds liveness only.
+/// Authority still comes from the acknowledged lease window: a renewal or
+/// completion exchange is further capped by the window that remains, and the
+/// store refuses any completion outside the live fence and lease.
+pub(super) const fn exchange_budget(lease_ms: u32) -> Duration {
+    Duration::from_millis(lease_ms as u64 / 7)
+}
+
+/// The window kept for the final completion exchange equals one exchange.
+const SQL_RESERVE: Duration = exchange_budget(LEASE_MS);
+
+// A renewal sent on schedule is answered, or abandoned, while the lease it
+// extends is still live; and a completion-time renewal plus the completion
+// exchange fit inside one fresh lease.
+const _: () = {
+    let lease = Duration::from_millis(LEASE_MS as u64);
+    let budget = exchange_budget(LEASE_MS);
+    assert!(RENEW_EVERY.as_millis() + budget.as_millis() < lease.as_millis());
+    assert!(
+        SQL_RESERVE.as_millis() + RENEW_EVERY.as_millis() + budget.as_millis() <= lease.as_millis()
+    );
+    assert!(budget.as_millis() <= SQL_RESERVE.as_millis());
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Window {
@@ -314,6 +339,33 @@ mod tests {
             outcome: bundle.outcome_digest(),
         };
         (completion, bundle)
+    }
+
+    #[test]
+    fn exchange_budget_is_derived_from_the_lease() {
+        assert_eq!(exchange_budget(LEASE_MS), Duration::from_secs(5));
+        assert_eq!(postgres::EXCHANGE_BUDGET, exchange_budget(LEASE_MS));
+        assert_eq!(SQL_RESERVE, postgres::EXCHANGE_BUDGET);
+        assert_eq!(exchange_budget(7_000), Duration::from_secs(1));
+        // A completion exchange starting inside the reserve still cannot
+        // outlive the confirmed window: its deadline is capped by the window.
+        let now = Instant::now();
+        let window = Window::new(
+            now,
+            i64::try_from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap()
+                + 1_000,
+            now + SUPERVISION_LIMIT,
+        );
+        let until = window
+            .io_deadline()
+            .min(Instant::now() + postgres::EXCHANGE_BUDGET);
+        assert!(until <= now + Duration::from_secs(1));
     }
 
     #[test]
