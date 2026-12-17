@@ -194,6 +194,23 @@ original cohort drains. These are relationships to check in the data, not
 thresholds the driver enforces. Timing depends on host load, and the driver
 does not flush caches.
 
+## Object workloads: no complete recorded run yet
+
+Driver `20c49a96` ran the full workload matrix (150 samples with
+`--rounds 3`) on the exact wheel built from that commit. Three attempts ran
+while other jobs held the shared host at a one-minute load of 22–36 on 32
+CPUs. None completed, and the driver produced no report. Each attempt stopped on a
+PostgreSQL configured, non-owned 1 MiB object sample (`single@json-1m`,
+`affinity@custom-1m`, `affinity@json-1m`). The runner reported
+`local worker authority could not be confirmed` or `local worker completion
+not confirmed`. These runner refusals fail closed when a bounded control
+exchange (900 ms per claim) is not confirmed. Before stopping, the
+attempts completed 26–73 samples, including owned and owned-takeover samples of
+every completed workload, and every one passed the oracle. The logs are kept with
+the R32-M6-01 owned-objects development evidence. A recorded
+object-workload comparison still needs a run on a quieter host. Until then,
+the scalar record below is the only complete run.
+
 ## Recorded run on a shared, loaded host
 
 Driver `94843f0c` ran the exact CPython 3.14.7 wheel built from the same commit
