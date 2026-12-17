@@ -2,9 +2,10 @@
 #[path = "schedule_backfill.rs"]
 mod backfill;
 use crate::{
+    partition_registry,
     private_operator_config::read_private_file,
     runner::trigger_launch::{MAX_RETAINED_BYTES, PreparedRoot, Scalar},
-    schedule_operator::{self, Config, read_profile, with_retained_admission},
+    schedule_operator::{self, Config, RegisteredLanding, read_profile, with_retained_admission},
 };
 use flow_core::schedule::{DailyCivilSchedule, PendingScheduleOccurrence};
 use flow_model::{
@@ -55,10 +56,30 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         [mode, profile, evaluation, request] if mode == "resolve-task" => {
             operate(profile, evaluation, request, None)
         }
-        _ => schedule_operator::execute_with_cut(args, |config| {
-            Ok(read_root(config)?.map(|root| root.catalog_cut().clone()))
-        }),
+        _ => schedule_operator::execute_with_cut(
+            args,
+            |config| Ok(read_root(config)?.map(|root| root.catalog_cut().clone())),
+            Some(verify_registered_landing),
+        ),
     }
+}
+
+fn verify_registered_landing(landing: &RegisteredLanding, day: i64) -> Result<(), Error> {
+    const REFUSED: Error = Error("DAILY_OPERATOR_REGISTERED_LANDING_REFUSED");
+    let space = partition_registry::read_space(
+        &landing.registry,
+        &landing.workspace_id,
+        &landing.space_revision,
+    )
+    .map_err(|_| REFUSED)?;
+    let member = [("utc_day".into(), RegisteredLanding::day_value(day))].into();
+    if space.axes != ["utc_day"]
+        || !space.axis_definitions.is_empty()
+        || !space.members.contains(&member)
+    {
+        return Err(REFUSED);
+    }
+    Ok(())
 }
 
 fn read_root(config: &Config) -> Result<Option<PreparedRoot>, Error> {

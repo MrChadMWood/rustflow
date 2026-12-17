@@ -1981,16 +1981,29 @@ exact native receipts after replay attempts leave the destination unchanged.
 The source checkpoint and an independent consumer's backlog remain unchanged
 by those applications.
 
-The installed capture command emits distinct materializations on **one** source
-landing coordinate. P1/P3 in this mode denote sparse accepted source revisions;
-the native `--sparse-associated` control still proves distinct logical partition
-coordinates. The stock scheduled orders profile derives its output contract
-from the source-only landing slot; the optional `output_contract` field is an
-equality pin. The fixture inspects the original P3 cut, verifies its original
-pins, and checks that `provision-batch` refuses a distinct partition contract
-with `INVALID_DAILY_OPERATOR_CONFIG`. Full installed W05 still needs a capture
-producer that binds an authorized partition coordinate to the exact output of
-each nonempty poll on the same source stream. The producer uses the native
+By default, P1 and P3 remain distinct materializations on one landing
+coordinate. For W05, append `--registered-landing` to the launcher command
+above. It registers the sparse space containing days 1 and 3 through the
+installed partition registry and uses those exact two coordinates on one
+landing asset. Both batches still advance the same source checkpoint and feed
+one unpartitioned target. P2 still uses the explicit empty capture route.
+
+The installed `flow schedule provision-batch` profile can include
+`"registered_landing": {"registry": "/absolute/path/to/registry",
+"workspace_id": "<registry workspace>", "space_revision": "<partition space id>"}`
+alongside `batch_orders`. This route supports one daily occurrence at UTC
+midnight and one static, explicitly enumerated `utc_day` axis (integer epoch
+days). The scheduled day selects its registered member. There is no
+caller-supplied coordinate, asset key or output binding. The owner-issued
+registry workspace and immutable space are bound into the derived native cut
+and output contract; an optional `output_contract` field remains an equality
+pin. Provisioning and wake validate registered membership before native
+admission. Exact `resolve` uses the retained cut and does not require the
+source snapshot or live registry. Other capture and backfill routes keep
+their existing contracts.
+
+The W05 fixture checks rejection of unknown spaces, missing members, crossed
+registered spaces, and stale source predecessors. The producer uses the native
 entries behind public `flow capture` and `flow schedule`; the split-role harness
 invokes the engine directly inside its isolated root.
 The genuine sidecar owner entry provisions the target and association. The

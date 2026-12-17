@@ -328,6 +328,102 @@ enum CaptureMode<'a> {
     Ordinary(&'a Path),
 }
 
+struct LandingRegistry {
+    path: PathBuf,
+    pin: Value,
+    crossed_space: String,
+    p3_only: String,
+}
+
+impl LandingRegistry {
+    fn register(engine: &Path, private: &Path) -> Self {
+        let path = private.join("partition-registry");
+        let mapped = |verb: &str, args: &[&str]| {
+            json_reply(
+                command_as(engine, private, Some(OPERATOR))
+                    .args(["mapped", verb])
+                    .arg(&path)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap(),
+            )
+        };
+        let workspace = mapped(
+            "init-partitions",
+            &["command:r128:00000000000000000000000000000001"],
+        );
+        let register = |sequence: u32, days: &[i64]| {
+            let declaration = private.join(format!("partition-space-{sequence}.json"));
+            let members: Vec<_> = days
+                .iter()
+                .map(|&day| json!({"utc_day": day_value(day)}))
+                .collect();
+            write_config(
+                &declaration,
+                &json!({"kind": "partition_space", "payload": {"axes": ["utc_day"], "members": members}}),
+            );
+            assign_role(&declaration, OPERATOR);
+            mapped(
+                "register-partition",
+                &[
+                    declaration.to_str().unwrap(),
+                    &format!("command:r128:{sequence:032x}"),
+                ],
+            )["record_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let space = register(2, &[1, 3]);
+        let crossed_space = register(3, &[1, 3, 5]);
+        let p3_only = register(4, &[3]);
+        let pin = json!({
+            "registry": path,
+            "workspace_id": workspace["workspace_id"],
+            "space_revision": space,
+        });
+        Self {
+            path,
+            pin,
+            crossed_space,
+            p3_only,
+        }
+    }
+
+    fn coordinate(&self, deployment: &Deployment, day: i64) -> String {
+        let limits = Limits {
+            bytes: 4096,
+            depth: 16,
+            nodes: 256,
+            integer_digits: 20,
+        };
+        let asset = AssetPayload::Key(
+            AssetKey::new(&deployment.namespace, &["orders-landing".into()], limits).unwrap(),
+        )
+        .record(limits)
+        .unwrap();
+        AssetCoordinate {
+            asset_key_id: asset["record_id"].as_str().unwrap().into(),
+            scope: DeploymentScope {
+                name: vec!["scheduled-orders".into()],
+                account_scope: deployment.namespace.clone(),
+                resource_scope: deployment.incarnation.clone(),
+            },
+            partition: Some(PartitionCoordinate {
+                space_revision_id: self.pin["space_revision"].as_str().unwrap().into(),
+                values: [("utc_day".into(), day_value(day))].into(),
+            }),
+        }
+        .id(limits)
+        .unwrap()
+    }
+}
+
+fn day_value(day: i64) -> Value {
+    json!({"tag": "int", "decimal": day.to_string()})
+}
+
 enum CaptureReadback {
     Direct(Value),
     Backfill {
@@ -489,6 +585,10 @@ fn capture_sequence<const N: usize>(
     let schedule = |action: &str, profile: &Path, args: &[&str]| {
         json_reply(schedule_command(action, profile, args))
     };
+    let registry = std::env::var_os("RUSTFLOW_TEST_REGISTERED_LANDING").map(|_| {
+        assert!(matches!(mode, CaptureMode::Direct));
+        LandingRegistry::register(engine, private)
+    });
     // Observe physical files only as a fixture oracle. Selection below uses
     // exclusively the accepted native materialization records.
     let objects = workspace.join("cas").join(&deployment.namespace);
@@ -563,10 +663,40 @@ fn capture_sequence<const N: usize>(
                      "evaluation_limit": 2, "expected_cursor_revision": 0},
         });
         config[field] = orders;
+        if let Some(registry) = registry.as_ref().filter(|_| rows.is_some()) {
+            config["registered_landing"] = registry.pin.clone();
+        }
         let profile = private.join(format!("{trigger}.json"));
         write_config(&profile, &config);
         assign_role(&profile, OPERATOR);
 
+        if let Some(registry) = registry.as_ref().filter(|_| day == 1) {
+            let wrong_profile = profile.with_extension("wrong.json");
+            let write_wrong = |space: &str| {
+                let mut wrong = config.clone();
+                wrong["registered_landing"]["space_revision"] = json!(space);
+                write_config(&wrong_profile, &wrong);
+                assign_role(&wrong_profile, OPERATOR);
+            };
+            let absent = format!("partition_space:{}", blob_digest(b"unregistered space"));
+            for space in [&absent, &registry.p3_only] {
+                write_wrong(space);
+                refused(
+                    schedule_command(action, &wrong_profile, &[]),
+                    "DAILY_OPERATOR_REGISTERED_LANDING_REFUSED",
+                );
+            }
+            assert!(inventory().is_empty());
+            assert!(fs::read_dir(&handoff).unwrap().next().is_none());
+            let original = schedule(action, &profile, &[]);
+            assert_eq!(original["status"], "provisioned");
+            write_wrong(&registry.crossed_space);
+            refused(
+                schedule_command(action, &wrong_profile, &[]),
+                "DAILY_OPERATOR_PROVISION_REFUSED",
+            );
+            eprintln!("registered_landing unregistered_space=refused missing_day=refused crossed_space=refused");
+        }
         let provisioned = schedule(action, &profile, &[]);
         assert_eq!(provisioned["status"], "provisioned");
         assert_eq!(provisioned["request_key"], request_key);
@@ -662,6 +792,13 @@ fn capture_sequence<const N: usize>(
             )
             .unwrap();
             assert_eq!(items[0].artifact, artifact);
+            if let Some(registry) = &registry {
+                assert_eq!(items[0].coordinate, registry.coordinate(&deployment, day));
+                eprintln!(
+                    "registered_landing revision={day} materialization={} coordinate={}",
+                    items[0].id, items[0].coordinate
+                );
+            }
             let name = artifact.local_blob_name().unwrap();
             assert_eq!(fs::read(objects.join(&name)).unwrap(), rows.as_bytes());
             expected_objects.insert(name.into());
@@ -692,6 +829,38 @@ fn capture_sequence<const N: usize>(
             readback,
         }
     });
+    if let Some(registry) = &registry {
+        let path = private.join("stale-registration.json");
+        let handoff = workspace.join("stale-registration");
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        assign_role(&handoff, OPERATOR);
+        let mut stale: Value =
+            serde_json::from_slice(&fs::read(&occurrences[0].profile).unwrap()).unwrap();
+        stale["trigger"] = json!("stale-registration");
+        stale["commands_dir"] = json!(handoff);
+        write_config(&path, &stale);
+        assign_role(&path, OPERATOR);
+        let store = SqliteTaskStore::open_read_only(native).unwrap();
+        let checkpoint = store.checkpoint(STREAM).unwrap();
+        assert_eq!(
+            schedule("provision-batch", &path, &[])["status"],
+            "provisioned"
+        );
+        refused(
+            schedule_command("wake-once", &path, &[]),
+            "DAILY_OPERATOR_ADMISSION_UNCONFIRMED",
+        );
+        assert_eq!(store.checkpoint(STREAM).unwrap(), checkpoint);
+        assert!(
+            store
+                .lookup_trigger_run("stale-registration", "schedule-tick-v1:86400")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(inventory(), expected_objects);
+        fs::rename(&registry.path, registry.path.with_extension("offline")).unwrap();
+        eprintln!("registered_landing stale_predecessor=refused replay_registry=offline");
+    }
     // Recover the original receipts without their source exports.
     for occurrence in &occurrences {
         fs::remove_file(&occurrence.snapshot).unwrap();
@@ -1101,6 +1270,7 @@ fn check_pair_with_policy(
     } else {
         [BODY, P3_BODY]
     };
+    let registered_landing = std::env::var_os("RUSTFLOW_TEST_REGISTERED_LANDING").is_some();
     let ([first, empty, third], [first_commit, third_commit], empty_receipt, native_capture) =
         if let Some(engine) = capture_engine {
             assign_role(&private, OPERATOR);
@@ -1295,7 +1465,7 @@ fn check_pair_with_policy(
     assert_ne!(input1.artifact, input3.artifact);
     assert_eq!(
         input1.coordinate == input3.coordinate,
-        capture_engine.is_some()
+        capture_engine.is_some() && !registered_landing
     );
     let [b1, b3] = [&p1.batch, &p3.batch];
     let [original, successor] =
