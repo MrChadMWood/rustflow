@@ -1725,8 +1725,37 @@ ordinary run is never resubmitted. Configured placement, managed objects,
 artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
 deferral, `loss_policy`, assets and extended retry budgets are refused with
 `once`. PostgreSQL, inactive recovery copy (`preview_recovery.sql` refuses
-once rows), backfill campaigns and deliberate-repeat recording are not part
-of this route.
+once rows) and backfill campaigns are not part of this route; schedule and
+backfill plan reads refuse `once` declarations.
+
+##### Manual resolution of a held ordinary once task
+
+Format 101 adds `once_reconciliation` (`preview_once.sql`,
+`preview_once/resolution.rs`). `reconcile_preview_once` records an
+operator-confirmed scalar result (`null`, boolean or integer) for the exact
+held attempt and hold generation of an unresolved or cancelled ordinary once
+invocation: one transaction inserts an `accepted` row whose commit is derived
+from the namespace, attempt and new resolution generation, marks the
+invocation succeeded, and writes the audited record (actor, reason, hold
+reason, digest). The once guard and reservation stay, so the body is never
+dispatched again; downstream readiness reads the accepted value. Accepted
+failures, holds with a recorded deliberate repeat, and changed replays are
+rejected.
+
+A deliberate repeat on this route must name the derived replacement
+`(local-preview-repeat-v1, REVISION, TASK)`; `record_once_recovery` submits it
+(`prepare_replacement`) with the original's definition, inputs, output
+contract and write set and no predecessors. Ordinary placement refuses that
+run. `flow resume` calls `pending_preview_once_repeats`, reserves each
+unused decision (`reserve_once_recovery`), requires a fresh
+`authorize_gated_dispatch` grant, runs the original's body with
+`preview_once_replacement_inputs` and completes on the replacement fence. A
+successful replacement completion also inserts the original's adopted
+`accepted` row (same digest and bundle) and an `once_reconciliation` record
+naming the replacement commit (`adopt`), atomically. A held replacement can be
+reconciled; that also resolves the original. Restore and open validation
+check every record, adoption and derived replacement (`validate_history`), and
+the write-scope highwater counts resolution generations.
 
 SQLite and PostgreSQL also provide trusted `submit_gated_once` and `reserve_gated_once`.
 The reservation persists guards and the reserved gate together; only a fresh,

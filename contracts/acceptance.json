@@ -1241,12 +1241,12 @@
         "R32-M3-01",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3.14 -EBs tests/installed/manual_policy_bypass.py \"$wheel\"",
         "inputs": "An exact Linux CPython 3.14 preview wheel and matching GIL-enabled CPython. The journey installs the wheel offline into a fresh isolated environment and uses owner-private SQLite native and destination databases.",
         "covers": "An ordinary SQLite task declares the public once-only policy once={asset, partition} together with a classified RetryPolicy, acts and loses its worker. That one hold is reported by flow recovery hold and list as PriorDispatchUnresolved with the declared scope. After the retry delay, CLI, SDK and concurrent resumes return the original held report without running the body again, and a classified RetryTask failure of another once scope is terminal rather than retried. A new run on the same database and resume with an edited or removed declaration or retry policy are refused. CLI and SDK reruns that name the held task, its blocked descendant or a completed once task, or expand through them, are refused before creating a target store and leave the parent store unchanged; an independent once partition completes and a rerun of the unaffected predecessor still runs. release-without-repeat is audited and authorizes no repeat. In the installed UTC backfill campaign, the day-0 apply is held after its destination commit. Repeated and concurrent applies from fresh processes return the original hold. New, edited-admission, edited-range and target-generation-alias campaigns over the same destination are refused for provisioning and every operation. Native invocations, attempts, write reservations, acceptances, consumption, campaign rows and the destination stay unchanged. The later day waits, and only the original destination receipt settles the held day before later days apply in order.",
-        "limitations": "Local SQLite on one host. RetryPolicy, resume, rerun, new run and definition edits are shown against one declared once hold, but the backfill refusal is still on the separate campaign route: there is no public backfill over an ordinary once scope, and campaign ownership of the target scope refuses a new backfill, not the hold itself. The ordinary admission namespace is the database, so a different database is a separate deployment. The public once policy is SQLite-only and has no deliberate-repeat route. Physical stop of a lost process and independent hosts are not covered."
+        "limitations": "Local SQLite on one host. RetryPolicy, resume, rerun, new run and definition edits are shown against one declared once hold, but the backfill refusal is still on the separate campaign route: there is no public backfill over an ordinary once scope, and campaign ownership of the target scope refuses a new backfill, not the hold itself. The ordinary admission namespace is the database, so a different database is a separate deployment. The public once policy is SQLite-only: PostgreSQL ordinary graphs and the schedule and backfill plan routes refuse once declarations rather than admit them. Physical stop of a lost process and independent hosts are not covered."
       }
     },
     {
@@ -1264,12 +1264,12 @@
         "R32-M3-01",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.ordered_hold_audit \"$fixture\" \"$merge_sidecar\" \"$flow_local\" \"$flow\"",
-        "covers": "Record one audited keep-held decision with exact invocation, attempt, reservation generation, write scope, actor and reason. Crossed selectors and wrong peers are refused. An unrelated capture progresses while repeat dispatch remains blocked. Only the original authenticated destination receipt settles the hold; retained audit can be read afterward.",
-        "limitations": "Same-host mapped Linux SQLite orders fixture. Keep-held does not authorize deliberate retry, scope release, physical stop or shared restore. This binding does not qualify those paths.",
-        "inputs": "Exact source-built flow, flow-local, orders_merge_operator and local_merge_binding test executable, as described in docs/development/scopes/store.md."
+        "command": "python3.14 -EBs tests/installed/manual_policy_bypass.py \"$wheel\"",
+        "inputs": "An exact Linux CPython 3.14 preview wheel and matching GIL-enabled CPython. The journey installs the wheel offline into a fresh isolated environment and uses owner-private SQLite native databases.",
+        "covers": "Two ordinary SQLite once tasks with downstream consumers act and lose their worker, leaving two PriorDispatchUnresolved holds. flow recovery reconcile-once records an operator-confirmed integer result for one exact held attempt and generation: a stale attempt, a wrong task, malformed values and a changed replay are denied without a record, the exact CLI and SDK replay return the retained record, and once-reconciliation history is readable from CLI and SDK. For the other hold, repeat-once accepts only the derived replacement local-preview-repeat-v1 REVISION TASK, records the decision without changing the hold or running anything, and denies a reconciliation of the decided hold and a repeat of the reconciled one. Three concurrent resumes and a later resume from fresh processes run the replacement body exactly once under the recorded, gated native fence; the original adopts its accepted result atomically (adopt_deliberate_repeat history with the replacement receipt) and both downstream tasks consume the reconciled and repeated values. The reconciled body never runs again, the spent decision cannot be reused, reruns of either resolved task are refused, and no hold remains listed.",
+        "limitations": "Local SQLite on one host and scalar null, boolean or integer results. Neither path stops a lost process or proves the external effect; the operator asserts the reconciled value and accepts possible overlap for a repeat. Accepted failures are immutable and cannot be reconciled or repeated. PostgreSQL, campaign, gated and protected routes keep their own resolution commands; a run-wide cancellation refuses a deliberate repeat, and a recorded unrun replacement makes run-wide cancellation refuse."
       }
     },
     {

@@ -281,3 +281,569 @@ fn classified_failure_of_a_once_scope_is_terminal_and_keeps_the_scope_reserved()
         flow_model::native_hold::HoldReason::AcceptedFailure { .. }
     ));
 }
+
+mod resolution {
+    use super::*;
+    use crate::native_task::preview_once::{OnceReconcileRequest, REPEAT_RUN, replacement_id};
+    use flow_model::{
+        native_repeat::RepeatRisk,
+        once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
+    };
+
+    fn key(value: &str) -> StableKey {
+        StableKey::new(value).unwrap()
+    }
+
+    struct Graph {
+        _scratch: Scratch,
+        path: std::path::PathBuf,
+        store: SqliteTaskStore,
+        worker: String,
+        seed: Invocation,
+        held: Invocation,
+        child: Invocation,
+    }
+
+    /// seed -> protected (once, lost after admission) -> downstream.
+    fn held_graph(name: &str) -> Graph {
+        let scratch = Scratch::new(name);
+        let path = scratch.path().join("run.db");
+        let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+        let seed = invocation("resolution graph", "seed");
+        let held = invocation("resolution graph", "protected");
+        let child = invocation("resolution graph", "downstream");
+        let seed_key = [seed.id.task.clone()];
+        let held_key = [held.id.task.clone()];
+        let plan = [
+            PreviewSubmission {
+                invocation: &seed,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &held,
+                predecessors: &seed_key,
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &child,
+                predecessors: &held_key,
+                retry: None,
+            },
+        ];
+        let once: PreviewOnceScopes = [(
+            "protected".to_owned(),
+            scope("warehouse:orders", Some("day-1")),
+        )]
+        .into();
+        store
+            .submit_local_preview_once_plan(&plan, None, None, &once)
+            .unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let first = store.claim(&seed.id, &worker, 1_000).unwrap().unwrap();
+        success(&mut store, &first.fence);
+        store.claim(&held.id, &worker, 50).unwrap().unwrap();
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(store.recover_expired(&held.id).unwrap(), Recovery::Held);
+        Graph {
+            _scratch: scratch,
+            path,
+            store,
+            worker,
+            seed,
+            held,
+            child,
+        }
+    }
+
+    /// The retained plan still matches its source, as `flow resume` checks.
+    fn verify(graph: &Graph) {
+        let seed_key = [graph.seed.id.task.clone()];
+        let held_key = [graph.held.id.task.clone()];
+        let plan = [
+            PreviewSubmission {
+                invocation: &graph.seed,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &graph.held,
+                predecessors: &seed_key,
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &graph.child,
+                predecessors: &held_key,
+                retry: None,
+            },
+        ];
+        let once: PreviewOnceScopes = [(
+            "protected".to_owned(),
+            scope("warehouse:orders", Some("day-1")),
+        )]
+        .into();
+        graph
+            .store
+            .verify_local_preview_once_plan(&plan, None, &once)
+            .unwrap();
+    }
+
+    fn reconcile(graph: &Graph, id: &InvocationId, value: ReturnValue) -> OnceReconcileRequest {
+        let hold = graph.store.inspect_hold(id).unwrap().unwrap();
+        OnceReconcileRequest {
+            authority: graph.store.deployment().clone(),
+            invocation: id.clone(),
+            attempt: hold.summary.attempt,
+            hold_generation: hold.summary.generation,
+            value,
+            actor: key("operator"),
+            reason: key("destination-confirmed"),
+        }
+    }
+
+    fn returned(store: &SqliteTaskStore, commit: &str) -> ReturnValue {
+        match store.lookup_bundle(commit).unwrap().unwrap().proposal() {
+            ProposedOutcome::Succeeded {
+                returned: Some(value),
+                ..
+            } => value.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn reconciled_completion_feeds_downstream_without_another_execution() {
+        let mut graph = held_graph("once-reconcile");
+        let held = graph.held.id.clone();
+        let request = reconcile(&graph, &held, ReturnValue::Integer(42));
+        // Wrong attempt, generation, authority, value kind and a failed
+        // reconcile write all leave the hold unchanged.
+        let hold = graph.store.inspect_hold(&held).unwrap();
+        for wrong in [
+            OnceReconcileRequest {
+                attempt: "other".into(),
+                ..request.clone()
+            },
+            OnceReconcileRequest {
+                hold_generation: request.hold_generation + 7,
+                ..request.clone()
+            },
+            OnceReconcileRequest {
+                authority: Deployment {
+                    incarnation: "stale".into(),
+                    ..request.authority.clone()
+                },
+                ..request.clone()
+            },
+            OnceReconcileRequest {
+                invocation: graph.child.id.clone(),
+                ..request.clone()
+            },
+            OnceReconcileRequest {
+                invocation: graph.seed.id.clone(),
+                ..request.clone()
+            },
+        ] {
+            assert!(matches!(
+                graph.store.reconcile_preview_once(&wrong),
+                Err(CommandError::Rejected(_))
+            ));
+        }
+        graph
+            .store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_reconcile AFTER INSERT ON once_reconciliation
+             BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+        assert!(graph.store.reconcile_preview_once(&request).is_err());
+        graph
+            .store
+            .conn
+            .execute_batch("DROP TRIGGER fail_reconcile")
+            .unwrap();
+        assert_eq!(graph.store.inspect_hold(&held).unwrap(), hold);
+        assert_eq!(state(&graph.store, "protected"), "held");
+
+        let record = graph.store.reconcile_preview_once(&request).unwrap();
+        assert_eq!(record.value, ReturnValue::Integer(42));
+        assert_eq!(record.original, hold.clone().unwrap());
+        assert!(
+            record.replacement.is_none() && record.resolution_generation > request.hold_generation
+        );
+        assert_eq!(
+            graph.store.reconcile_preview_once(&request).unwrap(),
+            record
+        );
+        for changed in [
+            OnceReconcileRequest {
+                value: ReturnValue::Integer(41),
+                ..request.clone()
+            },
+            OnceReconcileRequest {
+                reason: key("other"),
+                ..request.clone()
+            },
+        ] {
+            assert!(matches!(
+                graph.store.reconcile_preview_once(&changed),
+                Err(CommandError::Rejected(Rejection::Conflict))
+            ));
+        }
+        assert_eq!(graph.store.inspect_hold(&held).unwrap(), None);
+        assert_eq!(state(&graph.store, "protected"), "succeeded");
+        assert_eq!(
+            returned(&graph.store, &record.receipt.completion.commit),
+            ReturnValue::Integer(42)
+        );
+        // The once admission is retained: the original is never claimable,
+        // and no repeat decision can be recorded for a resolved hold.
+        assert!(
+            graph
+                .store
+                .claim(&held, &graph.worker, 1_000)
+                .unwrap()
+                .is_none()
+        );
+        verify(&graph);
+        // Downstream reads the reconciled result through ordinary readiness.
+        let ready = graph.store.ready(None, MAX_TASKS).unwrap().ready;
+        assert_eq!(ready, vec![graph.child.id.clone()]);
+        let child = graph
+            .store
+            .claim(&graph.child.id, &graph.worker, 1_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            child.predecessors[0].commit,
+            record.receipt.completion.commit
+        );
+        success(&mut graph.store, &child.fence);
+        assert_eq!(
+            graph.store.lookup_once_reconciliation(&held).unwrap(),
+            Some(record.clone())
+        );
+
+        // History survives inactive restore; tampering refuses it.
+        graph.store.deactivate().unwrap();
+        let good = graph.path.with_file_name("restored.db");
+        SqliteTaskStore::restore_inactive(&graph.path, &good).unwrap();
+        graph
+            .store
+            .conn
+            .execute("UPDATE once_reconciliation SET actor = 'mallory'", [])
+            .unwrap();
+        let bad = graph.path.with_file_name("tampered.db");
+        assert!(matches!(
+            SqliteTaskStore::restore_inactive(&graph.path, &bad),
+            Err(CommandError::Format)
+        ));
+    }
+
+    fn repeat(graph: &Graph) -> OnceRecoveryRequest {
+        OnceRecoveryRequest {
+            authority: graph.store.deployment().clone(),
+            original: graph.store.inspect_hold(&graph.held.id).unwrap().unwrap(),
+            replacement: replacement_id(&graph.held.id),
+            actor: key("operator"),
+            reason: key("retry-accepted"),
+            action: OnceRecoveryAction::DeliberateRepeat {
+                risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+            },
+        }
+    }
+
+    #[test]
+    fn deliberate_repeat_runs_one_fenced_replacement_whose_result_the_original_adopts() {
+        let mut graph = held_graph("once-repeat");
+        let held = graph.held.id.clone();
+        let mut request = repeat(&graph);
+        // Any other replacement identity is refused on the ordinary route.
+        for other in [
+            InvocationId {
+                task: "downstream".into(),
+                ..replacement_id(&held)
+            },
+            graph.child.id.clone(),
+        ] {
+            request.replacement = other;
+            assert!(graph.store.record_once_recovery(&request).is_err());
+        }
+        request.replacement = replacement_id(&held);
+        assert!(graph.store.record_once_recovery(&request).unwrap());
+        assert!(!graph.store.record_once_recovery(&request).unwrap());
+        verify(&graph);
+        // Recording grants nothing: the hold stays, nothing is ready, and a
+        // reconciliation cannot race the recorded decision.
+        assert!(graph.store.inspect_hold(&held).unwrap().is_some());
+        assert!(graph.store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        assert!(matches!(
+            graph
+                .store
+                .reconcile_preview_once(&reconcile(&graph, &held, ReturnValue::Null)),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(state(&graph.store, "protected"), "held");
+        assert_eq!(
+            graph.store.pending_preview_once_repeats().unwrap(),
+            vec![request.clone()]
+        );
+        let inputs = graph.store.preview_once_replacement_inputs(&held).unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].task, "seed");
+
+        let fence = graph
+            .store
+            .reserve_once_recovery(&request, &graph.worker, 1_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fence.invocation.run, REPEAT_RUN);
+        assert!(
+            graph
+                .store
+                .pending_preview_once_repeats()
+                .unwrap()
+                .is_empty()
+        );
+        // The decision is spent: a second reservation is refused.
+        assert!(
+            graph
+                .store
+                .reserve_once_recovery(&request, &graph.worker, 1_000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(graph.store.authorize_gated_dispatch(&fence).unwrap());
+        let bundle = ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Integer(7)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        let completion = Completion {
+            fence: fence.clone(),
+            commit: format!("local:{}", fence.attempt),
+            status: OutcomeStatus::Succeeded,
+            outcome: bundle.outcome_digest(),
+        };
+        graph.store.complete_bundle(&completion, &bundle).unwrap();
+        graph.store.complete_bundle(&completion, &bundle).unwrap();
+        let record = graph
+            .store
+            .lookup_once_reconciliation(&held)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.value, ReturnValue::Integer(7));
+        assert_eq!(record.replacement.as_ref().unwrap().completion, completion);
+        assert_eq!(record.actor, key("operator"));
+        assert_eq!(state(&graph.store, "protected"), "succeeded");
+        // Once-recovery history remains readable after adoption.
+        assert_eq!(
+            graph.store.lookup_once_recovery(&held).unwrap(),
+            Some(request.clone())
+        );
+        let child = graph
+            .store
+            .claim(&graph.child.id, &graph.worker, 1_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            child.predecessors[0].commit,
+            record.receipt.completion.commit
+        );
+        assert_eq!(
+            returned(&graph.store, &child.predecessors[0].commit),
+            ReturnValue::Integer(7)
+        );
+        assert!(
+            graph
+                .store
+                .claim(&held, &graph.worker, 1_000)
+                .unwrap()
+                .is_none()
+        );
+        graph.store.deactivate().unwrap();
+        let good = graph.path.with_file_name("restored.db");
+        SqliteTaskStore::restore_inactive(&graph.path, &good).unwrap();
+    }
+
+    #[test]
+    fn a_lost_replacement_is_held_and_its_reconciliation_resolves_the_original() {
+        let mut graph = held_graph("once-repeat-lost");
+        let held = graph.held.id.clone();
+        let request = repeat(&graph);
+        graph.store.record_once_recovery(&request).unwrap();
+        let fence = graph
+            .store
+            .reserve_once_recovery(&request, &graph.worker, 50)
+            .unwrap()
+            .unwrap();
+        assert!(graph.store.authorize_gated_dispatch(&fence).unwrap());
+        thread::sleep(Duration::from_millis(80));
+        let replacement = replacement_id(&held);
+        assert_eq!(
+            graph.store.recover_expired(&replacement).unwrap(),
+            Recovery::Held
+        );
+        // No further repeat of the replacement's hold, and the original stays held.
+        let mut again = repeat_of(&graph, &replacement);
+        assert!(graph.store.record_once_recovery(&again).is_err());
+        again.replacement = InvocationId {
+            revision: "x".repeat(8),
+            ..replacement.clone()
+        };
+        assert!(graph.store.record_once_recovery(&again).is_err());
+        assert_eq!(state(&graph.store, "protected"), "held");
+        let record = graph
+            .store
+            .reconcile_preview_once(&reconcile(&graph, &replacement, ReturnValue::Bool(true)))
+            .unwrap();
+        assert_eq!(record.original.summary.invocation, replacement);
+        let adopted = graph
+            .store
+            .lookup_once_reconciliation(&held)
+            .unwrap()
+            .unwrap();
+        assert_eq!(adopted.value, ReturnValue::Bool(true));
+        assert_eq!(adopted.replacement.unwrap(), record.receipt);
+        assert_eq!(state(&graph.store, "protected"), "succeeded");
+        assert!(graph.store.list_holds(None, 16).unwrap().holds.is_empty());
+        graph.store.deactivate().unwrap();
+        SqliteTaskStore::restore_inactive(&graph.path, &graph.path.with_file_name("r.db")).unwrap();
+    }
+
+    fn repeat_of(graph: &Graph, id: &InvocationId) -> OnceRecoveryRequest {
+        OnceRecoveryRequest {
+            original: graph.store.inspect_hold(id).unwrap().unwrap(),
+            replacement: InvocationId {
+                run: "elsewhere".into(),
+                ..id.clone()
+            },
+            ..repeat_template(graph)
+        }
+    }
+
+    fn repeat_template(graph: &Graph) -> OnceRecoveryRequest {
+        OnceRecoveryRequest {
+            authority: graph.store.deployment().clone(),
+            original: graph
+                .store
+                .inspect_hold(&replacement_id(&graph.held.id))
+                .unwrap()
+                .unwrap(),
+            replacement: graph.child.id.clone(),
+            actor: key("operator"),
+            reason: key("again"),
+            action: OnceRecoveryAction::DeliberateRepeat {
+                risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+            },
+        }
+    }
+
+    #[test]
+    fn failed_once_scope_cannot_be_reconciled_or_repeated_on_the_ordinary_route() {
+        let scratch = Scratch::new("once-failed-resolution");
+        let path = scratch.path().join("run.db");
+        let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+        let task = invocation("failed resolution", "flaky");
+        let plan = [PreviewSubmission {
+            invocation: &task,
+            predecessors: &[],
+            retry: None,
+        }];
+        let once: PreviewOnceScopes =
+            [("flaky".to_owned(), scope("warehouse:orders", None))].into();
+        store
+            .submit_local_preview_once_plan(&plan, None, None, &once)
+            .unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let admitted = store.claim(&task.id, &worker, 1_000).unwrap().unwrap();
+        store
+            .complete(&Completion {
+                fence: admitted.fence.clone(),
+                commit: format!("local:{}", admitted.fence.attempt),
+                status: OutcomeStatus::Failed,
+                outcome: failed_outcome(),
+            })
+            .unwrap();
+        let hold = store.inspect_hold(&task.id).unwrap().unwrap();
+        let request = OnceReconcileRequest {
+            authority: store.deployment().clone(),
+            invocation: task.id.clone(),
+            attempt: hold.summary.attempt.clone(),
+            hold_generation: hold.summary.generation,
+            value: ReturnValue::Null,
+            actor: key("operator"),
+            reason: key("reviewed"),
+        };
+        assert!(matches!(
+            store.reconcile_preview_once(&request),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        let repeat = OnceRecoveryRequest {
+            authority: store.deployment().clone(),
+            original: hold.clone(),
+            replacement: replacement_id(&task.id),
+            actor: key("operator"),
+            reason: key("reviewed"),
+            action: OnceRecoveryAction::DeliberateRepeat {
+                risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+            },
+        };
+        assert!(store.record_once_recovery(&repeat).is_err());
+        assert_eq!(store.inspect_hold(&task.id).unwrap(), Some(hold));
+        assert_eq!(state(&store, "flaky"), "failed");
+    }
+
+    #[test]
+    fn run_wide_cancellation_and_a_deliberate_repeat_exclude_each_other() {
+        // Cancelled first: no repeat can be recorded or submitted.
+        let mut graph = held_graph("once-repeat-cancelled");
+        graph.store.cancel_local_preview_run().unwrap();
+        let request = repeat(&graph);
+        assert!(matches!(
+            graph.store.record_once_recovery(&request),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            graph
+                .store
+                .pending_preview_once_repeats()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            graph
+                .store
+                .preview_once_replacement_inputs(&graph.held.id)
+                .ok()
+                .map(|inputs| inputs.len()),
+            Some(1),
+        );
+        let repeats: i64 = graph
+            .store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM invocation WHERE run = ?1",
+                [REPEAT_RUN],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(repeats, 0);
+        // Recorded first: run-wide cancellation is refused rather than
+        // leave the submitted replacement runnable outside the intent.
+        let mut graph = held_graph("once-repeat-then-cancel");
+        let request = repeat(&graph);
+        assert!(graph.store.record_once_recovery(&request).unwrap());
+        assert!(graph.store.cancel_local_preview_run().is_err());
+        assert_eq!(graph.store.local_preview_run_cancellation().unwrap(), None);
+        assert_eq!(
+            graph.store.pending_preview_once_repeats().unwrap(),
+            vec![request]
+        );
+    }
+}

@@ -355,6 +355,114 @@ pub(crate) fn repeat_once(args: &[OsString]) -> Result<Value, Error> {
     Ok(once_recovery_record(&request))
 }
 
+/// Reconcile a held ordinary once-only invocation (original or its
+/// deliberate replacement) to an operator-confirmed result without executing
+/// it again. Same owner-private SQLite boundary as the exclusion release.
+#[cfg(target_os = "linux")]
+pub(crate) fn reconcile_once(args: &[OsString]) -> Result<Value, Error> {
+    use flow_model::{
+        native_task::Deployment, protected_admission::StableKey, result_bundle::ReturnValue,
+    };
+    use flow_store::native_task::OnceReconcileRequest;
+    const DENIED: Error = Error("ONCE_RECONCILE_DENIED");
+    const UNKNOWN: Error = Error("ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY");
+    let [
+        db,
+        namespace,
+        incarnation,
+        run,
+        revision,
+        task,
+        attempt,
+        generation,
+        value,
+        actor,
+        reason,
+    ] = args
+    else {
+        return Err(INVALID);
+    };
+    let key = |value| StableKey::new(stable(value)?).map_err(|_| INVALID);
+    let value = match value.to_str().ok_or(INVALID)? {
+        "null" => ReturnValue::Null,
+        "true" => ReturnValue::Bool(true),
+        "false" => ReturnValue::Bool(false),
+        text if !text.is_empty()
+            && text.len() <= 20
+            && text
+                .strip_prefix('-')
+                .unwrap_or(text)
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            && (text == "0" || !text.trim_start_matches('-').starts_with('0')) =>
+        {
+            ReturnValue::Integer(text.parse().map_err(|_| INVALID)?)
+        }
+        _ => return Err(INVALID),
+    };
+    let request = OnceReconcileRequest {
+        authority: Deployment {
+            namespace: stable(namespace)?.into(),
+            incarnation: stable(incarnation)?.into(),
+        },
+        invocation: invocation(run, revision, task)?,
+        attempt: key(attempt)?.as_str().into(),
+        hold_generation: number(generation)?,
+        value,
+        actor: key(actor)?,
+        reason: key(reason)?,
+    };
+    if request.hold_generation <= 0 {
+        return Err(INVALID);
+    }
+    let path = Path::new(db);
+    crate::private_operator_config::validate_private_database(
+        path,
+        rustix::process::geteuid().as_raw(),
+    )
+    .map_err(|_| DENIED)?;
+    let mut store = SqliteTaskStore::open(path).map_err(read_error)?;
+    if TaskCommands::deployment(&store) != &request.authority {
+        return Err(DENIED);
+    }
+    let record = store
+        .reconcile_preview_once(&request)
+        .map_err(|error| match error {
+            CommandError::Rejected(_) => DENIED,
+            _ => UNKNOWN,
+        })?;
+    Ok(once_reconciliation_record(&record))
+}
+
+/// Read retained once reconciliation history for one invocation.
+#[cfg(target_os = "linux")]
+pub(crate) fn once_reconciliation_history(path: &Path, id: &InvocationId) -> Result<Value, Error> {
+    let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
+    let record = store.lookup_once_reconciliation(id).map_err(read_error)?;
+    Ok(json!({"invocation":id,"found":record.is_some(),
+        "record":record.as_ref().map(once_reconciliation_record)}))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn once_reconciliation_record(
+    record: &flow_store::native_task::OnceReconciliationRecord,
+) -> Value {
+    use flow_model::result_bundle::ReturnValue;
+    let value = match &record.value {
+        ReturnValue::Null => Value::Null,
+        ReturnValue::Bool(value) => json!(value),
+        ReturnValue::Integer(value) => json!(value),
+        ReturnValue::Artifact(_) => Value::Null,
+    };
+    json!({
+        "action": if record.replacement.is_some() { "adopt_deliberate_repeat" } else { "reconcile_completed" },
+        "authority":record.authority,"original":details(&record.original),
+        "actor":record.actor.as_str(),"reason":record.reason.as_str(),
+        "resolution_generation":record.resolution_generation.to_string(),
+        "receipt":record.receipt,"value":value,"replacement":record.replacement,
+    })
+}
+
 /// One retained once-recovery audit: a deliberate repeat or a non-start.
 pub(crate) fn once_recovery_record(
     record: &flow_model::once_recovery::OnceRecoveryRequest,
@@ -494,6 +602,8 @@ pub(crate) fn installed(
             "flow recovery repeat-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
             "flow recovery repeat-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
             "flow recovery once-recovery NATIVE_DB RUN REVISION TASK [--json]\n",
+            "flow recovery reconcile-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
+            "flow recovery once-reconciliation NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
             "flow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
@@ -534,10 +644,16 @@ pub(crate) fn installed(
             ))
         }),
         [verb, db, run, revision, task]
-            if verb == "hold" || verb == "exclusion-release" || verb == "once-recovery" =>
+            if verb == "hold"
+                || verb == "exclusion-release"
+                || verb == "once-recovery"
+                || verb == "once-reconciliation" =>
         {
             invocation(run, revision, task).and_then(|id| {
                 let path = Path::new(db);
+                if verb == "once-reconciliation" {
+                    return once_reconciliation_history(path, &id);
+                }
                 if verb == "exclusion-release" {
                     return exclusion_history(path, &id);
                 }
@@ -598,6 +714,7 @@ pub(crate) fn installed(
         }
         [verb, rest @ ..] if verb == "release-without-repeat" => release_without_repeat(rest),
         [verb, rest @ ..] if verb == "repeat-once" => repeat_once(rest),
+        [verb, rest @ ..] if verb == "reconcile-once" => reconcile_once(rest),
         _ => Err(INVALID),
     };
     let error = result.as_ref().err().copied();
