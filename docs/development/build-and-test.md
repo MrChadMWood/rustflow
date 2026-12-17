@@ -239,6 +239,15 @@ producer.
 This is a socket-only single-host journey, not shared storage, cross-host
 recovery or PostgreSQL server-loss coverage.
 
+The serial `postgres-independent-hosts` journey
+(`ordinary_postgres_independent_hosts.py`) runs three installed nodes on
+root-free emulated hosts. Each node has its own namespaces, filesystem,
+installation and network address, and the nodes share only a declared
+PostgreSQL endpoint. It covers joining a running run, whole-host loss and a
+late stale completion refused by the native fence. It needs unprivileged user
+namespaces, `socat`, iproute2 and a C compiler. See
+[independent-host emulation](independent-host-emulation.md).
+
 The serial `ordinary_postgres_placed_json_retry` journey checks that configured
 Python JSON tasks may schedule one fixed-delay retry after raising `RetryTask`.
 It exercises replacement while an old worker holds an admitted attempt,

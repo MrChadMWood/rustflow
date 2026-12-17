@@ -65,8 +65,13 @@
         "R32-M1-02",
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/ordinary_postgres_independent_hosts.py \"$wheel\" --image postgres:16.4 --out \"$evidence_dir\"",
+        "inputs": "Linux with unprivileged user, network, mount, PID, UTS and IPC namespaces; util-linux unshare, nsenter and mount; iproute2 ip and bridge; socat; a C compiler; Docker with a cached postgres:16.4 image; and an exact source-built Linux preview wheel with its matching GIL-enabled CPython. See docs/development/independent-host-emulation.md.",
+        "covers": "Three emulated hosts, each with its own network, mount, PID, UTS and IPC namespaces, private filesystem and own installation of the exact wheel, reach one disposable PostgreSQL 16.4 server only through its declared network address. Worker-to-worker traffic is blocked and isolation is checked from inside each host. node-a starts `flow run --postgres --workers 1` on a graph with three independent retry_safe branches. node-b and node-c join that run with `flow resume` and the same DSN and source, so three workers hold concurrent active attempts without a peer connection or run-wide lock. node-a is killed whole, with SIGKILL to every host process, and node-c is partitioned and paused. node-b reclaims both expired branches, runs the join and reports the completed run with exit 0. node-c then returns with clocks set back by the pause, so its local lease window still appears valid. Its body returns and its completion reaches PostgreSQL in a write transaction that is rolled back, and the node reports `local worker completion refused by the native fence` (exit 2). Accepted outcomes and attempts stay unchanged.",
+        "limitations": "Emulated hosts on one physical machine and kernel, not separate hardware, kernels or power domains. One PostgreSQL server without failover. The installed preview accepts only a Unix-socket DSN, so each host reaches the declared TCP address through a host-local socket relay; TCP/TLS DSNs are unsupported. Lease takeover uses the unconfigured scalar route with loss_policy retry_safe. The default Hold loss policy, placement, JSON/named/artifact routes and protected work are not exercised across hosts. The killed host cannot return; the late return comes from a paused host whose clocks an LD_PRELOAD shim sets back, not from a real VM suspend. With about 45 ms round trips, as without TCP_NODELAY on the relays, nodes fail intermittently within the 900 ms PostgreSQL exchange budget, so links with tens of milliseconds of RTT are unqualified."
+      }
     },
     {
       "acceptance_id": "R32-C",
