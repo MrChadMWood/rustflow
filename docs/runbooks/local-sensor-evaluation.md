@@ -211,6 +211,10 @@ from the same source cut, run
 `python3.13 -B tests/installed/ordinary_sensor_atomic.py "$wheel"` and
 with `--multiple-targets` for atomic publication, replay and refusal across
 several target cuts.
+Add `--rounds` to repeat the competing evaluation on new and established
+cursor heads. Add `--exact-cut` to check that dispatch waits for acceptance and
+plans only the accepted request's exact catalog cut, even after a later
+evaluation publishes another cut for the same task.
 The installed oracle uses a deterministic barrier in two ordinary evaluator
 bodies and verifies the stopped SQLite evidence. A separate native dispatcher
 process exits after committing creation of the run, before planning its root

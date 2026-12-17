@@ -25,7 +25,10 @@ required-features = ["operator-shared-worker"]
 name = "flow-db-host-registration"
 path = "src/bin/flow-db-host-registration.rs"
 required-features = ["operator-db-host-registration"]
+# Its partial runner is unit-tested through flow-local; a bench harness would
+# compile those cfg(test) modules without the full runner.
 test = false
+bench = false
 
 [[bin]]
 name = "flow-observation-reader"

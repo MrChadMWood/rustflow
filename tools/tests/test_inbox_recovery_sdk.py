@@ -37,6 +37,7 @@ from flow_sdk import (
     combined_reconciliation_history,
     OnceRecoverySelector,
     OnceRecoveryUnknown,
+    PostgresRecoverySocket,
     record_once_recovery,
     reconcile_combined_consumption,
     reconcile_inbox,
@@ -142,6 +143,73 @@ class ExclusionReleaseSdk(unittest.TestCase):
         with patch("flow_sdk.client.subprocess.run", return_value=reply(data=envelope | {"record": crossed})):
             with self.assertRaises(ValueError):
                 read()
+
+
+class PostgresExclusionReleaseSdk(unittest.TestCase):
+    invocation, authority, selector = (
+        ExclusionReleaseSdk.invocation, ExclusionReleaseSdk.authority, ExclusionReleaseSdk.selector,
+    )
+    db, flow, record = ExclusionReleaseSdk.db, ExclusionReleaseSdk.flow, ExclusionReleaseSdk.record
+    socket = PostgresRecoverySocket("/private/pg socket", 5432, "rustflow", "operator")
+    endpoint = ["--postgres-socket", "/private/pg socket", "5432", "rustflow", "operator"]
+
+    def test_postgres_release_uses_explicit_socket_and_exact_selector(self):
+        record = self.record()
+        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=record)) as native:
+            self.assertEqual(
+                release_without_repeat(self.socket, **self.selector, native_executable=self.flow), record
+            )
+            native.assert_called_once()
+            self.assertEqual(native.call_args.args[0], [
+                self.flow, "recovery", "release-without-repeat", *self.endpoint, "space", "live",
+                "original", "rev", "write", "try", "7", "operator", "reviewed", "--json",
+            ])
+        for result in (
+            reply(data=self.record() | {"authority": {"namespace": "space", "incarnation": "other"}}),
+            reply(code="READ_FAILED", rc=10, status="IO"),
+        ):
+            with self.subTest(result=result), patch("flow_sdk.client.subprocess.run", return_value=result):
+                with self.assertRaises(ExclusionReleaseUnknown):
+                    release_without_repeat(self.socket, **self.selector, native_executable=self.flow)
+
+    def test_postgres_history_names_expected_deployment(self):
+        record = self.record()
+        for action, read in (("hold", inspect_recovery_hold), ("exclusion-release", exclusion_release_history)):
+            found = record["original"] if action == "hold" else record
+            envelope = {"invocation": self.invocation, "found": True, "record": found}
+            with self.subTest(action=action), patch(
+                "flow_sdk.client.subprocess.run", return_value=reply(data=envelope)
+            ) as native:
+                self.assertEqual(
+                    read(self.socket, **self.invocation, **self.authority, native_executable=self.flow), found
+                )
+                self.assertEqual(native.call_args.args[0], [
+                    self.flow, "recovery", action, *self.endpoint, "space", "live",
+                    "original", "rev", "write", "--json",
+                ])
+
+    def test_invalid_postgres_endpoint_never_launches_native_client(self):
+        bad = (
+            PostgresRecoverySocket("relative/socket", 5432, "rustflow", "operator"),
+            PostgresRecoverySocket("/private/pg", 0, "rustflow", "operator"),
+            PostgresRecoverySocket("/private/pg", True, "rustflow", "operator"),
+            PostgresRecoverySocket("/private/pg", 65536, "rustflow", "operator"),
+            PostgresRecoverySocket("/private/pg", 5432, "bad name", "operator"),
+            PostgresRecoverySocket("-/private/pg", 5432, "rustflow", "operator"),
+        )
+        with patch("flow_sdk.client.subprocess.run") as native:
+            for socket in bad:
+                with self.subTest(socket=socket):
+                    with self.assertRaises(ValueError):
+                        release_without_repeat(socket, **self.selector, native_executable=self.flow)
+                    with self.assertRaises(ValueError):
+                        inspect_recovery_hold(socket, **self.invocation, **self.authority, native_executable=self.flow)
+            # PostgreSQL reads must name the deployment; SQLite reads must not.
+            with self.assertRaises(ValueError):
+                exclusion_release_history(self.socket, **self.invocation, native_executable=self.flow)
+            with self.assertRaises(ValueError):
+                inspect_recovery_hold(self.db, **self.invocation, **self.authority, native_executable=self.flow)
+            native.assert_not_called()
 
 
 class CombinedReconciliationSdk(unittest.TestCase):

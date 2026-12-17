@@ -820,7 +820,7 @@ class LocalMaterialization(unittest.TestCase):
                 self.cli[:-2],  # Artifact root is required.
                 self.cli[:2] + self.cli[-2:], self.inspect_cli[:2],  # Backend is required.
                 *([*self.cli, *flags] for flags in (
-                    ("--placement", "placement.json"), ("--workers", "2"),
+                    ("--workers", "2"),
                     ("--python", "python3"), ("--retry", "1"), ("--resume",),
                     ("--from-db", "parent.db"), ("--target-database", "target"),
                 )),
@@ -828,9 +828,115 @@ class LocalMaterialization(unittest.TestCase):
                 [*self.inspect_cli, "--placement", "placement.json"],
             ):
                 self._assert_invalid_cli_args(command)
-            for option in ({"placement": {}}, {"workers": 2}):
-                with self.assertRaises(TypeError):
-                    local.materialize(self.source, artifact_root=self.root, **self.selection, **option)
+            with self.assertRaises(TypeError):
+                local.materialize(self.source, artifact_root=self.root, **self.selection, workers=2)
+            with self.assertRaisesRegex(ValueError, "invalid placement profiles"):
+                local.materialize(self.source, artifact_root=self.root, **self.selection, placement={})
+            run.assert_not_called()
+
+    @_both_backends
+    def test_placement_binds_the_whole_producer_and_checks_its_report(self):
+        self.source.write_text(_MULTI_SOURCE, encoding="utf-8")
+        placement = {
+            "requires": {_TASK: ["write"]},
+            "profiles": {
+                "archive": {"object_access": []},
+                "writer": {"capabilities": ["write"]},
+                "spare": {"online": False},
+            },
+        }
+        placed = {
+            "placement_revision": 1,
+            "invocation": {"run": "local-materialization-v1", "revision": "sha256:" + "f" * 64,
+                           "task": _TASK},
+            "workers": [
+                {"worker": "archive", "online": True, "compatible": False, "admitted": False,
+                 "worker_incarnation": "a" * 32, "reasons": [
+                     {"code": "missing_capability", "capability": "write"},
+                     {"code": "missing_capability", "capability": "artifact:managed"}]},
+                {"worker": "writer", "online": True, "compatible": True, "admitted": True,
+                 "worker_incarnation": "b" * 32, "reasons": []},
+                {"worker": "spare", "online": False, "compatible": False, "admitted": False,
+                 "reasons": [{"code": "missing_capability", "capability": "write"}]},
+            ],
+        }
+        report = {**_MULTI_SUCCESS, "placement": placed}
+        with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
+            self.assertEqual(
+                local.materialize(
+                    self.source, artifact_root=self.root, placement=placement, **self.selection
+                ),
+                report,
+            )
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+                "version": 1, "source": _MULTI_SOURCE, "artifacts": True,
+                "tasks": [{"name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER]}],
+                "placement": placement,
+            })
+            config = self.root.parent / "placement.json"
+            config.write_text(json.dumps(placement), encoding="utf-8")
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main([*self.cli, "--placement", str(config)]), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), report)
+            for wrong in (
+                _MULTI_SUCCESS,
+                {**report, "placement": {**placed, "placement_revision": 2}},
+                {**report, "placement": {**placed, "workers": placed["workers"][:2]}},
+                {**report, "placement": {**placed, "workers": [
+                    {**row, "admitted": True} for row in placed["workers"][:2]
+                ] + placed["workers"][2:]}},
+                {**report, "placement": {**placed, "workers": [
+                    {**placed["workers"][0], "compatible": True}, *placed["workers"][1:]
+                ]}},
+                {**report, "placement": {**placed, "workers": [
+                    *placed["workers"][:2], {**placed["workers"][2], "worker_incarnation": "c"}
+                ]}},
+            ):
+                run.return_value = _reply(wrong)
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(
+                    local.LocalCommandError, "invalid materialization report"
+                ):
+                    local.materialize(
+                        self.source, artifact_root=self.root, placement=placement, **self.selection
+                    )
+            for diagnostic in (
+                "impossible configuration: no compatible profile for produce",
+                "offline capacity: no online compatible profile for produce",
+                "invalid ordinary placement configuration",
+            ):
+                run.return_value = subprocess.CompletedProcess(
+                    [], 2, b"", f"flow-local: {diagnostic}\n".encode()
+                )
+                with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(
+                    local.LocalCommandError, f"^{diagnostic}$"
+                ):
+                    local.materialize(
+                        self.source, artifact_root=self.root, placement=placement, **self.selection
+                    )
+            run.return_value = subprocess.CompletedProcess(
+                [], 2, b"", f"flow-local: impossible configuration: {_PRIVATE}\n".encode()
+            )
+            with self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
+                local.materialize(
+                    self.source, artifact_root=self.root, placement=placement, **self.selection
+                )
+            run.reset_mock()
+            for kwargs, error in (
+                ({"asset": _ASSET}, "all-required"),
+                ({"empty_asset": _ASSET}, "all-required"),
+                ({"placement": {**placement, "retain_offline": True}}, "retain_offline"),
+                ({"placement": {**placement, "expected_revision": 1}}, "omit expected_revision"),
+            ):
+                with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, error):
+                    local.materialize(self.source, artifact_root=self.root,
+                                      **{"placement": placement, **kwargs}, **self.selection)
+            self.source.write_text(_DAG_SOURCE, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "one standalone producer"):
+                local.materialize(
+                    self.source, artifact_root=self.root, placement=placement, **self.selection
+                )
+            for flags in (["--asset", _ASSET], ["--dry-run"], ["--completed-empty"]):
+                self._assert_invalid_cli_args([*self.cli, "--placement", str(config), *flags])
             run.assert_not_called()
 
     @_both_backends

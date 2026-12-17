@@ -137,6 +137,10 @@ impl Wake {
 }
 
 impl Config {
+    #[allow(
+        dead_code,
+        reason = "the private provisioner selects no ordinary target route"
+    )]
     pub(crate) fn has_target_pins(&self) -> bool {
         !self.definition.is_empty() && self.inputs.is_some() && self.output_contract.is_some()
     }

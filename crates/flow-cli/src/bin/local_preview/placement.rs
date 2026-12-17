@@ -53,11 +53,21 @@ pub(super) enum ObjectRoute {
 
 #[derive(Debug, Serialize)]
 pub(super) struct CompatibilityRow {
-    task: String,
-    worker: String,
-    online: bool,
-    compatible: bool,
-    reasons: Vec<CompatibilityReason>,
+    pub(super) task: String,
+    pub(super) worker: String,
+    pub(super) online: bool,
+    pub(super) compatible: bool,
+    pub(super) reasons: Vec<CompatibilityReason>,
+}
+
+/// Placement for one installed standalone materialization producer: one
+/// indivisible task invocation, so one binding covers all of its outputs.
+pub(super) struct PlacedMaterialization {
+    pub binding: TaskPlacement,
+    pub snapshot: PolicySnapshot,
+    /// Every configured profile, ineligible online slots first, then
+    /// eligible online slots (a preferred slot first), then offline ones.
+    pub rows: Vec<CompatibilityRow>,
 }
 
 pub(super) fn retained_report(
@@ -129,7 +139,9 @@ struct ObjectRequirements {
 }
 
 impl ObjectRequirements {
-    fn derive(graph: &Graph<'_>) -> Result<Self> {
+    /// `materialized` names an installed materialization producer, which
+    /// writes every output through the managed local artifact store.
+    fn derive(graph: &Graph<'_>, materialized: Option<&str>) -> Result<Self> {
         let mut result = Self::default();
         if !graph.artifacts {
             return Ok(result);
@@ -173,6 +185,9 @@ impl ObjectRequirements {
                 required.insert(ARTIFACT_ACCESS.to_owned());
                 required.extend(project(codec)?);
             }
+            if materialized == Some(task.name.as_str()) {
+                required.insert(ARTIFACT_ACCESS.to_owned());
+            }
             result.local.extend(required.iter().cloned());
             result.tasks.insert(task.name.clone(), required);
         }
@@ -214,7 +229,7 @@ impl Config {
         self.domains.is_some()
     }
 
-    fn compile(&self, graph: &Graph<'_>) -> Result<Compiled> {
+    fn compile(&self, graph: &Graph<'_>, materialized: Option<&str>) -> Result<Compiled> {
         let online_count = self
             .profiles
             .values()
@@ -251,7 +266,7 @@ impl Config {
         {
             return Err(Error::PlacementConfig);
         }
-        let objects = ObjectRequirements::derive(graph)?;
+        let objects = ObjectRequirements::derive(graph, materialized)?;
         if self.profiles.values().any(|profile| {
             profile
                 .object_access
@@ -387,7 +402,7 @@ impl Config {
         if self.expected_revision.is_some() || !valid_selector {
             return Err(Error::PlacementConfig);
         }
-        let compiled = self.compile(graph)?;
+        let compiled = self.compile(graph, None)?;
         let candidates = compiled.candidates()?;
         let mut rows = Vec::new();
         for definition in &compiled.definitions {
@@ -414,6 +429,73 @@ impl Config {
         Ok(rows)
     }
 
+    /// Bind a fresh installed materialization of the graph's sole producer.
+    /// The producer is one task invocation, whatever its output count, so
+    /// policy applies to the whole executable unit. Its derived requirement
+    /// is managed artifact access. No replacement, retention or domains.
+    pub(super) fn prepare_materialization(
+        &self,
+        graph: &Graph<'_>,
+    ) -> Result<PlacedMaterialization> {
+        let [entry] = graph.entries.as_slice() else {
+            return Err(Error::PlacementUnsupported);
+        };
+        if self.expected_revision.is_some() || self.retain_offline || self.domains.is_some() {
+            return Err(Error::PlacementUnsupported);
+        }
+        let producer = entry.task.name.as_str();
+        let compiled = self.compile(graph, Some(producer))?;
+        let candidates = compiled.candidates()?;
+        let [definition] = compiled.definitions.iter().collect::<Vec<_>>()[..] else {
+            return Err(Error::PlacementConfig);
+        };
+        let (binding, required) =
+            self.task_placement(definition, compiled.objects.tasks.get(producer))?;
+        let mut rows = candidates
+            .iter()
+            .map(|(slot, candidate)| {
+                let reasons = candidate.reasons(&required);
+                CompatibilityRow {
+                    task: producer.to_owned(),
+                    worker: (*slot).to_owned(),
+                    online: self.profiles[*slot].online,
+                    compatible: reasons.is_empty(),
+                    reasons: reasons.into_iter().map(Into::into).collect(),
+                }
+            })
+            .collect::<Vec<_>>();
+        if !rows.iter().any(|row| row.compatible) {
+            return Err(Error::PlacementImpossible(producer.to_owned()));
+        }
+        if !rows.iter().any(|row| row.compatible && row.online) {
+            return Err(Error::PlacementOffline(producer.to_owned()));
+        }
+        let preferred = self.prefer.get(producer);
+        rows.sort_by_key(|row| {
+            (
+                !row.online,
+                row.compatible,
+                Some(&row.worker) != preferred,
+                row.worker.clone(),
+            )
+        });
+        let mut snapshot = compiled.snapshot;
+        for (slot, profile) in &self.profiles {
+            if !profile.online {
+                let facts = snapshot
+                    .workers
+                    .remove(slot)
+                    .ok_or(Error::PlacementConfig)?;
+                snapshot.offline_profiles.insert(slot.clone(), facts);
+            }
+        }
+        Ok(PlacedMaterialization {
+            binding,
+            snapshot,
+            rows,
+        })
+    }
+
     pub(super) fn prepare(
         &self,
         graph: &Graph<'_>,
@@ -438,7 +520,7 @@ impl Config {
         {
             return Err(Error::PlacementRetentionUnsupported);
         }
-        let compiled = self.compile(graph)?;
+        let compiled = self.compile(graph, None)?;
         let candidates = compiled.candidates()?;
         let mut bindings = BTreeMap::new();
         let mut eligible = self
@@ -1002,5 +1084,106 @@ mod tests {
             .expected,
             Some(1)
         );
+    }
+
+    fn materialization(placement: serde_json::Value) -> Plan {
+        let request = json!({
+            "version": 1, "source": "...", "artifacts": true,
+            "tasks": [{"name": "producer", "inputs": {}, "assets": ["ns:a", "ns:b"]}],
+            "placement": placement,
+        });
+        Plan::read_materialization(request.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn materialization_binds_the_whole_producer_with_managed_artifact_access() {
+        let config = json!({
+            "requires": {"producer": ["write"]},
+            "prefer": {"producer": "late"},
+            "profiles": {
+                "archive": {"capabilities": ["write"], "object_access": []},
+                "early": {"capabilities": ["write"], "online": false},
+                "late": {"capabilities": ["write"]},
+            },
+        });
+        let plan = materialization(config.clone());
+        let graph = Graph::new(&plan).unwrap();
+        let placed = plan
+            .placement
+            .as_ref()
+            .unwrap()
+            .prepare_materialization(&graph)
+            .unwrap();
+        assert_eq!(
+            placed.binding.capabilities,
+            BTreeSet::from(["write".into(), ARTIFACT_ACCESS.into()])
+        );
+        assert_eq!(placed.snapshot.tasks, BTreeSet::from(["producer".into()]));
+        assert!(placed.snapshot.offline_profiles.contains_key("early"));
+        assert_eq!(
+            serde_json::to_value(&placed.rows).unwrap(),
+            json!([
+                {"task":"producer","worker":"archive","online":true,"compatible":false,
+                 "reasons":[{"code":"missing_capability","capability":ARTIFACT_ACCESS}]},
+                {"task":"producer","worker":"late","online":true,"compatible":true,"reasons":[]},
+                {"task":"producer","worker":"early","online":false,"compatible":true,"reasons":[]},
+            ])
+        );
+        // An ordinary run of the same declaration derives no object facts.
+        let compiled = plan
+            .placement
+            .as_ref()
+            .unwrap()
+            .compile(&graph, None)
+            .unwrap();
+        assert!(compiled.objects.tasks["producer"].is_empty());
+
+        for (change, expected) in [
+            (json!({"late": {"capabilities": []}}), "impossible"),
+            (
+                json!({"late": {"capabilities": ["write"], "online": false}}),
+                "offline",
+            ),
+        ] {
+            let mut changed = config.clone();
+            changed["profiles"]["late"] = change["late"].clone();
+            changed["profiles"]["early"]["capabilities"] = json!([]);
+            let plan = materialization(changed);
+            let graph = Graph::new(&plan).unwrap();
+            let result = plan
+                .placement
+                .as_ref()
+                .unwrap()
+                .prepare_materialization(&graph);
+            match expected {
+                "impossible" => {
+                    assert!(
+                        matches!(result, Err(Error::PlacementImpossible(task)) if task == "producer")
+                    )
+                }
+                _ => assert!(
+                    matches!(result, Err(Error::PlacementOffline(task)) if task == "producer")
+                ),
+            }
+        }
+        for refused in [
+            json!({"retain_offline": true}),
+            json!({"expected_revision": 1}),
+        ] {
+            let mut changed = config.clone();
+            changed
+                .as_object_mut()
+                .unwrap()
+                .extend(refused.as_object().unwrap().clone());
+            let plan = materialization(changed);
+            let graph = Graph::new(&plan).unwrap();
+            assert!(matches!(
+                plan.placement
+                    .as_ref()
+                    .unwrap()
+                    .prepare_materialization(&graph),
+                Err(Error::PlacementUnsupported)
+            ));
+        }
     }
 }

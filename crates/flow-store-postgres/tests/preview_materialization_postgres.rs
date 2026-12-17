@@ -2823,3 +2823,194 @@ fn partial_physical_batch_publishes_nothing_then_converges_on_one_set() {
         assert!(records.iter().all(|record| &record.artifact != reference));
     }
 }
+
+const PLACED: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_PLACED";
+
+/// A placed standalone multi-output producer is one executable unit: native
+/// claim enforces its one binding and acceptance is the ordinary batch.
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn placed_batch_admits_one_eligible_worker_and_accepts_every_output_atomically() {
+    use flow_core::worker_policy::{DefinitionRevision, Ineligible, WorkerFacts};
+    use flow_store_postgres::{PlacementDenial, PolicySnapshot, TaskPlacement};
+    use std::collections::BTreeSet;
+
+    let labels = |values: &[&str]| {
+        values
+            .iter()
+            .map(|&v| v.to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    let keys = [ASSET, "warehouse:index"].map(str::to_owned);
+    let plan = PreviewMaterialization::new_batch("snapshot", &blob_digest(b"placed batch"), &keys)
+        .unwrap();
+    let supported = BTreeSet::from([DefinitionRevision {
+        task: "snapshot".into(),
+        revision: plan.invocation.definition.clone(),
+    }]);
+    let facts = |slot: &str, capabilities| WorkerFacts {
+        slot: slot.into(),
+        supported: supported.clone(),
+        capabilities,
+        ..WorkerFacts::default()
+    };
+    let snapshot = PolicySnapshot {
+        tasks: BTreeSet::from(["snapshot".to_owned()]),
+        workers: BTreeMap::from([
+            ("archive".into(), facts("archive", labels(&["write"]))),
+            (
+                "writer".into(),
+                facts("writer", labels(&["write", "artifact:managed"])),
+            ),
+        ]),
+        ..PolicySnapshot::default()
+    };
+    let binding = TaskPlacement {
+        task: "snapshot".into(),
+        capabilities: labels(&["write", "artifact:managed"]),
+    };
+    let selected = PreviewMaterialization::new_subset_batch(
+        "snapshot",
+        &blob_digest(b"placed batch"),
+        &[
+            ASSET.into(),
+            "warehouse:index".into(),
+            "warehouse:other".into(),
+        ],
+        &[ASSET.into()],
+    )
+    .unwrap();
+    assert!(
+        PostgresTasks::initialize_placed_preview_materialization(
+            connect(PLACED),
+            &selected,
+            &binding,
+            &snapshot
+        )
+        .is_err()
+    );
+    let (mut store, revision, incarnations) =
+        PostgresTasks::initialize_placed_preview_materialization(
+            connect(PLACED),
+            &plan,
+            &binding,
+            &snapshot,
+        )
+        .unwrap();
+    assert_eq!(revision, 1);
+    let mut admin = connect(PLACED);
+    let count = |admin: &mut Client, sql: &str| admin.query_one(sql, &[]).unwrap().get::<_, i64>(0);
+    let id = &plan.invocation.id;
+    for _ in 0..2 {
+        assert!(matches!(
+            store.claim_preview_materialization(id, &incarnations["archive"], 60_000),
+            Err(Error::PlacementDenied(PlacementDenial::Incompatible(reasons)))
+                if reasons == [Ineligible::MissingCapability("artifact:managed".into())]
+        ));
+    }
+    assert_eq!(
+        count(&mut admin, "SELECT count(*) FROM flow_native_v1.attempt"),
+        0
+    );
+    assert_eq!(
+        count(
+            &mut admin,
+            "SELECT count(*) FROM flow_native_v1.write_reservation"
+        ),
+        0
+    );
+    for key in &keys {
+        assert_eq!(
+            PostgresTasks::inspect_preview_materialization(&mut admin, key)
+                .unwrap()
+                .status,
+            "pending"
+        );
+    }
+    let admission = store
+        .claim_preview_materialization(id, &incarnations["writer"], 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .claim_preview_materialization(id, &incarnations["writer"], 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let row = admin
+        .query_one(
+            "SELECT a.placement_revision, w.logical_id FROM flow_native_v1.attempt a
+             JOIN flow_native_v1.worker w ON w.incarnation = a.worker",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, i64>(0), row.get::<_, String>(1)),
+        (1, "writer".into())
+    );
+    assert_eq!(
+        PostgresTasks::inspect_preview_materialization(&mut admin, ASSET)
+            .unwrap()
+            .status,
+        "in_flight"
+    );
+
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let refs: BTreeMap<_, _> = keys
+        .iter()
+        .map(|key| {
+            (
+                key.clone(),
+                cas.install(key.as_bytes(), MAX_ARTIFACT_BYTES, deadline())
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let bundle = plan.bundle_batch(refs.clone()).unwrap();
+    let completion = Completion {
+        fence: admission.fence,
+        commit: "placed-batch".into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    let partial = PreviewMaterialization::new_batch(
+        "snapshot",
+        &blob_digest(b"placed batch"),
+        &[ASSET.to_owned()],
+    )
+    .unwrap()
+    .bundle(refs[ASSET].clone())
+    .unwrap();
+    assert!(
+        store
+            .complete_local_materializations(
+                &Completion {
+                    outcome: partial.outcome_digest(),
+                    ..completion.clone()
+                },
+                &partial,
+                &cas,
+                MAX_ARTIFACT_BYTES,
+                deadline(),
+            )
+            .is_err()
+    );
+    assert_unpublished(&store, &completion);
+    store
+        .complete_local_materializations(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    for key in &keys {
+        let report = PostgresTasks::inspect_preview_materialization(&mut admin, key).unwrap();
+        assert_eq!(report.status, "succeeded");
+        assert_eq!(report.materializations.unwrap().len(), 2);
+    }
+    assert_eq!(
+        count(&mut admin, "SELECT count(*) FROM flow_native_v1.attempt"),
+        1
+    );
+    assert_eq!(
+        count(&mut admin, "SELECT count(*) FROM flow_native_v1.acceptance"),
+        1
+    );
+}

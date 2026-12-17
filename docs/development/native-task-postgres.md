@@ -794,6 +794,11 @@ then race proposals with different cursors and different payloads for one
 shared request key, first on a new head and then on an established one. Each
 round has exactly one acceptance; every other contender and a later retry are
 stale and leave no evaluation, link or intent.
+The installed `tests/installed/ordinary_postgres_orders_merge.py --sensor-race`
+lane uses the public `flow capture ordered-sensor-wake` route instead of these
+fixtures. Two different wakes for one revision wait on the deployment row inside
+their write transactions. Exactly one advances the head; the loser exits 2, and
+retry or replay changes nothing.
 
 The third test (`native_worker_postgres::join_running_workers`) uses a separate
 fresh database on the same server. Test subprocesses inherit one
@@ -1074,8 +1079,15 @@ or keys. A changed kind, envelope or guard set is `Invariant`. A new incarnation
 cannot re-record the old authority's decision. The schema marker is constraint
 `write_exclusion_release_kind_v2`. Attach refuses a database without it with
 `UnsupportedFormat`; initialize a fresh dedicated database. There is no
-migration. The `rustflow recovery` and SDK exclusion-release commands remain
-SQLite-only; PostgreSQL answers `UNSUPPORTED_EXCLUSION_RELEASE`.
+migration. The public `flow recovery release-without-repeat`, `hold` and
+`exclusion-release` commands and the SDK `release_without_repeat`,
+`inspect_recovery_hold` and `exclusion_release_history` reach this API through
+`--postgres-socket DIR PORT DB ROLE` (SDK `PostgresRecoverySocket`). The release
+requires an owner-private socket directory (mode 0700, owned by the caller's
+effective UID); otherwise it answers `EXCLUSION_RELEASE_DENIED` before
+connecting. An unknown or inactive deployment identity is also denied. The role's server-side privileges remain the access boundary.
+`flow recovery authority` stays SQLite-only; read the PostgreSQL identity with
+`flow recovery-status --postgres`.
 
 ## Grouped ordered capture scopes
 
@@ -1093,5 +1105,9 @@ refuses a group, a grouped scope refuses a strict declaration and a held or
 unexecuted group is not a predecessor until its exact original confirmation or
 reconciliation. The retained ordered recipe adds `atomic_group` only for
 grouped loads, so strict recipe bytes are unchanged. The stock merge scope
-refuses the grouped contract. Native coverage:
+refuses the grouped contract.
+`submit_placed_grouped_ordered_gated_consumption` declares the group with the
+plain inbox kind's fixed placement binding; the group is one invocation, so
+its claim validates the active placement revision once and a denial rolls back
+every member. Native coverage:
 `crates/flow-store-postgres/tests/grouped_order_postgres.rs`.

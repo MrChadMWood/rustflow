@@ -132,6 +132,8 @@ def preview_databases():
         ("PREVIEW_MATERIALIZATION_LOST", "materialization_lost"),
         ("PREVIEW_MATERIALIZATION_BATCH", "materialization_batch"),
         ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
+        ("PREVIEW_MATERIALIZATION_PARTIAL", "materialization_partial"),
+        ("PREVIEW_MATERIALIZATION_PLACED", "materialization_placed"),
         ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
         *(
             (f"PREVIEW_{family}{suffix}", f"{family.lower()}{suffix.lower()}")
@@ -157,6 +159,21 @@ NATIVE = (
                 words(
                     "cargo check --offline --locked -p flow-cli --no-default-features "
                     "--features operator-db-host-registration --bin flow-db-host-registration"
+                ),
+            ),
+            # Workspace clippy unifies flow-cli's unix-control selection, so
+            # check the store's own feature-free targets and the shared worker.
+            Check(
+                "store-postgres-clippy",
+                words(
+                    "cargo clippy -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
+                ),
+            ),
+            Check(
+                "shared-worker-feature",
+                words(
+                    "cargo check --offline --locked -p flow-cli "
+                    "--features operator-shared-worker --bin flow-shared-worker"
                 ),
             ),
             cargo_test(
@@ -369,6 +386,7 @@ JOURNEYS = (
             journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_registered_membership"),
+            journey("manual_policy_bypass"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_landing_schema"),
             journey("ordinary_capture_link"),
@@ -376,6 +394,8 @@ JOURNEYS = (
             journey("ordinary_sensor_atomic", "--cursor-reset", name="ordinary-sensor-cursor-reset"),
             journey("ordinary_sensor_atomic", "--multiple-targets", name="ordinary-sensor-multiple-targets"),
             journey("ordinary_sensor_atomic", "--dispatch", name="ordinary-sensor-dispatch"),
+            journey("ordinary_sensor_atomic", "--rounds", name="ordinary-sensor-rounds"),
+            journey("ordinary_sensor_atomic", "--exact-cut", name="ordinary-sensor-exact-cut"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             postgres("control_all_done"),
             journey("ordinary_hooks"),
@@ -538,6 +558,7 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
+            journey("ordinary_postgres_placed_orders_merge", name="postgres-ordered-placed-hold"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
@@ -549,6 +570,10 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_orders_merge", "--sensor-paged",
                 name="postgres-paged-ordered-merge-sensor",
+            ),
+            journey(
+                "ordinary_postgres_orders_merge", "--sensor-race",
+                name="postgres-ordered-merge-sensor-race",
             ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),

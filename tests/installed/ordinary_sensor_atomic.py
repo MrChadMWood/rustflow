@@ -17,6 +17,10 @@ def main():
     mode.add_argument("--cursor-reset", action="store_true")
     mode.add_argument("--multiple-targets", action="store_true")
     mode.add_argument("--dispatch", action="store_true")
+    mode.add_argument("--rounds", action="store_true",
+                      help="three competing rounds on a new and established cursor head")
+    mode.add_argument("--exact-cut", action="store_true",
+                      help="dispatch only from the exact accepted catalog cut")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     require(wheel.is_file() and wheel.suffix == ".whl", "expected a stock wheel")
@@ -36,6 +40,10 @@ def main():
             selector = "atomic_sensor_stock_installed_multiple_targets"
         elif args.dispatch:
             selector = "atomic_sensor_stock_installed_dispatch"
+        elif args.rounds:
+            selector = "atomic_sensor_stock_installed_rounds_race"
+        elif args.exact_cut:
+            selector = "atomic_sensor_stock_installed_exact_catalog_cut"
         result = subprocess.run(
             [
                 "cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-store",

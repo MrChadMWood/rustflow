@@ -4,12 +4,24 @@
 // This executable selects only its preselected shared-worker entry.
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
+#[path = "../asset_yaml_validation.rs"]
+mod asset_yaml_validation;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
 #[path = "../capture_batch.rs"]
 mod capture_batch;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 #[path = "../named_operator.rs"]
 mod named_operator;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../observation_local_profile.rs"]
+mod observation_local_profile;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../partition_registry.rs"]
+mod partition_registry;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 #[path = "../private_operator_config.rs"]

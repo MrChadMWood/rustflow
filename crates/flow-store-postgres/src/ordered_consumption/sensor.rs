@@ -461,6 +461,7 @@ impl PostgresTasks {
                     boundary,
                     writes: &merge_writes(namespace)?,
                     acceptance: AcceptancePolicy::StrictPerBatch,
+                    placed: false,
                 },
             )?)?;
             return Ok(PageDecision {

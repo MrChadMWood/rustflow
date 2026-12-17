@@ -7,7 +7,8 @@ default; `ordered-init --grouped` declares an `AtomicGroupInSourceOrder` target
 incarnation up front, and `ordered-deliver --grouped --plan FIRST --group-plan
 NEXT...` names one contiguous group in source order. A group checks only its
 external predecessor; a held group is not a successful predecessor until exact
-original-group reconciliation.
+original-group reconciliation. Under an active placement revision a group is
+one placed `orders-inbox` invocation (`--worker-incarnation`).
 """
 
 import argparse
@@ -100,8 +101,9 @@ def journey(root, wheel, pg):
                     *(("--prior-plan", plans[prior]) if prior else ()),
                     *(("--grouped",) if grouped else ()))
 
-        def deliver(self, members, *, prior=None, grouped=None, code=0):
-            return run("ordered-deliver", *self.pins(members, prior=prior, grouped=grouped),
+        def deliver(self, members, *, prior=None, grouped=None, worker=None, code=0):
+            placed = ("--worker-incarnation", worker) if worker else ()
+            return run("ordered-deliver", *self.pins(members, prior=prior, grouped=grouped), *placed,
                        "--destination", self.destination, code=code)
 
         def rows(self):
@@ -237,6 +239,64 @@ def journey(root, wheel, pg):
             and strict.deliver([1])["status"] == "not_admitted",
             "reconciliation authorized another attempt or a regrouped repeat")
     print("P34/W26 exact original-group reconciliation releases the successor; no repeat")
+
+    # A group coexists with placement: under an active placement revision the
+    # whole group is one placed invocation of the fixed `orders-inbox` task.
+    # Its claim validates the revision once; a denial admits no member.
+    # Capture first: stock polls are unplaced work an active policy refuses.
+    b.extend(poll(revision) for revision in (7, 8))
+    plans.extend(item[0] for item in b[8:])
+    policy = private_file(root / "placement-v1.json", canonical({
+        "groups": {"merging": {"tasks": ["orders-merge"]}, "auditing": {"tasks": ["orders-inbox"]}},
+        "group_routes": {"merging": {"pools": ["merge"]}, "auditing": {"pools": ["audit"]}},
+        "profiles": {
+            "merge-a": {"pools": ["merge"], "capabilities": ["destination:orders-merge"],
+                        "allow": {"groups": ["merging"]}},
+            "inbox-a": {"pools": ["audit"], "capabilities": ["destination:orders-inbox"],
+                        "allow": {"groups": ["auditing"]}},
+            "inbox-plain": {"pools": ["audit"], "allow": {"groups": ["auditing"]}},
+        },
+    }))
+    activated = run("ordered-placement", "--plan", plans[1], "--placement", policy)
+    require(activated["status"] == "activated" and activated["placement_revision"] == 1,
+            "placement revision 1 was not activated")
+    workers = activated["workers"]
+
+    def facts():
+        return native("""
+            SELECT (SELECT count(*) FROM flow_native_v1.attempt),
+                   (SELECT count(*) FROM flow_native_v1.write_reservation),
+                   (SELECT count(*) FROM flow_native_v1.protected_key),
+                   (SELECT count(*) FROM flow_native_v1.consumed_input)
+        """)
+
+    before = facts()
+    plain = grouped.deliver([8, 9], prior=7, worker=workers["inbox-plain"])
+    require(plain["status"] == "not_admitted" and plain["placement_denial"] == {
+        "code": "incompatible",
+        "reasons": [{"code": "missing_capability", "capability": "destination:orders-inbox"}],
+    }, f"a group was admitted on a worker without the destination capability: {plain}")
+    crossed = grouped.deliver([8, 9], prior=7, worker=workers["merge-a"])
+    require(crossed["status"] == "not_admitted" and crossed["placement_denial"]["code"] == "incompatible",
+            f"a group was admitted on the merge worker: {crossed}")
+    # The placement binding is part of the retained group declaration: the
+    # same group cannot be redeclared unplaced.
+    grouped.deliver([8, 9], prior=7, code=2)
+    require(facts() == before and len(grouped.rows()) == 7,
+            "a refused or redeclared group consumed an attempt, key, reservation, member or effect")
+    placed = grouped.deliver([8, 9], prior=7, worker=workers["inbox-a"])
+    require(placed["status"] == "accepted" and len(grouped.rows()) == 9
+            and placed["receipt"]["completion"]["fence"]["worker_incarnation"] == workers["inbox-a"]
+            and native("SELECT string_agg(concat_ws(':', epoch, placement_revision), ',') "
+                       "FROM flow_native_v1.attempt WHERE task = 'group-8-9'") == "1:1"
+            and native("SELECT count(*) FROM flow_native_v1.consumed_input") == "9",
+            f"the approved worker did not deliver the placed group once: {placed}")
+    require(grouped.deliver([8, 9], prior=7, worker=workers["inbox-a"])["status"] == "accepted"
+            and len(grouped.rows()) == 9
+            and native("SELECT count(*) FROM flow_native_v1.attempt WHERE task = 'group-8-9'") == "1",
+            "a placed group was repeated")
+    print("Placed group: incompatible workers and an unplaced redeclaration refused with no effect; approved worker"
+          " delivered the whole group once at placement revision 1")
 
 
 def main():
