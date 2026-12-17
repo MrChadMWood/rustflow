@@ -2300,9 +2300,7 @@ fn local_preview_run_cancellation_keeps_each_task_winner() {
         assert!(call(operator.local_preview_snapshot()) == before);
         check_reader(&url, &cancellation);
         // The intent is part of the retained preview format.
-        assert!(
-            PostgresTasks::attach(connect(&url), worker_store.deployment().clone()).is_ok()
-        );
+        assert!(PostgresTasks::attach(connect(&url), worker_store.deployment().clone()).is_ok());
         winners.push(winner);
     }
     println!("run cancellation target winners: {winners:?}");

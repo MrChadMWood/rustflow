@@ -345,7 +345,11 @@ impl SqliteTaskStore {
                     RUN,
                     revision,
                     serde_json::to_string(
-                        &preview.tasks.iter().map(|row| &row.name).collect::<Vec<_>>()
+                        &preview
+                            .tasks
+                            .iter()
+                            .map(|row| &row.name)
+                            .collect::<Vec<_>>()
                     )
                     .map_err(|_| CommandError::Format)?
                 ],
@@ -359,13 +363,11 @@ impl SqliteTaskStore {
                  VALUES (1, ?1, ?2, ?3) ON CONFLICT (singleton) DO NOTHING",
                 params![RUN, revision, now(tx)?.max(1)],
             )?;
-            require(
-                tx.query_row(
-                    "SELECT (run, revision) = (?1, ?2) FROM preview_run_cancellation",
-                    params![RUN, revision],
-                    |row| row.get::<_, bool>(0),
-                )?,
-            )?;
+            require(tx.query_row(
+                "SELECT (run, revision) = (?1, ?2) FROM preview_run_cancellation",
+                params![RUN, revision],
+                |row| row.get::<_, bool>(0),
+            )?)?;
             let mut tasks = BTreeMap::new();
             for row in &preview.tasks {
                 let outcome = cancel_preview_task(tx, deployment, &preview, &row.name)?;

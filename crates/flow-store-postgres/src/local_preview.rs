@@ -1119,9 +1119,7 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
 }
 
 /// Read the durable run-wide intent with each task's retained resolution.
-fn read_run_cancellation(
-    tx: &mut impl TransactionSql,
-) -> Result<Option<RunCancellation>, Error> {
+fn read_run_cancellation(tx: &mut impl TransactionSql) -> Result<Option<RunCancellation>, Error> {
     if tx
         .query_opt(
             "SELECT 1 FROM flow_native_v1.local_preview_v1

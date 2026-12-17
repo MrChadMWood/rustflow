@@ -817,13 +817,22 @@ fn check_run_cancellation(
     );
     match (target, completed) {
         (Cancellation::AlreadyAccepted, Ok(receipt)) => {
-            assert_eq!(cancellation.outcome(), RunCancellationOutcome::PartiallyCompleted);
-            assert_eq!(control.lookup(&request.commit).unwrap(), Some(receipt.clone()));
+            assert_eq!(
+                cancellation.outcome(),
+                RunCancellationOutcome::PartiallyCompleted
+            );
+            assert_eq!(
+                control.lookup(&request.commit).unwrap(),
+                Some(receipt.clone())
+            );
             assert_eq!(
                 worker_store.complete_bundle(request, bundle).unwrap(),
                 *receipt
             );
-            assert!(matches!(state(control, "target"), TaskState::Succeeded { .. }));
+            assert!(matches!(
+                state(control, "target"),
+                TaskState::Succeeded { .. }
+            ));
         }
         (Cancellation::HeldForRecovery, Err(CommandError::Rejected(Rejection::Stale))) => {
             assert_eq!(cancellation.outcome(), RunCancellationOutcome::Unresolved);
@@ -840,7 +849,13 @@ fn check_run_cancellation(
     assert!(matches!(state(control, "child"), TaskState::Cancelled));
     assert!(matches!(state(control, "other"), TaskState::Cancelled));
     // Nothing of the cancelled run can start or be re-armed afterwards.
-    assert!(worker_store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(
+        worker_store
+            .ready(None, MAX_TASKS)
+            .unwrap()
+            .ready
+            .is_empty()
+    );
     for name in ["child", "other", "target", "done"] {
         assert!(
             worker_store
@@ -850,7 +865,11 @@ fn check_run_cancellation(
         );
     }
     let raw = Connection::open(path).unwrap();
-    for (name, next) in [("child", "ready"), ("target", "ready"), ("other", "claimed")] {
+    for (name, next) in [
+        ("child", "ready"),
+        ("target", "ready"),
+        ("other", "claimed"),
+    ] {
         assert!(
             raw.execute(
                 "UPDATE invocation SET state = ?2 WHERE task = ?1",
@@ -887,8 +906,14 @@ fn run_cancellation_records_intent_and_keeps_each_task_winner() {
     let completed = worker_store.complete_bundle(&request, &bundle);
     assert_eq!(
         check_run_cancellation(
-            &path, &mut worker_store, &mut control, &worker, &cancellation, &completed,
-            &request, &bundle,
+            &path,
+            &mut worker_store,
+            &mut control,
+            &worker,
+            &cancellation,
+            &completed,
+            &request,
+            &bundle,
         ),
         Cancellation::HeldForRecovery
     );
@@ -899,8 +924,14 @@ fn run_cancellation_records_intent_and_keeps_each_task_winner() {
     let cancellation = control.cancel_local_preview_run().unwrap();
     assert_eq!(
         check_run_cancellation(
-            &path, &mut worker_store, &mut control, &worker, &cancellation, &completed,
-            &request, &bundle,
+            &path,
+            &mut worker_store,
+            &mut control,
+            &worker,
+            &cancellation,
+            &completed,
+            &request,
+            &bundle,
         ),
         Cancellation::AlreadyAccepted
     );
@@ -919,8 +950,14 @@ fn run_cancellation_records_intent_and_keeps_each_task_winner() {
             (cancel.join().unwrap(), completed)
         });
         check_run_cancellation(
-            &path, &mut worker_store, &mut control, &worker, &cancellation, &completed,
-            &request, &bundle,
+            &path,
+            &mut worker_store,
+            &mut control,
+            &worker,
+            &cancellation,
+            &completed,
+            &request,
+            &bundle,
         );
     }
 }
@@ -948,7 +985,13 @@ fn run_cancellation_before_any_dispatch_is_a_completed_cancellation() {
         ]
     );
     let worker = worker_store.register_worker("worker").unwrap();
-    assert!(worker_store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(
+        worker_store
+            .ready(None, MAX_TASKS)
+            .unwrap()
+            .ready
+            .is_empty()
+    );
     assert!(
         worker_store
             .claim(&root.id, &worker, MAX_LEASE_MS)
