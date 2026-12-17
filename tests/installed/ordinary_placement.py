@@ -1545,7 +1545,7 @@ def consumer(value):
     print(f"Configured scalar {outcome}: original fence and prepared completion retained", flush=True)
 
 
-def check_stale_claim(case):
+def check_stale_claim(case, *, replacement_slot="replacement"):
     case.source.write_text("""\
 from pathlib import Path
 from flow_sdk.local import task
@@ -1577,7 +1577,8 @@ def producer():
             try:
                 require(seen_ready.wait(8), "original worker did not reach the ready-list cut")
                 require(not case.attempts(), "old worker claimed before the ready-list cut")
-                case.set_policy({"profiles": {"replacement": {}}, "expected_revision": 1})
+                [original] = json.loads(discover(case, "producer"))["current_workers"]
+                case.set_policy({"profiles": {replacement_slot: {}}, "expected_revision": 1})
                 with _hold_worker_commit_ready(
                     pg, "commands", commit_number=1, withhold=False,
                     before_reply=lambda: pause_reply(installed_replacement, release_replacement),
@@ -1586,6 +1587,12 @@ def producer():
                     with case.live(case.cli("resume"), env=new_env) as replacement:
                         try:
                             require(installed_replacement.wait(5), "replacement did not publish its head")
+                            [current] = json.loads(discover(case, "producer"))["current_workers"]
+                            require(
+                                current["worker_slot"] == replacement_slot
+                                and current["worker_incarnation"] != original["worker_incarnation"],
+                                "replacement reused the original registration",
+                            )
                             release_ready.set()
                             report = json.loads(case.result("old ready-list claim on replaced policy", old, (1,)))
                             require(old_ready.is_set() and report == {
@@ -1599,8 +1606,9 @@ def producer():
             finally:
                 release_ready.set()
     require(final["tasks"]["producer"]["value"] is False
-            and [(row[3], row[4], row[5]) for row in case.attempts()]
-            == [("replacement", 1, 2)], "replacement did not obtain the only fresh fence")
+            and [row[2:6] for row in case.attempts()]
+            == [(current["worker_incarnation"], replacement_slot, 1, 2)],
+            "replacement did not obtain the only fresh fence")
     case.effects(("producer",))
     print("Configured scalar stale ready-list claim: only the replacement admitted the body", flush=True)
 

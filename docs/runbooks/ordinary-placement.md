@@ -450,6 +450,16 @@ admitted attempts keep their existing fences, and accepted outcomes and holds
 are not reset. If activation is not confirmed, inspect the store before
 choosing whether to try again.
 
+To restart a configured slot on the same local store, reuse its profile name
+in the complete `flow resume --placement` configuration with the current
+`expected_revision`. The name is a logical slot; even a same-name replacement
+receives a fresh incarnation and claims only with the capabilities in its
+newly accepted profile. A second `flow run` cannot take over an existing
+configured run. Two replacements using the same expected revision cannot both
+install a roster. Retained discovery lists the current accepted roster, and
+historical attempt inspection still identifies its original incarnation and
+policy. These commands do not detect whether a worker process is still alive.
+
 Configured scalar Python on SQLite supports
 [one checkpoint-deferring root](ordinary-resume.md#resume-an-authored-checkpoint).
 Replacement keeps the writer's placement revision, the exact checkpoint and
@@ -481,6 +491,12 @@ Use `--offline-update` for just the SQLite policy update with an active
 attempt and a queued offline-only task.
 Use `--definition-update` for the focused exact worker support, offline
 distinction and original-fence replacement journey.
+For same-slot replacement, duplicate-launch refusal, and restart of a stopped
+cohort, run `python3 -B tests/installed/ordinary_worker_registration.py
+/absolute/path/to/preview.whl` with the wheel's matching CPython. Run again with
+`--postgres` for the private Unix-socket PostgreSQL lane, which also pauses an
+incumbent after reading a ready task and verifies that its stale claim cannot
+admit work after same-slot replacement.
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
 For the focused stock SQLite named JSON preference, epoch-zero and exact
