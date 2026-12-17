@@ -975,12 +975,16 @@ class InboxRecoverySdk(unittest.TestCase):
                 self.assertEqual(native.call_args.args[0][2], "seal-non-start")
 
     def test_seal_denial_is_distinct_from_passive_history(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(
-            code="DISPATCH_SEAL_DENIED", rc=1
-        )):
-            with self.assertRaisesRegex(NativeCommandError, "DISPATCH_SEAL_DENIED") as denied:
-                seal_non_start("/private/socket", 123, self.selector)
-            self.assertNotIsInstance(denied.exception, DispatchSealUnknown)
+        # Definite refusals were decided before any write: never "unknown".
+        for code in ("DISPATCH_SEAL_DENIED", "DISPATCH_SEAL_REFUSED",
+                     "DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED"):
+            with self.subTest(code=code), patch(
+                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+            ) as native:
+                with self.assertRaisesRegex(NativeCommandError, code) as denied:
+                    seal_non_start("/private/socket", 123, self.selector)
+                self.assertNotIsInstance(denied.exception, DispatchSealUnknown)
+                native.assert_called_once()
         with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
             "invocation": {"run": "run", "revision": "rev", "task": "load"},
             "found": False, "record": None,

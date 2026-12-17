@@ -495,6 +495,7 @@ enum StopCase {
     DeliveryWon,
     Seal,
     SealLostReply,
+    SealAuthorized,
     Eligibility,
     EligibilityLostReply,
     Repeat,
@@ -542,6 +543,13 @@ fn cli_seals_exact_hold_without_releasing_it() {
 #[test]
 fn lost_seal_reply_is_recoverable_from_passive_history() {
     journey(false, None, Some(StopCase::SealLostReply));
+}
+
+/// An authorized gate cannot prove non-start: the CLI reports the definite
+/// native refusal, not an unconfirmed outcome, and nothing is written.
+#[test]
+fn cli_reports_definite_seal_refusal_for_an_authorized_gate() {
+    journey(false, None, Some(StopCase::SealAuthorized));
 }
 
 #[test]
@@ -859,15 +867,22 @@ assert audits[0]['hold']['summary']['generation'] == generation
         stop,
         Some(StopCase::Eligibility | StopCase::EligibilityLostReply)
     );
-    let sealing = eligibility || matches!(stop, Some(StopCase::Seal | StopCase::SealLostReply));
+    let sealing = eligibility
+        || matches!(
+            stop,
+            Some(StopCase::Seal | StopCase::SealLostReply | StopCase::SealAuthorized)
+        );
     if sealing {
         let declaration = store
             .submit_gated_consumption(&load, &request, operation, &writes)
             .unwrap();
-        store
+        let fence = store
             .reserve_gated_consumption(&load.id, &worker, LEASE, &declaration, &intent)
             .unwrap()
             .unwrap();
+        if matches!(stop, Some(StopCase::SealAuthorized)) {
+            assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        }
     } else {
         store
             .submit_protected_consumption(&load, &request, operation, &writes)
@@ -957,6 +972,20 @@ assert audits[0]['hold']['summary']['generation'] == generation
         );
         assert!(server.0.wait().unwrap().success());
         assert_eq!(history()["data"]["found"], false);
+        if matches!(stop, Some(StopCase::SealAuthorized)) {
+            for _ in 0..2 {
+                let mut server = start_action(&config, &socket, 0o600, "serve-seal-once");
+                assert_eq!(
+                    result(call("seal-non-start", generation), false)["error"]["code"],
+                    "DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED"
+                );
+                assert!(server.0.wait().unwrap().success());
+            }
+            assert_eq!(history()["data"]["found"], false);
+            let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+            assert_eq!(reader.inspect_hold(&load.id).unwrap(), Some(hold));
+            return;
+        }
         let mut server = start_action(&config, &socket, 0o600, "serve-seal-once");
         if matches!(stop, Some(StopCase::SealLostReply)) {
             let mut stream = UnixStream::connect(&socket).unwrap();
@@ -1210,6 +1239,7 @@ else:
             match stop {
                 StopCase::Seal
                 | StopCase::SealLostReply
+                | StopCase::SealAuthorized
                 | StopCase::Eligibility
                 | StopCase::EligibilityLostReply
                 | StopCase::Repeat

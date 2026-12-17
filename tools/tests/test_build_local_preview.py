@@ -133,8 +133,15 @@ import json
 import sys
 mode, action, db, *rest = sys.argv[1:]
 assert mode == "recovery" and db.endswith("protected db.sqlite") and rest.pop() == "--json"
-assert action in ("hold", "exclusion-release", "release-without-repeat")
-if action == "release-without-repeat":
+assert action in ("hold", "exclusion-release", "release-without-repeat", "repeat-once")
+if action == "repeat-once":
+    assert rest == ["ns", "inc", "run", "rev", "task", "attempt", "7", "new-run", "rev", "task",
+                    "actor", "reason", "possible_overlap_and_duplicate_effects"]
+    unknown = sys.argv[0].endswith("other flow")
+    code = "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY" if unknown else "DELIBERATE_REPEAT_DENIED"
+    status, rc, data = ("UNCERTAIN", 6, None) if unknown else ("INVALID", 2, None)
+    error = {"code": code}
+elif action == "release-without-repeat":
     assert rest == ["ns", "inc", "run", "rev", "task", "attempt", "7", "actor", "reason"]
     unknown = sys.argv[0].endswith("other flow")
     code = "EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY" if unknown else "EXCLUSION_RELEASE_DENIED"
@@ -157,15 +164,16 @@ from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
 import flow_sdk
-from flow_sdk import (ExclusionReleaseUnknown, NativeCommandError, exclusion_release_history,
-                      inspect_recovery_hold, release_without_repeat)
+from flow_sdk import (ExclusionReleaseUnknown, NativeCommandError, RepeatOnceUnknown,
+                      exclusion_release_history, inspect_recovery_hold, release_without_repeat,
+                      repeat_once)
 assert Path(flow_sdk.__file__).is_relative_to(sys.argv[1])
 assert set(flow_sdk.__all__) == {
     "ExclusionReleaseUnknown", "NativeCommandError", "PostgresRecoverySocket",
     "exclusion_release_history", "inspect_recovery_hold", "release_without_repeat",
     "DispatchSealUnknown", "InboxHoldSelector", "ReconciliationUnknown",
     "dispatch_seal_history", "inbox_reconciliation_history", "reconcile_inbox",
-    "seal_non_start",
+    "seal_non_start", "RepeatOnceUnknown", "repeat_once", "repeat_once_history",
 }
 assert importlib.util.find_spec("flow_sdk.client") is None
 assert not hasattr(flow_sdk, "record_once_recovery")
@@ -188,6 +196,27 @@ except ExclusionReleaseUnknown as error:
     assert str(error) == "EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY"
 else:
     raise AssertionError("unknown result not surfaced")
+repeat = dict(selection, replacement_run="new-run", replacement_revision="rev",
+              replacement_task="task", risk="possible_overlap_and_duplicate_effects")
+try:
+    repeat_once(db, **repeat)
+except NativeCommandError as error:
+    assert type(error) is NativeCommandError and str(error) == "DELIBERATE_REPEAT_DENIED"
+else:
+    raise AssertionError("native repeat denial not surfaced")
+try:
+    repeat_once(db, **repeat, native_executable=sys.argv[2])
+except RepeatOnceUnknown as error:
+    assert str(error) == "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"
+else:
+    raise AssertionError("unknown repeat result not surfaced")
+for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
+    try:
+        repeat_once(db, **dict(repeat, **bad))
+    except ValueError as error:
+        assert str(error) == "INVALID_ARGUMENTS"
+    else:
+        raise AssertionError(f"invalid repeat accepted: {bad}")
 '''
         subprocess.run([sys.executable, "-IB", "-c", check, str(self.root), str(explicit)],
                        cwd=self.root, env=dict(os.environ, PATH=str(self.root)), check=True)
