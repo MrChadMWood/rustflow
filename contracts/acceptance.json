@@ -926,8 +926,13 @@
         "R32-M3-02",
         "R32-M4-04"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "RF_M405_INSTALLED_FLOW=\"${RF_M405_INSTALLED_FLOW:?set the matching wheel-installed flow}\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_future_poll::wheel_installed_public_prior_empty_poll_cannot_satisfy_future_poll",
+        "inputs": "Linux, cached locked Cargo inputs, private absolute Cargo target and scratch, and the verified matching local preview wheel installed outside the checkout.",
+        "covers": "After an earlier batch, an installed scheduled empty poll for day 1 is accepted over its exact sealed window. Before day 2 runs, the day-1 receipt is not completed-empty evidence for the day-2 window and day-2 resolution is inconclusive. A day-2 request naming the closed day-1 window is refused at admission against the advanced checkpoint, with no run, outbox entry or receipt. The day-1 request stretched over the day-2 window is refused by resolve, provisioning and wake without changing native bytes. Day 2's own request then records a distinct empty receipt, run and outcome at revision 3; each receipt verifies only for its own window, the earlier batch stays pending at every cut, and resolution stays exact per request.",
+        "limitations": "Local SQLite, sealed orders snapshots and explicit wakes with one trigger per provisioned occurrence. The crossed admission refusal reports the generic DAILY_OPERATOR_ADMISSION_UNCONFIRMED code. No autonomous schedule, predicate-gated consumer, shared deployment or stopped-browser claim."
+      }
     },
     {
       "acceptance_id": "R32-W04",
