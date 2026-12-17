@@ -187,8 +187,42 @@ class LocalRepair(unittest.TestCase):
 
     def refuse(self, frame):
         response = self.invoke(frame)
+        # A declaration/contract change has its own fixed reply; nothing else leaks.
+        if response.returncode == 0:
+            self.assertEqual((response.stdout, response.stderr), (b"CONTRACT", b""))
+        else:
+            self.assertEqual((response.stdout, response.stderr), (b"", b""))
+
+    def refuse_contract(self, frame):
+        response = self.invoke(frame)
+        self.assertEqual(
+            (response.returncode, response.stdout, response.stderr),
+            (0, b"CONTRACT", b""),
+        )
+
+    def refuse_body(self, frame):
+        response = self.invoke(frame)
         self.assertNotEqual(response.returncode, 0)
         self.assertEqual((response.stdout, response.stderr), (b"", b""))
+
+    def test_declaration_change_is_reported_apart_from_other_edits(self):
+        for old, new in (
+            ('inputs={"b": "B"}', 'inputs={"b": "A"}'),  # Changed input contract.
+            ('inputs={"a": "A"},', 'inputs={"a": "A"}, retry={"delay_ms": 1},'),
+            ("@task\ndef A", '@task(output_codec="json")\ndef A'),
+        ):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, REPAIRED)
+                self.refuse_contract(request(repaired=REPAIRED.replace(old, new)))
+        for old, new in (
+            ("return 4", "return 5"),  # Helper code.
+            ("Leading comment", "Changed comment"),
+            ('inputs={"a": "A"},', 'inputs={"a": "A"}, after=[],'),  # Same plan.
+        ):
+            with self.subTest(old=old, new=new):
+                self.refuse_body(request(repaired=REPAIRED.replace(old, new)))
+        # A malformed native frame is never reported as a contract change.
+        self.refuse_body(request(repaired=REPAIRED.replace('"b": "B"', '"b": "A"'), tasks=[]))
 
     def test_multiline_edit_and_utf8_preserve_exact_outer_text(self):
         # Different lengths and AST positions; exact inline suffix after a UTF-8 literal.

@@ -484,6 +484,8 @@ JOURNEYS = (
                     "local_preview",
                     "ordinary_hold",
                     "control_dag",
+                    "ordinary_familiar_tasks",
+                    "ordinary_failure_reexecution",
                 ),
             )
         ),
@@ -526,6 +528,8 @@ JOURNEYS = (
                     "ordinary_placement",
                     "ordinary_worker_registration",
                     "ordinary_yaml_json",
+                    "ordinary_familiar_tasks",
+                    "ordinary_failure_reexecution",
                 ),
             ),
             journey("ordinary_recovery", "--postgres", "--live-source",
