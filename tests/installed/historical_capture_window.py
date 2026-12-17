@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from incremental_capture import Capture, batch_pin, canonical, digest
@@ -25,7 +27,7 @@ def capture_rows():
 """
 
 
-def journey(root, flow, env):
+def journey(root, flow, env, *, append_inbox=False):
     capture = Capture(root, flow, env, "capture", SOURCE)
     workspace = capture.invoke("init")
     deployment = {key: workspace[key] for key in ("namespace", "incarnation")}
@@ -93,6 +95,18 @@ def journey(root, flow, env):
     require(capture.snapshot() == before, "a replacement changed settled history")
     capture.checkpoint(2, later_position)
 
+    if append_inbox:
+        inbox = AppendInbox(capture)
+        # The append policy has no business-day prerequisite. Settle the
+        # November 2 record before the original November 1 record.
+        later_delivery = inbox.record(later_plan, later)
+        first_delivery = inbox.record(first_plan, first)
+        originals = inbox.rows()
+        require(
+            len(originals) == 2 and inbox.pending(2) == [],
+            "both original versions must be consumed before the correction",
+        )
+
     correction = poll(correction_plan, correction_source)
     reports = (first, later, correction)
     require(
@@ -140,6 +154,45 @@ def journey(root, flow, env):
     crossed = private_file(root / "crossed.plan.json", canonical(crossed_plan))
     capture.invoke("ordinary-receipt", "--plan", crossed, code=2)
 
+    if append_inbox:
+        correction_pin = batch_pin(correction, inbox.reader)
+        require(
+            inbox.pending(3) == [correction_pin],
+            "the destination scope did not discover only the historical correction",
+        )
+        inbox.record(first_plan, correction, code=2)
+        inbox.record(crossed, correction, code=2)
+        inbox.record(
+            correction_plan, correction, incarnation="incarnation:r128:" + "0" * 32, code=2
+        )
+        require(
+            capture.snapshot() == settled and inbox.rows() == originals,
+            "crossed operands touched native or destination state",
+        )
+        (capture.workspace / "cas").rename(root / "offline-cas")
+        inbox.record(correction_plan, correction, code=2)
+        require(
+            inbox.rows() == originals and inbox.pending(3) == [correction_pin],
+            "missing CAS bytes advanced destination effects or confirmation",
+        )
+        (root / "offline-cas").rename(capture.workspace / "cas")
+        correction_delivery = inbox.record(correction_plan, correction)
+        recorded = inbox.rows()
+        require(
+            set(recorded) == {report["materializations"][0] for report in reports}
+            and all(recorded[key] == value for key, value in originals.items()),
+            "the correction did not append exactly one effect while preserving prior receipts",
+        )
+        require(
+            inbox.record(correction_plan, correction) == correction_delivery
+            and inbox.rows() == recorded,
+            "a repeated delivery wrote to the inbox",
+        )
+        require(inbox.pending(3) == [], "the confirmed correction is still pending")
+        capture.checkpoint(3, corrected_position)
+        inbox.destination.rename(root / "offline-inbox.sqlite")
+        settled = capture.snapshot()
+
     # With all input files and CAS offline, exact replay and metadata reads
     # still return the original acceptances, without a new claim or cursor.
     declaration.unlink()
@@ -157,6 +210,12 @@ def journey(root, flow, env):
             "receipt was rewritten",
         )
         require(poll(plan, snapshot, declare=False) == report, "poll replay changed its receipt")
+    if append_inbox:
+        for (plan, _), report, delivery in zip(
+            inputs, reports, (first_delivery, later_delivery, correction_delivery), strict=True
+        ):
+            require(inbox.record(plan, report) == delivery, "inbox replay changed its receipt")
+        require(inbox.pending(3) == [], "offline replay changed confirmed consumer progress")
     require(
         capture.pending(3, reader_pin, after=2, limit=2) == tail,
         "the correction ceased to be pending with its source offline",
@@ -164,21 +223,75 @@ def journey(root, flow, env):
     require(capture.snapshot() == settled, "read or replay changed native capture state")
 
 
+class AppendInbox:
+    def __init__(self, capture):
+        self.capture = capture
+        self.destination = capture.root / "inbox.sqlite"
+        self.binding = capture.invoke("append-inbox-init", "--destination", self.destination)
+        self.reader = self.binding["reader"]
+        require(self.binding["status"] == "initialized", "inbox was not initialized")
+        capture.invoke("append-inbox-init", "--destination", self.destination, code=2)
+
+    def pending(self, cut):
+        result = self.capture.invoke(
+            "pending", SOURCE, "--cut", str(cut),
+            "--consumer", self.binding["consumer"],
+            "--target", self.binding["target"],
+            "--target-incarnation", self.binding["target_incarnation"],
+            "--policy", self.binding["policy"],
+            "--reader", f"{SCHEMA}={self.reader}",
+        )
+        return result["batches"]
+
+    def record(self, plan, report, *, incarnation=None, code=0):
+        [materialization] = report["materializations"]
+        delivery = self.capture.invoke(
+            "append-inbox-record", "--destination", self.destination, "--plan", plan,
+            "--target-incarnation", incarnation or self.binding["target_incarnation"],
+            "--commit", report["commit"], "--materialization", materialization, code=code,
+        )
+        if code == 0:
+            confirmation = delivery["confirmation"]
+            require(
+                delivery["status"] == "accepted"
+                and delivery["capture_commit"] == report["commit"]
+                and delivery["materialization"] == materialization
+                and confirmation["applied"] == [materialization]
+                and confirmation["changed_rows"] == 1
+                and delivery["receipt"]["completion"]["fence"]["epoch"] == 1,
+                "receipt did not confirm a single append of the exact version",
+            )
+        return delivery
+
+    def rows(self):
+        with closing(sqlite3.connect(f"{self.destination.as_uri()}?mode=ro", uri=True)) as db:
+            return {
+                input_id: (intent, confirmation)
+                for input_id, intent, confirmation in db.execute(
+                    """SELECT materialization, intent, confirmation
+                         FROM inbox_delivery JOIN inbox_terminal USING (operation)"""
+                )
+            }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--append-inbox", action="store_true", help="verify destination application")
+    options = parser.parse_args()
+    wheel = options.wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl outside this checkout")
     try:
         with tempfile.TemporaryDirectory(prefix="rf-historical-capture-") as temp:
             root = Path(temp).resolve()
             flow, env = install_sqlite_venv(root, wheel)
-            journey(root, flow, env)
+            journey(root, flow, env, append_inbox=options.append_inbox)
     except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
         print(f"FAIL installed historical capture (SQLite): {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed historical capture (SQLite): {wheel}")
+    case = "historical capture and inbox append" if options.append_inbox else "historical capture"
+    print(f"PASS installed {case} (SQLite): {wheel}")
     return 0
 
 

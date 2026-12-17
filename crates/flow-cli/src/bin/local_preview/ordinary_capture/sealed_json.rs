@@ -16,7 +16,7 @@ const MODE: &str = "sealed-json-rows-v1";
 pub(in crate::runner) mod scheduled;
 const SCHEMA: &str = "rustflow/sealed-json-rows-schema/v1";
 const FILE_POLICY: &str = "owner-private-regular-no-follow-v1";
-const LIMIT: u64 = orders_snapshot::LIMIT;
+pub(super) const LIMIT: u64 = orders_snapshot::LIMIT;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +146,26 @@ impl Issued {
             &self.capture,
             self.batch.as_ref().map(|batch| &batch.bundle),
         )?)
+    }
+
+    pub(super) fn accepted_landing(
+        &self,
+        reader: &SqliteTaskStore,
+        commit: &str,
+        materialization: &str,
+    ) -> Result<&EmptyCapture> {
+        if self.plan.scheduled_day.is_some() || commit != self.commit {
+            return Err(Error::CaptureConfig);
+        }
+        let SealedJsonCaptureState::Accepted(receipt, records) = self.state(reader)? else {
+            return Err(Error::CaptureConfig);
+        };
+        if receipt.completion.commit != commit
+            || !matches!(records.as_slice(), [record] if record.id == materialization)
+        {
+            return Err(Error::CaptureConfig);
+        }
+        Ok(&self.capture)
     }
 
     pub(super) fn inspect(&self, reader: &SqliteTaskStore) -> Result<u8> {

@@ -23,6 +23,8 @@ use std::{
 pub(super) mod postgres;
 #[path = "ordinary_capture/sealed_json.rs"]
 mod sealed_json;
+#[path = "ordinary_capture/sealed_json_inbox.rs"]
+pub(super) mod sealed_json_inbox;
 pub(super) use sealed_json::scheduled;
 
 #[derive(Deserialize)]
