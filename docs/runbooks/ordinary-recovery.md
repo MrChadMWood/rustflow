@@ -133,6 +133,11 @@ sealed non-start, and holds without independent admission guards. Dedicated
 destination-reconciliation recipes, assessed inbox stop, deliberate repeat
 authorization and shared operation are separate.
 
+A held stock append-inbox delivery uses its own installed resolution:
+reconcile an original that the inbox applied, or seal a reservation that was
+never authorized. See
+[settling a held inbox delivery](local-preview.md#settle-a-held-inbox-delivery).
+
 ## SQLite
 
 Use private paths on persistent local storage. Stop the runner and keep the

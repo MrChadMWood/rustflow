@@ -1175,6 +1175,11 @@ in the same trusted UID namespace:
 flow recovery reconcile-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
 ```
 
+The stock local preview wheel's `flow` console provides `serve-inbox-once`,
+`reconcile-inbox`, `serve-seal-once`, `seal-non-start` and the passive
+`reconciliation` and `seal` reads, with the same services, grant checks and
+private-path rules. The other socket services stay in the source-built CLI.
+
 Use `flow recovery hold` through an authorized read path to identify the attempt
 and generation. The client opens only the explicit socket and checks the server
 UID before sending the request. The listener exits after one connection, including
@@ -1203,6 +1208,11 @@ flow recovery stop-and-release-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN
 The listener only accepts stop requests. The client sends no proof, outcome,
 actor or destination address. If it reports `INBOX_DELIVERY_WON_RECONCILE_SEPARATELY`,
 the hold is unchanged; use the reconciliation service under a separate grant.
+`INBOX_RELEASE_ROUTE_REFUSED` is a definite refusal decided before any write:
+the store never takes an assessed release for this hold's route (a gated
+original, such as the stock append inbox). No inbox stop record or native
+decision exists, so the original delivery can still be reconciled; otherwise
+use a non-start seal or a held-resolution decision.
 For `INBOX_RELEASE_UNKNOWN_CHECK_HISTORY` or a lost reply, use `flow recovery
 release` through an authorized read path and compare the original attempt and
 generation. An absent audit is not proof that the destination stop failed. An

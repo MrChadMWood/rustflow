@@ -1691,13 +1691,34 @@ epoch 1. `seal-non-start` seals an attempt that was reserved but never
 authorized; the hold and scope remain. `release-without-repeat` refuses this
 route, which is a dedicated destination-confirmation recipe
 (`can_release_without_repeat`). `release_stopped_and_assessed` refuses
-gated originals, so `stop-and-release-inbox` cannot release them. Its service
-writes the inbox stop record before the native refusal. It then reports
-`INBOX_RELEASE_UNKNOWN_CHECK_HISTORY`. Therefore an authorized, undelivered,
-lost append delivery stays held. Only the separate held-resolution and
-deliberate-repeat decisions address it. The installed wheel exposes hold
-inspection, listing and exclusion-only release, but not the socket operator
-services.
+gated originals, so `stop-and-release-inbox` cannot release them. The stop
+adapter asks `assessed_release_route_refused` before it writes the inbox stop
+record and reports the definite `INBOX_RELEASE_ROUTE_REFUSED`, leaving no stop
+record, release audit or changed hold
+(`assessed_inbox_stop_refuses_a_gated_original_before_any_write` in
+`flow-runtime/tests/protected_consumption_sqlite.rs` and the same CLI test).
+An authorized, undelivered, lost append delivery therefore stays held; only
+the separate held-resolution and deliberate-repeat decisions address it.
+
+The installed wheel's `flow recovery` console exposes the reconciliation and
+seal services and reads unchanged, and `flow_sdk` ships the matching calls
+(see [settling a held inbox delivery](../../runbooks/local-preview.md#settle-a-held-inbox-delivery)).
+`append-inbox-init` and a `held` `append-inbox-recover` report include the
+`destination_scope` that a grant pins. `tests/installed/protected_once_inbox.py`
+kills a second delivery after its inbox append commits but before native
+completion (it holds the native write lock while the delivery waits on the
+inbox). After lease expiry and recovery, a stale selector is refused and the
+SDK reconciles the hold. `flow recovery reconciliation` reads the same audit;
+the record command replays the original attempt's receipt (epoch 1, one
+append). A distinct landing is then admitted once on that inbox, and the
+reconciled landing through a fresh target incarnation is refused. On the
+authorized, undelivered B3 hold, the installed `seal-non-start` (console and
+SDK) is refused as stale and `reconcile-inbox` reports
+`UNRESOLVED_DESTINATION`; neither writes a record. The reserved but never
+authorized variant cannot be produced through public commands, so the seal
+success path is checked by the source-built CLI test only (through the
+installed `flow-local` console). A seal keeps the hold and its write scope;
+it does not admit other work on that scope.
 
 The public routes cannot express edited-definition reruns, whole-asset or
 scoped backfills, or caller-chosen operation keys. These remain native checks.
