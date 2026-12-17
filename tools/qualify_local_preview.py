@@ -419,6 +419,7 @@ JOURNEYS = (
                     "ordinary_materialization",
                     "incremental_capture",
                     "manual_orders_capture_recovery",
+                    "protected_once_inbox",
                     "asset_yaml_fragments",
                     "asset_yaml_materialization",
                     "ordinary_keyed_children",
@@ -520,6 +521,10 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_orders_merge", "--restart-held",
                 name="postgres-ordered-hold-restart",
+            ),
+            journey(
+                "ordinary_postgres_orders_merge", "--once-cases",
+                name="postgres-once-only-repeat-refusal",
             ),
             journey(
                 "ordinary_postgres_ordered_inbox", "--reconcile", name="postgres-ordered-inbox-reconcile",

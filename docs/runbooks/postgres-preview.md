@@ -730,6 +730,10 @@ SHA-256 `2e58de284c30e591a7cdab6b31b53c393b751ca5bdbc3997a65691067950d92e`);
 the distinct fixture file is pinned by Git blob
 `360e91270c38d91309de8ee6482686412bee9b39`. This is a local R32-F subset,
 not remote submission, reattachment, or independent-host qualification.
+`--once-cases` runs the same journey with additional checks. Completed,
+held and reconciled deliveries that are requested again return their
+original receipt or hold without a new attempt, including after the restart.
+A freshly bound target incarnation cannot reuse completed B1.
 
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox

@@ -24,7 +24,7 @@ COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
 def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False,
-            sensor=False, sensor_paged=False, restart_held=False):
+            sensor=False, sensor_paged=False, restart_held=False, once_cases=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -45,6 +45,11 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         return pg.sql(DATABASE, statement).strip()
 
     initialized = run("init", "--postgres")
+
+    def attempts():
+        return native("""
+            SELECT task, epoch, state, dispatch_gate FROM flow_native_v1.attempt ORDER BY task, epoch
+        """)
     deployment = {name: initialized[name] for name in ("namespace", "incarnation")}
 
     def progress():
@@ -131,6 +136,9 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     run("ordered-init", "--plan", first, "--destination", destination, "--merge-orders", code=2)
     second = run("ordered-init", "--plan", first, "--destination", second_merge, "--merge-orders")
     audit = run("ordered-init", "--plan", first, "--destination", other, "--normalize-orders")
+    if once_cases:
+        rebound_path = root / "rebound-merge.sqlite"
+        rebound = run("ordered-init", "--plan", first, "--destination", rebound_path, "--merge-orders")
 
     def pins(plan, cut, prior=None, *, target=merge):
         mode = "--normalize-orders" if target == audit else "--merge-orders"
@@ -197,6 +205,21 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
             "initial merge did not write one business row")
     require(deliver(pins(first, 2, target=audit), other)["status"] == "accepted",
             "independent audit consumer could not confirm the same input")
+    if once_cases:
+        # R32-P31: requesting the completed operation again replays its receipt.
+        completed = (attempts(), merge_snapshot())
+        require(deliver(first_pins) == first_result and (attempts(), merge_snapshot()) == completed,
+                "a completed delivery requested again dispatched or applied a second time")
+        print("Completed B1 requested again: original receipt, no new attempt or destination effect")
+        # A freshly bound target incarnation is a new operation for the same
+        # logical consumer; it cannot reuse completed B1's application key.
+        refused = deliver(pins(first, 2, target=rebound), rebound_path)
+        with closing(sqlite3.connect(f"{rebound_path.as_uri()}?mode=ro", uri=True)) as conn:
+            rebound_effects = conn.execute("SELECT count(*) FROM inbox_terminal").fetchone()
+        require(refused["status"] == "not_admitted" and "receipt" not in refused
+                and rebound_effects == (0,) and (attempts(), merge_snapshot()) == completed,
+                "a fresh target incarnation repeated completed B1")
+        print("Completed B1 through a fresh target incarnation: not admitted, no attempt or effect")
 
     if sensor:
         require(wake(2, 0, "orders-v1") == replay and deliver(first_pins) == first_result,
@@ -258,6 +281,15 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     require(audit_result["status"] == "accepted" and audit_result["capture_receipt"] == same_capture["receipt"],
             "the merged target hold blocked an independent consumer")
     require(merge_snapshot() == (after, terminal), "another attempt modified the no-op effect")
+    if once_cases:
+        # R32-P29/P30: the expired original stays held; neither a fresh request
+        # for it nor the successor on the held target is dispatched.
+        held_attempts = attempts()
+        require(deliver(same_pins) == held and run("ordered-recover", *same_pins) == held
+                and deliver(changed_pins)["status"] == "not_admitted"
+                and attempts() == held_attempts and merge_snapshot() == (after, terminal),
+                "a request against the held scope dispatched or changed the original hold")
+        print("Held B3 after lease loss: repeat returns the hold; successor not admitted; no new attempt")
 
     offline_cas = (workspace / "cas").rename(root / "offline-cas")
     if publish:
@@ -298,6 +330,11 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
                 and progress() == held_progress and merge_snapshot() == (after, terminal)
                 and original_reservation() == held_reservation,
                 "reopening PostgreSQL changed the original hold or destination receipt")
+        if once_cases:
+            require(deliver(same_pins) == held and run("ordered-recover", *same_pins) == held
+                    and attempts() == held_attempts and merge_snapshot() == (after, terminal),
+                    "a request after restart dispatched against the held scope")
+            print("After PostgreSQL SIGKILL restart: hold retained; repeat returns the hold, no new attempt")
         run("ordered-reconcile", *same_pins, "--attempt", new_attempt,
             "--hold-generation", str(int(held["hold_generation"]) + 1), "--destination", destination, code=2)
         require(run("ordered-status", *same_pins) == held
@@ -371,6 +408,14 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     require(run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
             and merge_snapshot() == (successor_rows, successor_terminal),
             "original no-op replay depended on the changed current row")
+    if once_cases:
+        # R32-P31/W19: every settled operation stays unrepeatable after the
+        # distinct successor operation was admitted.
+        settled = (attempts(), merge_snapshot())
+        require(deliver(first_pins) == first_result and deliver(same_pins) == reconciled
+                and deliver(changed_pins) == successor and (attempts(), merge_snapshot()) == settled,
+                "a settled operation requested again dispatched or applied a second time")
+        print("Settled B1/B3/B4 requested again: original receipts, no new attempt or effect")
     if sensor_paged:
         old_wake = wake(39, 5, "orders-v2")
         old_pins = (*pins(earlier, 5, changed), *issued(old_wake, earlier_capture, revision=5))
@@ -492,6 +537,8 @@ def main():
                        help="also continue past 32 accepted revisions without skipping backlog")
     extra.add_argument("--restart-held", action="store_true",
                        help="restart PostgreSQL and refuse unavailable lookup before resolving the original hold")
+    extra.add_argument("--once-cases", action="store_true",
+                       help="as --restart-held, and refuse repeat of held and settled once-only deliveries")
     parser.add_argument("--scheduled", action="store_true",
                         help="capture the stock windows through explicit retained PostgreSQL wakes")
     parser.add_argument("--sensor", action="store_true",
@@ -506,11 +553,12 @@ def main():
             docker = shutil.which("docker")
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
-            with pg.server(options.image, persistent=options.restart_held):
+            with pg.server(options.image, persistent=options.restart_held or options.once_cases):
                 sensor = options.sensor or options.sensor_paged
                 journey(root, wheel, pg, late_trigger=options.late_receipt_trigger,
                         scheduled=options.scheduled or sensor, sensor=sensor, sensor_paged=options.sensor_paged,
-                        restart_held=options.restart_held)
+                        restart_held=options.restart_held or options.once_cases,
+                        once_cases=options.once_cases)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
@@ -521,8 +569,10 @@ def main():
         variant += " from scheduled capture through retained sensor handoff"
     elif options.scheduled:
         variant += " from scheduled capture"
-    if options.restart_held:
+    if options.restart_held or options.once_cases:
         variant += " across a database restart while held"
+    if options.once_cases:
+        variant += " with once-only repeat refusal"
     print(f"PASS installed ordered PostgreSQL orders merge{variant}: {wheel}")
     return 0
 
