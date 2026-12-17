@@ -80,6 +80,17 @@ struct MonthlyInputBinding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MonthlyPartitionRegistration {
+    version: u8,
+    workspace: PathBuf,
+    workspace_id: String,
+    incarnation: String,
+    intent: String,
+    record: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ConditionExplanation {
     version: u8,
     workspace: PathBuf,
@@ -151,6 +162,9 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         }
         if verb == "run-monthly" {
             return run_monthly(operands, uid);
+        }
+        if verb == "register-monthly-partition" {
+            return register_monthly_partition(operands, uid);
         }
     }
     if let [verb, profile] = args
@@ -316,6 +330,57 @@ fn bind_monthly(args: &[OsString], uid: u32) -> Result<Value, Error> {
         &request.definition_id,
         expected_pin,
     )
+}
+
+fn register_monthly_partition(args: &[OsString], uid: u32) -> Result<Value, Error> {
+    use flow_model::{asset, identity::is_event_id};
+    const INVALID: Error = Error("INVALID_MONTHLY_PARTITION_REGISTRATION");
+    const WORKSPACE: Error = Error("MONTHLY_PARTITION_WORKSPACE_MISMATCH");
+    const PIN: Error = Error("MONTHLY_PARTITION_RECORD_MISMATCH");
+
+    let [path, expected_record] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let profile = profile::parse(PREPARED_WORKSPACE_PROFILE, true)?;
+    let raw = read_private_file(Path::new(path), uid, profile.limits.bytes as u64)?;
+    let request: MonthlyPartitionRegistration =
+        serde_json::from_value(flow_model::json::parse(&raw, profile.limits)?)
+            .map_err(|_| INVALID)?;
+    if request.version != 1
+        || !is_event_id("workspace", &request.workspace_id)
+        || !is_event_id("incarnation", &request.incarnation)
+        || !is_event_id("command", &request.intent)
+    {
+        return Err(INVALID);
+    }
+    let payload = asset::parse_record(&request.record, profile.limits)?;
+    if !matches!(
+        payload.domain(),
+        "partition_space" | "partition_time_axis" | "partition_mapping"
+    ) {
+        return Err(INVALID);
+    }
+    let record_id = request.record["record_id"].as_str().ok_or(INVALID)?;
+    if expected_record.to_str() != Some(record_id) {
+        return Err(PIN);
+    }
+
+    private_directory(&request.workspace, uid)?;
+    let summary = Snapshot::open(&request.workspace, &profile)?.summary()?;
+    if summary["workspace_id"] != request.workspace_id
+        || summary["incarnation"] != request.incarnation
+        || summary.get("restoration").is_some()
+    {
+        return Err(WORKSPACE);
+    }
+
+    let mut store = flow_store::Store::open(&request.workspace, &profile)?;
+    let stamp = store.stamp();
+    if stamp.incarnation != request.incarnation {
+        return Err(WORKSPACE);
+    }
+    let receipt = store.register_asset_record(&stamp, &request.intent, &request.record)?;
+    Ok(json!({"record_id": record_id, "receipt": receipt}))
 }
 
 fn run_monthly(args: &[OsString], uid: u32) -> Result<Value, Error> {

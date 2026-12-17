@@ -787,6 +787,13 @@ def main(argv=None):
     )
     run_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
     run_monthly.add_argument("--binding-pin", required=True)
+    register_monthly = mapped_commands.add_parser(
+        "register-monthly-partition",
+        help="register one pinned partition space, time axis or mapping in a prepared workspace",
+        allow_abbrev=False,
+    )
+    register_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
+    register_monthly.add_argument("--record-id", required=True, help="independently selected partition record ID")
     bind_window = mapped_commands.add_parser(
         "bind-window", help="check ordinary DAG inputs against a pinned monthly or weekly window",
         allow_abbrev=False,
@@ -1214,6 +1221,8 @@ def main(argv=None):
             request = args, None
         elif options.command == "mapped" and options.operation == "run-monthly":
             request = ["mapped", "run-monthly", options.profile, options.binding_pin], None
+        elif options.command == "mapped" and options.operation == "register-monthly-partition":
+            request = ["mapped", "register-monthly-partition", options.profile, options.record_id], None
         elif options.command == "mapped" and options.operation == "bind-window":
             graph = local._execution_plan(options.graph)
             request = ["mapped", "bind-window", options.profile], local._encode(graph)
