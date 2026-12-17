@@ -385,16 +385,20 @@ def queue_metrics(tasks, spans, launch_ns, mode, ready_of):
         row["queue_age_ns"] = start - ready
         row["queue_idle_eligible_ns"] = idle
         row["queue_contended_ns"] = start - ready - idle
-    # Ready-but-not-started tasks over time, from launch to the last body start.
+    # Ready-but-not-started tasks over time, from the first body start (so
+    # startup is not counted as queueing) to the last body start.
+    first = min(spans[name]["start_ns"] for name in tasks)
     events = sorted([(ready_of[name], 1) for name in tasks] + [(spans[name]["start_ns"], -1) for name in tasks])
     depth = peak = area = 0
-    previous = launch_ns
+    previous = first
     for at, delta in events:
-        area += depth * (at - previous)
+        if at > first:
+            area += depth * (at - previous)
+            previous = at
         depth += delta
-        peak = max(peak, depth)
-        previous = at
-    window = max(spans[name]["start_ns"] for name in tasks) - launch_ns
+        if at >= first:
+            peak = max(peak, depth)
+    window = max(spans[name]["start_ns"] for name in tasks) - first
     busy = {slot: sum(b - a for a, b in intervals.get(slot, ())) for slot in configured_slots(mode)}
     counts = {slot: sum(row["worker_slot"] == slot for row in tasks.values()) for slot in configured_slots(mode)}
     return {
@@ -402,9 +406,10 @@ def queue_metrics(tasks, spans, launch_ns, mode, ready_of):
         "queue_depth_time_mean": area / window if window > 0 else 0.0,
         "slot_busy_jain": jain(busy.values()),
         "slot_task_count_jain": jain(counts.values()),
+        # Dependent tasks only: a root's wait since launch is startup.
         "groups": {group: {
-            "queue_age_ns": [row["queue_age_ns"] for row in tasks.values() if row["group"] == group],
-            "queue_contended_ns": [row["queue_contended_ns"] for row in tasks.values() if row["group"] == group],
+            key: [row[key] for row in tasks.values() if row["group"] == group and not row["root"]]
+            for key in ("queue_age_ns", "queue_idle_eligible_ns", "queue_contended_ns")
         } for group in GROUPS},
     }
 
@@ -1021,10 +1026,9 @@ def summarize(samples):
             "cold_ready_to_body_ns": pooled(rows, lambda r: r["cold_ready_to_body_ns"]),
             "warm_ready_to_body_ns": pooled(rows, lambda r: r["warm_ready_to_body_ns"]),
             "warm_turnaround_ns": pooled(rows, lambda r: r["warm_turnaround_ns"]),
-            "queue_age_ns": pooled(rows, lambda r: [t["queue_age_ns"] for t in r["tasks"].values()]),
-            "queue_idle_eligible_ns": pooled(
-                rows, lambda r: [t["queue_idle_eligible_ns"] for t in r["tasks"].values()]),
-            "queue_contended_ns": pooled(rows, lambda r: [t["queue_contended_ns"] for t in r["tasks"].values()]),
+            # Dependent tasks; root waits since launch are startup (root_launch_to_body_ns).
+            **{key: pooled(rows, lambda r, key=key: [t[key] for t in r["tasks"].values() if not t["root"]])
+               for key in ("queue_age_ns", "queue_idle_eligible_ns", "queue_contended_ns")},
             "queue_depth_max_median": med(rows, lambda r: r["queue"]["queue_depth_max"]),
             "queue_depth_time_mean_median": med(rows, lambda r: r["queue"]["queue_depth_time_mean"]),
             "slot_busy_jain_median": med(rows, lambda r: r["queue"]["slot_busy_jain"]),
@@ -1033,6 +1037,7 @@ def summarize(samples):
                 "completed_after_launch_ns_median": med(rows, lambda r: r["groups"][group]["completed_after_launch_ns"]),
                 "ready_to_body_ns": pooled(rows, lambda r: r["groups"][group]["ready_to_body_ns"]),
                 "queue_age_ns": pooled(rows, lambda r: r["groups"][group]["queue_age_ns"]),
+                "queue_idle_eligible_ns": pooled(rows, lambda r: r["groups"][group]["queue_idle_eligible_ns"]),
                 "queue_contended_ns": pooled(rows, lambda r: r["groups"][group]["queue_contended_ns"]),
             } for group in GROUPS},
             "slot_busy_share_median": {

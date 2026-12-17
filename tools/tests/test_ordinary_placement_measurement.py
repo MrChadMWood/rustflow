@@ -199,6 +199,13 @@ class PlacementMeasurementTests(unittest.TestCase):
         self.assertEqual(metrics["slots"]["b"]["busy_ns"], 220 * MS)
         self.assertEqual(metrics["groups"]["hot"]["busy_ns"], 1370 * MS)
         self.assertEqual(len(metrics["dependent_ready_to_body_ns"]), 10)
+        self.assertEqual(len(metrics["groups"]["hot"]["queue_age_ns"]) + len(metrics["groups"]["cold"]["queue_age_ns"]), 10)
+        # Shared: the other slot was idle throughout, so none of the wait is contention.
+        self.assertEqual(metrics["tasks"]["h_j0"]["queue_contended_ns"], 0)
+        # Owned by slot a: only the four 10 ms gaps left the owner idle.
+        owned = measure.timeline(spans, rows, 100 * MS, spans["c_t"]["end_ns"] + 5 * MS, measure.TASKS, "owned")
+        self.assertEqual(owned["tasks"]["h_j0"]["queue_idle_eligible_ns"], 40 * MS)
+        self.assertEqual(owned["tasks"]["h_j0"]["queue_contended_ns"], 430 * MS)
         self.assertEqual(len(metrics["root_launch_to_body_ns"]), 6)
         # A root that starts after earlier serial work reports its whole wait since launch.
         self.assertEqual(metrics["tasks"]["c_r0"]["ready_to_body_ns"],
@@ -308,9 +315,12 @@ class PlacementMeasurementTests(unittest.TestCase):
         self.assertEqual([tasks[n]["queue_idle_eligible_ns"] for n in ("h_a", "h_b", "h_c")],
                          [10 * MS, 20 * MS, 30 * MS])
         self.assertEqual(tasks["h_c"]["queue_contended_ns"], 200 * MS)
-        self.assertEqual(single["queue"]["queue_depth_max"], 4)
+        # Depth counts from the first body: three roots wait at 10 ms, then two, one, zero.
+        self.assertEqual(single["queue"]["queue_depth_max"], 3)
+        self.assertAlmostEqual(single["queue"]["queue_depth_time_mean"], (3 * 110 + 2 * 110 + 1 * 110) / 330)
         self.assertEqual(single["queue"]["slot_busy_jain"], 1.0)
-        self.assertEqual(single["groups"]["hot"]["queue_contended_ns"], [0, 100 * MS, 200 * MS])
+        # Group queue lists hold dependent tasks only; these are all roots.
+        self.assertEqual(single["groups"]["hot"]["queue_contended_ns"], [])
         # With an idle second eligible slot the same wait is overhead, not contention.
         shared = measure.timeline(spans, rows, 0, 360 * MS, shape, "shared")
         self.assertEqual(shared["tasks"]["h_c"]["queue_contended_ns"], 0)
