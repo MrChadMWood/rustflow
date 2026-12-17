@@ -13,7 +13,18 @@ use std::{collections::BTreeMap, ffi::OsString, fs::File, path::Path};
 const INVALID: Error = Error("CATALOG_OBSERVATION_UNAVAILABLE");
 const LIMIT: Error = Error("CATALOG_OBSERVATION_LIMIT");
 
-pub(super) fn capture(args: &[OsString], installed: bool) -> Result<Capture, Error> {
+pub(super) fn capture(
+    args: &[OsString],
+    installed: bool,
+    _destination: &Path,
+) -> Result<Capture, Error> {
+    #[cfg(target_os = "linux")]
+    if let [workspace, catalog, source, flag, policy] = args
+        && installed
+        && flag == "--transform-metadata"
+    {
+        return transform::capture(workspace, catalog, source, Path::new(policy), _destination);
+    }
     let (workspace, profile, catalog, source) = match args {
         [workspace, catalog, source] => (
             workspace,
@@ -37,6 +48,11 @@ pub(super) fn capture(args: &[OsString], installed: bool) -> Result<Capture, Err
     )?;
     project(&value)
 }
+
+#[cfg(target_os = "linux")]
+mod transform;
+#[cfg(target_os = "linux")]
+pub(super) use transform::reserve_transform_output;
 
 /// Capture the stock catalog's exact selection in one held observation
 /// snapshot, independently of the native run. No producer is opened.
@@ -90,6 +106,7 @@ struct Node {
     label: String,
     source_intent: String,
     upstream: Vec<Value>,
+    transform: Option<Value>,
 }
 
 pub(super) struct Capture {
@@ -140,6 +157,16 @@ fn progress_fields(applied: &Value, latest: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+fn endpoint_id(scope: &Value, tuple: &Value) -> Result<String, Error> {
+    let exact = serde_json::to_vec(&json!([
+        "rustflow.static-observed-endpoint/1",
+        scope,
+        tuple
+    ]))
+    .map_err(|_| INVALID)?;
+    Ok(format!("ol:{}", identity::blob_digest(&exact)))
+}
+
 fn endpoint(
     scope: &Value,
     point: &Value,
@@ -156,13 +183,7 @@ fn endpoint(
         }
     }
     let tuple = json!([kind, namespace, name, field, run]);
-    let exact = serde_json::to_vec(&json!([
-        "rustflow.static-observed-endpoint/1",
-        scope,
-        tuple
-    ]))
-    .map_err(|_| INVALID)?;
-    let id = format!("ol:{}", identity::blob_digest(&exact));
+    let id = endpoint_id(scope, &tuple)?;
     if !nodes.contains_key(&id) {
         if nodes.len() >= MAX_NODES {
             return Err(LIMIT);
@@ -175,6 +196,7 @@ fn endpoint(
                 label,
                 source_intent: string(&scope["source_intent"])?.into(),
                 upstream: Vec::new(),
+                transform: None,
             },
         );
     }
@@ -279,6 +301,9 @@ impl Capture {
         for (id, node) in self.nodes {
             let mut data = json!({"id":id,"label":node.label,
                 "status":"Observed endpoint only; no native binding", "source_url":null,"partitions":null,"lineage":node.upstream});
+            if let Some(transform) = node.transform {
+                data["transform"] = transform;
+            }
             let mut label = node.label;
             if let Some(cuts) = self.cut.as_array() {
                 let scope = cuts

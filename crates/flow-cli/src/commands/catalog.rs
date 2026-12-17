@@ -461,7 +461,7 @@ fn export_sqlite(
     drop(store);
     let invocation_evidence = invocation_detail::project_selection(&invocations, &points);
     let observation = observation
-        .map(|args| observed::capture(args, installed))
+        .map(|args| observed::capture(args, installed, destination))
         .transpose()?;
     export_selected_with_invocations(
         NativeBackend::Sqlite,
@@ -1081,6 +1081,8 @@ fn prepare_root(
     // relative paths, but do not accept a symlink at the destination itself.
     let destination = fs::canonicalize(destination).map_err(|_| IO)?;
     let guard = UnregisteredGuard::acquire(&destination).map_err(|_| IO)?;
+    #[cfg(target_os = "linux")]
+    observed::reserve_transform_output(&destination, &guard, root)?;
     #[cfg(target_os = "linux")]
     let linked_root;
     #[cfg(target_os = "linux")]

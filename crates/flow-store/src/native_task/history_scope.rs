@@ -241,6 +241,10 @@ impl DestinationLock {
 pub struct UnregisteredGuard(DestinationLock);
 
 impl UnregisteredGuard {
+    pub fn require_empty(&self) -> Result<()> {
+        empty_except(&self.0.dir, &[LOCK.as_bytes()])
+    }
+
     pub fn acquire(destination: &Path) -> Result<Self> {
         let guard = Self(DestinationLock::acquire(destination, true)?);
         guard.verify()?;

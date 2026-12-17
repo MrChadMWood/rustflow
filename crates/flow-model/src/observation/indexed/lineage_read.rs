@@ -70,17 +70,29 @@ fn edge(
     input: &Value,
     evidence: &str,
     out: &mut Vec<Value>,
-    remaining: &mut usize,
+    limits: (&mut usize, bool),
     b: &mut Budget,
 ) -> Result<(), Error> {
+    let (remaining, subtypes) = limits;
     *remaining = remaining.checked_sub(1).ok_or(Error("RESOURCE_LIMIT"))?;
     let mut direct = false;
     let mut indirect = false;
+    let mut reported = BTreeSet::new();
     if let Some(transformations) = input["transformations"].as_array() {
         for t in transformations {
             b.work(1)?;
             direct |= t["type"] == "DIRECT";
             indirect |= t["type"] == "INDIRECT";
+            if subtypes
+                && let (Some(kind @ ("DIRECT" | "INDIRECT")), Some(subtype)) =
+                    (t["type"].as_str(), t["subtype"].as_str())
+            {
+                super::transform_read::bounded_text(subtype, 64)?;
+                reported.insert((kind, subtype));
+                if reported.len() > 16 {
+                    return Err(Error("OBSERVATION_TRANSFORM_UNAVAILABLE"));
+                }
+            }
         }
     }
     let relation = match (direct, indirect) {
@@ -91,13 +103,18 @@ fn edge(
     };
     b.work(1)?;
     b.memory(512)?;
-    out.push(object!({"from":source.value(b)?,"to":target.value(b)?,"evidence":evidence,"relation":relation}));
+    let mut row = object!({"from":source.value(b)?,"to":target.value(b)?,"evidence":evidence,"relation":relation});
+    if subtypes {
+        row["subtypes"] = object!(reported);
+    }
+    out.push(row);
     Ok(())
 }
 
-fn event_edges(
+pub(super) fn event_edges(
     payload: &Value,
     remaining: &mut usize,
+    subtypes: bool,
     b: &mut Budget,
 ) -> Result<Vec<Value>, Error> {
     let lineage = &payload["lineage"];
@@ -116,7 +133,7 @@ fn event_edges(
                             input,
                             "EXPLICIT_LINEAGE",
                             &mut edges,
-                            remaining,
+                            (remaining, subtypes),
                             b,
                         )?;
                     }
@@ -157,7 +174,15 @@ fn event_edges(
                             field: Some(field),
                             run_id: None,
                         };
-                        edge(from, &to, input, "COLUMN_LINEAGE", &mut edges, remaining, b)?;
+                        edge(
+                            from,
+                            &to,
+                            input,
+                            "COLUMN_LINEAGE",
+                            &mut edges,
+                            (remaining, subtypes),
+                            b,
+                        )?;
                     }
                 }
             }
@@ -220,7 +245,7 @@ pub fn lineage_claims(
                 continue;
             }
             let payload = &alternative["payload"];
-            let edges = event_edges(payload, &mut remaining, b)?;
+            let edges = event_edges(payload, &mut remaining, false, b)?;
             if edges.is_empty() {
                 continue;
             }

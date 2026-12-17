@@ -1485,12 +1485,85 @@ allowlisted claim projection, not event input/output cross products or raw
 facets. It refuses over 64 distinct endpoints, 128 occurrence-edge pairs,
 64 pairs per endpoint, or the existing byte caps rather than truncating.
 
-For R32-W17, this stopped view shows an observed `DIRECT` value edge
+By default, this stopped view shows an observed `DIRECT` value edge
 separately from `INDIRECT` edges to the dataset endpoint. The view labels
 each edge with the event family, lineage evidence, reported relation,
-event time and physical occurrence ID. It doesn't display transformation
-subtypes such as `JOIN` and `FILTER`, SQL text or dialect, before/after
-version facets, or the optional ordered `rustflow_transform` facet.
+event time and physical occurrence ID, and withholds SQL, facet bodies
+and transformation subtypes.
+
+#### Owner-selected stopped transform metadata (R32-W17)
+
+The stock local SQLite export accepts `--transform-metadata PRIVATE_POLICY`
+alongside exactly one `--observation` selection. This publishes a bounded
+view of **one reviewed RunEvent and one target dataset**. Use a new,
+owner-private `DIRECTORY` (mode `0700`) and keep the policy file outside
+it (mode `0600`). The policy approves the exact retained event's selected
+fields for that output; review them, including literals in SQL and branch
+expressions, before authorizing the export. Serve this directory only to
+its intended readers: ordinary static hosting grants read access to its
+files. The output is one-shot, and ordinary export refuses to reuse it.
+
+Use `flow observation lineage-snapshot OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT`
+for `as_of_cut` and the six scope keys below. Use `flow observation intent
+OBS_WORKSPACE TURN_INTENT` to review the applied receipt and match the
+reported occurrence ID to its retained occurrence and payload digest.
+An occurrence ID is the SHA-256 digest of the canonical JSON physical
+tuple (source, immutable transport version, position), distinct from the
+digest of the event's exact bytes. The policy is a closed JSON object:
+
+```json
+{
+  "policy": "exact-observed-transform/1",
+  "output": "/absolute/path/to/private-catalog",
+  "as_of_cut": "<observation sequence>",
+  "scope": {
+    "workspace_id": "<workspace ID>",
+    "incarnation": "<observation incarnation>",
+    "catalog_intent": "<catalog intent>",
+    "source_intent": "<source registration intent>",
+    "source_id": "<registered source ID>",
+    "source_registration_record_id": "<exact source registration record ID>"
+  },
+  "selection": {
+    "turn_intent": "<applied turn intent>",
+    "turn_record_id": "<applied turn record ID>",
+    "occurrence": "sha256:<physical occurrence digest>",
+    "payload_digest": "sha256:<exact raw event digest>",
+    "target": ["warehouse", "target"]
+  }
+}
+```
+
+```sh
+flow catalog export-sqlite DB DIRECTORY RUN \
+  --observation OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT \
+  --transform-metadata PRIVATE_POLICY
+```
+
+The exporter holds the observation snapshot, authenticates the selected
+source's applied receipt chain, hashes the exact retained event range, and
+reuses the OpenLineage interpreter. The requested cut must equal the held
+cut; if the workspace has advanced, review a fresh selection. A crossed,
+conflicted or missing witness, unsupported selected facet, or target
+without an attributed dataset endpoint fails before publication. The
+same dataset must appear once as an input and once as an output with
+supported version facets, and the event must have a supported SQL facet.
+
+Open the selected dataset under **Observed endpoints**. Its section shows
+the receipt, cut, occurrence and payload digest; reported SQL and dialect
+(if present); input/output target versions; and the event's effective
+field relationships with reported subtypes such as `JOIN` and `FILTER`.
+If present, the supported `rustflow_transform` facet contributes the
+reported operation, capture method, complete match predicate, and ordered
+branch conditions/actions/assignments. An event without that facet has no
+branch summary. Unknown and raw facets, extra nested properties, locators
+and raw events stay out of the export. The limit is a 4 KiB policy, one 16
+KiB event and a 16 KiB metadata projection, with up to 32 effective
+relationships, 16 subtype pairs per edge, eight branches and 16 assignments
+per branch. The publisher refuses over-limit selections rather than
+truncating. The browser reads the same digest-sealed static pages using GET
+and displays all SQL and expressions as inert text. This evidence conveys
+no execution grant or proof of row or branch outcomes.
 
 With the stock wheel installed, Btrfs `TMPDIR`, and Playwright/Chromium
 available, run:
@@ -1501,24 +1574,14 @@ available, run:
 
 The fixture uses two standard JSONL RunEvents with the same edge claims,
 one with an optional declared ordered MERGE summary. It replays the
-original applied receipt with the producer offline, checks exact SQL and
-facet contents using `flow observation inspect`, and matches each displayed
-occurrence ID to the exact receipt's raw event offset and payload digest.
-The HTTP phase runs with the native and observation stores removed and
-checks that the browser uses only GETs for the sealed generation. The
-`COMPLETE` events leave native admission and completion counts at zero in
-the observation workspace.
-
-The remaining stopped W17 gap is the publication boundary.
-`flow observation lineage-snapshot` deliberately supplies only attributed
-edge claims to the exporter; `flow observation intent` and `inspect` retain
-the raw receipt and facet evidence in the local observation workspace,
-outside the static document root. There is no installed selector authorizing
-publication of exact per-occurrence SQL or optional branch metadata on
-plain static HTTP. A stopped view of that evidence would need a separately
-approved, bounded export tied to the same occurrence and observation cut.
-The occurrence ID is an attribution key, not a raw-event URL or evidence
-of branch execution or row causality.
+original receipt with the producer offline, tests crossed and missing
+provenance and policy refusals, and exports each occurrence separately
+alongside a default withholding export. After removing the native and
+observation stores, Chromium verifies the SQL, version and relationship
+distinctions, the optional branch summary, and the displayed attribution
+over GET. It refuses a resealed detail crossed to the other occurrence.
+The `COMPLETE` events leave native admission and completion counts at
+zero in the observation workspace.
 
 The source uses one read-only transaction, pins the loaded active deployment
 as its first read, then traverses the accepted run prefix and exact invocation
