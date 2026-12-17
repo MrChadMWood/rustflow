@@ -1137,10 +1137,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
-        "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
-        "covers": "A correction for the same order at a later sequence has a distinct accepted materialization and schema. Fixed-cut selection retains the original backlog; the later cut discovers both exact inputs and their reader pins, with identical results for independent consumers.",
-        "limitations": "Tests local ordered source progress and pending identity. Loader reprocessing and gap policy, archive retention and shared deployment remain open."
+        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\" && for verdict in pass fail; do unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3.14 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" \"--two-ordered-$verdict-correction-static\" \"$installed_flow\" \"$scratch/$verdict\" && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-ordered-correction \"$scratch/$verdict\" || exit 1; done",
+        "inputs": "Linux, exact CPython 3.14 preview wheel and installed flow console, separately built local_merge_binding and orders_merge_operator, private scratch, and Playwright with Chromium.",
+        "covers": "The incremental fixture preserves fixed-cut backlog, distinct corrected identity and schema, exact reader pins and later discovery. The independent ordered fixture passes the same accepted correction from capture through pending selection to two real SQLite destinations. A held predecessor or an unavailable or failed owner check leaves the correction pending; its own PASS applies once per destination. Original wake replay preserves admission without a second write, and detached GET-only catalog reads preserve exact evidence.",
+        "limitations": "Local forward-sequence corrections under a fixed previous-nonempty ordering and owner-check policy. Historical lower-sequence insertion, deliberate reprocessing policy changes, correction-wake replay, general archive retention and shared deployment are unqualified."
       }
     },
     {
