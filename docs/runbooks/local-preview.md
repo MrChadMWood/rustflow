@@ -1270,7 +1270,13 @@ a business-day prerequisite. A repeat of the same command after confirmed
 acceptance reads the original native and destination confirmation from native
 history even if the inbox, source file, and CAS are offline. Keep the original
 plan. A lost response or unconfirmed operation grants no repeat permission;
-the native reservation governs any attempted repeat. Use one authoritative
+the native reservation governs any attempted repeat. Initializing another
+inbox does not reset that reservation: the same landing is refused in every
+target incarnation of this consumer once it has been admitted. If a record
+process is lost after admission, its attempt keeps the write scope reserved.
+Later records for that landing and other landings into the same inbox are
+then refused, even after the lease expires. This route has no public
+lease-expiry recovery or hold-resolution command. Use one authoritative
 file for the incarnation, and never replace or roll it back under that
 identity. This route does not expose reprocessing generations or a new
 reconciliation command.

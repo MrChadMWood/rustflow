@@ -1595,6 +1595,48 @@ and `no_repeat_recovery_postgres` (see
 paused original that outlives its claim is the `postgres-ordered-hold-paused`
 journey in the PostgreSQL preview runbook.
 
+#### Installed once-only checks (R32-P29/P30/P31/W19)
+
+The stock wheel has no public once-only task policy, run ID or operation
+override. Its public protected routes derive the invocation and operation
+from the destination scope and the exact accepted landing. The application
+key omits target incarnation, so a freshly bound target cannot reuse an input.
+Two installed journeys exercise these routes with the exact wheel:
+
+```sh
+python3 -B tests/installed/protected_once_inbox.py "$wheel"
+python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-cases
+```
+
+- SQLite, `flow capture append-inbox-record`: completed B1 requested again in
+  a fresh process, or with the inbox and CAS offline, returns the original
+  receipt. No attempt, reservation or append is added. A fresh target
+  incarnation refuses B1. A distinct landing B2 is admitted once on the same
+  scope (W19). The B3 delivery is admitted while its destination write is
+  blocked, and then its process group is killed. Before and after the
+  60-second lease expires, these are refused: B3 again, never-consumed B4 on
+  the same write scope, and B3 through another target incarnation. The
+  original attempt keeps epoch 1 and its unreleased reservation. Independent
+  B5 is admitted on a nonoverlapping target.
+- PostgreSQL 16.4, `flow capture ordered-deliver --merge-orders`: the
+  existing `--restart-held` journey also checks that completed B1 requested
+  again replays its receipt, and that a fresh target incarnation returns
+  `not_admitted` without an attempt or effect. After lease loss and
+  `ordered-recover`, repeat delivery returns the original hold, including
+  after a SIGKILL server restart. The ordered successor is not admitted, and
+  no attempt is added. After reconciliation, B1, B3 and the admitted
+  successor B4 all replay their original receipts.
+
+The SQLite append route has no public lease-expiry recovery command. After
+expiry, the attempt remains an expired dispatch, and `flow recovery hold`
+reports `found: false`. The inbox reconciliation and stop services, which need
+a hold, cannot address it. Therefore this binding does not show an
+inspectable `PriorDispatchUnresolved` hold on SQLite. The public routes also
+cannot express edited-definition reruns, whole-asset or scoped backfills,
+or caller-chosen operation keys. These remain native checks. PostgreSQL
+successor refusal also follows from ordered delivery, not only from the held
+write scope.
+
 ### Protected required materializations
 
 SQLite trusted planners can pin a non-subsettable materialization contract and
