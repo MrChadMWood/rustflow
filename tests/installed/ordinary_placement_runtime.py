@@ -46,6 +46,10 @@ def release():
     return f"{sys.version_info[0]}.{sys.version_info[1]}"
 
 
+def minor():
+    return sys.version_info[1]
+
+
 def record(name):
     with Path(name + ".effect").open("a", encoding="utf-8") as effect:
         effect.write(release() + "\\n")
@@ -54,13 +58,13 @@ def record(name):
 @task
 def extract():
     record("extract")
-    return release()
+    return minor()
 
 
 @task(inputs={"value": "extract"})
 def load(value):
     record("load")
-    return value + "/" + release()
+    return value * 100 + minor()
 
 
 @task(inputs={"value": "load"})
@@ -201,9 +205,10 @@ def check_runtimes(case, py313):
     plan = check_prospective(case, py313, mismatch)
 
     output = json.loads(case.run("pinned run", case.cli("run"), timeout=90))
-    require(output["tasks"]["extract"]["value"] == "3.13"
-            and output["tasks"]["load"]["value"] == "3.13/3.14"
-            and output["tasks"]["report"]["value"] == "3.13/3.14",
+    # Scalar values: extract's minor release, then load's appended to it.
+    require(output["tasks"]["extract"]["value"] == 13
+            and output["tasks"]["load"]["value"] == 1314
+            and output["tasks"]["report"]["value"] == 1314,
             f"tasks did not run on their eligible runtimes: {output}")
     effects = {task: (case.cwd / f"{task}.effect").read_text(encoding="utf-8") for task in TASKS}
     require(effects == {"extract": "3.13\n", "load": "3.14\n", "report": "3.14\n"},

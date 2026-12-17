@@ -81,7 +81,11 @@ _PLACEMENT_PROFILE_LIMIT = 32
 _PLACEMENT_FACT_LIMIT = 32
 _EXPLAIN_SIMPLE_REASONS = frozenset({
     "unknown_task", "unsupported_revision", "outside_allow_list", "explicitly_excluded",
-    "slot_mismatch", "pool_mismatch", "queue_mismatch",
+    "slot_mismatch", "pool_mismatch", "queue_mismatch", "runtime_unobserved",
+})
+# Runtime pin reasons name the required pin and the measured value.
+_EXPLAIN_RUNTIME_REASONS = frozenset({
+    "implementation_mismatch", "interpreter_mismatch", "sdk_mismatch",
 })
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _POSTGRES_DATABASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
@@ -2677,7 +2681,7 @@ def _digest(value):
 
 def _check_explain_reasons(reasons):
     if type(reasons) is not list or len(reasons) > (
-        len(_EXPLAIN_SIMPLE_REASONS) + _PLACEMENT_FACT_LIMIT
+        len(_EXPLAIN_SIMPLE_REASONS) + len(_EXPLAIN_RUNTIME_REASONS) + _PLACEMENT_FACT_LIMIT
     ):
         raise ValueError
     seen = set()
@@ -2691,6 +2695,13 @@ def _check_explain_reasons(reasons):
             ):
                 raise ValueError
             key = (code, reason["capability"])
+        elif code in _EXPLAIN_RUNTIME_REASONS:
+            if reason.keys() != {"code", "required", "observed"} or not all(
+                type(reason[field]) is str and 0 < len(reason[field]) <= 128
+                for field in ("required", "observed")
+            ):
+                raise ValueError
+            key = (code,)
         else:
             if reason.keys() != {"code"} or code not in _EXPLAIN_SIMPLE_REASONS:
                 raise ValueError
