@@ -271,8 +271,21 @@ pub(super) fn inspect_landing(
     if exact.receipt().completion.commit != commit {
         return Err(Error::CaptureConfig);
     }
-    let landing = exact.landing()?;
-    let cas = LocalArtifacts::open(artifacts, &reader.deployment().namespace)
+    report_landing(
+        exact.capture(),
+        exact.receipt(),
+        &exact.landing()?,
+        artifacts,
+    )
+}
+
+fn report_landing(
+    capture: &EmptyCapture,
+    receipt: &Receipt,
+    landing: &NativeMaterialization,
+    artifacts: &Path,
+) -> Result<u8> {
+    let cas = LocalArtifacts::open(artifacts, &receipt.completion.fence.deployment.namespace)
         .map_err(|_| Error::Artifact)?;
     let bytes = cas
         .read_verified(
@@ -282,13 +295,9 @@ pub(super) fn inspect_landing(
         )
         .map_err(|_| Error::Artifact)?;
     let schema =
-        flow_runtime::capture_inbox::observe_orders_landing_schema(&bytes, &exact.capture().schema)
+        flow_runtime::capture_inbox::observe_orders_landing_schema(&bytes, &capture.schema)
             .ok_or(Error::CaptureSnapshot)?;
-    let mut report = receipt_report(
-        exact.capture(),
-        exact.receipt(),
-        std::slice::from_ref(&landing),
-    );
+    let mut report = receipt_report(capture, receipt, std::slice::from_ref(landing));
     report["landing"] = json!({
         "materialization": landing.id,
         "artifact": landing.artifact.to_value(),

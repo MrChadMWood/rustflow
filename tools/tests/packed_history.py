@@ -1,4 +1,4 @@
-"""Exercise the installed bounded history pack and detached exact-run reader."""
+"""Exercise installed bounded packs and their retained original batches."""
 
 import hashlib
 import json
@@ -30,7 +30,8 @@ def journey(flow, root):
     archive, catalog, control = (work / name for name in ("archive", "catalog", "control"))
     detached = root / "detached"
     detached_pair = root / "detached-pair"
-    for directory in (work, archive, catalog, control, detached, detached_pair):
+    detached_originals = root / "detached-originals"
+    for directory in (work, archive, catalog, control, detached, detached_pair, detached_originals):
         directory.mkdir(mode=0o700)
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
@@ -48,7 +49,7 @@ def journey(flow, root):
 
     source = work / "tasks.py"
     source.write_text("from flow_sdk.local import task\n" + "".join(
-        f"@task\ndef task_{index}():\n    return {index}\n" for index in range(8)
+        f"@task\ndef task_{index}():\n    return {index}\n" for index in range(9)
     ), encoding="utf-8")
     native = work / "native.sqlite"
     invoke("run", source, "--db", native)
@@ -59,7 +60,7 @@ def journey(flow, root):
             "SELECT commit_id, run, revision, task, epoch, succeeded, digest"
             " FROM accepted ORDER BY commit_id"
         ).fetchall()
-    assert len(rows) == 8
+    assert len(rows) == 9
     [run] = {row[1] for row in rows}
     events = {
         event: dict(event_id=event, invocation=dict(run=run, revision=rev, task=task),
@@ -92,18 +93,52 @@ def journey(flow, root):
     pins = [pin for pin, _ in selected]
     private_json(acks, dict(manifests=pins))
     request = work / "old-generation.json"
-    request_batch_ids = sorted([first[1]["batch_id"], second[1]["batch_id"]])
+    old_batches = sorted([first, second], key=lambda pair: pair[1]["batch_id"])
+    request_batch_ids = [manifest["batch_id"] for _, manifest in old_batches]
     private_json(request, dict(generation="old-reader", expected=None, run=run, assets=[],
                                batches=request_batch_ids))
     published = invoke("catalog", "publish-managed", profile, request)
     old = (catalog / "catalog-v1.json").read_bytes()
     assert old == pin_bytes(catalog, published["root"])
+    old_generation = (catalog / published["root"]["path"]).parent
+    old_root_pin = root / "old-root-pin.json"
+    private_json(old_root_pin, published["root"])
+    old_copies = []
+    for ref, (pin, _) in zip(json.loads(old)["archives"], old_batches, strict=True):
+        copy_pin = dict(ref, sha256="sha256:" + ref["sha256"])
+        assert pin_bytes(catalog, copy_pin) == pin_bytes(archive, pin)
+        old_copies.append(copy_pin)
 
     def snapshot(directory):
         return {p: (p.stat().st_ino, p.read_bytes()) for p in directory.rglob("*") if p.is_file()}
 
     old_reader = snapshot(catalog)
+    old_generation_files = snapshot(old_generation)
     original_archive = snapshot(archive)
+
+    # A non-root owner may still inspect the archive but cannot stage writes.
+    # The stock exporter durably reserves before trying to write its Parquet.
+    assert os.geteuid() != 0 and os.access(archive, os.W_OK)
+    archive.chmod(0o500)
+    try:
+        assert not os.access(archive, os.W_OK)
+        invoke("history", "export-next", profile, "--limit", "2", "--run", run,
+               error="HISTORY_EXPORT_UNCONFIRMED")
+    finally:
+        archive.chmod(0o700)
+    assert snapshot(archive) == original_archive
+
+    def pending_members():
+        with closing(sqlite3.connect(native.as_uri() + "?mode=ro", uri=True)) as db:
+            return db.execute(
+                "SELECT b.id, b.incarnation, o.commit_id FROM history_batch b"
+                " JOIN outcome_outbox o ON o.history_batch = b.id"
+                " WHERE b.manifest_hash IS NULL ORDER BY o.commit_id"
+            ).fetchall()
+
+    pending = pending_members()
+    [pending_id] = {batch_id for batch_id, _, _ in pending}
+    assert pending == [(pending_id, incarnation, event) for event in list(events)[7:]]
     bad_acks = root / "bad-acks.json"
     for wrong in (pins[0], dict(pins[-1], sha256=pins[0]["sha256"])):
         private_json(bad_acks, dict(manifests=[*pins[:-1], wrong]))
@@ -150,9 +185,35 @@ def journey(flow, root):
         assert (path.stat().st_ino, path.read_bytes()) == (inode, damaged)
         path.write_bytes(original)
     assert snapshot(archive) == after
-    remaining, remainder = export("256")
-    assert remainder["member_ids"] == list(events)[7:]
+    assert pending_members() == pending
     assert snapshot(catalog) == old_reader
+
+    successor_batches = sorted([third, fourth], key=lambda pair: pair[1]["batch_id"])
+    private_json(request, dict(generation="successor", expected=published["root"], run=run, assets=[],
+                               batches=[manifest["batch_id"] for _, manifest in successor_batches]))
+    successor = invoke("catalog", "publish-managed", profile, request)["root"]
+    assert successor != published["root"]
+    assert (catalog / "catalog-v1.json").read_bytes() == pin_bytes(catalog, successor)
+    assert snapshot(old_generation) == old_generation_files
+
+    retained = invoke("history", "inspect-retention", profile, old_root_pin)
+    assert retained["previous"]["root"] == published["root"]
+    assert retained["head"]["root"] == successor
+    assert [entry["batch_id"] for entry in retained["head"]["archives"]] == [
+        manifest["batch_id"] for _, manifest in successor_batches
+    ]
+    assert retained["previous"]["archives"] == [
+        dict(batch_id=manifest["batch_id"], catalog_copy=copy_pin,
+             archive=dict(manifest=pin, parquet=manifest["parquet"]))
+        for copy_pin, (pin, manifest) in zip(old_copies, old_batches, strict=True)
+    ]
+    assert retained["pending_export"] == {"status": "indeterminate", "batch_id": pending_id}
+    assert pending_members() == pending
+    remaining, remainder = export("1")
+    assert remainder["batch_id"] == pending_id and remainder["member_ids"] == list(events)[7:]
+    assert not pending_members()
+    final_archive = snapshot(archive)
+    assert all(final_archive[path] == state for path, state in after.items())
 
     layout_pin = root / "layout-pin.json"
     private_json(layout_pin, packed["layout"])
@@ -165,11 +226,51 @@ def journey(flow, root):
                              manifest=pin, manifest_bytes=pin_bytes(archive, pin).decode("utf-8"))
     for pack, destination in ((packed, detached), (pair, detached_pair)):
         for pin in (pack["layout"], pack["parquet"]):
-            pin_bytes(archive, pin)
-            (archive / pin["path"]).rename(destination / pin["path"])
-    shutil.rmtree(work)
+            (destination / pin["path"]).write_bytes(pin_bytes(archive, pin))
+    for pin, manifest in old_batches:
+        for reference in [pin, manifest["parquet"]]:
+            (detached_originals / reference["path"]).write_bytes(pin_bytes(archive, reference))
+    # Take the entire enrolled workspace offline together. Leave its original
+    # files intact; detached reads below are separate processes with just pins.
+    work.rename(root / "offline-workspace")
     assert len(list(detached.iterdir())) == len(list(detached_pair.iterdir())) == 2
     assert not work.exists()
+
+    def check_original(pin, manifest, ack):
+        private_json(ack, pin)
+        selected_ids = manifest["member_ids"]
+        expected_batch = dict(
+            format="rustflow.history-batch-inspection/1", status="verified",
+            ack_evidence="caller_retained_manifest_pin", batch_id=manifest["batch_id"],
+            namespace=namespace, reserved_incarnation=incarnation, batch_member_count=len(selected_ids),
+            manifest=pin, parquet=manifest["parquet"], run=None,
+            events=[events[event] for event in selected_ids],
+        )
+        before = snapshot(detached_originals)
+        assert invoke("history", "inspect-batch", detached_originals, ack) == expected_batch
+        assert snapshot(detached_originals) == before
+        return expected_batch
+
+    old_ack = root / "old-ack.json"
+    for pin, manifest in old_batches:
+        check_original(pin, manifest, old_ack)
+
+    # Keep an independently verified replacement layout (including the same
+    # rows) beside the originals. It cannot satisfy an exact original pin.
+    for pin in (packed["layout"], packed["parquet"]):
+        shutil.copyfile(detached / pin["path"], detached_originals / pin["path"])
+    pin, manifest = old_batches[0]
+    expected_batch = check_original(pin, manifest, old_ack)
+    unavailable_batch = "HISTORY_BATCH_UNAVAILABLE"
+    for reference in (pin, manifest["parquet"]):
+        path = detached_originals / reference["path"]
+        withheld = root / "withheld"
+        path.rename(withheld)
+        before_refusal = snapshot(detached_originals)
+        invoke("history", "inspect-batch", detached_originals, old_ack, error=unavailable_batch)
+        assert snapshot(detached_originals) == before_refusal and not path.exists()
+        withheld.rename(path)
+    assert invoke("history", "inspect-batch", detached_originals, old_ack) == expected_batch
 
     def inspect(pins=acks, layout=layout_pin, selected_run=run, error=None, directory=detached):
         return invoke("history", "inspect-pack", directory, layout, pins, "--run", selected_run, error=error)
@@ -235,4 +336,4 @@ if __name__ == "__main__":
     assert flow.is_file() and flow.name == "flow"
     with tempfile.TemporaryDirectory(prefix="rf-packed-history-") as temp:
         journey(flow, Path(temp).resolve())
-    print("Stock history pack: two- and four-batch retries, detached exact-run rows, and fault refusals verified.")
+    print("Stock history pack: pending export replay, detached original and packed rows, and fault refusals verified.")

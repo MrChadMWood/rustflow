@@ -37,17 +37,21 @@ pub(in crate::runner) fn execute(
     if operation.starts_with("scheduled-") {
         return schedule::execute(operation, root, args, input, &endpoint, uid);
     }
-    let (plan_path, snapshot, declaration) = match (operation, args) {
-        ("ordinary-receipt", [plan]) => (plan.as_ref(), None, None),
+    let (plan_path, snapshot, declaration, landing_pins) = match (operation, args) {
+        ("ordinary-receipt", [plan]) => (plan.as_ref(), None, None, None),
+        ("ordinary-receipt", [plan, commit, materialization]) => {
+            (plan.as_ref(), None, None, Some((commit, materialization)))
+        }
         ("ordinary-poll", [plan, snapshot, mode @ ..]) => (
             plan.as_ref(),
             Some(Path::new(snapshot)),
             super::super::read_declaration(mode, input)?,
+            None,
         ),
         _ => return Err(Error::Usage),
     };
     let issued = load(plan_path, uid)?;
-    if snapshot.is_some() && issued.plan.scheduled_day.is_some() {
+    if (snapshot.is_some() || landing_pins.is_some()) && issued.plan.scheduled_day.is_some() {
         return Err(Error::CaptureConfig);
     }
     let deployment = issued.plan.deployment.clone();
@@ -58,6 +62,15 @@ pub(in crate::runner) fn execute(
         &issued.predecessor,
         &issued.capture,
     )?;
+    if let Some((commit, materialization)) = landing_pins {
+        let Some((receipt, [landing])) = state.accepted() else {
+            return Err(Error::CaptureConfig);
+        };
+        if &receipt.completion.commit != commit || &landing.id != materialization {
+            return Err(Error::CaptureConfig);
+        }
+        return report_landing(&issued.capture, receipt, landing, &root.join("cas"));
+    }
     if let Some((receipt, records)) = state.accepted() {
         return issued.report(receipt, records);
     }

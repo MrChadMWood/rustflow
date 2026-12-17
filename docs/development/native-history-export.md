@@ -530,14 +530,24 @@ RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
   -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored
 ```
 
-The installed journey reads an old run from a detached four-batch pack
-after removing the workspace. It also checks the two-batch commands agree
-and rejects crossed, missing and damaged input. The restart fixture kills
-a subprocess immediately before or after the layout link and retries
-two- and four-batch packs with the installed CLI. It checks original
-links, the prior catalog head, and a pending export across both boundaries.
-After removing the workspace it reads just the selected run from packs
-that also contain independently ACKed batches for other runs.
+The installed SQLite journey pins a completed generation and verifies its
+two original ACK copies before packing. Under a non-root Linux owner, a
+temporary archive write refusal leaves a real two-event reservation without
+a manifest. Both stock pack sizes complete while that export is outstanding.
+A successor selects different batches; the previous root still reports the
+exact original pins, and a one-event export retry acknowledges the same
+two-event reservation. With the enrolled workspace moved out of its
+configured paths, `inspect-batch` returns both pinned original batches and
+refuses a missing original manifest or Parquet file even beside a newer pack
+containing the same rows. `inspect-pack` then reads the detached packs by
+their own exact pins and rejects crossed, missing and damaged input. The
+journey uses append-only retention and does not exercise reader retirement.
+
+The restart fixture kills a subprocess immediately before or after the layout
+link and retries two- and four-batch packs with the installed CLI. It checks
+original links, the prior catalog head, and a pending export across both
+boundaries. After removing the workspace it reads just the selected run
+from packs that also contain independently ACKed batches for other runs.
 
 #### Installed managed packed serving (R32-H, R32-P19)
 
