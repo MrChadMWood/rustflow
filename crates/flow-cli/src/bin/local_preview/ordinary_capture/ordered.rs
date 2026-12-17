@@ -1,7 +1,7 @@
 //! Dedicated PostgreSQL ordering joined to a separately provisioned local inbox.
 
 use super::*;
-use flow_core::capture_order::InitialBoundary;
+use flow_core::capture_order::{InitialBoundary, OrderRefusal};
 use flow_model::{
     native_consumption::ConsumptionScope,
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
@@ -541,6 +541,11 @@ fn definite_refusal(error: DispatchError<flow_store_postgres::Error>) -> Error {
         | DispatchError::Claim(flow_store_postgres::Error::OrderRefused(refusal)) => {
             Error::OrderRefused(refusal)
         }
+        // The read-only preflight selection found the named landings are not
+        // the exact adjacent nonempty landings at this cut.
+        DispatchError::Preflight(flow_store_postgres::Error::Selection(_)) => {
+            Error::OrderRefused(OrderRefusal::SelectionMismatch)
+        }
         _ => Error::InboxUnconfirmed,
     }
 }
@@ -569,4 +574,45 @@ fn report(
     }
     write_response(&report)?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn only_definite_ordered_refusals_get_precise_codes() {
+        use flow_store_postgres::Error as Store;
+        let refused = OrderRefusal::PredecessorMissing;
+        for error in [
+            DispatchError::Preflight(Store::OrderRefused(refused)),
+            DispatchError::Claim(Store::OrderRefused(refused)),
+        ] {
+            assert!(matches!(
+                definite_refusal(error),
+                Error::OrderRefused(found) if found == refused
+            ));
+        }
+        assert!(matches!(
+            definite_refusal(DispatchError::Preflight(Store::Selection(
+                flow_model::Error("INVALID_CAPTURE_SELECTION")
+            ))),
+            Error::OrderRefused(OrderRefusal::SelectionMismatch)
+        ));
+        // After a grant, or without a domain refusal, the outcome stays
+        // unconfirmed, even if the store reports an order refusal.
+        for error in [
+            DispatchError::Claim(Store::Invariant),
+            DispatchError::Claim(Store::Selection(flow_model::Error("X"))),
+            DispatchError::Authorization(Store::OrderRefused(refused)),
+            DispatchError::Provenance(Store::OrderRefused(refused)),
+            DispatchError::Acceptance {
+                commit: "commit".into(),
+                source: Store::OrderRefused(refused),
+            },
+            DispatchError::InputsUnavailable,
+        ] {
+            assert!(matches!(definite_refusal(error), Error::InboxUnconfirmed));
+        }
+    }
 }

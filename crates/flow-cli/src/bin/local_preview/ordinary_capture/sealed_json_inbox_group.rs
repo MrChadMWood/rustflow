@@ -209,7 +209,16 @@ pub(super) fn record(
         exact_inputs: Some(&inputs),
     };
     let exact = ExactCaptureRequest::from_request(&request).map_err(|_| Error::InboxConfig)?;
-    let selection = reader.plan_capture_inputs(&request)?;
+    // A read: named members that are not the adjacent nonempty landings in
+    // source order are a definite refusal.
+    let selection = reader
+        .plan_capture_inputs(&request)
+        .map_err(|error| match error {
+            flow_store::native_task::CommandError::Selection(_) => {
+                Error::OrderRefused(flow_core::capture_order::OrderRefusal::SelectionMismatch)
+            }
+            other => other.into(),
+        })?;
     let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
         .map_err(|_| Error::InboxConfig)?;
     let prior = prior_batch(&reader, &first.capture.source, first.revision)?;

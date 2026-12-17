@@ -42,8 +42,9 @@ pub enum OrderRefusal {
     /// The request's acceptance contract (strict or atomic group) differs
     /// from the scope's immutable contract.
     ContractMismatch,
-    /// The members of an atomic group are not adjacent nonempty batches.
-    GroupNotContiguous,
+    /// The named batches are not the adjacent nonempty batches in source
+    /// order up to the cut (for example, a group that skips a batch).
+    SelectionMismatch,
 }
 
 impl OrderRefusal {
@@ -53,7 +54,7 @@ impl OrderRefusal {
             Self::PredecessorMissing => "ORDERED_PREDECESSOR_MISSING",
             Self::BatchOutOfOrder => "ORDERED_BATCH_OUT_OF_ORDER",
             Self::ContractMismatch => "ORDERED_CONTRACT_MISMATCH",
-            Self::GroupNotContiguous => "ORDERED_GROUP_NOT_CONTIGUOUS",
+            Self::SelectionMismatch => "ORDERED_SELECTION_MISMATCH",
         }
     }
 
@@ -85,7 +86,7 @@ impl OrderRefusal {
             ("CAPTURE_ORDER_INITIAL_BOUNDARY_MISMATCH", false) => Some(Self::ScopeAlreadyInitial),
             ("CAPTURE_ORDER_INITIAL_BOUNDARY_MISMATCH", true)
             | ("CAPTURE_ORDER_SUFFIX_BOUNDARY_MISMATCH", true) => Some(Self::PredecessorMissing),
-            ("CAPTURE_ORDER_GROUP_NOT_CONTIGUOUS", _) => Some(Self::GroupNotContiguous),
+            ("CAPTURE_ORDER_GROUP_NOT_CONTIGUOUS", _) => Some(Self::SelectionMismatch),
             _ => None,
         }
     }

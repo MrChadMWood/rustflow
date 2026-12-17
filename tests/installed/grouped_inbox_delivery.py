@@ -73,13 +73,14 @@ class Target:
     def group(self, *members, code=0):
         return self.capture.invoke("append-inbox-record", *self.operands(members, True), code=code)
 
-    def consumed(self, *members):
-        """A member consumed by another group is refused before any write (exit 7)."""
-        command(f"consumed group {len(members)}",
+    def refused(self, code, *members):
+        """A definite refusal decided before any write: CONFLICT exit 7, no report."""
+        kind = "inbox" if code.startswith("INBOX_") else "ordered"
+        command(f"refused group {code}",
                 [self.capture.flow, "capture", "append-inbox-record", self.capture.workspace,
                  *self.operands(members, True)],
                 self.capture.root, self.capture.env, code=7,
-                error="flow-local: INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write")
+                error=f"flow-local: {code}: {kind} delivery refused before any write")
 
     def rows(self):
         with closing(sqlite3.connect(f"{self.destination.as_uri()}?mode=ro", uri=True)) as db:
@@ -159,7 +160,7 @@ def strict_predecessors_within_a_group(root, flow, env):
     overlap = grouped.group(b2, b3)
     require(overlap["status"] == "not_admitted" and grouped.rows() == [] and attempts() == [],
             "an overlapping group passed its unexecuted predecessor")
-    grouped.group(b1, b3, code=2)
+    grouped.refused("ORDERED_SELECTION_MISMATCH", b1, b3)
     grouped.group(b2, b1, code=2)
     require(grouped.rows() == [] and attempts() == [] and epoch_zero() == 2,
             "a skipping or reordered group was declared or applied")
@@ -187,7 +188,7 @@ def strict_predecessors_within_a_group(root, flow, env):
     # Regrouping admitted members manufactures no permission (P33/W25): an
     # overlapping group on the same target, the same members under a fresh
     # grouped target incarnation, and B1 alone on a strict target.
-    grouped.consumed(b2, b3)
+    grouped.refused("INBOX_MEMBER_ALREADY_CONSUMED", b2, b3)
     regroup = regrouped.group(b1, b2)
     require(regroup["status"] == "not_admitted" and regrouped.rows() == [],
             "a fresh target incarnation regrouped admitted members")

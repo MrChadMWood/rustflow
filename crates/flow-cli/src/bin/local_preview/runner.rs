@@ -257,7 +257,7 @@ impl Error {
                     OrderRefusal::PredecessorMissing => "the named prior is not this batch's immediate predecessor in the bound scope",
                     OrderRefusal::BatchOutOfOrder => "the named prior does not precede this batch in source order",
                     OrderRefusal::ContractMismatch => "the request's strict or grouped contract differs from the bound scope's contract",
-                    OrderRefusal::GroupNotContiguous => "the group's members are not adjacent nonempty landings in source order",
+                    OrderRefusal::SelectionMismatch => "the named landings are not the adjacent nonempty landings in source order up to the cut (for example, a group that skips a landing)",
                 };
                 return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
             }
@@ -781,6 +781,40 @@ fn absolute_path(value: OsString) -> Result<PathBuf> {
         Ok(path)
     } else {
         Err(Error::Usage)
+    }
+}
+
+#[cfg(test)]
+mod refusal_code_tests {
+    use super::Error;
+    use flow_core::capture_order::OrderRefusal;
+
+    #[test]
+    fn definite_refusals_use_their_category_and_unconfirmed_stays_two() {
+        for refusal in [
+            OrderRefusal::ScopeAlreadyInitial,
+            OrderRefusal::PredecessorMissing,
+            OrderRefusal::BatchOutOfOrder,
+            OrderRefusal::ContractMismatch,
+            OrderRefusal::SelectionMismatch,
+        ] {
+            let error = Error::OrderRefused(refusal);
+            assert_eq!(error.exit_code(), 7);
+            assert!(error.message().starts_with(&format!(
+                "{}: ordered delivery refused before any write; nothing was declared",
+                refusal.code()
+            )));
+        }
+        for (error, code) in [
+            (Error::DeclarationConflict, "ORDERED_DECLARATION_CONFLICT"),
+            (Error::MemberConsumed, "INBOX_MEMBER_ALREADY_CONSUMED"),
+        ] {
+            assert_eq!(error.exit_code(), 7);
+            assert!(error.message().starts_with(code));
+        }
+        assert_eq!(Error::InboxUnconfirmed.exit_code(), 2);
+        assert!(Error::InboxUnconfirmed.message().contains("not confirmed"));
+        assert_eq!(Error::Postgres.exit_code(), 2);
     }
 }
 

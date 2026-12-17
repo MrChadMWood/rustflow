@@ -3118,12 +3118,12 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
     // Nonempty batches at revisions 1, 3 and 4; revision 2 is empty.
     let schema = seed(&mut store, &worker, &artifacts, 4);
     let input = |run: &str| [store.materializations(run).unwrap().remove(0).id];
-    let (b3, b4) = (input("capture-3"), input("capture-4"));
+    let (b1, b3, b4) = (input("capture-1"), input("capture-3"), input("capture-4"));
     let policy = blob_digest(b"only-ordered");
     let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
-    let exact = |inputs: &[String], cut, after| {
+    let exact_for = |consumer, inputs: &[String], cut, after, limit: usize| {
         ExactCaptureRequest::from_request(&CaptureSelectionRequest {
-            consumer: "ordered",
+            consumer,
             target: "warehouse",
             target_incarnation: "v1",
             generation: NonZeroU64::MIN,
@@ -3131,13 +3131,17 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
             cut,
             policy: &policy,
             after,
-            limit: u32::try_from(inputs.len()).unwrap(),
+            limit: u32::try_from(limit).unwrap(),
             readers: &readers,
             exact_inputs: Some(inputs),
         })
         .unwrap()
     };
+    let exact =
+        |inputs: &[String], cut, after| exact_for("ordered", inputs, cut, after, inputs.len());
     let scope = ConsumptionScope::new(WS, "ordered", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let grouped_scope =
+        ConsumptionScope::new(WS, "grouped", "warehouse", "v1", NonZeroU64::MIN).unwrap();
     let pin = |revision, commit| InitialBoundary { revision, commit };
     let (p1, p3, p4) = (
         pin(1, "capture-1"),
@@ -3151,6 +3155,9 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
     .unwrap();
     store
         .bind_ordered_capture_scope(&authority, &scope, "orders", &policy, p1)
+        .unwrap();
+    store
+        .bind_grouped_ordered_capture_scope(&authority, &grouped_scope, "orders", &policy, p1)
         .unwrap();
     let definition = blob_digest(b"def");
     let id = |key| invocation(key, blob_digest(b"placeholder")).id;
@@ -3226,6 +3233,23 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
             Err(CommandError::OrderRefused(OrderRefusal::ContractMismatch))
         ),
         "{grouped:?}"
+    );
+    // A group that skips the nonempty B3 is not contiguous, even when its
+    // page covers B3.
+    let skipping = store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+        id: &id("skipping"),
+        definition: &definition,
+        scope: &grouped_scope,
+        exact: &exact_for("grouped", &[b1[0].clone(), b4[0].clone()], 4, 0, 3),
+        boundary: OrderedCaptureBoundary::Initial,
+        writes: &writes,
+    });
+    assert!(
+        matches!(
+            skipping,
+            Err(CommandError::OrderRefused(OrderRefusal::SelectionMismatch))
+        ),
+        "{skipping:?}"
     );
     assert_eq!(
         declared(&store),

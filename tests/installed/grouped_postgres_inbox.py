@@ -148,7 +148,7 @@ def journey(root, wheel, pg):
     waiting = grouped.deliver([3, 4], prior=2)
     require(waiting["status"] == "not_admitted" and grouped.rows() == [] and epoch("group-3-4") == "0",
             f"a later group passed its unexecuted predecessor group: {waiting}")
-    grouped.deliver([1, 3], code=7, error="ORDERED_GROUP_NOT_CONTIGUOUS")
+    grouped.deliver([1, 3], code=7, error="ORDERED_SELECTION_MISMATCH")
     require(invocations("group-1-3") == 0, "a skipping group was declared")
     first = grouped.deliver([1, 2])
     rows = grouped.rows()

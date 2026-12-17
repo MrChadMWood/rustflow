@@ -888,7 +888,7 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
             .remove(0)
             .id]
     };
-    let (b2, b3) = (input(2), input(3));
+    let (b1, b2, b3) = (input(1), input(2), input(3));
     let pin = |revision, commit| InitialBoundary { revision, commit };
     let (p1, p2, p3) = (
         pin(1, "capture-1"),
@@ -906,7 +906,7 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
     store
         .bind_grouped_ordered_capture_scope(&authority, &grouped, "orders", &policy, p1)
         .unwrap();
-    let exact = |consumer, inputs: &[String], cut, after| {
+    let exact_limit = |consumer, inputs: &[String], cut, after, limit: usize| {
         ExactCaptureRequest::from_request(&CaptureSelectionRequest {
             consumer,
             target: "warehouse",
@@ -916,11 +916,14 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
             cut,
             policy: &policy,
             after,
-            limit: u32::try_from(inputs.len()).unwrap(),
+            limit: u32::try_from(limit).unwrap(),
             readers: &readers,
             exact_inputs: Some(inputs),
         })
         .unwrap()
+    };
+    let exact = |consumer, inputs: &[String], cut, after| {
+        exact_limit(consumer, inputs, cut, after, inputs.len())
     };
     let (exact2, exact3) = (exact("strict", &b2, 2, 1), exact("strict", &b3, 3, 2));
     let writes = writes("inbox");
@@ -1008,7 +1011,23 @@ fn ordered_declaration_refusals_are_classified_before_any_write() {
         ),
         "{on_grouped:?}"
     );
-    for key in ["group-on-strict", "strict-on-group"] {
+    // A group that skips B2 is not contiguous, even when its page covers B2.
+    let skipping = store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+        id: &id("skipping"),
+        definition: &definition,
+        scope: &grouped,
+        exact: &exact_limit("group", &[b1[0].clone(), b3[0].clone()], 3, 0, 3),
+        boundary: OrderedCaptureBoundary::Initial,
+        writes: &writes,
+    });
+    assert!(
+        matches!(
+            skipping,
+            Err(Error::OrderRefused(OrderRefusal::SelectionMismatch))
+        ),
+        "{skipping:?}"
+    );
+    for key in ["group-on-strict", "strict-on-group", "skipping"] {
         assert_eq!(epoch(&mut admin, &id(key)), None, "{key} was declared");
     }
     // The true predecessor is admitted; only the order reason refused.
