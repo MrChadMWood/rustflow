@@ -554,6 +554,7 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
+            journey("ordinary_postgres_placed_orders_merge", name="postgres-ordered-placed-hold"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
