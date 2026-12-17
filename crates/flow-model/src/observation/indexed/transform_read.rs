@@ -37,10 +37,10 @@ fn body<'a>(facet: &'a Value, kind: &str) -> Result<&'a Value, Error> {
     Ok(&normalized["body"])
 }
 
-fn unique<'a>(
-    facets: &'a [Value],
+fn unique(
+    facets: &[Value],
     mut predicate: impl FnMut(&Value) -> bool,
-) -> Result<Option<&'a Value>, Error> {
+) -> Result<Option<&Value>, Error> {
     let mut matches = facets.iter().filter(|facet| predicate(facet));
     let first = matches.next();
     if matches.next().is_some() {
