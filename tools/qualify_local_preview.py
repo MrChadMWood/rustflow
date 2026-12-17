@@ -42,8 +42,21 @@ OBSERVATION_MODULES = (
 )
 DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
+
+
+def stock_sqlite_format(root=ROOT):
+    # The paired resume journey asserts the installed store's user_version;
+    # derive it from the source so a format change cannot leave the gate stale.
+    text = (root / "crates/flow-store/src/native_task.rs").read_text()
+    match = re.search(r"^const ORDINARY_FORMAT_VERSION: i32 = (\d+);$", text, re.M)
+    if match is None:
+        raise SystemExit("cannot read ORDINARY_FORMAT_VERSION from flow-store")
+    return match.group(1)
+
+
 PAIRED_RESUME_ARGS = (
-    "--sqlite-format", "95", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
+    "--sqlite-format", stock_sqlite_format(), "--json-objects", "--json-width", "4", "--smoke",
+    "--exact-resume",
 )
 
 
