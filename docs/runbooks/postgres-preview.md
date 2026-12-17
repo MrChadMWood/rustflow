@@ -712,9 +712,12 @@ and one of these codes:
 | `ORDERED_BATCH_OUT_OF_ORDER` | names a `--prior-plan` that is not earlier than the landing, for example an accepted landing redeclared after a later one |
 | `ORDERED_CONTRACT_MISMATCH` | uses strict delivery on a grouped target, or a group on a strict target |
 | `ORDERED_SELECTION_MISMATCH` | names landings that are not the adjacent nonempty landings up to `--cut`, for example a group that skips a landing |
-| `ORDERED_DECLARATION_REFUSED` | conflicts otherwise with the target's bound order or its retained declaration, for example a declared delivery requested again with another `--prior-plan`, empty origin, predicate or placement binding; no attempt was reserved |
+| `ORDERED_DECLARATION_REFUSED` | is otherwise refused by the native declaration or claim, for example a declared delivery requested again with another `--prior-plan`, cut, empty origin, predicate or placement binding; no attempt was reserved. `ordered-status`, `ordered-recover` and `ordered-reconcile` report it for pins other than the retained declaration's |
 
-Correct the pins and request again. A refused worker is not an error: it is a
+Correct the pins and request again. An unregistered or stale
+`--worker-incarnation`, or an inactive deployment, is refused definitely with
+`worker registration or deployment is stale or absent` (exit 2). A worker that
+placement does not accept is not an error: it is a
 `not_admitted` report with its `placement_denial` (exit 0). Only `inbox
 delivery not confirmed; resolve the exact retained plan, do not repeat` leaves
 the outcome uncertain. Then use `ordered-status` with the original pins.

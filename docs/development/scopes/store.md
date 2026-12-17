@@ -996,9 +996,12 @@ check runs in the read-only matcher or inside the declaring transaction before
 any write, so that transaction rolls back. A claim-time recheck of a retained
 recipe keeps the generic conflict. The stock routes report the stable
 `ORDERED_*` codes (flow-model category CONFLICT, exit 7). The PostgreSQL route
-reports any other domain rejection from its read-only preflight, matcher,
-declaration or reservation, before a dispatch grant, as
-`ORDERED_DECLARATION_REFUSED` (also exit 7). A preflight selection error is
+reports any other conflicting or invalid rejection from its read-only
+preflight, matcher, declaration or reservation, before a dispatch grant, as
+`ORDERED_DECLARATION_REFUSED` (also exit 7). A claim refused for a stale
+worker registration or inactive deployment reports the existing definite
+`worker registration or deployment is stale or absent`; the read-only matcher
+keeps the store failure for an inactive copy. A preflight selection error is
 `ORDERED_SELECTION_MISMATCH`. Every later failure, and every storage or
 transport failure, stays unconfirmed.
 `ordered_declaration_refusals_are_classified_before_any_write` covers SQLite

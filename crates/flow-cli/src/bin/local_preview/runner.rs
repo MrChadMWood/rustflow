@@ -262,7 +262,7 @@ impl Error {
                 };
                 return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
             }
-            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the delivery does not follow the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin, predicate or placement binding)",
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the native store refused the declaration or claim, for example pins other than the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin, predicate or placement binding) or an unregistered worker",
             Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write; nothing was declared, reserved or delivered: a group member is already consumed by another delivery to this target",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",

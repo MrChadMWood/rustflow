@@ -617,6 +617,7 @@ pub(super) fn execute(
 /// dispatch grant), is definite. Every later failure, and any storage or
 /// transport failure including a lost reply, stays unconfirmed.
 fn definite_refusal(error: DispatchError<flow_store_postgres::Error>) -> Error {
+    use flow_model::native_task::Rejection;
     match error {
         DispatchError::Preflight(flow_store_postgres::Error::OrderRefused(refusal))
         | DispatchError::Claim(flow_store_postgres::Error::OrderRefused(refusal)) => {
@@ -627,18 +628,29 @@ fn definite_refusal(error: DispatchError<flow_store_postgres::Error>) -> Error {
         DispatchError::Preflight(flow_store_postgres::Error::Selection(_)) => {
             Error::OrderRefused(OrderRefusal::SelectionMismatch)
         }
-        // Another domain rejection before any dispatch grant.
-        DispatchError::Preflight(flow_store_postgres::Error::Rejected(_))
-        | DispatchError::Claim(flow_store_postgres::Error::Rejected(_)) => {
-            Error::OrderedDeclarationRefused
+        // A stale or absent worker registration or deployment refuses the
+        // claim transaction; it is definite and not an ordering decision.
+        DispatchError::Claim(flow_store_postgres::Error::Rejected(
+            Rejection::Stale | Rejection::Inactive,
+        )) => Error::PlacementRegistrationStale,
+        // Another declaration or claim rejection before any dispatch grant.
+        DispatchError::Preflight(flow_store_postgres::Error::Rejected(rejection))
+        | DispatchError::Claim(flow_store_postgres::Error::Rejected(rejection)) => {
+            refused(flow_store_postgres::Error::Rejected(rejection))
         }
         _ => Error::InboxUnconfirmed,
     }
 }
 
+/// A conflicting or invalid declaration or claim is a definite ordered
+/// refusal. An inactive or stale deployment is an authority failure of the
+/// selected database, not an ordering decision; it keeps the store error.
 fn refused(error: flow_store_postgres::Error) -> Error {
+    use flow_model::native_task::Rejection;
     match error {
-        flow_store_postgres::Error::Rejected(_) => Error::OrderedDeclarationRefused,
+        flow_store_postgres::Error::Rejected(Rejection::Conflict | Rejection::Invalid) => {
+            Error::OrderedDeclarationRefused
+        }
         other => other.into(),
     }
 }
@@ -700,6 +712,17 @@ mod refusal_tests {
             assert!(matches!(
                 definite_refusal(error),
                 Error::OrderedDeclarationRefused
+            ));
+        }
+        // A stale registration or inactive deployment is a definite claim
+        // refusal, not an ordering decision.
+        for rejection in [
+            flow_model::native_task::Rejection::Stale,
+            flow_model::native_task::Rejection::Inactive,
+        ] {
+            assert!(matches!(
+                definite_refusal(DispatchError::Claim(Store::Rejected(rejection))),
+                Error::PlacementRegistrationStale
             ));
         }
         // After a grant, or without a domain refusal, the outcome stays

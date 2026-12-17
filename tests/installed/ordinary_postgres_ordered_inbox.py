@@ -135,7 +135,8 @@ def journey(root, wheel, pg, *, reconcile=False, mixed=False):
             "expected one destination-confirmed input")
     require(run("ordered-deliver", *first_pins, *inbox_option) == first_delivery,
             "exact retry changed the original delivery receipt")
-    run("ordered-status", *pins(first, 3), code=2)
+    # Other pins than the retained declaration's are a definite refusal (exit 7).
+    run("ordered-status", *pins(first, 3), code=7)
 
     # Hold only PostgreSQL acceptance inserts. The destination's separate
     # local transaction can commit and the stock CLI is terminated while its
