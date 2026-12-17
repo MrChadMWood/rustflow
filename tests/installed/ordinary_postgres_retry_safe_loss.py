@@ -58,6 +58,15 @@ def loss_journey(pg, *, opted_in, yaml):
     [first] = lost["attempts"]["producer"]
     assert snapshot(pg, db) == lost
     deadline = first[-2]
+    if opted_in:
+        started = pg.sql(db, "SELECT pg_postmaster_start_time()")
+        pg.crash_and_reopen()
+        assert pg.sql(db, "SELECT pg_postmaster_start_time()") != started
+        # All runners were stopped across the database restart; no wake could
+        # start recovery. The reopened engine must supervise the retained lease.
+        assert snapshot(pg, db) == lost
+        assert now_ms() < deadline, "server restart did not leave a live lease to poll"
+        print("PostgreSQL restarted with the original retry-safe lease still live", flush=True)
     pending = ("pending", NO_VALUE)
     seed = ("succeeded", False)
     check_report(call("inspect", "--postgres"), {
@@ -152,7 +161,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rf-pg-loss-") as directory:
         pg = Journey(Path(directory), Path(docker))
         pg.install(wheel)
-        with pg.server(args.image) as version:
+        with pg.server(args.image, persistent=True) as version:
             for opted_in in (True, False):
                 loss_journey(pg, opted_in=opted_in, yaml=args.yaml)
     print(f"PASS installed PostgreSQL {version} {'YAML' if args.yaml else 'Python'} runner loss: {wheel}")
