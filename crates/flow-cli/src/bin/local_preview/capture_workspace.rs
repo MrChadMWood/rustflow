@@ -107,6 +107,9 @@ pub(in crate::runner) fn execute(
         (Some(operation), _) if operation.starts_with("scheduled-") => {
             ordinary::scheduled::execute(operation, &root, &operands, input, uid, reader)
         }
+        (Some(operation), _) if operation.starts_with("append-inbox-") => {
+            ordinary::sealed_json_inbox::execute(operation, &root, &operands, uid, reader)
+        }
         (Some("run-linked"), [plan, materialization, producer, target, cas, python, stop]) => {
             let pin = ordinary::read_input(&reader, plan.as_ref(), materialization, uid)?;
             drop(reader);

@@ -289,6 +289,8 @@ def main(argv=None):
         ("scheduled-register", "register one owner-issued capture occurrence"),
         ("scheduled-wake", "accept one explicit wake for the registered occurrence"),
         ("scheduled-poll", "hand off or resolve one exact retained capture occurrence"),
+        ("append-inbox-init", "create a private SQLite materialization inbox"),
+        ("append-inbox-record", "record an exact sealed JSON landing once in the inbox"),
         ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
         ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
@@ -328,6 +330,13 @@ def main(argv=None):
                 operation.add_argument("--observed-utc", type=int, required=True, help="explicit wake time as Unix seconds")
             if verb == "scheduled-poll":
                 operation.add_argument("--evaluation", required=True, help="exact retained wake evaluation")
+        elif verb.startswith("append-inbox-"):
+            operation.add_argument("--destination", metavar="INBOX", required=True)
+            if verb == "append-inbox-record":
+                operation.add_argument("--plan", metavar="FILE", required=True)
+                operation.add_argument("--commit", required=True)
+                operation.add_argument("--materialization", required=True)
+                operation.add_argument("--target-incarnation", required=True)
         elif verb == "ordered-sensor-wake":
             operation.add_argument("--plan", metavar="FILE", required=True, help="initial bound owner capture plan")
             operation.add_argument("--target-incarnation", required=True)
@@ -1578,6 +1587,11 @@ def main(argv=None):
 
                         marker, frame = _read_declaration(options.declaration)
                         args.append(marker)
+            elif options.operation.startswith("append-inbox-"):
+                if options.operation == "append-inbox-record":
+                    args.extend((os.path.abspath(options.plan), options.commit, options.materialization,
+                                 options.target_incarnation))
+                args.append(os.path.abspath(options.destination))
             elif options.operation == "ordered-sensor-wake":
                 args.extend(("merge-orders", options.reader, os.path.abspath(options.plan),
                              options.target_incarnation, str(options.cut), str(options.expected_revision)))
