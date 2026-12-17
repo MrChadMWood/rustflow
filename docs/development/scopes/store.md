@@ -3333,7 +3333,22 @@ trusted catch-up writer while a newer same-task cut is already published. Each
 dispatcher observes only waits followed by the exact accepted root, and the run
 has one task. The PostgreSQL `catalog_task_postgres` fixture separately covers
 the wait, reconnection and exact-cut planning under the per-intent lock; it has
-no catch-up command from a retained evaluation. Neither is installed evidence.
+no catch-up command from a retained evaluation.
+
+The installed stock route cannot produce that lag: `flow-local sensor
+evaluate` stages the owner-selected cut in its acceptance transaction, and
+`sensor dispatch` plans only the cut pinned by the accepted request. The
+installed `ordinary_sensor_atomic.py --exact-cut` oracle checks this with the
+exact wheel. A dispatcher started while the evaluator is held before
+acceptance reports `SENSOR_REQUEST_NOT_FOUND` and changes nothing. Repeated
+dispatchers racing the acceptance commit only wait or plan the exact
+accepted root. A continuous read-only observer verifies that every accepted
+intent's exact cut is in the same snapshot, and that every planned root uses
+it. A later evaluation publishes a different same-task cut. That cut cannot
+be linked to the earlier key or used to dispatch it, and replay returns the
+original receipt. The PostgreSQL public sensor route (`flow capture
+ordered-sensor-wake`) declares its fixed merge invocation directly and has no
+catalog projection.
 
 Two evaluations that read one cursor revision (**R32-P09**) cannot both
 advance it. SQLite serializes acceptance with `BEGIN IMMEDIATE` and compares
@@ -3346,6 +3361,17 @@ Each round admits one winner: its cursor, catalog cut, intent, sensor binding,
 receipt and outbox event commit together and plan one logical run. The loser is
 stale; its own cut, evaluation, receipt and differing payload for the same
 request key are absent, and its retry stays stale.
+
+The installed `ordinary_sensor_atomic.py` default mode races two wheel-installed
+evaluators held after both read revision 0. `--rounds` repeats the race for
+three rounds, on a new and then an established head, with a shared request key
+and different target cuts. Each round admits one winner. The loser gets
+`SENSOR_CURSOR_OR_FENCE_STALE` and leaves no evaluation. Its retry is refused,
+and each key dispatches only the winner's cut. On PostgreSQL,
+`ordinary_postgres_orders_merge.py --sensor-race` holds the deployment row
+until two public `ordered-sensor-wake` transactions with different cuts for one
+revision wait behind it. This is tested on a new and an established head. One
+wake advances the head; the other exits 2 and leaves no evaluation or intent.
 
 ```sh
 cargo test --offline --locked -j 1 -p flow-store --lib native_task::trigger
