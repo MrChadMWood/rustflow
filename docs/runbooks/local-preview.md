@@ -330,6 +330,11 @@ For PostgreSQL, provision a fresh dedicated database as described in the
 with `--postgres` in all three commands (SDK: `postgres=True`). Keep the
 runner, worker processes, and private CAS on the same host.
 
+The runner adds object requirements derived from the codecs and artifact
+root to each task's placement, such as `decoder:json-v1` for a consumer; see
+[derived object requirements](ordinary-placement.md#configure-local-task-placement).
+A profile can withhold them with `object_access`.
+
 Resume uses the exact source and retained codec descriptors and requires the
 current `expected_revision`. Before replacing workers it checks the exact
 retained bytes needed by queued and retry-waiting work. An unavailable or corrupt object, or

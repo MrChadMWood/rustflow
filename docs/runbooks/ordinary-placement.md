@@ -70,6 +70,22 @@ root; mixed named codecs, shared workers, and versioned S3 are outside this rout
   make an unsupported revision eligible. Capabilities are trusted deployment
   declarations, not credentials or enforced isolation. Do not put secrets in
   the file.
+- For object graphs with an `--artifact-root`, the runner also derives each
+  task's object requirements from the exact graph: `artifact:managed` for a
+  task that writes or reads a managed object, `decoder:json-v1`,
+  `decoder:pickle-v1` or `decoder:custom.<module>-v<version>` for each object
+  input it decodes, and `project:sha256:…` (the pinned installed wheel origin)
+  for each custom codec it encodes or decodes. These labels are part of the
+  task's retained binding. Do not write them in `requires` or `capabilities`;
+  such a configuration is invalid. A profile provides every derived label of
+  the validated graph unless it lists `object_access`, which can only withhold
+  facts: for example `"object_access": ["artifact:managed"]` describes a slot
+  that may produce objects but must not decode them. Listing a label the graph
+  does not require is invalid. A withheld label shows as `missing_capability`
+  in `discover-placement` and `inspect-placement`; the slot takes no attempt
+  for that task and keeps running its compatible work. Derived labels describe
+  the declared codec and artifact setup; they do not verify that a worker can
+  import a pickle's classes.
 - A profile is online for this command unless it has `"online": false`. At most
   two profiles may be online; a configuration can list up to 32 total. Before
   opening a database for the command, the runner checks the complete DAG. If no
@@ -540,6 +556,10 @@ cohort, run `python3 -B tests/installed/ordinary_worker_registration.py
 `--postgres` for the private Unix-socket PostgreSQL lane, which also pauses an
 incumbent after reading a ready task and verifies that its stale claim cannot
 admit work after same-slot replacement.
+For derived object requirements, run
+`python3 -B tests/installed/ordinary_object_capabilities.py /absolute/path/to/preview.whl`
+(SQLite pickle decoder, artifact access and custom codec project) and again
+with `--postgres` (built-in JSON on a private PostgreSQL 16 server).
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
 For the focused stock SQLite named JSON preference, epoch-zero and exact

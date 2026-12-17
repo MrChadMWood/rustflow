@@ -2649,6 +2649,8 @@ impl Entry<'_> {
 
 struct Graph<'a> {
     artifacts: bool,
+    /// Pinned project origins of custom codec modules (SQLite placed objects).
+    codec_origins: &'a [(String, String)],
     objects: Option<ObjectPlan>,
     named: Option<named::Graph>,
     keyed: Option<keyed::Work>,
@@ -2715,6 +2717,7 @@ impl<'a> Graph<'a> {
             .transpose()?;
         Ok(Self {
             artifacts: plan.artifacts,
+            codec_origins: &plan.codec_origins,
             objects,
             named,
             keyed: None,
@@ -2857,6 +2860,7 @@ impl<'a> Graph<'a> {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             artifacts: self.artifacts,
+            codec_origins: self.codec_origins,
             objects: link.objects.clone(),
             named: None,
             keyed: None,

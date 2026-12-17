@@ -95,12 +95,20 @@ pub(super) struct Profile {
     pub(super) supported: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub(super) capabilities: BTreeSet<String>,
+    /// Derived object facts this slot provides. Omit for every fact the
+    /// validated graph requires; an explicit list can only withhold facts.
+    #[serde(default, deserialize_with = "present_labels")]
+    pub(super) object_access: Option<BTreeSet<String>>,
     #[serde(default = "online")]
     pub(super) online: bool,
     #[serde(default, deserialize_with = "allow_selection")]
     pub(super) allow: Option<TaskSelection>,
     #[serde(default, deserialize_with = "selection")]
     pub(super) exclude: TaskSelection,
+}
+
+fn present_labels<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BTreeSet<String>>, D::Error> {
+    BTreeSet::deserialize(d).map(Some)
 }
 
 fn supported<'de, D: Deserializer<'de>>(
