@@ -755,7 +755,8 @@ Run the PostgreSQL retry composition with
 `python3 -B tests/installed/ordinary_configurable_workers.py /absolute/path/to/preview.whl`
 (add `--postgres` for the private Unix-socket PostgreSQL 16 lane) runs one
 ordinary run through four placement revisions. Workers with distinct group
-profiles run `extract` and `load`. Without any profile edit, `extract_more`
+profiles run `extract` and `load`; a task that prefers the busy loader falls back
+to the idle eligible extractor, never to the offline profile. Without any profile edit, `extract_more`
 is then added to `ingestion`. During admitted claims, one local worker that
 selects both groups replaces them, and `loaders` loses its capability. Finally
 the logical `local` slot restarts. Admitted tasks complete on their original

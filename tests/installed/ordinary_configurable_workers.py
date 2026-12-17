@@ -8,9 +8,9 @@ ordinary scalar run and evolves its placement policy while tasks are admitted:
    task-group profiles (``extractors`` selects ``ingestion``, ``loaders``
    selects ``loading`` and holds the ``warehouse`` capability). ``load``
    consumes the accepted ``extract`` value across workers under its own hard
-   group route. ``audit`` and ``announce`` are ordinary no-asset tasks;
-   ``audit`` prefers ``loaders`` but may fall back only within its eligible
-   set. ``extract_more`` belongs only to ``backlog``, whose sole profile is
+   group route. All tasks are ordinary no-asset tasks. ``audit`` prefers
+   ``loaders``, which is busy with ``load`` when ``audit`` becomes ready, so
+   the idle eligible extractor takes it; the offline profile never does. ``extract_more`` belongs only to ``backlog``, whose sole profile is
    offline, so it stays queued at epoch zero. Both query directions explain
    every exclusion.
 2. Revision 2, while ``load`` and ``notify`` are admitted: ``extract_more`` is
@@ -104,12 +104,23 @@ def report(loaded, more):
 
 
 @task(after=["extract"])
+def stage():
+    record("stage")
+    deadline = monotonic() + 40
+    while not Path("load.effect").is_file():
+        if monotonic() >= deadline:
+            raise RuntimeError("fixture barrier timed out")
+        sleep(0.01)
+    return True
+
+
+@task(after=["stage"])
 def audit():
     record("audit")
     return None
 
 
-@task(after=["extract"])
+@task(after=["audit"])
 def notify():
     record("notify")
     hold("notify")
@@ -121,7 +132,8 @@ def announce():
     record("announce")
     return 5
 """
-TASKS = ("announce", "audit", "extract", "extract_more", "load", "notify", "report")
+TASKS = ("announce", "audit", "extract", "extract_more", "load", "notify", "report", "stage")
+RAN = ("extract", "load", "stage", "notify", "audit", "extract_more", "report")
 
 
 def direct(name):
@@ -150,10 +162,10 @@ def distinct_profiles():
             "loading": {"tasks": ["load", "report"]},
             "pipeline": {"children": ["ingestion", "loading"]},
             "backlog": {"tasks": ["extract_more"]},
-            "maintenance": {"tasks": ["audit", "notify", "announce"]},
+            "maintenance": {"tasks": ["stage", "audit", "notify", "announce"]},
         },
         "group_routes": {"loading": ["loaders"]},
-        "task_routes": {"notify": ["extractors"]},
+        "task_routes": {"stage": ["extractors"], "notify": ["extractors"]},
         "requires": {"load": ["warehouse"], "report": ["warehouse"]},
         "prefer": {"audit": "loaders"},
         "profiles": json.loads(json.dumps(PROFILES)),
@@ -173,7 +185,7 @@ def one_local_worker(expected):
     """Revision 3+: one local worker selects both groups; loaders lose warehouse."""
     config = membership_update() | {"expected_revision": expected}
     config["group_routes"] = {"loading": ["loaders", "local"]}
-    config["task_routes"] = {"notify": ["extractors", "local"]}
+    config["task_routes"] = {"stage": ["extractors", "local"], "notify": ["extractors", "local"]}
     config["profiles"] = {
         "extractors": PROFILES["extractors"] | {"online": False},
         "loaders": PROFILES["loaders"] | {"online": False, "capabilities": []},
@@ -229,7 +241,7 @@ def check_prospective(case):
     }
     require(rows["extract"] == rows["load"] == rows["report"] == rows["extract_more"]
             == ["outside_allow_list"] and rows["audit"] == ["explicitly_excluded"]
-            and rows["notify"] == rows["announce"] == [],
+            and rows["notify"] == rows["announce"] == rows["stage"] == [],
             f"direct scope or exclusion was not explained: {rows}")
     overlapping = one_local_worker(3)
     overlapping["group_routes"] = {"loading": ["loaders", "local"], "pipeline": ["local"]}
@@ -240,7 +252,7 @@ def check_prospective(case):
             and "task load: group loading routes it to [loaders, local] and group pipeline "
             "routes it to [local]" in result.stderr,
             f"overlapping routes were not refused with their contradiction: {result.stderr}")
-    overlapping["task_routes"] = {"notify": ["extractors", "local"], "load": ["local"], "report": ["local"]}
+    overlapping["task_routes"] = {**overlapping["task_routes"], "load": ["local"], "report": ["local"]}
     resolved = json.loads(explain(case, overlapping, "task", "load"))
     require([(m["worker"], m["compatible"]) for m in resolved["matches"]]
             == [("extractors", False), ("loaders", False), ("local", True), ("spare", False)],
@@ -269,17 +281,26 @@ def check_story(case):
             wait_for(case.cwd / "load.effect", original)
             wait_for(case.cwd / "notify.effect", original)
             wait_rows(case, f"SELECT task, state FROM {case.schema}invocation WHERE task IN "
-                      "('audit', 'extract') ORDER BY task",
-                      [("audit", finished), ("extract", finished)], original, "revision 1 roots")
+                      "('audit', 'extract', 'stage') ORDER BY task",
+                      [("audit", finished), ("extract", finished), ("stage", finished)],
+                      original, "revision 1 roots")
             first = by_task(case)
+            # audit prefers loaders, which is busy with load when stage makes
+            # audit ready, so the idle eligible extractor takes it; the
+            # offline spare is never a fallback.
             require(
-                first.keys() == {"extract", "load", "notify", "audit"}
+                first.keys() == {"extract", "load", "stage", "notify", "audit"}
                 and first["extract"][3:] == ("extractors", 1, 1, finished)
+                and first["stage"][3:] == ("extractors", 1, 1, finished)
                 and first["load"][3:] == ("loaders", 1, 1, active)
                 and first["notify"][3:] == ("extractors", 1, 1, active)
-                and first["audit"][3] in ("extractors", "loaders") and first["audit"][4:6] == (1, 1),
-                f"distinct profiles did not split extract and load: {first}",
+                and first["audit"][3:] == ("extractors", 1, 1, finished),
+                f"distinct profiles or soft fallback did not behave as configured: {first}",
             )
+            audit = json.loads(discover(case, "audit"))
+            require(task_explanations(audit) == {"extractors": (True, []), "loaders": (True, [])}
+                    and not audit["offline_profiles"][0]["compatible"],
+                    f"audit preference was not within its eligible set: {audit}")
             require(first["extract"][2] != first["load"][2], "extract and load shared a worker")
             # Task-to-worker: every exclusion is explained by hard policy.
             load = json.loads(discover(case, "load"))
@@ -306,7 +327,7 @@ def check_story(case):
             view, rows = worker_view(case, first["extract"][2])
             require(view["worker_slot"] == "extractors" and view["accepted"] is True
                     and [t for t, r in rows.items() if r["compatible"]]
-                    == ["announce", "audit", "extract", "notify"]
+                    == ["announce", "audit", "extract", "notify", "stage"]
                     and [r["code"] for r in rows["report"]["reasons"]]
                     == ["outside_allow_list", "slot_mismatch", "missing_capability"],
                     f"extractor worker discovery: {view}")
@@ -381,7 +402,8 @@ def check_story(case):
     outcome = {t: (e["status"], e.get("value")) for t, e in drained["tasks"].items()}
     require(outcome == {
         "extract": ("succeeded", 40), "load": ("succeeded", 42), "extract_more": ("succeeded", 2),
-        "report": ("succeeded", 44), "audit": ("succeeded", None), "notify": ("held", None),
+        "report": ("succeeded", 44), "audit": ("succeeded", None), "stage": ("succeeded", True),
+        "notify": ("held", None),
         "announce": ("blocked", None),
     }, f"wrong story outcome: {drained}")
     settled = by_task(case)
@@ -389,10 +411,10 @@ def check_story(case):
         settled["load"][:-1] == first["load"][:-1] and settled["load"][-1] == finished
         and settled["report"][3:] == ("local", 1, 3, finished)
         and settled["notify"][:-1] == first["notify"][:-1] and settled["notify"][-1] == "held"
-        and settled.keys() == {"extract", "load", "notify", "audit", "extract_more", "report"},
+        and settled.keys() == set(RAN),
         f"original fences or current-policy admission were not kept: {settled}",
     )
-    case.effects(("extract", "load", "notify", "audit", "extract_more", "report"))
+    case.effects(RAN)
     receipts = case.rows(receipts_sql)
     old_local = settled["report"][2]
     print("Revisions 2-3: extract_more joined ingestion without profile edits; one local worker "
@@ -420,7 +442,7 @@ def check_story(case):
         "load", first["load"][2], *case.storage, "--attempt-epoch", "1"]))
     require(historical["policy"] == {"status": "compatible"} and historical["placement_revision"] == 1,
             f"original load admission changed: {historical}")
-    case.effects(("extract", "load", "notify", "audit", "extract_more", "report"))
+    case.effects(RAN)
     require(case.rows(f"SELECT task, epoch FROM {case.schema}invocation WHERE task = 'announce'")
             == [("announce", zero)] and case.rows(
                 f"SELECT epoch FROM {case.schema}invocation WHERE task = 'notify'") == [(one,)],
