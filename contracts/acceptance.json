@@ -2389,7 +2389,7 @@
         "R32-M1-02",
         "R32-M3-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "cargo test --offline --locked -p flow-store-postgres --features unix-control --test local_preview_postgres --test physical_binding_postgres --no-run && bash tools/test-native-postgres.sh && python3 -EBs tests/installed/ordinary_postgres_owned_domains.py \"$wheel\" --image postgres:16.4 --stale-fence-probe \"$LOCAL_PREVIEW_POSTGRES_TEST\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_recovery.py \"$wheel\" --postgres --live-backup --stale-fence-probe \"$LOCAL_PREVIEW_POSTGRES_TEST\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_recovery.py \"$wheel\" --postgres --live-source --stale-fence-probe \"$LOCAL_PREVIEW_POSTGRES_TEST\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_recovery.py \"$wheel\" --live-source",
         "inputs": "Linux, locked Cargo inputs, the local_preview_postgres test executable (LOCAL_PREVIEW_POSTGRES_TEST) from the selected source built with --features unix-control, an exact stock preview wheel from the same cut with a matching CPython, Docker and a cached disposable PostgreSQL 16.4 image (Unix socket for the installed lanes; loopback-only container for tools/test-native-postgres.sh).",
