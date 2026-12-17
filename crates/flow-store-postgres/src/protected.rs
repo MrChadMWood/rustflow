@@ -8,6 +8,8 @@ use flow_model::{
 
 pub(super) enum ClaimRoute<'a> {
     Ordinary,
+    /// An operator-approved run. Carries the worker's exact plan-pin digest.
+    Approved(&'a str),
     OwnedOrdinary(owned_domain::DomainGrant<'a>),
     #[cfg(target_os = "linux")]
     StockNamed {
@@ -247,7 +249,12 @@ impl<'a> ClaimRequest<'a> {
             &mut Option<local_preview::stock_named::Resolved>,
         )> = None;
         let mut domain = None;
+        let mut approved = None;
         let (protected, once_only, gated) = match route {
+            ClaimRoute::Approved(pins) => {
+                approved = Some(pins);
+                (None, false, false)
+            }
             ClaimRoute::OwnedOrdinary(grant) => {
                 domain = Some(grant);
                 (None, false, false)
@@ -269,6 +276,17 @@ impl<'a> ClaimRequest<'a> {
             ClaimRoute::Once { gated } => (None, true, gated),
         };
         let ordered = protected.as_ref().is_some_and(|claim| claim.ordered);
+        // Approved runs are admitted only through their route, after the
+        // current unrevoked approval is share-locked in this transaction.
+        match (
+            flow_model::preview_submission::is_approved_run(&id.run),
+            approved,
+        ) {
+            (true, Some(pins)) => plan_approval::require_current(tx, deployment, id, pins)?,
+            (false, None) => (),
+            (true, None) => return Err(Error::NotApproved),
+            (false, Some(_)) => return Err(Rejection::Conflict.into()),
+        }
         let policy = placement::lock_head_state(tx, false)?;
         if !owned_domain::admits(tx, &policy, id, worker_incarnation, domain)? {
             return Ok(None);

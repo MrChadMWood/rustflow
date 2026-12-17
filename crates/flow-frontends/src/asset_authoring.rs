@@ -51,7 +51,7 @@ pub(crate) fn fields<'a>(
     Ok(entries)
 }
 
-fn text(node: &Node) -> Result<&str, Error> {
+pub(crate) fn text(node: &Node) -> Result<&str, Error> {
     match &node.kind {
         Kind::Scalar(Scalar::Text(text)) => Ok(text),
         _ => Err(fail(node, "YAML_EXPECTED_TEXT")),
@@ -282,6 +282,7 @@ pub(crate) fn render(
     let mut scalar_all_done = false;
     let mut scalar_deadline = None;
     let mut scalar_loss_policy = None;
+    let mut scalar_once = None;
     let mut scalar_deferral = None;
     let mut logical_keys = BTreeMap::new();
     let mut external = Vec::new();
@@ -472,6 +473,7 @@ pub(crate) fn render(
                     "output_codec",
                     "deferral",
                     "infer_inputs",
+                    "once",
                 ]
             } else {
                 &[
@@ -792,6 +794,22 @@ pub(crate) fn render(
             producer["loss_policy"] = "retry_safe".into();
             scalar_loss_policy.get_or_insert(policy);
         }
+        if let Some(once) = properties.get("once") {
+            if [
+                "loss_policy",
+                "deadline_at_ms",
+                "trigger_rule",
+                "output_codec",
+                "deferral",
+            ]
+            .iter()
+            .any(|key| properties.contains_key(*key))
+            {
+                return Err(fail(&once.node, "YAML_INVALID_ONCE"));
+            }
+            producer["once"] = crate::ordinary_yaml::once_scopes(&once.node)?;
+            scalar_once.get_or_insert(&once.node);
+        }
         if let Some(deadline) = properties.get("deadline_at_ms") {
             producer["deadline_at_ms"] =
                 crate::ordinary_yaml::deadline_at_ms(&deadline.node)?.into();
@@ -896,6 +914,17 @@ pub(crate) fn render(
         }
         if scalar_all_done && let Some(policy) = scalar_loss_policy {
             return Err(fail(policy, "YAML_ALL_DONE_WITH_LOSS_POLICY"));
+        }
+        if let Some(once) = scalar_once
+            && (scalar_all_done
+                || scalar_loss_policy.is_some()
+                || scalar_deadline.is_some()
+                || scalar_deferral.is_some()
+                || lowered
+                    .iter()
+                    .any(|producer| producer.get("output_codec").is_some()))
+        {
+            return Err(fail(once, "YAML_INVALID_ONCE"));
         }
         return crate::ordinary_yaml::project(
             node,

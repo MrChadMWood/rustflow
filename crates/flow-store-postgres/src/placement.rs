@@ -40,26 +40,35 @@ impl PostgresTasks {
         &self,
         task: &str,
     ) -> Result<Option<RetainedPlacementDiscovery>, Error> {
+        validate(valid_key(task))?;
+        Ok(self.discover_local_preview_placements(Some(task))?.pop())
+    }
+
+    /// Discover every task of the installed ordinary graph (or only `task`)
+    /// from one read snapshot, in task-name order. An absent selected task
+    /// returns an empty list.
+    pub fn discover_local_preview_placements(
+        &self,
+        task: Option<&str>,
+    ) -> Result<Vec<RetainedPlacementDiscovery>, Error> {
         use flow_store::native_task::local_preview::RUN;
 
-        validate(valid_key(task))?;
+        validate(task.is_none_or(valid_key))?;
         self.inspect_preview(|tx| {
             let head = read_head_state(tx)?
                 .preview_revision()?
                 .ok_or(Rejection::Conflict)?;
             let tasks = local_preview::snapshot_in(tx, &self.deployment)?;
-            if !tasks.iter().any(|row| row.name == task) {
-                return Ok(None);
+            let mut selected = tasks
+                .iter()
+                .map(|row| row.name.clone())
+                .filter(|name| task.is_none_or(|task| task == name))
+                .collect::<Vec<_>>();
+            selected.sort_unstable();
+            selected.dedup();
+            if selected.is_empty() {
+                return Ok(Vec::new());
             }
-            let id = InvocationId {
-                run: RUN.into(),
-                revision: tx.query_one(
-                    "SELECT revision FROM flow_native_v1.invocation WHERE run = $1 AND task = $2",
-                    &[&RUN, &task],
-                )?.try_get(0)?,
-                task: task.into(),
-            };
-            let stored = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
             let bytes = read_policy(tx, head)?;
             let snapshot = PolicySnapshot::decode_retained(&bytes).map_err(|_| Error::Invariant)?;
             if snapshot.tasks.len() != tasks.len()
@@ -67,71 +76,85 @@ impl PostgresTasks {
             {
                 return Err(Error::Invariant);
             }
-            let compatibility = snapshot
-                .discover_task(
-                    task,
-                    &stored.invocation.definition,
-                    stored.placement.as_deref(),
-                )
-                .map_err(|_| Error::Invariant)?;
-            let current_workers = snapshot
-                .workers
-                .into_iter()
-                .map(|(worker_incarnation, facts)| {
-                    let worker_slot =
-                        read_registered_slot(tx, &self.deployment, &worker_incarnation, false)?;
-                    if worker_slot != facts.slot {
-                        return Err(Error::Invariant);
-                    }
-                    Ok(PlacementWorkerSelector {
-                        worker_incarnation,
-                        worker_slot,
-                    })
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
-            // The graph reader bounded the current epoch by the retry/deferral contract.
-            let rows = tx.query(
-                "SELECT id, epoch, worker, placement_revision FROM flow_native_v1.attempt
-                 WHERE (run, revision, task) = ($1, $2, $3) ORDER BY epoch LIMIT $4",
-                &[&id.run, &id.revision, &id.task, &(stored.epoch + 1)],
-            )?;
-            if rows.len() as i64 != stored.epoch {
-                return Err(Error::Invariant);
-            }
-            let mut attempts = Vec::with_capacity(rows.len());
-            for row in rows {
-                let attempt = row.try_get(0)?;
-                let attempt_epoch: i64 = row.try_get(1)?;
-                let worker_incarnation: String = row.try_get(2)?;
-                let revision: i64 = row.try_get(3)?;
-                if attempt_epoch != attempts.len() as i64 + 1 || !(1..=head).contains(&revision) {
+            let mut current_workers = Vec::with_capacity(snapshot.workers.len());
+            for (worker_incarnation, facts) in &snapshot.workers {
+                let worker_slot =
+                    read_registered_slot(tx, &self.deployment, worker_incarnation, false)?;
+                if worker_slot != facts.slot {
                     return Err(Error::Invariant);
                 }
-                let worker_slot =
-                    read_registered_slot(tx, &self.deployment, &worker_incarnation, false)?;
-                match check_claim(tx, revision, &stored, &worker_incarnation, &worker_slot) {
-                    Err(Error::PlacementDenied(_)) => return Err(Error::Invariant),
-                    other => other?,
+                current_workers.push((worker_incarnation.clone(), worker_slot));
+            }
+            let mut reports = Vec::with_capacity(selected.len());
+            for task in selected {
+                let id = InvocationId {
+                    run: RUN.into(),
+                    revision: tx.query_one(
+                        "SELECT revision FROM flow_native_v1.invocation WHERE run = $1 AND task = $2",
+                        &[&RUN, &task],
+                    )?.try_get(0)?,
+                    task,
+                };
+                let stored = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
+                let compatibility = snapshot
+                    .discover_task(
+                        &id.task,
+                        &stored.invocation.definition,
+                        stored.placement.as_deref(),
+                    )
+                    .map_err(|_| Error::Invariant)?;
+                // The graph reader bounded the current epoch by the retry/deferral contract.
+                let rows = tx.query(
+                    "SELECT id, epoch, worker, placement_revision FROM flow_native_v1.attempt
+                     WHERE (run, revision, task) = ($1, $2, $3) ORDER BY epoch LIMIT $4",
+                    &[&id.run, &id.revision, &id.task, &(stored.epoch + 1)],
+                )?;
+                if rows.len() as i64 != stored.epoch {
+                    return Err(Error::Invariant);
                 }
-                attempts.push(AdmittedPlacementSelector {
-                    attempt,
-                    attempt_epoch,
-                    placement_revision: revision,
-                    worker: PlacementWorkerSelector {
-                        worker_incarnation,
-                        worker_slot,
-                    },
+                let mut attempts = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let attempt = row.try_get(0)?;
+                    let attempt_epoch: i64 = row.try_get(1)?;
+                    let worker_incarnation: String = row.try_get(2)?;
+                    let revision: i64 = row.try_get(3)?;
+                    if attempt_epoch != attempts.len() as i64 + 1 || !(1..=head).contains(&revision)
+                    {
+                        return Err(Error::Invariant);
+                    }
+                    let worker_slot =
+                        read_registered_slot(tx, &self.deployment, &worker_incarnation, false)?;
+                    match check_claim(tx, revision, &stored, &worker_incarnation, &worker_slot) {
+                        Err(Error::PlacementDenied(_)) => return Err(Error::Invariant),
+                        other => other?,
+                    }
+                    attempts.push(AdmittedPlacementSelector {
+                        attempt,
+                        attempt_epoch,
+                        placement_revision: revision,
+                        worker: PlacementWorkerSelector {
+                            worker_incarnation,
+                            worker_slot,
+                        },
+                    });
+                }
+                reports.push(RetainedPlacementDiscovery {
+                    deployment: self.deployment.clone(),
+                    invocation: id,
+                    definition: stored.invocation.definition,
+                    placement_revision: head,
+                    current_workers: current_workers
+                        .iter()
+                        .map(|(worker_incarnation, worker_slot)| PlacementWorkerSelector {
+                            worker_incarnation: worker_incarnation.clone(),
+                            worker_slot: worker_slot.clone(),
+                        })
+                        .collect(),
+                    compatibility,
+                    attempts,
                 });
             }
-            Ok(Some(RetainedPlacementDiscovery {
-                deployment: self.deployment.clone(),
-                invocation: id,
-                definition: stored.invocation.definition,
-                placement_revision: head,
-                current_workers,
-                compatibility,
-                attempts,
-            }))
+            Ok(reports)
         })
     }
 
@@ -268,7 +291,9 @@ impl PostgresTasks {
                 && !invocation
                     .id
                     .run
-                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
+                // Approved runs are submitted only as one complete plan.
+                && !flow_model::preview_submission::is_approved_run(&invocation.id.run),
         )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;

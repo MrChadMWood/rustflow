@@ -738,8 +738,10 @@ def wait_gate():
     require_fresh_placement(case, postgres)
     policy("reader")
     if postgres is not None:
+        # Configured placement accepts trusted pickle on PostgreSQL
+        # (ordinary_object_capabilities.py --postgres); unconfigured stays JSON.
         case.source.write_text(source.replace("output_codec='json'", "output_codec='pickle'"), encoding="utf-8")
-        refuse("unsupported placed codec", run, b"built-in JSON v1")
+        refuse("unconfigured PostgreSQL pickle", run[:-2], b"built-in JSON v1")
         require_fresh_placement(case, postgres)
         case.source.write_text(source, encoding="utf-8")
 

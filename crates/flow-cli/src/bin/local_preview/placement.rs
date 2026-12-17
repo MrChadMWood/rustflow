@@ -3,8 +3,9 @@
 
 use super::{Error, Graph, Mode, Result};
 use flow_core::worker_policy::{
-    DefinitionRevision, GroupScope, GroupSelector, HardPolicy, Route, TaskGroup, TaskRequirements,
-    WorkerEligibility, WorkerFacts,
+    CoverageProfile, DefinitionRevision, DomainCoverageStatus, GroupError, GroupScope,
+    GroupSelector, HardPolicy, Ineligible, Route, Routes, TaskGroup, TaskGroups, TaskRequirements,
+    TaskSelection, WorkerEligibility, WorkerFacts, explain_domain_coverage,
     prebound::{CompatibilityReason, PlacementDenial, PolicySnapshot, TaskPlacement},
 };
 use flow_model::{
@@ -108,6 +109,110 @@ pub(super) fn retained_report(
         value["attempt_epoch"] = serde_json::json!(epoch);
     }
     value
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct WorkerTaskRow {
+    invocation: flow_model::native_task::InvocationId,
+    definition: String,
+    /// Present only for a worker accepted by the current policy head.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compatible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasons: Option<Vec<CompatibilityReason>>,
+    /// This worker's admissions of the task, each with its original revision.
+    attempts: Vec<WorkerAttempt>,
+}
+
+#[derive(Debug, Serialize)]
+struct WorkerAttempt {
+    attempt: String,
+    attempt_epoch: i64,
+    placement_revision: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct WorkerDiscovery {
+    version: u8,
+    deployment: flow_model::native_task::Deployment,
+    worker_incarnation: String,
+    worker_slot: String,
+    placement_revision: i64,
+    /// Whether the current head accepts this incarnation for new claims.
+    accepted: bool,
+    tasks: Vec<WorkerTaskRow>,
+}
+
+/// Which retained tasks can this registered worker incarnation execute under
+/// the current policy, and why not the others. All task rows come from one
+/// read snapshot. A registered incarnation that the head no longer accepts
+/// reports `accepted: false` with its own admitted attempts and no task
+/// compatibility. This is advisory: no liveness, readiness or admission.
+pub(super) fn worker_discovery(
+    backend: &super::store::Backend,
+    worker: &str,
+) -> Result<WorkerDiscovery> {
+    let reports = backend.discover_placements(None)?;
+    let first = reports.first().ok_or(Error::PlacementInvocationMissing)?;
+    let current = first
+        .current_workers
+        .iter()
+        .find(|selector| selector.worker_incarnation == worker);
+    let admitted_slot = reports
+        .iter()
+        .flat_map(|report| &report.attempts)
+        .find(|attempt| attempt.worker.worker_incarnation == worker)
+        .map(|attempt| attempt.worker.worker_slot.clone());
+    let worker_slot = match (current, admitted_slot) {
+        (Some(selector), _) => selector.worker_slot.clone(),
+        (None, Some(slot)) => slot,
+        // Registration is append-only: a separate exact read only classifies
+        // the incarnation as registered-but-not-accepted, or stale/absent.
+        (None, None) => {
+            backend
+                .explain_retained_placement(&first.invocation, worker, None)?
+                .worker_slot
+        }
+    };
+    let accepted = current.is_some();
+    let tasks = reports
+        .iter()
+        .map(|report| {
+            let explained = report
+                .compatibility
+                .registered_workers
+                .iter()
+                .find(|entry| entry.worker_incarnation == worker);
+            if accepted != explained.is_some() {
+                return Err(Error::Native);
+            }
+            Ok(WorkerTaskRow {
+                invocation: report.invocation.clone(),
+                definition: report.definition.clone(),
+                compatible: explained.map(|entry| entry.compatible),
+                reasons: explained.map(|entry| entry.reasons.clone()),
+                attempts: report
+                    .attempts
+                    .iter()
+                    .filter(|attempt| attempt.worker.worker_incarnation == worker)
+                    .map(|attempt| WorkerAttempt {
+                        attempt: attempt.attempt.clone(),
+                        attempt_epoch: attempt.attempt_epoch,
+                        placement_revision: attempt.placement_revision,
+                    })
+                    .collect(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(WorkerDiscovery {
+        version: 1,
+        deployment: first.deployment.clone(),
+        worker_incarnation: worker.to_owned(),
+        worker_slot,
+        placement_revision: first.placement_revision,
+        accepted,
+        tasks,
+    })
 }
 
 struct Compiled {
@@ -224,6 +329,32 @@ impl Compiled {
     }
 }
 
+/// Hard-policy reason codes in the same order and spelling as the JSON reports.
+fn reason_codes(reasons: &[Ineligible]) -> String {
+    reasons
+        .iter()
+        .map(|reason| match reason {
+            Ineligible::UnknownTask => "unknown_task".to_owned(),
+            Ineligible::UnsupportedRevision => "unsupported_revision".to_owned(),
+            Ineligible::OutsideAllowList => "outside_allow_list".to_owned(),
+            Ineligible::ExplicitlyExcluded => "explicitly_excluded".to_owned(),
+            Ineligible::SlotMismatch => "slot_mismatch".to_owned(),
+            Ineligible::PoolMismatch => "pool_mismatch".to_owned(),
+            Ineligible::QueueMismatch => "queue_mismatch".to_owned(),
+            Ineligible::MissingCapability(label) => format!("missing_capability {label}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn slot_list<'a>(slots: impl IntoIterator<Item = &'a String>) -> String {
+    slots
+        .into_iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Config {
     pub(super) fn has_owned_domains(&self) -> bool {
         self.domains.is_some()
@@ -261,8 +392,13 @@ impl Config {
             || self
                 .group_routes
                 .values()
+                .chain(self.task_routes.values())
                 .flatten()
                 .any(|slot| !self.profiles.contains_key(slot))
+            || self
+                .task_routes
+                .keys()
+                .any(|name| !graph.by_name.contains_key(name.as_str()))
         {
             return Err(Error::PlacementConfig);
         }
@@ -283,8 +419,10 @@ impl Config {
                 revision: entry.invocation.definition.clone(),
             })
             .collect();
+        let catalog: BTreeSet<String> = definitions.iter().map(|item| item.task.clone()).collect();
+        self.explain_routes(&catalog)?;
         let snapshot = PolicySnapshot {
-            tasks: definitions.iter().map(|item| item.task.clone()).collect(),
+            tasks: catalog,
             groups: self
                 .groups
                 .iter()
@@ -314,6 +452,20 @@ impl Config {
                     )
                 })
                 .collect(),
+            task_routes: self
+                .task_routes
+                .iter()
+                .map(|(task, slots)| {
+                    (
+                        task.clone(),
+                        Route {
+                            slots: Some(slots.clone()),
+                            ..Route::default()
+                        },
+                    )
+                })
+                .collect(),
+            require_explicit_routes: self.strict_routes,
             workers: self
                 .profiles
                 .iter()
@@ -358,6 +510,191 @@ impl Config {
             definitions,
             objects,
         })
+    }
+
+    /// Explain an invalid group graph or route resolution before any policy is
+    /// compiled: every task with contradictory inherited routes and, in strict
+    /// mode, every task without a route. Routes are never silently unioned.
+    fn explain_routes(&self, catalog: &BTreeSet<String>) -> Result<()> {
+        let explained = |detail: String| Err(Error::PlacementRoutes(detail));
+        let group_error = |error: GroupError| match error {
+            GroupError::UnknownTask { task, group } => match group {
+                Some(group) => format!("group {group} names unknown task {task}"),
+                None => format!("unknown task {task}"),
+            },
+            GroupError::UnknownGroup { name, parent } => match parent {
+                Some(parent) => format!("group {parent} names unknown child group {name}"),
+                None => format!("group_routes names unknown group {name}"),
+            },
+            GroupError::Cycle { group } => format!("group {group} is part of a cycle"),
+        };
+        let groups = match TaskGroups::new(
+            catalog.clone(),
+            self.groups
+                .iter()
+                .map(|(name, group)| {
+                    (
+                        name.clone(),
+                        TaskGroup {
+                            tasks: group.tasks.clone(),
+                            children: group.children.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        ) {
+            Ok(groups) => groups,
+            Err(error) => return explained(group_error(error)),
+        };
+        let mut inherited = BTreeMap::<String, Vec<(&str, &BTreeSet<String>)>>::new();
+        for (group, slots) in &self.group_routes {
+            let members = match groups.expand(&TaskSelection {
+                groups: BTreeSet::from([GroupSelector {
+                    name: group.clone(),
+                    scope: GroupScope::Recursive,
+                }]),
+                ..TaskSelection::default()
+            }) {
+                Ok(members) => members,
+                Err(error) => return explained(group_error(error)),
+            };
+            for task in members {
+                if !self.task_routes.contains_key(&task) {
+                    inherited.entry(task).or_default().push((group, slots));
+                }
+            }
+        }
+        let conflicts = inherited
+            .iter()
+            .filter(|(_, routes)| routes.iter().any(|(_, slots)| *slots != routes[0].1))
+            .map(|(task, routes)| {
+                let routes = routes
+                    .iter()
+                    .map(|(group, slots)| {
+                        format!("group {group} routes it to [{}]", slot_list(*slots))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                format!("task {task}: {routes}")
+            })
+            .collect::<Vec<_>>();
+        if !conflicts.is_empty() {
+            return explained(format!(
+                "contradictory routes: {}; add a task_routes entry for each such task to resolve the overlap explicitly",
+                conflicts.join("; ")
+            ));
+        }
+        if self.strict_routes {
+            let missing = catalog
+                .iter()
+                .filter(|task| {
+                    !self.task_routes.contains_key(*task) && !inherited.contains_key(*task)
+                })
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return explained(format!(
+                    "missing strict route coverage: no task or group route for {}; add task_routes or group_routes entries, or omit strict_routes for shared mode",
+                    slot_list(missing)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Explain why a proposed owned domain cannot be assigned to its initial
+    /// owner: either no configured profile (online or offline) is hard-eligible
+    /// for every member, or the named owner is not one of those that are.
+    /// A compatible offline owner is valid; the domain then waits queued.
+    fn explain_domains(
+        &self,
+        compiled: &Compiled,
+        requirements: &BTreeMap<String, TaskRequirements>,
+    ) -> Result<()> {
+        let Some(domains) = &self.domains else {
+            return Ok(());
+        };
+        let profiles = compiled
+            .snapshot
+            .workers
+            .iter()
+            .map(|(slot, facts)| {
+                (
+                    slot.clone(),
+                    CoverageProfile {
+                        facts,
+                        online: self.profiles[slot].online,
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let routes = Routes {
+            by_task: compiled.snapshot.task_routes.clone(),
+            by_group: compiled.snapshot.group_routes.iter().cloned().collect(),
+            require_explicit: compiled.snapshot.require_explicit_routes,
+        };
+        for (name, spec) in domains {
+            let groups = TaskGroups::new(
+                compiled.snapshot.tasks.clone(),
+                compiled.snapshot.groups.clone(),
+            )
+            .map_err(|_| Error::PlacementConfig)?;
+            let Ok(members) = groups.expand(&spec.members) else {
+                return Err(Error::PlacementConfig);
+            };
+            let pins = members
+                .iter()
+                .map(|task| {
+                    requirements
+                        .get(task)
+                        .cloned()
+                        .ok_or(Error::PlacementConfig)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let coverage =
+                explain_domain_coverage(groups, routes.clone(), &spec.members, &pins, &profiles)
+                    .map_err(|_| Error::PlacementConfig)?;
+            if coverage.common_profiles.contains_key(&spec.owner_slot) {
+                continue;
+            }
+            let describe = |profile: &str| {
+                coverage
+                    .tasks
+                    .iter()
+                    .filter_map(|task| {
+                        let reasons = task.reasons.get(profile)?;
+                        (!reasons.is_empty()).then(|| {
+                            format!("{} ({})", task.pin.definition.task, reason_codes(reasons))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let detail = match coverage.status {
+                DomainCoverageStatus::Impossible => format!(
+                    "owned domain {name} has no common eligible profile for its members {}: {}; split the domain, use shared mode or configure a profile eligible for every member",
+                    slot_list(&members),
+                    profiles
+                        .keys()
+                        .map(|profile| format!(
+                            "profile {profile} cannot run {}",
+                            describe(profile)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                _ if !profiles.contains_key(&spec.owner_slot) => {
+                    return Err(Error::PlacementConfig);
+                }
+                _ => format!(
+                    "owned domain {name}: owner slot {} cannot run {}; profiles eligible for every member: {}",
+                    spec.owner_slot,
+                    describe(&spec.owner_slot),
+                    slot_list(coverage.common_profiles.keys())
+                ),
+            };
+            return Err(Error::PlacementDomainCoverage(detail));
+        }
+        Ok(())
     }
 
     /// Bind the authored requirements and the object facts derived for the task.
@@ -405,10 +742,12 @@ impl Config {
         let compiled = self.compile(graph, None)?;
         let candidates = compiled.candidates()?;
         let mut rows = Vec::new();
+        let mut requirements = BTreeMap::new();
         for definition in &compiled.definitions {
             // Validate even unselected tasks: the query concerns a whole config.
             let (_, required) =
                 self.task_placement(definition, compiled.objects.tasks.get(&definition.task))?;
+            requirements.insert(definition.task.clone(), required.clone());
             if task.is_some_and(|name| name != definition.task) {
                 continue;
             }
@@ -426,6 +765,7 @@ impl Config {
                 });
             }
         }
+        self.explain_domains(&compiled, &requirements)?;
         Ok(rows)
     }
 
@@ -530,10 +870,12 @@ impl Config {
             .map(|(slot, _)| (slot.clone(), BTreeSet::new()))
             .collect::<BTreeMap<_, _>>();
         let mut offline_only = BTreeSet::new();
+        let mut requirements = BTreeMap::new();
         for definition in &compiled.definitions {
             let name = &definition.task;
             let (binding, required) =
                 self.task_placement(definition, compiled.objects.tasks.get(&definition.task))?;
+            requirements.insert(name.clone(), required.clone());
             let compatible = candidates
                 .iter()
                 .filter(|(_, worker)| worker.reasons(&required).is_empty());
@@ -554,6 +896,7 @@ impl Config {
             }
             bindings.insert(name.clone(), binding);
         }
+        self.explain_domains(&compiled, &requirements)?;
         if self.domains.is_none()
             && !self.retain_offline
             && let Some(name) = offline_only.first()
@@ -836,7 +1179,6 @@ mod tests {
         }
         for invalid in [
             r#"{"expected_revision":1,"profiles":{"local":{}}}"#,
-            r#"{"groups":{"loop":{"children":["loop"]}},"profiles":{"local":{}}}"#,
             r#"{"groups":{"all":{"tasks":["a"]}},"group_routes":{"all":["unknown"]},"profiles":{"local":{}}}"#,
             r#"{"requires":{"unknown":[]},"profiles":{"local":{}}}"#,
             r#"{"requires":{"a":["invalid label"]},"profiles":{"local":{}}}"#,
@@ -844,6 +1186,8 @@ mod tests {
             r#"{"profiles":{"local":{},"two":{},"three":{}}}"#,
             r#"{"profiles":{"local":{"allow":{"tasks":["absent"]}}}}"#,
             r#"{"profiles":{"local":{},"offline":{"online":false,"exclude":{"groups":[{"name":"absent","scope":"direct"}]}}}}"#,
+            r#"{"task_routes":{"unknown":["local"]},"profiles":{"local":{}}}"#,
+            r#"{"task_routes":{"a":["unknown"]},"profiles":{"local":{}}}"#,
         ] {
             assert!(
                 matches!(prepare(invalid, Mode::Run), Err(Error::PlacementConfig)),
@@ -875,6 +1219,204 @@ mod tests {
             config.explain(&graph, Some("a"), None),
             Err(Error::PlacementConfig)
         ));
+    }
+
+    fn routes_error(placement: &serde_json::Value, tasks: &[&str]) -> String {
+        let tasks = tasks
+            .iter()
+            .map(|name| json!({"name": name, "inputs": {}}))
+            .collect::<Vec<_>>();
+        let request =
+            json!({"version": 1, "source": "...", "tasks": tasks, "placement": placement});
+        let plan = Plan::read(&serde_json::to_vec(&request).unwrap()[..]).unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        let config = plan.placement.as_ref().unwrap();
+        let explained = |error: Error| match error {
+            Error::PlacementRoutes(detail) | Error::PlacementDomainCoverage(detail) => detail,
+            _ => panic!("unexplained placement refusal"),
+        };
+        let prepared = config.prepare(&graph, Mode::Run, ObjectRoute::None);
+        let queried = config.explain(&graph, Some(tasks[0]["name"].as_str().unwrap()), None);
+        let detail = explained(prepared.err().expect("refused"));
+        assert_eq!(explained(queried.expect_err("query refused")), detail);
+        detail
+    }
+
+    #[test]
+    fn overlapping_group_routes_are_explained_or_resolved_by_a_task_route() {
+        let overlap = json!({
+            "groups": {"ingest": {"tasks": ["a", "b"]}, "load": {"tasks": ["a", "b", "c"]},
+                       "same": {"tasks": ["c"]}},
+            "group_routes": {"ingest": ["one"], "load": ["two"], "same": ["two"]},
+            "profiles": {"one": {}, "two": {}}
+        });
+        // Every contradiction is listed with its groups and slots; identical
+        // inherited routes (c) coalesce and are not reported.
+        assert_eq!(
+            routes_error(&overlap, &["a", "b", "c"]),
+            "contradictory routes: task a: group ingest routes it to [one] and group load routes it to [two]; \
+             task b: group ingest routes it to [one] and group load routes it to [two]; \
+             add a task_routes entry for each such task to resolve the overlap explicitly"
+        );
+        let mut partial = overlap.clone();
+        partial["task_routes"] = json!({"a": ["two"]});
+        assert!(routes_error(&partial, &["a", "b", "c"]).starts_with(
+            "contradictory routes: task b: group ingest routes it to [one] and group load"
+        ));
+
+        // Explicit task routes take precedence over both inherited routes.
+        let mut resolved = overlap;
+        resolved["task_routes"] = json!({"a": ["one"], "b": ["one", "two"]});
+        let request = json!({"version": 1, "source": "...", "placement": resolved, "tasks": [
+            {"name": "a", "inputs": {}}, {"name": "b", "inputs": {}}, {"name": "c", "inputs": {}}]});
+        let plan = Plan::read(&serde_json::to_vec(&request).unwrap()[..]).unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        let config = plan.placement.as_ref().unwrap();
+        let prepared = config
+            .prepare(&graph, Mode::Run, ObjectRoute::None)
+            .unwrap();
+        assert_eq!(
+            prepared.eligible,
+            BTreeMap::from([
+                ("one".into(), BTreeSet::from(["a".into(), "b".into()])),
+                ("two".into(), BTreeSet::from(["b".into(), "c".into()])),
+            ])
+        );
+        let routed = |task: &str| prepared.snapshot.task_routes[task].slots.clone().unwrap();
+        assert_eq!(routed("a"), BTreeSet::from(["one".into()]));
+        assert_eq!(routed("b"), BTreeSet::from(["one".into(), "two".into()]));
+        // The native snapshot enforces the same resolution at claim time.
+        let policy = prepared.snapshot.compile().unwrap();
+        let required = |task: &str| TaskRequirements {
+            definition: DefinitionRevision {
+                task: task.into(),
+                revision: plan.digest().unwrap(),
+            },
+            capabilities: BTreeSet::new(),
+        };
+        let two = policy
+            .for_worker(&prepared.snapshot.workers["two"])
+            .unwrap();
+        assert_eq!(two.reasons(&required("a")), vec![Ineligible::SlotMismatch]);
+        assert!(two.reasons(&required("b")).is_empty());
+        let rows = config.explain(&graph, None, Some("two")).unwrap();
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap()[0],
+            json!({"task":"a","worker":"two","online":true,"compatible":false,
+                   "reasons":[{"code":"slot_mismatch"}]})
+        );
+    }
+
+    #[test]
+    fn strict_coverage_and_group_graph_errors_are_explained() {
+        let strict = json!({
+            "strict_routes": true,
+            "groups": {"routed": {"tasks": ["a"]}},
+            "group_routes": {"routed": ["one"]},
+            "profiles": {"one": {}}
+        });
+        assert_eq!(
+            routes_error(&strict, &["a", "b", "c"]),
+            "missing strict route coverage: no task or group route for b, c; \
+             add task_routes or group_routes entries, or omit strict_routes for shared mode"
+        );
+        let mut covered = strict.clone();
+        covered["task_routes"] = json!({"b": ["one"], "c": ["one"]});
+        let request = json!({"version": 1, "source": "...", "placement": covered, "tasks": [
+            {"name": "a", "inputs": {}}, {"name": "b", "inputs": {}}, {"name": "c", "inputs": {}}]});
+        let plan = Plan::read(&serde_json::to_vec(&request).unwrap()[..]).unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        let prepared = plan
+            .placement
+            .as_ref()
+            .unwrap()
+            .prepare(&graph, Mode::Run, ObjectRoute::None)
+            .unwrap();
+        assert!(prepared.snapshot.require_explicit_routes);
+        // Without strict mode an unrouted task keeps shared mode.
+        let mut shared = strict;
+        shared["strict_routes"] = json!(false);
+        assert!(
+            !routes_error_free(&shared, &["a", "b"])
+                .snapshot
+                .require_explicit_routes
+        );
+
+        for (groups, routes, expected) in [
+            (
+                json!({"loop": {"children": ["loop"]}}),
+                json!({}),
+                "group loop is part of a cycle",
+            ),
+            (
+                json!({"g": {"tasks": ["absent"]}}),
+                json!({}),
+                "group g names unknown task absent",
+            ),
+            (
+                json!({"g": {"children": ["absent"]}}),
+                json!({}),
+                "group g names unknown child group absent",
+            ),
+            (
+                json!({}),
+                json!({"absent": ["one"]}),
+                "group_routes names unknown group absent",
+            ),
+        ] {
+            let config = json!({"groups": groups, "group_routes": routes, "profiles": {"one": {}}});
+            assert_eq!(routes_error(&config, &["a"]), expected);
+        }
+    }
+
+    fn routes_error_free(placement: &serde_json::Value, tasks: &[&str]) -> Prepared {
+        let tasks = tasks
+            .iter()
+            .map(|name| json!({"name": name, "inputs": {}}))
+            .collect::<Vec<_>>();
+        let request =
+            json!({"version": 1, "source": "...", "tasks": tasks, "placement": placement});
+        let plan = Plan::read(&serde_json::to_vec(&request).unwrap()[..]).unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        plan.placement
+            .as_ref()
+            .unwrap()
+            .prepare(&graph, Mode::Run, ObjectRoute::None)
+            .unwrap()
+    }
+
+    #[test]
+    fn owned_domain_without_a_common_eligible_owner_is_explained() {
+        let domain = |owner: &str, profiles: serde_json::Value| {
+            json!({
+                "groups": {"pair": {"tasks": ["a", "b"]}},
+                "requires": {"a": ["read"], "b": ["write"]},
+                "profiles": profiles,
+                "domains": {"pair": {"members": {"groups": [{"name": "pair", "scope": "direct"}]},
+                                      "owner_slot": owner}}
+            })
+        };
+        // Each member has a compatible profile, but none covers the domain.
+        let split =
+            json!({"reader": {"capabilities": ["read"]}, "writer": {"capabilities": ["write"]}});
+        assert_eq!(
+            routes_error(&domain("reader", split), &["a", "b"]),
+            "owned domain pair has no common eligible profile for its members a, b: \
+             profile reader cannot run b (missing_capability write); \
+             profile writer cannot run a (missing_capability read); \
+             split the domain, use shared mode or configure a profile eligible for every member"
+        );
+        let common = json!({"reader": {"capabilities": ["read"]},
+                            "both": {"capabilities": ["read", "write"], "online": false}});
+        assert_eq!(
+            routes_error(&domain("reader", common.clone()), &["a", "b"]),
+            "owned domain pair: owner slot reader cannot run b (missing_capability write); \
+             profiles eligible for every member: both"
+        );
+        // A compatible offline owner is valid: the domain waits queued.
+        let queued = routes_error_free(&domain("both", common), &["a", "b"]);
+        assert_eq!(queued.offline_only, BTreeSet::from(["b".into()]));
+        assert!(queued.snapshot.offline_profiles.contains_key("both"));
     }
 
     #[test]
@@ -1073,7 +1615,7 @@ mod tests {
                 r#"{"groups":{"loop":{"children":["loop"]}},"profiles":{"local":{}}}"#,
                 Mode::Run
             ),
-            Err(Error::PlacementConfig)
+            Err(Error::PlacementRoutes(detail)) if detail == "group loop is part of a cycle"
         ));
         assert_eq!(
             prepare(

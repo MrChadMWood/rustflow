@@ -26,6 +26,17 @@ from ._protected_recovery import (
     inspect_recovery_hold as inspect_recovery_hold,
     release_without_repeat as release_without_repeat,
 )
+from ._inbox_resolution import (
+    DispatchSealUnknown as DispatchSealUnknown,
+    InboxHoldSelector as InboxHoldSelector,
+    ReconciliationUnknown as ReconciliationUnknown,
+    _confirmed,
+    _inbox_selector_args,
+    dispatch_seal_history as dispatch_seal_history,
+    inbox_reconciliation_history as inbox_reconciliation_history,
+    reconcile_inbox as reconcile_inbox,
+    seal_non_start as seal_non_start,
+)
 from .authoring import AssetKey
 
 
@@ -39,20 +50,6 @@ class DefinitionRef:
     workspace: str
     incarnation: str
     profile_id: str
-
-
-class ReconciliationUnknown(NativeCommandError):
-    """The decision may have committed. Check read-only history; do not retry blindly."""
-
-    def __init__(self):
-        super().__init__({"error": {"code": "RECONCILIATION_UNKNOWN_CHECK_HISTORY"}})
-
-
-class DispatchSealUnknown(NativeCommandError):
-    """The seal may have committed. Inspect history rather than retrying blindly."""
-
-    def __init__(self):
-        super().__init__({"error": {"code": "DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY"}})
 
 
 class EligibilityUnknown(NativeCommandError):
@@ -102,17 +99,6 @@ class InboxDeliveryWon(NativeCommandError):
 
     def __init__(self):
         super().__init__({"error": {"code": "INBOX_DELIVERY_WON_RECONCILE_SEPARATELY"}})
-
-
-@dataclass(frozen=True)
-class InboxHoldSelector:
-    namespace: str
-    incarnation: str
-    run: str
-    revision: str
-    task: str
-    attempt: str
-    generation: int
 
 
 @dataclass(frozen=True)
@@ -228,7 +214,9 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
             elif action == "stop-and-release-inbox":
                 if code == "INBOX_DELIVERY_WON_RECONCILE_SEPARATELY":
                     raise InboxDeliveryWon()
-                known.add("INBOX_STOP_DENIED")
+                # A definite route refusal (for example a gated original):
+                # nothing was written, so it is not an ambiguous outcome.
+                known.update({"INBOX_STOP_DENIED", "INBOX_RELEASE_ROUTE_REFUSED"})
             elif action == "seal-non-start":
                 known.add("DISPATCH_SEAL_DENIED")
             elif action == "record-eligibility":
@@ -244,54 +232,6 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
         if code in known:
             raise NativeCommandError({"error": {"code": code}})
     raise unknown()
-
-
-def _inbox_selector_args(
-    socket: str | os.PathLike[str],
-    server_uid: int,
-    selector: InboxHoldSelector,
-) -> list[str]:
-    if (
-        type(selector) is not InboxHoldSelector
-        or type(selector.generation) is not int
-        or not 0 < selector.generation < 2**63
-        or type(server_uid) is not int
-        or not 0 <= server_uid < 2**32
-    ):
-        raise ValueError("INVALID_ARGUMENTS")
-    endpoint = _recovery_path(socket)
-    if not os.path.isabs(endpoint):
-        raise ValueError("INVALID_ARGUMENTS")
-    keys = (
-        selector.namespace,
-        selector.incarnation,
-        selector.run,
-        selector.revision,
-        selector.task,
-        selector.attempt,
-    )
-    return [endpoint, str(server_uid), *map(_recovery_key, keys), str(selector.generation)]
-
-
-def _confirmed(data: Any, field: str) -> bool:
-    return type(data) is dict and set(data) == {field} and data[field] is True
-
-
-def reconcile_inbox(
-    socket: str | os.PathLike[str],
-    server_uid: int,
-    selector: InboxHoldSelector,
-    *,
-    native_executable: str | os.PathLike[str] = "flow",
-) -> None:
-    """Reconcile one exact hold through the Linux service, without database access."""
-    data = _recovery_response(
-        _recovery_path(native_executable),
-        "reconcile-inbox",
-        _inbox_selector_args(socket, server_uid, selector),
-    )
-    if not _confirmed(data, "reconciled"):
-        raise ReconciliationUnknown()
 
 
 def stop_and_release_inbox(
@@ -320,47 +260,6 @@ def inbox_release_history(
 ) -> dict[str, Any] | None:
     """Read an audited exclusion release from an authorized SQLite read path."""
     return _inbox_history("release", native_db, run, revision, task, native_executable)
-
-
-def inbox_reconciliation_history(
-    native_db: str | os.PathLike[str],
-    run: str,
-    revision: str,
-    task: str,
-    *,
-    native_executable: str | os.PathLike[str] = "flow",
-) -> dict[str, Any] | None:
-    """Read an audited reconciliation record from an authorized SQLite read path."""
-    return _inbox_history("reconciliation", native_db, run, revision, task, native_executable)
-
-
-def seal_non_start(
-    socket: str | os.PathLike[str],
-    server_uid: int,
-    selector: InboxHoldSelector,
-    *,
-    native_executable: str | os.PathLike[str] = "flow",
-) -> None:
-    """Seal the exact held gate without releasing exclusion or allowing repeat."""
-    data = _recovery_response(
-        _recovery_path(native_executable),
-        "seal-non-start",
-        _inbox_selector_args(socket, server_uid, selector),
-    )
-    if not _confirmed(data, "sealed_without_authorization"):
-        raise DispatchSealUnknown()
-
-
-def dispatch_seal_history(
-    native_db: str | os.PathLike[str],
-    run: str,
-    revision: str,
-    task: str,
-    *,
-    native_executable: str | os.PathLike[str] = "flow",
-) -> dict[str, Any] | None:
-    """Read the retained dispatch seal through an authorized SQLite read path."""
-    return _inbox_history("seal", native_db, run, revision, task, native_executable)
 
 
 def record_non_start_eligibility(

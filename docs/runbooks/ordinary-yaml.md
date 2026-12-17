@@ -335,7 +335,9 @@ Python environment. The codec exports `encode(value, file, version)` and
 them only with trusted producers, packages, and artifact storage. The explicit
 codec applies to `result`; there is no codec fallback. Unconfigured SQLite
 supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pickle-on-local-sqlite).
-PostgreSQL managed objects remain limited to built-in JSON.
+Unconfigured PostgreSQL managed objects remain limited to built-in JSON;
+[configured PostgreSQL placement](postgres-preview.md#place-managed-objects-on-the-same-host)
+also accepts trusted pickle and packaged custom codecs.
 
 To stop after accepting just the producer on an unconfigured run, use
 `--workers 1 --max-attempts 1`. Exit 1 reports the pending consumer. Run
@@ -509,6 +511,26 @@ original files can take a fresh attempt of the same invocation. Omit the
 policy to keep the default hold. Do not combine the policy with `retry` or
 `deadline_at_ms` on that producer, or with `all_done` anywhere in the graph.
 This option does not apply to configured placement or linked reruns.
+
+### Require manual recovery for a once-only scope
+
+On unconfigured scalar SQLite `run`, `resume` and `rerun`, declare the asset
+or partition a producer's effect covers:
+
+```yaml
+  load_orders:
+    callable: tasks.load_orders
+    retry: {delay_ms: 250}
+    once: {asset: "warehouse:orders", partition: "2026-11-29"}
+```
+
+Use one mapping or a list of up to eight non-overlapping mappings; omit
+`partition` for the whole asset. This uses the same
+[once-only recovery](ordinary-recovery.md#require-manual-recovery-for-a-once-only-scope)
+as Python authoring: a lost attempt stays held for `flow recovery`, and
+`retry`, resume and rerun never start the producer again. Do not combine
+`once` with `loss_policy`, `deadline_at_ms`, `output_codec`, `deferral` or
+`all_done` in the DAG.
 
 ### Set an absolute task deadline
 

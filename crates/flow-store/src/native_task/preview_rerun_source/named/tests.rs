@@ -377,6 +377,46 @@ fn configured_stock_named_install_is_atomic_and_claims_use_the_accepted_head() {
         .unwrap()
         .unwrap();
     assert_eq!(consumer.attempts[0].placement_revision, head);
+    // One snapshot answers the worker direction: every task in name order,
+    // each with the same head and an explained entry for every accepted worker.
+    let all = store.discover_local_preview_placements(None).unwrap();
+    let names: Vec<_> = all
+        .iter()
+        .map(|report| report.invocation.task.as_str())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(names, sorted);
+    assert!(names.contains(&"producer") && names.contains(&"a_left"));
+    for report in &all {
+        assert_eq!(report.placement_revision, head);
+        assert_eq!(
+            report
+                .compatibility
+                .registered_workers
+                .iter()
+                .map(|entry| entry.worker_incarnation.as_str())
+                .collect::<Vec<_>>(),
+            report
+                .current_workers
+                .iter()
+                .map(|worker| worker.worker_incarnation.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            store
+                .discover_local_preview_placement(&report.invocation.task)
+                .unwrap()
+                .as_ref(),
+            Some(report)
+        );
+    }
+    assert!(
+        store
+            .discover_local_preview_placements(Some("absent"))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

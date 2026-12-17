@@ -115,6 +115,10 @@ mod once;
 mod once_provenance;
 mod once_recovery;
 #[cfg(target_os = "linux")]
+mod preview_once;
+#[cfg(target_os = "linux")]
+pub use preview_once::PreviewOnceScopes;
+#[cfg(target_os = "linux")]
 mod ordinary_deferral;
 #[cfg(target_os = "linux")]
 mod ordinary_inputs;
@@ -820,7 +824,20 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
-        ready_page(&self.conn, ORDINARY_READY_SQL, after, limit)
+        #[allow(unused_mut)]
+        let mut page = ready_page(&self.conn, ORDINARY_READY_SQL, after, limit)?;
+        // The ordinary index excludes once routes. A local once graph has at
+        // most MAX_TASKS invocations, so its first-admission candidates are
+        // added to the first sweep instead of changing the stored index.
+        #[cfg(target_os = "linux")]
+        if after.is_none() && self.deployment.namespace == local_preview::NAMESPACE {
+            for id in preview_once::ready(&self.conn)? {
+                if !page.ready.contains(&id) {
+                    page.ready.push(id);
+                }
+            }
+        }
+        Ok(page)
     }
 
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>> {

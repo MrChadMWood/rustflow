@@ -210,6 +210,26 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         )
     }
 
+    /// Validate a placed local graph before a dedicated database exists.
+    pub(super) fn validate_placed_local(
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+    ) -> Result<(), Error> {
+        let deployment = Deployment {
+            namespace: NAMESPACE.into(),
+            incarnation: String::new(),
+        };
+        validate_request(
+            &deployment,
+            tasks,
+            objects,
+            &NO_DEADLINES,
+            Storage::LocalCas,
+            PlanRoute::Placed,
+        )
+        .map(drop)
+    }
+
     /// The manifest retains the full source codec plan, even for omitted
     /// invocations. The caller must have verified the exact link first.
     pub(super) fn linked_local_json(
@@ -357,7 +377,14 @@ fn validate_request(
 ) -> Result<(String, Vec<u8>), Error> {
     validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
-    validate(storage == Storage::SharedS3 || (deadlines.is_empty() && local_codecs(objects)))?;
+    // Unconfigured and linked local routes keep built-in JSON. Configured
+    // placement (shared or owned) derives decoder and project capabilities
+    // from the exact codec pins, so it also accepts trusted pickle and
+    // packaged custom codecs over the same local CAS acceptance.
+    validate(
+        storage == Storage::SharedS3
+            || (deadlines.is_empty() && (route == PlanRoute::Placed || local_codecs(objects))),
+    )?;
     let bytes = encode(objects, storage).map_err(|_| Rejection::Invalid)?;
     validate(bytes.len() <= MAX_PLAN_BYTES)?;
     let digest = plan_digest(objects, storage, &bytes);
@@ -407,6 +434,15 @@ fn encode(objects: &ObjectPlan, storage: Storage) -> Result<Vec<u8>, serde_json:
     Ok(bytes)
 }
 
+/// A retained local plan that pins a codec other than built-in JSON. Only
+/// configured placement can install one.
+pub(super) fn has_trusted_local_codecs(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<bool, Error> {
+    Ok(read(tx, deployment)?.is_some_and(|plan| plan.local_cas() && !local_codecs(&plan.objects)))
+}
+
 pub(super) fn exists(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
@@ -453,7 +489,10 @@ pub(super) fn read_for_namespace(
     let objects: ObjectPlan = serde_json::from_slice(descriptor).map_err(|_| Error::Invariant)?;
     if !valid_digest(&revision)
         || !objects.is_valid()
-        || (storage == Storage::LocalCas && !local_codecs(&objects))
+        // Only a configured graph pins trusted pickle or custom local codecs.
+        || (storage == Storage::LocalCas
+            && !local_codecs(&objects)
+            && placement::read_head_state(tx)?.revision.is_none())
         || encode(&objects, storage).map_err(|_| Error::Invariant)? != bytes
         || plan_digest(&objects, storage, &bytes) != digest
     {

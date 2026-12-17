@@ -238,6 +238,19 @@ which admits a fresh attempt of the same invocation after expiry. A selected
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.
 
+If the PostgreSQL server crashes or stops responding while a task body runs,
+the worker cannot confirm its next renewal. It stops the body it owns, starts
+no further work, prints no report and exits `2` within about one renewal
+interval. A body that returns while the server is unresponsive is not
+published: the runner exits `2` with "completion not confirmed" because it
+received no acknowledgement. Neither exit is evidence of rollback or of
+success. Once the server is back, `flow inspect --postgres` shows the original
+attempt as pending (or, if an already sent completion was applied, the exact
+original result). `flow resume dag.py --postgres` with the original source
+waits out the original lease. Under the default policy it then holds that
+attempt, while independent work runs. A dispatched body is never repeated
+merely because the backend was unavailable.
+
 ### Absolute task cutoff
 
 In an unconfigured scalar Python or YAML DAG, set `deadline_at_ms` to a
@@ -257,10 +270,39 @@ activation of that copy is refused.
 Configured scalar runs, unconfigured JSON, linked runs, and materialization
 retain their separate execution limits.
 
-## Own fixed scalar scheduling domains
+## Run several approved runs in one database
 
-On dedicated socket-only PostgreSQL, add `domains` to a scalar placement
-file to opt in. Assign each task to exactly one domain using tasks or existing
+One deployment operator can keep several ordinary scalar runs in one
+dedicated database and serve them with one worker cohort. Each run is an
+exact plan; workers claim its tasks only while its approval is current.
+
+```sh
+export RUSTFLOW_POSTGRES_DSN="host=/run/rustflow dbname=flow_runs user=flow"
+flow runs approve nightly.py --run nightly --postgres   # submit + approve
+flow runs submit adhoc.py --run adhoc --postgres        # submitted, not approved
+flow runs status --postgres
+flow runs work --plan nightly nightly.py --plan adhoc adhoc.py --postgres --workers 2
+flow runs revoke --run nightly --revision sha256:... --postgres
+```
+
+The first command on a fresh database initializes it for approved runs;
+such a database cannot also hold a `flow run` plan. `work` needs each run's
+exact original source; a changed source does not match the approval. A run
+without a current approval is refused at claim, reported as `refused`, and
+gets no attempt. Revocation is final for that plan revision and does not
+stop an attempt admitted before it. Plans may use Hold or `retry_safe` loss
+policy and task inputs or `after` edges; retry, deadlines, checkpoints,
+hooks, assets, objects and placement are not supported here. The exit status
+is 0 only when every supplied run has succeeded. The SDK offers
+`flow_sdk.local.approve_run`, `submit_run`, `revoke_run`, `approved_runs`
+and `work_approved_runs`.
+
+## Own fixed scheduling domains
+
+On dedicated socket-only PostgreSQL, add `domains` to a placement file for
+an ordinary scalar graph, or for a managed-object graph run with
+`--artifact-root` (see [placed objects](#place-managed-objects-on-the-same-host)),
+to opt in. Assign each task to exactly one domain using tasks or existing
 group selectors. Every domain must have a configured profile compatible with
 all its tasks, and `owner_slot` must name one of those profiles.
 
@@ -277,9 +319,11 @@ all its tasks, and `owner_slot` must name one of those profiles.
 }
 ```
 
-Start with `flow run dag.py --postgres --placement owned.json`. On reopen,
-use the same source, domain declarations and profiles, with the inspected
-`placement_revision` added to the file as `expected_revision`. `flow resume`
+Start with `flow run dag.py --postgres --placement owned.json` (add
+`--artifact-root /absolute/private/cas` for objects). On reopen, use the same
+source, domain declarations and profiles, with the inspected
+`placement_revision` added to the file as `expected_revision`, and the same
+artifact root. `flow resume`
 uses the applied ownership it reads at startup. Editing the file cannot change
 the owner, the domain membership, or the eligibility of retained work.
 
@@ -310,7 +354,9 @@ flow placement-domain handoff pipeline --postgres --token "$token" \
 ```
 
 Each active task keeps its own claim. Its runner can still renew it and
-publish its result, and that result is accepted as usual. The original
+publish its result, and that result is accepted as usual. For an object task,
+the original runner verifies its encoded bytes in the artifact root before the
+one acceptance on that fence. The original
 runner admits nothing further, because its grant is now stale. The
 replacement cannot claim a task while it is active. If such a task's lease
 expires, ordinary recovery settles it; a hold stays held. Drain is still
@@ -340,6 +386,12 @@ refresh their execution authority by reopening. A registered candidate is a
 policy fact, not proof that a process is running. Without `domains`, placement
 is shared as before.
 
+Object graphs in owned domains use the same object plan, derived decoder,
+project and artifact-access requirements, input checks and acceptance as
+shared placement. A resumed cohort verifies the required accepted object bytes
+before any claim. `prefer`, `retain_offline` on resume and explicit
+`supported` declarations stay outside owned domains.
+
 The SDK uses the same placement mapping with `run` and `resume`. The
 source-free equivalents are `inspect_placement_domain`,
 `drain_placement_domain`, and `handoff_placement_domain`. Pass `worker_slot=`
@@ -348,10 +400,11 @@ incarnation.
 
 ### Inspect an inactive owned-domain copy
 
-The passive copy route supports a settled, closed owned scalar graph with
+The passive copy route supports a settled, closed owned **scalar** graph with
 one-attempt prepared and accepted results, epoch-zero cancellations, or
 original holds without a prepared outcome. It refuses live or queued work,
-retry history, and held prepared outcomes. A hold remains unresolved; the
+retry history, held prepared outcomes and owned managed-object graphs
+(`recovery-status` reports them as unsupported). A hold remains unresolved; the
 copy does not confirm a result or show that a worker or external effect stopped.
 
 Use `flow recovery-status --postgres` to obtain the source incarnation and
@@ -376,11 +429,18 @@ placement files. Domain inspection labels the copy inactive and returns no
 operator token. The copied owner and generation are historical evidence.
 Resume, claims, domain mutations and activation are refused.
 
-## Place built-in JSON objects on the same host
+## Place managed objects on the same host
 
 An ordinary required-success Python or YAML DAG can combine `--postgres`,
 `--artifact-root /absolute/private/cas` and `--placement FILE` for built-in
-JSON v1. Use a dedicated database and the same private CAS for run and
+JSON v1, explicitly trusted pickle v1, or a packaged custom codec with
+`output_codec={"id": "custom", "module": "project.codec", "version": 1}`.
+The SDK pins the installed custom codec's wheel origin, and the runner derives
+the same `decoder:…`, `project:…` and `artifact:managed` requirements as on
+SQLite ([placement rules](ordinary-placement.md)). Pickle and custom decoding
+execute trusted code; use them only with trusted producers, packages and
+artifact storage. Unconfigured and linked PostgreSQL objects remain built-in
+JSON. Use a dedicated database and the same private CAS for run and
 exact resume. See [placed JSON](local-preview.md#place-a-python-json-object-graph)
 for the command and replacement contract. The replacement verifies required
 accepted input bytes outside SQL and rechecks the exact task cut in the
@@ -405,7 +465,8 @@ If a required object is missing, use
 with `--postgres`, the original CAS root, and an independent exact backup.
 Restore reads the accepted JSON reference and codec without the source or
 placement file. It does not change SQL history or overwrite occupied corrupt
-bytes. Settled configured JSON also supports
+bytes. Restore and passive copy support configured built-in JSON only; they
+refuse pickle and custom objects. Settled configured JSON also supports
 [passive validation of an offline database load](ordinary-recovery.md#passive-validation-of-configured-postgresql-json).
 This configured route excludes activation of a loaded database, linked
 execution, and shared storage.
@@ -1065,6 +1126,7 @@ python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance
 python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --configured-acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
+python3 -B tests/installed/ordinary_fault_boundaries.py "$wheel" --backend-loss --postgres
 ```
 
 The PostgreSQL runner installs the wheel using offline `pip` in a fresh venv.
@@ -1093,6 +1155,12 @@ The configured named acknowledgment witness runs a producer past its initial
 lease, withholds the final acknowledgment, and checks replacement consumption
 of the exact named bundle. It also checks that an unconfirmed final write
 leaves the original prepared attempt held after expiry.
+The backend-loss case uses a disposable server with container storage. It
+kills the server, freezes it with `docker pause` while the body is held, and
+freezes it just as the body returns. In each case the worker publishes nothing
+and starts no dependents, and the body runs once. A gated body is stopped. After
+restart or thaw, the attempt is held and independent work completes. This is
+a same-host process fault, not a network partition, failover, or power loss.
 
 ## Limits
 

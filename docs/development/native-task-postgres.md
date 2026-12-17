@@ -946,13 +946,10 @@ dependents. The fixture checks the cursor transitions in PostgreSQL's
 statement log and the original attempts and receipts in retained state.
 The stock launcher still binds to one exact retained plan in a dedicated
 database: `run` requires a fresh database and `resume` verifies the original
-plan before dispatch. The native cross-run cursor provides candidate discovery
-for a future multi-run worker. Installed execution across runs would also need
-to resolve each discovered `(run, revision)` to its exact executable plan and
-route, then use the existing transactional claim. Neither fixture qualifies
-that installed binding, cross-run scheduling fairness, or independent hosts.
+plan before dispatch. Installed execution across several runs in one database
+uses the separate approved-run route below.
 
-### Configured scalar claim and multi-run enrollment boundary
+### Configured scalar claim and approved multi-run admission
 
 Before allocating an attempt, the configured scalar command compares the
 selected plan task's invocation, predecessor list and retry policy with the
@@ -963,50 +960,67 @@ eligibility predicates. A stale policy gives a miss; crossed or mismatching
 plan pins refuse before allocating a fence. The normal Python child and
 fenced acceptance continue to use the original plan and evidence.
 
-The private retained DB-host registrar does not provide multi-run enrollment.
-Its one plan hash and invocation are selected before launch; its replacement
-requires the original prepared object receipt and exact same-plan consumer.
-Configured placement installs or replaces the policy for one closed preview
-graph. Definition compatibility is keyed by `(task, definition)`, with
-deployment-wide task/group routes. Generic native submission retains execution
-and placement digests, not an owner approval or an executable lookup record.
-The bounded installed scalar predecessor and prepared-completion handlers
-also require an installed preview deployment and the reserved run. A list of
-private files alone would therefore supply neither owner enrollment nor a
-complete fenced worker lifecycle for multiple runs.
+**Approved runs.** One deployment operator owns plan approval for a local
+PostgreSQL database; separate untrusted plan owners are out of scope (the
+direct Python launcher is for mutually trusted code, and they would need a
+reviewed isolation and credential boundary). The route covers ordinary
+inline scalar plans of up to 64 tasks with Hold or `retry_safe` loss policy
+and data or `after` predecessors. Classified retry, deadlines, checkpoints,
+hooks, assets, objects, named outputs, resources and placement are refused.
 
-The smallest proposed complete route is an explicit, single-deployment
-operator path for reviewed inline scalar Hold plans:
+- Native run IDs are `approved:NAME` (`NAME` is 1–63 of `[a-z0-9_-]`,
+  starting alphanumeric); no reserved preview, materialization, trigger or
+  stock run uses that prefix. The revision is the plan digest, as for `run`.
+- `flow runs submit SOURCE --run NAME --postgres` installs the complete
+  invocation set of one plan atomically (generic native `submit` refuses
+  approved runs). `flow runs approve` submits if needed and inserts an
+  immutable `flow_native_v1.plan_approval` row keyed by
+  `(namespace, run, revision)` with the plan-pin digest
+  (`approved_plan_pins`: run, revision and every task's definition, input and
+  output pins, loss policy and sorted predecessors) and task count.
+  `flow runs revoke --run NAME --revision SHA256 --postgres` inserts an
+  immutable `plan_revocation` row; revocation is final for that revision.
+  `flow runs status --postgres` lists the records. The SDK has
+  `flow_sdk.local.submit_run`, `approve_run`, `revoke_run`, `approved_runs`
+  and `work_approved_runs`. A database used this way holds only approved
+  runs: stock `run`/`resume` refuse it and approval refuses a stock database
+  or a second revision of a run.
+- `flow runs work --plan NAME SOURCE ... --postgres --workers N` resolves at
+  most eight operator-supplied plans to their exact graphs and pins. Workers
+  use the bounded 32-candidate cursor over all runs, the durable expiry scan
+  and the separate renewal and acceptance owners of the stock scalar worker.
+  A ready key only selects one of the supplied plans; it never supplies a
+  path or digest.
+- Every claim of an `approved:` run, by any route, runs
+  `plan_approval::require_current` under the active deployment lock and
+  before the placement and invocation locks: it share-locks the approval row,
+  compares the worker's pin digest, then checks for a revocation in a fresh
+  statement. Revocation locks the row `FOR UPDATE` first, so a claim either
+  commits before the revocation or observes it. Missing or revoked approval
+  is `Error::NotApproved` and changed pins are `Conflict`; neither allocates
+  an attempt. The exact pin comparison under the invocation lock follows.
+  An attempt admitted before revocation keeps its fence and may complete;
+  approval governs admission only. The worker reports a refused run and stops
+  considering it.
+- Acceptance retains the exact envelope first, as on the stock route
+  (`attempt_preview_completion_v2` admits approved runs). Expiry of a
+  `retry_safe` attempt without a retained envelope makes it ready at the next
+  epoch; Hold, or a retained envelope, holds it.
+- Inactive restore keeps both tables and validates that every approval pins
+  exactly its retained invocations (count and recomputed digest), carries the
+  deployment namespace, and that no approved-route attempt exists without an
+  approval. Rows can be appended but never updated, deleted or truncated
+  (`protect_plan_approval` triggers, checked by the format probe).
 
-1. Plan approvers supply an exact immutable record per
-   `(namespace, run, revision)` with raw plan digest, decoder/route and
-   approved task placement pins. A deployment operator authorizes those
-   records for a bound deployment incarnation and placement-policy revision.
-   Decide who can approve and revoke each run and how readers obtain the
-   current grant before introducing the path. Start with one deployment
-   operator responsible for policy, and refuse conflicting task/group
-   rules rather than combining separate owners' policy declarations.
-2. The resolver uses only approved records in a bounded operator-supplied
-   set. It can reuse owner-private file reads, raw digest verification,
-   `Plan::read_ordinary_postgres`, `Plan::digest` and the existing
-   task/input/predecessor lowering. The lowering needs an explicit approved
-   run identity; stock lowering continues to use `local-preview-v1`.
-   Missing or changed bytes, crossed run/revision, unsupported routes, and
-   a stale deployment or policy never reach claim. A ready key cannot
-   supply a pathname or a plan digest.
-3. The bounded worker reuses candidate paging, the exact comparison under
-   the claim lock, native eligibility, separate renewal, and the ordinary
-   Python child contract. It also needs a bounded predecessor reader and a
-   prepared acceptance/readback path for those exact non-preview invocation
-   and deployment identities. Preserve verification of predecessor commits,
-   outcomes, and result bytes, including refusal of crossed receipts.
-4. Retain approvals and plan bytes for the supported replay window. If the
-   deployment uses private files for custody, availability of those original
-   bytes and a fresh grant must be required after restoration under a new
-   incarnation. If PostgreSQL owns the records instead, define their
-   immutable submission and inactive-restore checks together. The current
-   direct Python launcher is for mutually trusted code; separate untrusted
-   plan owners require a reviewed isolation and credential boundary.
+`approved_runs_admit_only_under_a_current_exact_approval` (in
+`approved_runs_postgres`) covers never-approved, generic-bypass, changed-pin,
+revoked and revocation-racing claims with no attempt; two runs claimed by two
+workers; retry-safe recovery at epoch 2 with a late original fence refused,
+Hold at epoch 1; a newly unblocked child missed by the continuing cursor and
+found by a fresh sweep; immutability; and inactive restore validation,
+including refusal of an approval that does not match the retained invocations.
+`tests/installed/ordinary_postgres_approved_runs.py "$wheel"` runs the same
+journey through the installed CLI and SDK.
 
 The present `flow run` and `flow resume` continue to use one dedicated
 database for one retained graph.

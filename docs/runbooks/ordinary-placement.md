@@ -37,8 +37,10 @@ configuration as a dictionary: `flow_sdk.run("dag.py", "run.sqlite",
 placement=config)` or `flow_sdk.resume("dag.py", "run.sqlite", placement=config)`.
 The configuration chooses the local workers; do not combine it with `--workers`.
 Both local backends can also use these rules with a
-[Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph).
-Trusted pickle v1 handoff can also use placement on local SQLite.
+[Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph),
+trusted pickle v1 handoff, or a packaged custom codec with a pinned installed
+origin. On dedicated PostgreSQL, the same placed object graph can also use
+[owned domains](postgres-preview.md#own-fixed-scheduling-domains).
 Local SQLite and dedicated Unix-socket PostgreSQL also support placement on a fresh
 [stock named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite)
 with two required JSON v1 slots and one or two scalar consumers. If two
@@ -46,8 +48,17 @@ consumers are present, they select distinct slots. Use a private local artifact
 root; mixed named codecs, shared workers, and versioned S3 are outside this route.
 
 - A route applies recursively to its group and names alternative slots. Tasks
-  without a route may use any compatible slot. Conflicting inherited routes,
-  unknown references and cycles are rejected. Groups route tasks, not assets.
+  without a route may use any compatible slot. Groups route tasks, not assets.
+  When several groups route one task differently, the configuration is
+  refused with every contradiction listed (task, groups and their slots); the
+  routes are never unioned. Resolve the overlap explicitly with
+  `"task_routes": {"load": ["loader"]}`: a task route takes precedence over
+  every inherited group route. Identical inherited routes coalesce. Unknown
+  group or task references and group cycles are refused with the offending
+  name.
+- Set `"strict_routes": true` to require explicit coverage: every task needs a
+  task or group route, and the refusal lists each task without one. Without
+  it, unrouted tasks use shared mode.
 - Each profile's `allow` and `exclude` is an object with optional `tasks` (task
   names) and `groups` (objects with a group `name` and an explicit `scope`).
   `"direct"` selects only that group's own tasks; `"recursive"` also includes
@@ -322,7 +333,8 @@ without rerunning the producer or changing the sibling's receipt.
 For a fresh ordinary Python or YAML DAG with scalar outputs or supported
 object handoff, set `"retain_offline": true` at the top level of the placement
 file (or `"retain_offline": True` in the SDK dictionary). This works on SQLite
-and the dedicated local PostgreSQL socket, with pickle limited to SQLite.
+and the dedicated local PostgreSQL socket, including trusted pickle and
+packaged custom codecs.
 For objects, supply a private local `--artifact-root` (`artifact_root` in the
 SDK). Checkpoints and assets are
 outside this option. A task must still have a compatible configured profile;
@@ -406,6 +418,15 @@ profile's declared `online` flag, and hard-policy `reasons`, such as
 make them incompatible. An offline but compatible profile is not a routing
 conflict. The query also works when no profile could run a task.
 
+Contradictory routes, missing strict coverage and invalid group references
+are refused by the query with the same explanation that `flow run` gives. With
+owned `domains`, a domain whose members have no common hard-eligible profile
+(online or offline) is refused as **impossible configuration**, listing each
+profile and the members it cannot run; a named owner slot outside the common
+set lists its missing members and the profiles that could own the domain. A
+compatible offline owner is valid and leaves the domain queued. These
+refusals happen before a database is opened.
+
 Use the same fresh placement configuration you would provide to `flow run`
 on SQLite or local PostgreSQL, without `expected_revision`. The query does
 not open a database, import task source, start a worker, measure liveness or
@@ -429,7 +450,9 @@ snapshot. The response distinguishes registered workers from offline declaration
 
 - `current_workers` lists the head's registered incarnations and logical slots.
   `compatible_registered_workers` lists the incarnation IDs from that list
-  that satisfy the task's retained hard placement rules.
+  that satisfy the task's retained hard placement rules, and
+  `registered_workers` explains every one of them with `compatible` and the
+  hard-policy `reasons` that exclude the others.
 - `offline_profiles` lists declared offline slots (`worker_slot`), with a
   `compatible` flag and the same hard-policy `reasons` used by `flow explain`.
   These slots have no registered incarnation under that policy.
@@ -447,6 +470,23 @@ report process liveness or whether the task is ready to dispatch.
 Replacement may change the incarnation while keeping the logical slot; each
 attempt keeps the identity it was admitted with. Offline profiles shown by
 discovery come from the current revision.
+
+To ask the other direction, which retained tasks one registered worker can
+execute, pass its incarnation:
+
+```sh
+flow discover-placement --worker "$WORKER_INCARNATION" --db run.sqlite
+```
+
+The versioned JSON has `worker_incarnation`, `worker_slot`, the current
+`placement_revision`, `accepted` (whether the current policy accepts this
+incarnation for new claims) and one `tasks` row per retained task in name
+order with the exact `invocation`, `definition` and this worker's own
+`attempts` (`attempt`, `attempt_epoch`, original `placement_revision`). For an
+accepted worker each row also has `compatible` and `reasons`. A replaced
+incarnation reports `accepted: false` and only its own admissions. All rows
+come from one read-only snapshot. An unregistered incarnation fails without a
+report. The SDK call is `flow_sdk.local.discover_worker_placement()`.
 
 ### Inspect the current policy after launch
 
@@ -601,6 +641,12 @@ Use `--definition-update` for the focused exact worker support, offline
 distinction and original-fence replacement journey.
 Use `--drain-failover` for the drain, capability update, explicit revocation,
 hard pin and failover journeys on either backend.
+For explicit task routes over overlapping groups, explained contradictory
+routes, strict and owned-domain coverage, both retained query directions, a
+cross-route dependency and two concurrent replacements racing on one revision
+while a task is admitted, run
+`python3 -B tests/installed/ordinary_placement_routes.py /absolute/path/to/preview.whl`
+and again with `--postgres` (which adds the owned-domain refusal).
 For same-slot replacement, duplicate-launch refusal, and restart of a stopped
 cohort, run `python3 -B tests/installed/ordinary_worker_registration.py
 /absolute/path/to/preview.whl` with the wheel's matching CPython. Run again with
@@ -610,7 +656,8 @@ admit work after same-slot replacement.
 For derived object requirements, run
 `python3 -B tests/installed/ordinary_object_capabilities.py /absolute/path/to/preview.whl`
 (SQLite pickle decoder, artifact access and custom codec project) and again
-with `--postgres` (built-in JSON on a private PostgreSQL 16 server).
+with `--postgres` (JSON and pickle decoders, artifact access and the custom
+codec project on a private PostgreSQL 16 server).
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
 For the focused stock SQLite named JSON preference, epoch-zero and exact

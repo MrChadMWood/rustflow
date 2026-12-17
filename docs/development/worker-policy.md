@@ -77,16 +77,42 @@ reported offline. `QualifiedOnline` means one or more common profiles are
 reported online. Changing only availability cannot change any hard reason.
 
 This pure report does not resolve live registrations, set queue state, select
-an owner, or authorize dispatch. The existing ordinary local preflight still
-refuses rather than durably queues offline work. To complete WP07, a future
-owned-domain path must obtain the complete candidate cohort and availability
-from trusted deployment inputs and demonstrate durable queueing while common
-capacity is offline, followed by admission under current owner and task fences.
+an owner, or authorize dispatch.
 
-### Fixed owned domains for native PostgreSQL scalar admission
+The installed ordinary runner explains configured coverage before it opens a
+store (`crates/flow-cli/src/bin/local_preview/placement.rs`). It lists every
+task with contradictory inherited routes (task, groups and slots), every task
+without a route under `strict_routes`, and the offending name for unknown
+group references and cycles. For PostgreSQL owned domains it runs
+`explain_domain_coverage` over the complete authored cohort, online and
+offline: an `Impossible` domain is refused with each profile's blocking
+reasons per member, and an owner slot outside the common profiles is refused
+with the profiles that could own the domain. `flow explain` gives the same
+refusals. A compatible offline owner leaves the domain queued, and in shared
+mode `retain_offline` durably queues eligible offline-only work at epoch zero
+(see the [runbook](../runbooks/ordinary-placement.md#retain-work-for-offline-profiles)).
+
+### Explicit resolution of overlapping routes (WP18)
+
+The installed configuration's `task_routes` map is the explicit resolution for
+overlapping group routes: it becomes the snapshot's `task_routes`, which
+`HardPolicy::compile` applies before any inherited group route, so claims on
+both backends enforce it. `strict_routes` sets `require_explicit_routes`.
+Policy replacement uses the existing compare-and-set on the placement head:
+of two concurrent replacements expecting the same revision exactly one
+installs, the other is refused without registering workers, and an attempt
+admitted under the earlier revision completes on its own fence.
+
+### Fixed owned domains for native PostgreSQL admission
 
 `PostgresTasks::configure_owned_local_preview` installs a fresh scalar graph
-and its accepted placement policy in one transaction. Each `DomainSpec` selects
+and its accepted placement policy in one transaction.
+`configure_owned_local_objects` does the same for a fresh local managed-object
+graph. It installs the same object plan, input pins and per-task bindings,
+including the derived decoder, project and artifact-access labels, as shared
+placed objects. Ordinary scalar, JSON, trusted pickle and pinned custom results
+then share one claim, artifact verification, acceptance and recovery path;
+only the admitting grant differs. Owned domains add no object route. Each `DomainSpec` selects
 tasks through the existing task/group selectors and names an initial logical
 owner slot. Every invocation must belong to exactly one domain in owned mode.
 The placement backend uses `explain_domain_coverage` over exact definition
@@ -119,9 +145,14 @@ ordinary meaning; a retained attempt that expires settles through ordinary
 recovery, so a hold stays held. The operator can read the domain after an
 uncertain reply.
 
-The [installed owned scalar route](../runbooks/postgres-preview.md#own-fixed-scalar-scheduling-domains)
+The [installed owned route](../runbooks/postgres-preview.md#own-fixed-scheduling-domains)
 reopens the exact retained plan, domain selections, initial logical slots and
-accepted profiles. It captures the applied grants once for its cohort. A
+accepted profiles. For an object graph, `reopen_owned_local_objects` also
+checks the exact retained object plan and returns the task cut. The runner
+verifies any required accepted object bytes in the artifact root before a
+worker claims. A retained attempt of an object task publishes its encoded bytes
+on its own fence. The bytes are verified before the single acceptance, and a
+second result on that fence is refused. It captures the applied grants once for its cohort. A
 drained or replaced cohort cannot acquire the new grant by refreshing its
 ready list. Source-free operator commands bind edits to an inspected deployment
 incarnation, placement revision, domain and generation.
@@ -362,7 +393,8 @@ covers derived object requirements: a slot withholding the pickle or JSON
 decoder runs the producer while the consumer stays ready at epoch zero with an
 explained `missing_capability` denial, then a compatible peer takes its first
 attempt; a slot without the custom codec's project or without artifact access
-is explained the same way. Neither covers independent hosts or task-domain
+is explained the same way. Both backends cover JSON, trusted pickle and the
+pinned custom codec project. Neither covers independent hosts or task-domain
 ownership.
 
 ### Drain, revocation and hard-pin failover in configured mode (WP10, WP12)
@@ -410,6 +442,19 @@ RUSTFLOW_TEST_POSTGRES_WORKER_REPLACEMENT='<fresh disposable PostgreSQL connecti
 ```
 
 ## Retained pair inspection and runtime pin authority (WP06)
+
+Retained discovery answers both directions from one read snapshot.
+`discover_local_preview_placements` (SQLite and PostgreSQL) reads every task
+of the configured graph, or one selected task, at the current head. For each
+task `PolicySnapshot::discover_task` returns `registered_workers`, the hard
+result and reasons for every accepted incarnation, alongside the existing
+compatible list and offline profiles. The installed
+`flow discover-placement --worker INCARNATION` projects those rows onto one
+registered incarnation, with its own admitted attempts; a replaced incarnation
+is reported as not accepted. Runtime pins remain `unknown` as described below:
+these queries explain definition support, routes, allow-lists, exclusions and
+capability labels (including derived decoder, project and artifact-access
+labels), not observed runtimes.
 
 The native SQLite `SqliteTaskStore::explain_retained_placement(id,
 worker_incarnation)` reads one snapshot on an attached store, including one

@@ -260,10 +260,11 @@ CREATE TABLE flow_native_v1.attempt (
     ),
     retry_recorded_ms bigint,
     retry_eligible_ms bigint,
-    preview_completion bytea CONSTRAINT attempt_preview_completion_v1 CHECK (
+    preview_completion bytea CONSTRAINT attempt_preview_completion_v2 CHECK (
         preview_completion IS NULL OR (
             octet_length(preview_completion) BETWEEN 1 AND 98304
-            AND run IN ('local-preview-v1', 'local-materialization-v1')
+            AND (run IN ('local-preview-v1', 'local-materialization-v1')
+                 OR run ~ '^approved:[a-z0-9][a-z0-9_-]{0,62}$')
             AND state IN ('active', 'complete', 'held')
         )
     ),
@@ -354,3 +355,42 @@ CREATE TABLE flow_native_v1.consumed_input (
     PRIMARY KEY (scope, materialization)
 );
 CREATE INDEX consumed_input_commit ON flow_native_v1.consumed_input (commit_id);
+
+-- Operator approval of one exact ordinary plan per (namespace, run, revision).
+-- Rows are immutable; a revocation is a separate immutable row. Claims of an
+-- approved run read the current, unrevoked approval under the claim locks.
+CREATE TABLE flow_native_v1.plan_approval (
+    namespace text COLLATE "C" NOT NULL CHECK (namespace ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    run text COLLATE "C" NOT NULL CHECK (run ~ '^approved:[a-z0-9][a-z0-9_-]{0,62}$'),
+    revision text COLLATE "C" NOT NULL CHECK (revision ~ '^sha256:[a-f0-9]{64}$'),
+    plan_pins text COLLATE "C" NOT NULL CHECK (plan_pins ~ '^sha256:[a-f0-9]{64}$'),
+    task_count integer NOT NULL CHECK (task_count BETWEEN 1 AND 64),
+    approved_in text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+    approved_at_ms bigint NOT NULL CHECK (approved_at_ms > 0),
+    CONSTRAINT plan_approval_v1 PRIMARY KEY (namespace, run, revision)
+);
+
+CREATE TABLE flow_native_v1.plan_revocation (
+    namespace text COLLATE "C" NOT NULL,
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    revoked_in text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+    revoked_at_ms bigint NOT NULL CHECK (revoked_at_ms > 0),
+    CONSTRAINT plan_revocation_v1 PRIMARY KEY (namespace, run, revision),
+    FOREIGN KEY (namespace, run, revision) REFERENCES flow_native_v1.plan_approval
+);
+
+CREATE FUNCTION flow_native_v1.protect_plan_approval() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'plan approval records are immutable';
+END;
+$$;
+CREATE TRIGGER protect_plan_approval BEFORE UPDATE OR DELETE OR TRUNCATE
+ON flow_native_v1.plan_approval FOR EACH STATEMENT
+EXECUTE FUNCTION flow_native_v1.protect_plan_approval();
+ALTER TABLE flow_native_v1.plan_approval ENABLE ALWAYS TRIGGER protect_plan_approval;
+CREATE TRIGGER protect_plan_revocation BEFORE UPDATE OR DELETE OR TRUNCATE
+ON flow_native_v1.plan_revocation FOR EACH STATEMENT
+EXECUTE FUNCTION flow_native_v1.protect_plan_approval();
+ALTER TABLE flow_native_v1.plan_revocation ENABLE ALWAYS TRIGGER protect_plan_revocation;

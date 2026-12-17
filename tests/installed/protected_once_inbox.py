@@ -6,6 +6,12 @@ and a lost delivery is held through `flow capture append-inbox-recover`;
 the append-once-per-materialization policy derives the protected operation from
 the destination scope and the exact accepted materialization. Native state is
 read only, through a separate read-only SQLite connection.
+
+It then settles held deliveries with the installed operator resolution
+(`flow recovery serve-inbox-once` / `reconcile-inbox`, `serve-seal-once` /
+`seal-non-start`, and the matching `flow_sdk` calls): a SIGKILLed delivery
+whose inbox application committed reconciles to its original receipt, after
+which distinct work is admitted on that scope and repeats stay refused.
 """
 
 import argparse
@@ -101,9 +107,15 @@ def journey(root, flow, env):
         return native("""SELECT revision, state, epoch FROM invocation
                           WHERE run = 'sealed-json-append-inbox-v1' ORDER BY revision""")
 
-    def recovery(*args):
+    def recovery(*args, refused=None):
         result = subprocess.run([flow, "recovery", *args, "--json"], cwd=root, env=env,
                                 capture_output=True, timeout=120, check=False)
+        if refused is not None:
+            envelope = json.loads(result.stdout) if result.stdout else {}
+            require(result.returncode != 0
+                    and (envelope.get("error") or {}).get("code") == refused,
+                    f"flow recovery {args[0]} was not refused with {refused}: {result.stdout!r}")
+            return None
         require(result.returncode == 0 and not result.stderr,
                 f"flow recovery {args[0]} failed: {result.stdout!r} {result.stderr!r}")
         envelope = json.loads(result.stdout)
@@ -143,6 +155,8 @@ def journey(root, flow, env):
     b3 = poll("b3", "2026-11-03", 7)
     b4 = poll("b4", "2026-11-04", 11)
     b5 = poll("b5", "2026-11-05", 13)
+    b6 = poll("b6", "2026-11-06", 17)
+    b7 = poll("b7", "2026-11-07", 19)
 
     # R32-P31 / R32-W19: a completed once-only operation is requested again.
     production = Inbox(capture, "production")
@@ -240,11 +254,62 @@ def journey(root, flow, env):
     # Independent B5 progresses on a nonoverlapping target while B3 is unresolved.
     independent = Inbox(capture, "independent")
     independent.record(*b5)
+
+    # A second lost delivery whose inbox application commits before its
+    # worker is SIGKILLed, i.e. before native completion. The test takes the
+    # native write lock while the delivery waits on the inbox, so the kill
+    # lands deterministically between the destination commit and completion.
+    applied = Inbox(capture, "applied")
+    before = attempts()
+    blocker = sqlite3.connect(applied.destination, isolation_level=None, timeout=0)
+    blocker.execute("BEGIN EXCLUSIVE")
+    native_lock = None
+    lost6 = subprocess.Popen(applied.argv(*b6), cwd=root, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while (not [row for row in attempts() if row not in before and row[3] == "authorized"]
+               and time.monotonic() < deadline):
+            require(lost6.poll() is None, "applied delivery exited before it was authorized")
+            time.sleep(0.01)
+        native_lock = sqlite3.connect(native_db, isolation_level=None, timeout=10)
+        native_lock.execute("BEGIN IMMEDIATE")
+        blocker.execute("ROLLBACK")
+        while not applied.rows() and time.monotonic() < deadline:
+            require(lost6.poll() is None, "applied delivery exited before its inbox commit")
+            time.sleep(0.01)
+        require(len(applied.rows()) == 1, "the inbox application never committed")
+        require(lost6.poll() is None, "the applied delivery finished before the kill")
+        os.killpg(lost6.pid, signal.SIGKILL)
+        stdout, _ = lost6.communicate(timeout=10)
+        require(not stdout, "the applied lost delivery reported a receipt")
+    finally:
+        if lost6.poll() is None:
+            os.killpg(lost6.pid, signal.SIGKILL)
+            lost6.communicate(timeout=10)
+        if native_lock is not None:
+            if native_lock.in_transaction:
+                native_lock.execute("ROLLBACK")
+            native_lock.close()
+        if blocker.in_transaction:
+            blocker.execute("ROLLBACK")
+        blocker.close()
+    [applied_attempt] = [row for row in attempts() if row not in before]
+    require(applied_attempt[1:4] == (1, "dispatch", "authorized")
+            and [row[0] for row in applied.rows()] == b6[1]["materializations"],
+            f"the applied delivery was not left admitted with one inbox append: {applied_attempt}")
+    applied.record(*b6, code=2)
+    applied.record(*b7, code=2)
+
     lost_state = (attempts(), reservations(), invocations())
-    while time.time() * 1000 <= native(
-        f"SELECT deadline FROM attempt WHERE revision = '{original[0]}' AND epoch = 1"
-    )[0][0] + 200:
-        time.sleep(0.5)
+
+    def expire(revision):
+        while time.time() * 1000 <= native(
+            f"SELECT deadline FROM attempt WHERE revision = '{revision}' AND epoch = 1"
+        )[0][0] + 200:
+            time.sleep(0.5)
+
+    expire(original[0])
     refuse_held("after lease expiry")
     [still] = [row for row in attempts() if row[0] == original[0]]
     require(still == original, "lease expiry changed the original attempt or added an epoch")
@@ -284,6 +349,183 @@ def journey(root, flow, env):
           " (epoch 1, reservation retained, listed), recovery idempotent, no second dispatch")
     print("P30 held scope: repeat, new B4 operation and B3 via a fresh target refused before and"
           " after expiry and after recovery; independent B5 admitted")
+
+    resolve_held(root, flow, env, capture, deployment, native_db, recovery, attempts,
+                 held, hold, (b3, b4), applied, (b6, b7), lambda: expire(applied_attempt[0]))
+
+
+def resolve_held(root, flow, env, capture, deployment, native_db, recovery, attempts,
+                 held, hold, b34, applied, b67, expire_applied):
+    """Installed operator resolution of held append-inbox deliveries."""
+    b3, b4 = b34
+    b6, b7 = b67
+    python = flow.parent / "python"
+    uid = os.geteuid()
+    operator = root / "operator"
+    operator.mkdir(mode=0o700)
+    socket = operator / "recovery.sock"
+
+    def grant(inbox, held_report, name, extra=None):
+        document = {
+            "version": 1, "socket": str(socket), "native_db": str(native_db), "peer_uid": uid,
+            "actor": "inbox-operator", "reason": name, **deployment,
+            **held_report["invocation"],
+            "writes": [{"kind": "resource", "name": inbox.binding["target_incarnation"]}],
+        }
+        if extra is None:
+            document["inbox_db"] = str(inbox.destination)
+            document["destination_scope"] = held_report["destination_scope"]
+        else:
+            document.update(extra)
+        config = operator / f"{name}.json"
+        config.unlink(missing_ok=True)
+        return private_file(config, canonical(document))
+
+    def serve(service, config):
+        listener = subprocess.Popen([flow, "recovery", service, config, "--json"], cwd=root,
+                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 30
+        while not socket.is_socket() and time.monotonic() < deadline:
+            if listener.poll() is not None:
+                require(False, f"{service} exited before listening: {listener.communicate()}")
+            time.sleep(0.02)
+        require(socket.is_socket(), f"{service} did not listen")
+        return listener
+
+    def served(listener):
+        stdout, _ = listener.communicate(timeout=60)
+        require(listener.returncode == 0 and json.loads(stdout)["data"] == {"served": True},
+                f"operator service did not report a served request: {stdout!r}")
+        require(not socket.exists(), "the operator service left its socket behind")
+
+    def selector(held_report, generation=None):
+        invocation = held_report["invocation"]
+        return [str(socket), str(uid), deployment["namespace"], deployment["incarnation"],
+                invocation["run"], invocation["revision"], invocation["task"],
+                held_report["hold"]["attempt"],
+                str(generation or held_report["hold_generation"])]
+
+    def sdk(call, held_report, history):
+        invocation = held_report["invocation"]
+        script = """
+import json, sys
+from flow_sdk import (DispatchSealUnknown, InboxHoldSelector, NativeCommandError,
+                      ReconciliationUnknown, inbox_reconciliation_history, dispatch_seal_history,
+                      reconcile_inbox, seal_non_start)
+call, history, flow, socket, uid, db, *keys, generation = sys.argv[1:]
+selector = InboxHoldSelector(*keys, int(generation))
+operation = {"reconcile": reconcile_inbox, "seal": seal_non_start}[call]
+try:
+    operation(socket, int(uid), selector, native_executable=flow)
+    outcome = "ok"
+except (ReconciliationUnknown, DispatchSealUnknown):
+    outcome = "unknown"
+except NativeCommandError as error:
+    outcome = str(error)
+read = {"reconciliation": inbox_reconciliation_history, "seal": dispatch_seal_history}[history]
+print(json.dumps({"outcome": outcome,
+                  "history": read(db, *keys[2:5], native_executable=flow)}))
+"""
+        result = subprocess.run(
+            [python, "-I", "-B", "-c", script, call, history, flow, socket, str(uid), native_db,
+             deployment["namespace"], deployment["incarnation"], invocation["run"],
+             invocation["revision"], invocation["task"], held_report["hold"]["attempt"],
+             str(held_report["hold_generation"])],
+            cwd=root, env=env, capture_output=True, timeout=120, check=False)
+        require(result.returncode == 0, f"SDK {call} failed: {result.stdout!r} {result.stderr!r}")
+        return json.loads(result.stdout)
+
+    def ids(held_report):
+        return [held_report["invocation"][key] for key in ("run", "revision", "task")]
+
+    def held_unchanged(label, inbox, plan_report_hold, rows):
+        plan, report, held_report = plan_report_hold
+        require(inbox.recover(plan, report) == held_report, f"{label}: the hold changed")
+        require(inbox.rows() == rows, f"{label}: the inbox changed")
+
+    # The authorized, undelivered B3 cannot be sealed as non-start (its gate
+    # was authorized) and cannot be reconciled (the inbox holds no delivery).
+    # The seal service reports any native refusal as unconfirmed by design;
+    # the documented follow-up is a passive seal read, which shows no seal.
+    held_report = held.recover(*b3)
+    require(held_report == hold and "destination_scope" in held_report,
+            f"held B3 did not report its hold and destination scope: {held_report}")
+    seal = {"seal": {"attempt": held_report["hold"]["attempt"],
+                     "hold_generation": held_report["hold_generation"], "epoch": 1,
+                     "hold_reason": "prior_dispatch_unresolved"}}
+    listener = serve("serve-seal-once", grant(held, held_report, "seal-b3", seal))
+    recovery("seal-non-start", *selector(held_report),
+             refused="DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY")
+    served(listener)
+    listener = serve("serve-seal-once", grant(held, held_report, "seal-b3", seal))
+    result = sdk("seal", held_report, "seal")
+    require(result == {"outcome": "unknown", "history": None},
+            f"SDK sealed an authorized gate or reported history: {result}")
+    served(listener)
+    listener = serve("serve-inbox-once", grant(held, held_report, "reconcile-b3"))
+    recovery("reconcile-inbox", *selector(held_report), refused="UNRESOLVED_DESTINATION")
+    served(listener)
+    held_unchanged("refused B3 resolution", held, (*b3, held_report), [])
+    identity = ids(held_report)
+    require(recovery("seal", native_db, *identity)["found"] is False
+            and recovery("reconciliation", native_db, *identity)["found"] is False,
+            "a refused resolution left a seal or reconciliation record")
+    held.record(*b3, code=2)
+    held.record(*b4, code=2)
+    print("Installed resolution: authorized undelivered B3: seal-non-start (CLI and SDK) leaves"
+          " no seal, reconcile-inbox refused UNRESOLVED_DESTINATION; hold, scope, inbox unchanged")
+
+    # The SIGKILLed B6 whose inbox application committed: after lease expiry
+    # it is held, then reconciliation proves the original application and
+    # settles the hold with the original attempt's receipt.
+    expire_applied()
+    applied_hold = applied.recover(*b6)
+    require(applied_hold["status"] == "held" and applied_hold["hold"]["epoch"] == 1
+            and applied_hold["hold"]["reason"] == "prior_dispatch_unresolved",
+            f"the applied lost delivery was not held: {applied_hold}")
+    rows = applied.rows()
+    applied.record(*b6, code=2)
+    applied.record(*b7, code=2)
+    listener = serve("serve-inbox-once", grant(applied, applied_hold, "reconcile-b6"))
+    recovery("reconcile-inbox", *selector(applied_hold, applied_hold["hold_generation"] + 1),
+             refused="STALE_RECOVERY_SELECTION")
+    served(listener)
+    held_unchanged("stale reconciliation selector", applied, (*b6, applied_hold), rows)
+    listener = serve("serve-inbox-once", grant(applied, applied_hold, "reconcile-b6"))
+    result = sdk("reconcile", applied_hold, "reconciliation")
+    served(listener)
+    audit = result["history"]
+    require(result["outcome"] == "ok" and audit is not None
+            and audit["original"]["summary"]["attempt"] == applied_hold["hold"]["attempt"]
+            and audit["actor"] == "inbox-operator" and audit["reason"] == "reconcile-b6",
+            f"SDK reconciliation did not settle the original attempt: {result}")
+    read = recovery("reconciliation", native_db, *ids(applied_hold))
+    require(read == {"invocation": applied_hold["invocation"], "found": True, "record": audit},
+            f"flow recovery reconciliation did not read the SDK-recorded audit: {read} {audit}")
+    receipt = applied.record(*b6)
+    fence = receipt["receipt"]["completion"]["fence"]
+    require(fence["attempt"] == applied_hold["hold"]["attempt"] and fence["epoch"] == 1
+            and receipt["receipt"] == audit["receipt"] and applied.rows() == rows,
+            f"B6 did not replay the original attempt's receipt: {receipt}")
+    require(applied.recover(*b6) == receipt and applied.record(*b6) == receipt,
+            "recovery or a repeated record did not return the original receipt")
+    require(recovery("hold", native_db, *ids(applied_hold))["found"] is False,
+            "the reconciled hold is still reported")
+    # The scope now admits distinct work; the reconciled operation stays once-only.
+    distinct = applied.record(*b7)
+    require(distinct["receipt"] != receipt["receipt"] and len(applied.rows()) == 2,
+            "distinct B7 was not admitted once after reconciliation")
+    require(applied.record(*b6) == receipt and len(applied.rows()) == 2,
+            "B6 became repeatable after distinct work completed")
+    elsewhere = Inbox(capture, "applied-rebound")
+    settled = attempts()
+    elsewhere.record(*b6, code=2)
+    require(attempts() == settled and elsewhere.rows() == [],
+            "a fresh target incarnation repeated reconciled B6")
+    held.record(*b3, code=2)
+    print("Installed resolution: SIGKILLed lease-expired B6 with a committed inbox append"
+          " reconciled (SDK, read by CLI) to the original receipt; distinct B7 admitted;"
+          " B6 repeats replay or are refused; B3 stays held")
 
 
 def main():

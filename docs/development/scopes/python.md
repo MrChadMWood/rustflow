@@ -718,7 +718,11 @@ except ReconciliationUnknown:
 ```
 
 Both functions accept an optional `native_executable` path. Use only a trusted
-installation. A definitive service refusal raises `NativeCommandError`.
+installation. The stock local preview wheel ships `reconcile_inbox`,
+`seal_non_start`, `inbox_reconciliation_history`, `dispatch_seal_history` and
+`InboxHoldSelector` from `flow_sdk`; its `flow` console provides the matching
+SQLite services and reads (see
+[settling a held inbox delivery](../../runbooks/local-preview.md#settle-a-held-inbox-delivery)). A definitive service refusal raises `NativeCommandError`.
 Transport failures after possible submission, timeouts, and unusable mutation
 responses raise `ReconciliationUnknown`; the SDK does not resubmit. History is
 a separate read-only call and does not provide mutation or repeat authority.
@@ -729,7 +733,9 @@ Call `stop_and_release_inbox(stop_socket, server_uid, selector)` with the same
 `InboxHoldSelector` type but the [separately authorized stop endpoint](runtime.md#assessed-inbox-stop-and-exclusion-release).
 Success means exclusion was released, not that the executor never started or
 that another attempt is permitted. `InboxDeliveryWon` leaves the hold in place
-for separate reconciliation. For `InboxReleaseUnknown`, use
+for separate reconciliation. `INBOX_RELEASE_ROUTE_REFUSED` (a plain
+`NativeCommandError`) is definite: the hold's route, such as a gated original,
+never takes an assessed release, and nothing was written. For `InboxReleaseUnknown`, use
 `inbox_release_history(native_db, run, revision, task)` and compare the recorded
 authority, attempt and generation. Missing history does not establish that the
 inbox stop failed. The SDK never automatically resubmits or switches actions.

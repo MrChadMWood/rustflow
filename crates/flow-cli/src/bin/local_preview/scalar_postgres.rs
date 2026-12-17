@@ -1,15 +1,16 @@
 //! Dedicated Unix-socket owners for ordinary scalar and placed execution.
 
 use super::{
-    CohortMember, Error, Graph, Mode, Preparation, Publication, Result, Workers,
+    CohortMember, Error, Graph, Mode, ObjectPreflight, Plan, Preparation, Publication, Result,
+    Workers,
     admission::{Limits, LocalAdmission},
-    all_succeeded,
+    all_succeeded, artifact_store,
     child::LEASE_MS,
     lease::{
         Window,
         postgres::{CONTROL_FDS, EXCHANGE_BUDGET, ReservedControl},
     },
-    placement, postgres_cohort, report, run_postgres_workers,
+    placement, postgres_cohort, preflight_objects, report, run_postgres_workers,
     store::SocketEndpoint,
 };
 use flow_model::{
@@ -52,50 +53,87 @@ pub(super) enum Route {
     Bytes,
     PlacedScalar,
     PlacedCheckpoint,
-    Json { placed: bool },
+    Json {
+        placed: bool,
+    },
+    /// Operator-approved ordinary runs in one shared local database.
+    Approved,
 }
 
 pub(super) fn run_owned(
     endpoint: &SocketEndpoint,
     python: &Path,
     mode: Mode,
-    graph: &Graph<'_>,
+    (graph, plan, artifact_root): (&Graph<'_>, &Plan, Option<&Path>),
     config: &placement::Prepared,
 ) -> Result<u8> {
     let tasks = graph.submissions();
     let domains = config.domains.as_ref().ok_or(Error::Contract)?;
-    let (store, revision) = match mode {
+    // An owned object graph uses the same retained object plan, input pins,
+    // claims, artifact verification and acceptance as shared placed objects.
+    let objects = graph.objects.as_ref();
+    let inputs = objects.map(|_| graph.input_bindings());
+    let (store, revision, cas) = match mode {
         Mode::Run => {
-            PostgresTasks::validate_owned_local_preview(
+            PostgresTasks::validate_owned_local_objects(
                 &tasks,
                 &config.bindings,
                 &config.snapshot,
                 domains,
+                objects,
             )
             .map_err(|_| Error::PlacementConfig)?;
+            if objects.is_some() {
+                endpoint.require_fresh()?;
+            }
+            let cas = artifact_store(plan, artifact_root, true)?;
             let mut store = endpoint.initialize()?;
-            let (revision, _) = store
-                .configure_owned_local_preview(&tasks, &config.bindings, &config.snapshot, domains)
-                .map_err(|_| Error::PlacementConflict)?;
-            (store, revision)
+            let (revision, _) = match objects {
+                None => store.configure_owned_local_preview(
+                    &tasks,
+                    &config.bindings,
+                    &config.snapshot,
+                    domains,
+                ),
+                Some(objects) => store.configure_owned_local_objects(
+                    &tasks,
+                    &config.bindings,
+                    &config.snapshot,
+                    domains,
+                    objects,
+                    inputs.as_ref(),
+                ),
+            }
+            .map_err(|_| Error::PlacementConflict)?;
+            (store, revision, cas)
         }
         Mode::Resume => (
             endpoint.open_read_only()?,
             config.expected.ok_or(Error::PlacementConfig)?,
+            artifact_store(plan, artifact_root, false)?,
         ),
         Mode::LinkedResume => return Err(Error::Contract),
     };
-    let owned = Arc::new(
-        store
-            .reopen_owned_local_preview(
-                &tasks,
-                &config.bindings,
-                &config.snapshot,
-                domains,
-                revision,
-            )
-            .map_err(|_| Error::PlacementConflict)?,
-    );
+    let (owned, cut) = store
+        .reopen_owned_local_objects(
+            &tasks,
+            &config.bindings,
+            &config.snapshot,
+            domains,
+            revision,
+            objects,
+        )
+        .map_err(|_| Error::PlacementConflict)?;
+    if objects.is_some() && matches!(mode, Mode::Resume) {
+        // Required predecessor bytes must still verify before any claim.
+        preflight_objects(
+            graph,
+            &cut,
+            cas.as_ref(),
+            ObjectPreflight::PlacedReplacement,
+        )?;
+    }
+    let owned = Arc::new(owned);
     let mut active = BTreeMap::<&str, BTreeSet<String>>::new();
     for domain in owned
         .domains
@@ -120,7 +158,12 @@ pub(super) fn run_owned(
         BTreeSet::new(),
         None,
     );
-    let mut cohort = postgres_cohort(endpoint, store, &workers, Route::PlacedScalar)?;
+    let route = if objects.is_some() {
+        Route::Json { placed: true }
+    } else {
+        Route::PlacedScalar
+    };
+    let mut cohort = postgres_cohort(endpoint, store, &workers, route)?;
     if cohort.workers.is_empty() {
         // A stopped/dormant cohort has no command workers to sweep expired
         // attempts. Resolve those via the ordinary recovery authority.
@@ -133,7 +176,7 @@ pub(super) fn run_owned(
     for worker in &mut cohort.workers {
         worker.owned = Some(Arc::clone(&owned));
     }
-    run_postgres_workers(cohort, python, workers, graph, None, None)
+    run_postgres_workers(cohort, python, workers, graph, None, cas.as_ref())
 }
 
 impl Cohort {
@@ -205,6 +248,34 @@ impl Cohort {
         Self::attach_workers(&pool, &socket, &config, launcher, workers, Route::Scalar)
     }
 
+    /// Launcher plus `workers` worker owner sets for approved runs. The
+    /// launcher only reads approvals and the final bounded report.
+    pub(super) fn open_approved(endpoint: &SocketEndpoint, workers: usize) -> Result<Self> {
+        let (socket, config) = endpoint.owned_unix();
+        let pool = capacity(workers)?;
+        let launcher = ReservedControl::reserve(&pool, Instant::now() + PLAN_BUDGET, |until| {
+            Control::open_approved(
+                &socket,
+                config
+                    .clone()
+                    .application_name("rustflow-approved-launcher"),
+                until,
+            )
+            .map_err(Error::from)
+        })?;
+        Self::attach_workers(&pool, &socket, &config, launcher, workers, Route::Approved)
+    }
+
+    pub(super) fn approved_snapshot(
+        &mut self,
+        runs: &[(&str, &str)],
+    ) -> Result<(
+        Vec<flow_store_postgres::ApprovalRecord>,
+        Vec<flow_store_postgres::ApprovedTask>,
+    )> {
+        Ok(self.launcher.approved_snapshot(runs, deadline())?)
+    }
+
     pub(super) fn attach_bound(
         endpoint: &SocketEndpoint,
         deployment: Deployment,
@@ -253,6 +324,7 @@ impl Cohort {
             return Ok(u8::from(!report(snapshot, link, None)?));
         }
         let (revision, tasks) = match self.route {
+            Route::Approved => return Err(Error::Contract),
             Route::Scalar | Route::Bytes | Route::Json { placed: false } => {
                 return Ok(u8::from(!report(
                     self.launcher.preview_snapshot(deadline())?,
@@ -475,10 +547,53 @@ impl Worker {
     }
 
     pub(super) fn recover_expired(&mut self, id: &InvocationId) -> Result<()> {
+        if self.route == Route::Approved {
+            self.commands
+                .get_mut()
+                .recover_approved_expired(id, deadline())?;
+            return Ok(());
+        }
         self.commands
             .get_mut()
             .recover_preview_expired(id, deadline())?;
         Ok(())
+    }
+
+    /// Claim under the current approval of the task's run. A missing or
+    /// revoked approval is reported distinctly; it created no attempt.
+    pub(super) fn claim_approved(
+        &mut self,
+        expected: PreviewSubmission<'_>,
+        pins: &str,
+        worker: &str,
+        started: Instant,
+    ) -> Result<Option<Admission>> {
+        if self.route != Route::Approved {
+            return Err(Error::Contract);
+        }
+        match self.commands.get_mut().claim_approved(
+            expected,
+            pins,
+            worker,
+            LEASE_MS,
+            started + EXCHANGE_BUDGET,
+        ) {
+            Ok(claim) => Ok(claim),
+            Err(PgError::NotApproved) => Err(Error::NotApproved),
+            Err(PgError::Rejected(Rejection::Conflict)) => Err(Error::ApprovalConflict),
+            Err(_) => Err(Error::LeaseLost),
+        }
+    }
+
+    pub(super) fn approved_has_work(
+        &mut self,
+        supervised: &[(&str, &str)],
+        admissible: &[(&str, &str)],
+    ) -> Result<bool> {
+        Ok(self
+            .commands
+            .get_mut()
+            .approved_has_work(supervised, admissible, deadline())?)
     }
 
     pub(super) fn has_work(&mut self, offline_only: &BTreeSet<String>) -> Result<bool> {
@@ -599,6 +714,8 @@ impl Worker {
         let mut commands = self.commands.borrow_mut();
         if let Route::Json { placed } = self.route {
             commands.lookup_preview_json_predecessor(commit, with_bundle, placed, cutoff)?
+        } else if self.route == Route::Approved {
+            commands.lookup_approved_predecessor(commit, with_bundle, cutoff)?
         } else if self.route == Route::Bytes {
             commands.lookup_preview_bytes_predecessor(commit, with_bundle, cutoff)?
         } else {
@@ -674,6 +791,12 @@ impl Worker {
             (Route::Json { placed }, None) => self
                 .acceptance
                 .complete_preview_json_inline(completion, bundle, placed, until),
+            (Route::Approved, None) => {
+                self.acceptance
+                    .complete_approved_inline(completion, bundle, || {
+                        window.io_deadline().min(deadline())
+                    })
+            }
             (_, None) => self
                 .acceptance
                 .complete_installed_inline(completion, bundle, || {
@@ -709,6 +832,8 @@ impl Worker {
         let mut readback = self.readback.borrow_mut();
         let receipt = if let Route::Json { placed } = self.route {
             readback.lookup_preview_json(completion, bundle, placed, deadline())
+        } else if self.route == Route::Approved {
+            readback.lookup_approved_inline(completion, bundle, deadline())
         } else if self.route == Route::Bytes {
             readback.lookup_preview_bytes(completion, bundle, deadline())
         } else {

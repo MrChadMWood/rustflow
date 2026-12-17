@@ -42,6 +42,8 @@ const HELD_RESOLUTION_RECORDED: u8 = 11;
 const SEALED: u8 = 8;
 const RELEASED: u8 = 6;
 const DELIVERY_WON: u8 = 7;
+/// Stop reply: the route refuses assessed release; nothing was written.
+const RELEASE_REFUSED: u8 = 9;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +165,7 @@ pub fn serve_stop_once(
             Err(InboxStopError::Denied) => 1,
             Err(InboxStopError::StaleSelection) => 3,
             Err(InboxStopError::DeliveryWon) => DELIVERY_WON,
+            Err(InboxStopError::ReleaseRefused) => RELEASE_REFUSED,
             Err(
                 InboxStopError::ReadRejected
                 | InboxStopError::StopUnconfirmed

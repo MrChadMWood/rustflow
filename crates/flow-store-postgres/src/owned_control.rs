@@ -25,6 +25,8 @@ use {
 
 mod acceptance;
 pub use acceptance::{Acceptance, CompletionDeadlines};
+#[cfg(feature = "unix-control")]
+mod approved;
 #[cfg(any(feature = "retained-registration", feature = "unix-control-test"))]
 mod db_host_registration;
 #[cfg(feature = "unix-control")]

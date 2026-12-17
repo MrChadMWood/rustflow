@@ -3,8 +3,9 @@
 This R32-M6-02 driver compares the worker placement modes of
 [worker policy §7](../docs/architecture/r3.2/WORKER-PLACEMENT.md#7-performance-contract)
 (acceptance case WP16) on one installed wheel. Every treatment runs the same
-16-task scalar DAG under the same commit durability. The comparison covers
-skew between two task groups and a mid-run takeover. It reports what one host
+16-task DAG under the same commit durability, with inline scalar results or
+managed objects of two payload sizes and three codecs. The comparison covers
+skew between two task groups, result representation and a mid-run takeover. It reports what one host
 observed. It does not establish capacity, linear scaling, single-node
 equivalence or a latency bound.
 
@@ -25,12 +26,38 @@ the exact type and value of each predecessor. Each body appends one wall-clock
 span (`time.time_ns()` start and end) to a private trace file. A second span for
 any task fails the sample.
 
-The ordinary-placement scalar route is the only installed route that supports
-owned domains. Owned domains are scalar-only, so this comparison does not vary
-payload size, codecs or managed artifacts. The [scalar and JSON
-baselines](ordinary-scalar-durability.md) and the
-[object workload](ordinary-object-workload.md) measure those costs without
-placement.
+### Result workloads
+
+Each workload keeps the same tasks, groups, edges and body times, and changes
+only how results travel:
+
+| Workload | Result | Codec | Payload per task |
+| --- | --- | --- | ---: |
+| `scalar` | inline scalar | none | – |
+| `json-1k` | managed local object | built-in JSON v1 | 1 KiB string |
+| `json-1m` | managed local object | built-in JSON v1 | 1 MiB string |
+| `pickle-1m` | managed local object | trusted pickle v1 | 1 MiB string |
+| `custom-1m` | managed local object | packaged custom codec (`marshal`) | 1 MiB string |
+
+An object task returns `{"task", "n", "blob"}`. `n` derives from the
+predecessors, and `blob` repeats the task name to the requested size. Every
+consumer decodes each predecessor object and compares it with the exact
+expected value. Each codec has a 4 MiB limit. Every object sample uses a
+fresh private (0700) artifact root in the sample directory, passed
+to both run and resume. Each object is written once and read once per
+consuming edge. With 16 objects and 21 input edges, the 1 MiB workloads
+write about 16 MiB and read about 21 MiB of managed bytes per sample.
+
+The custom codec is the installed fixture project from
+`tests/installed/ordinary_objects.py`, packaged with a `marshal`-based
+`rf_object_fixture.codec` module. It is installed into the journey
+environment with `pip --no-index`. The runtime pins its installed origin and
+derives the `project:…` requirement. The pickle and custom codecs run
+trusted code; the fixture produces and decodes only its own bytes.
+
+The [scalar and JSON baselines](ordinary-scalar-durability.md) and the
+[object workload](ordinary-object-workload.md) measure codec and object costs
+without placement.
 
 ## Treatments
 
@@ -48,9 +75,12 @@ cohort. The installed preview allows at most two online profiles.
 | `owned+takeover` | `owned`. After four hot bodies end, the operator inspects and drains `hot`. The original cohort exits with the remaining hot work pending. Then `placement-domain handoff hot --worker-slot a` registers a fresh owner at generation 2, and `flow resume` continues with the new placement revision. |
 
 SQLite runs `single`, `shared`, `affinity` and `shared+takeover`. PostgreSQL
-runs all six. Owned domains require dedicated PostgreSQL. A round runs every
-selected treatment once. Each round starts at a different treatment, so no
-treatment always runs first or last.
+runs all six. Owned domains require dedicated PostgreSQL. Every workload runs
+under every treatment, with the same placement file. Owned domains admit
+scalar and managed-object tasks through the same object, artifact and
+acceptance path as shared placement. A round runs every selected
+(workload, treatment) pair once. Each round starts at a different pair, so no
+pair always runs first or last.
 
 ## Equal durability
 
@@ -67,7 +97,11 @@ same non-memory backing filesystem.
 
 A sample counts only if all of the following hold:
 
-- The final report has the exact expected value for every task.
+- The final report has the exact expected value for every task. For objects,
+  the report holds one local artifact reference and the declared codec. The
+  driver reads the retained bytes from the artifact root, checks their
+  SHA-256 and length against the reference, and decodes them to the exact
+  expected value.
 - Each task has exactly one epoch-1 attempt in the accepted state, with a
   matching success receipt (`acceptance` on PostgreSQL, `accepted` on SQLite).
 - Each task has exactly one body span.
@@ -77,7 +111,13 @@ A sample counts only if all of the following hold:
 - `flow inspect` reproduces the final report after the source and placement
   file are removed, and leaves the attempts and receipts unchanged.
 
-The driver does not retry a failed command. A failed check produces no report.
+The driver retries one command only: for an object workload, a live shared
+replacement that is refused with `could not confirm placement activation`.
+Object replacement refuses that way, without changing policy or accepted
+work, when another task is accepted while it verifies the retained input
+bytes. The driver retries such a refusal at most four times and records the
+count as `replacement_cut_refusals`. It retries nothing else, and a failed
+check produces no report.
 
 ## Measurements
 
@@ -105,6 +145,9 @@ All times come from wall clocks on the measuring host.
   the trigger to the first replacement body, the gap from the last original
   body to the first replacement body, operator command durations, and the
   superseded cohort's exit code.
+- Objects: per-sample managed bytes written (sum of the accepted object sizes)
+  and read by inputs (each predecessor's size per consuming edge), and the
+  object-size distribution.
 - PostgreSQL: the target database's `pg_stat_database` deltas (commits,
   tuples, blocks), the cluster WAL insert position span, and the private
   container's cgroup CPU. A PL/pgSQL sampler records `pg_stat_activity` lock
@@ -133,7 +176,10 @@ python3.14 -B tools/ordinary_placement_measurement.py \
 ```
 
 Use `--treatment NAME` (repeatable) to select treatments, such as
-`--treatment postgres/owned+takeover`. `--rounds 1` is a correctness smoke run.
+`--treatment postgres/owned+takeover`, and `--workload NAME` (repeatable) to
+select result workloads, such as `--workload pickle-1m`. Sample names
+combine both, for example `postgres/owned@pickle-1m`; scalar samples keep the
+bare treatment name. `--rounds 1` is a correctness smoke run.
 Its timings are single observations.
 
 ## Interpreting results
@@ -147,6 +193,23 @@ The live shared replacement can claim as soon as it publishes, while the
 original cohort drains. These are relationships to check in the data, not
 thresholds the driver enforces. Timing depends on host load, and the driver
 does not flush caches.
+
+## Object workloads: no complete recorded run yet
+
+Driver `20c49a96` ran the full workload matrix (150 samples with
+`--rounds 3`) on the exact wheel built from that commit. Three attempts ran
+while other jobs held the shared host at a one-minute load of 22–36 on 32
+CPUs. None completed, and the driver produced no report. Each attempt stopped on a
+PostgreSQL configured, non-owned 1 MiB object sample (`single@json-1m`,
+`affinity@custom-1m`, `affinity@json-1m`). The runner reported
+`local worker authority could not be confirmed` or `local worker completion
+not confirmed`. These runner refusals fail closed when a bounded control
+exchange (900 ms per claim) is not confirmed. Before stopping, the
+attempts completed 26–73 samples, including owned and owned-takeover samples of
+every completed workload, and every one passed the oracle. The logs are kept with
+the R32-M6-01 owned-objects development evidence. A recorded
+object-workload comparison still needs a run on a quieter host. Until then,
+the scalar record below is the only complete run.
 
 ## Recorded run on a shared, loaded host
 
