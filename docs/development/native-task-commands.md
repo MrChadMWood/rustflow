@@ -52,6 +52,40 @@ changed content; expire and recover an attempt, then reject its late completion;
 restart discovery without hints and progress unrelated work while a hold remains.
 Test these against actual SQLite and PostgreSQL separately.
 
+### Two workers claim one task (R32-P01)
+
+One claim wins; the loser refreshes. A losing claim is `Ok(None)`, not an
+error. It creates no attempt and changes no epoch. The worker then rereads
+`ready`, which no longer offers the admitted task, and continues with other
+work. The checks below exercise the actual contention point on each backend:
+
+- SQLite, native: `native_task::tests::claim_race::concurrent_claims_of_one_invocation_have_one_winner_and_the_loser_refreshes`.
+  Two independently opened connections register two workers, and both read
+  the task as ready. The winner's real claim pauses at commit while it holds
+  the writer lock. The fixture releases the winner only after the loser's
+  claim reports `SQLITE_BUSY` to its busy handler. The test runs this race in
+  both orders. Each order produces one epoch-1 attempt. The loser
+  claims and completes the independent task.
+- PostgreSQL, native: `real_postgres::races_recovery_and_replay_on_postgres`
+  ([fixture](native-task-postgres.md)). A separate session holds the invocation
+  row lock until both claim sessions are waiting in `pg_blocking_pids`. The
+  test checks for one winner and one attempt. The loser's next `ready` read omits the
+  task, and its repeated claim admits nothing.
+- Installed, both backends: `tests/installed/ordinary_claim_race.py <wheel>`
+  and `... --postgres`. One `flow resume --workers 2` process runs two workers
+  with separate connections. A task's explicit retry becomes eligible to both
+  workers at the same time. On PostgreSQL, a separate session holds the
+  invocation row until both workers' claim statements are observed waiting
+  on it. On SQLite, a separate connection holds the writer lock from before
+  eligibility until both 20 ms pollers have had the task offered. A dispatch from
+  a killed earlier engine keeps both workers polling. SQLite does not expose
+  busy waiters, so this installed side infers both claims; the native fixture
+  observes them. Both backends admit exactly one second attempt and execute
+  the body once. The run reports the accepted value without a worker error.
+
+These are local checks: one host, one PostgreSQL server, and processes or
+connections on that host. They do not cover independent hosts or failover.
+
 This seam accepts prebound task invocations. `submit_after` on each backend
 supports required-success dependencies within one run and revision. Register
 the parents before children; each immutable edge list has at most 64 distinct

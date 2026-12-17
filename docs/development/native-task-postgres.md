@@ -27,7 +27,8 @@ substitute for these native transaction settings.
    invocation row lock and observes both real PostgreSQL waiters before
    release. Other clients claim two independent branches of the same run and
    one completes while the other stays admitted. The race creates only one
-   attempt. The late acceptance test holds the row through lease expiry on
+   attempt; the losing session's next `ready` read omits the task and its
+   repeated claim admits nothing ([R32-P01](native-task-commands.md#two-workers-claim-one-task-r32-p01)). The late acceptance test holds the row through lease expiry on
    the server clock; the old fence cannot accept before or after replacement.
 2. Stop the server abruptly (for example, `SIGKILL` the fixture container,
    then start **the same** container). After recovery, use the same database

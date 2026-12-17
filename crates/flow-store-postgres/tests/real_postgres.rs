@@ -152,8 +152,14 @@ fn races_recovery_and_replay_on_postgres() {
     hold.query_one(LOCK_INVOCATION, &[&hot.id.task]).unwrap();
     let id_a = hot.id.clone();
     let id_b = hot.id.clone();
-    let a = thread::spawn(move || first.claim(&id_a, &owner_a, 60_000).unwrap());
-    let b = thread::spawn(move || second.claim(&id_b, &owner_b, 60_000).unwrap());
+    let a = thread::spawn(move || {
+        let claim = first.claim(&id_a, &owner_a, 60_000).unwrap();
+        (first, owner_a, claim)
+    });
+    let b = thread::spawn(move || {
+        let claim = second.claim(&id_b, &owner_b, 60_000).unwrap();
+        (second, owner_b, claim)
+    });
     wait_for_locks(&mut observer, &[pid_a, pid_b]);
 
     // Leave the hot row contended and leave the left worker's body unfinished.
@@ -184,12 +190,32 @@ fn races_recovery_and_replay_on_postgres() {
         .complete(&completion(&left_claim, "left-result"))
         .unwrap();
     hold.commit().unwrap();
-    let winners: Vec<_> = [a.join().unwrap(), b.join().unwrap()]
-        .into_iter()
-        .flatten()
-        .collect();
+    let (mut winners, mut losers) = (Vec::new(), Vec::new());
+    for (store, owner, claim) in [a.join().unwrap(), b.join().unwrap()] {
+        match claim {
+            Some(admission) => winners.push(admission),
+            None => losers.push((store, owner)),
+        }
+    }
     assert_eq!(winners.len(), 1);
     let admitted = &winners[0];
+    // R32-P01: the loser refreshes. The admitted task is no longer offered and
+    // a repeated claim from the same session still admits nothing.
+    let (mut loser, loser_owner) = losers.pop().unwrap();
+    assert!(losers.is_empty());
+    assert!(
+        !loser
+            .ready(None, MAX_DISCOVERY_PAGE)
+            .unwrap()
+            .ready
+            .contains(&hot.id)
+    );
+    assert!(
+        loser
+            .claim(&hot.id, &loser_owner, 60_000)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(admitted.fence.epoch, 1);
     assert_eq!(admitted.invocation, hot);
     assert_eq!(

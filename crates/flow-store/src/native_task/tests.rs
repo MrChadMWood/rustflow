@@ -4,6 +4,7 @@ use flow_model::identity::blob_digest;
 
 mod bundle;
 mod cancellation;
+mod claim_race;
 mod discovery;
 mod placement;
 
