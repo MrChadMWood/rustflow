@@ -55,6 +55,24 @@ commit still selects the original batch after a second batch acknowledges.
 After stopping PostgreSQL the fixture verifies detached rows using the
 member readback pin.
 
+## Logical backup of an enrolled archive
+
+The installed PostgreSQL owner reader verifies the active deployment and the
+original archive enrollment, including the server system identifier, current
+database OID, database and schema owner OIDs, and directory/lock/marker
+identity. A logical dump can carry the enrollment row, exact archive ACKs and
+outbox assignments; it cannot transfer that owner authority. Do not strip or
+rewrite the enrollment to make a load pass the restore gates.
+
+Both verified native staging (`restore-postgres stage` and `verify`) and
+installed ordinary recovery reject local archive enrollment. The native
+`HistoryOutbox::history_batch` lookup can compare the original SQL ACK and
+typed rows of a **quarantined raw load** to a caller-retained archive pin in a
+read-only session. This is useful for checking backup fidelity; it does not
+establish an inactive restore or permit owner readback, export, or activation.
+The raw load can still carry the original active flag and must stay quarantined.
+The detached archive reader can verify the same bytes without PostgreSQL.
+
 ## Standalone real-server verification
 
 `bash tools/test-native-postgres.sh` runs `outbox_commit_order_and_rollback`

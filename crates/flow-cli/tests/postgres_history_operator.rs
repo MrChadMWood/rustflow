@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use flow_model::native_task::Deployment;
+use flow_model::{native_history::ObjectPin, native_task::Deployment};
 use flow_store::native_history::{HistoryArchive, HistoryOutbox};
 use flow_store_postgres::PostgresTasks;
 use postgres::{Config, NoTls};
@@ -27,6 +27,56 @@ mod fixture;
 mod relay;
 
 const DB: &str = "catalog_static_history";
+
+#[test]
+#[ignore = "requires a quarantined stock history dump and its original ACK/archive"]
+fn quarantined_history_dump_retains_exact_ack_and_typed_rows() {
+    let path = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let expected: Value =
+        serde_json::from_slice(&fs::read(path("PG_HISTORY_ORIGINAL_REPORT")).unwrap()).unwrap();
+    let expected_pin: ObjectPin = serde_json::from_value(expected["manifest"].clone()).unwrap();
+    let origin = Deployment {
+        namespace: expected["namespace"].as_str().unwrap().into(),
+        incarnation: expected["reserved_incarnation"].as_str().unwrap().into(),
+    };
+    let mut config = std::env::var("PG_HISTORY_QUARANTINED_DSN")
+        .unwrap()
+        .parse::<Config>()
+        .unwrap();
+    config
+        .options("-c default_transaction_read_only=on")
+        .connect_timeout(Duration::from_secs(3));
+    let mut client = config.connect(NoTls).unwrap();
+    let state = client
+        .query_one(
+            "SELECT current_setting('transaction_read_only') = 'on', active,
+                    inet_client_addr() IS NULL AND inet_server_addr() IS NULL
+                        AND current_setting('listen_addresses') = ''
+             FROM flow_native_v1.deployment WHERE singleton",
+            &[],
+        )
+        .unwrap();
+    assert!(state.get::<_, bool>(0) && state.get::<_, bool>(2));
+    assert!(
+        state.get::<_, bool>(1),
+        "the raw dump retains its source flag; it must not be represented as a staged restore"
+    );
+    let copied = PostgresTasks::attach(client, origin.clone()).unwrap();
+    let batch = copied
+        .history_batch(expected["batch_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.source, origin);
+    assert_eq!(batch.manifest.as_ref(), Some(&expected_pin));
+    let (manifest, rows) = HistoryArchive::open(&path("PG_HISTORY_ORIGINAL_ARCHIVE"))
+        .unwrap()
+        .read_pinned_batch(&expected_pin)
+        .unwrap();
+    assert!(manifest.matches(&batch));
+    assert_eq!(rows, batch.events);
+    assert_eq!(json!(rows), expected["events"]);
+    assert_eq!(json!(manifest.parquet), expected["parquet"]);
+}
 
 #[test]
 #[ignore = "requires tests/installed/postgres_history.sh"]
