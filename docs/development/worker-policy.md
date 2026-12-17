@@ -435,8 +435,8 @@ gate and waits until that worker's claim of the remaining ready task is queued
 behind the activation. After release the activation commits first; the queued
 claim of the now-excluded worker admits nothing, and the replacement's worker
 takes the task under revision 2 while the original attempt completes on its
-fence. A claim queued longer than the runner's 900 ms exchange budget ends that
-runner with exit status 2 ("local worker authority could not be confirmed")
+fence. A claim queued longer than the runner's exchange budget (one seventh of the
+lease, 5 s for the stock 35 s lease) ends that runner with exit status 2 ("local worker authority could not be confirmed")
 without admitting anything. SQLite's busy handler does not order waiters, so
 the forced order on SQLite is covered only by the native commit-hook fixtures.
 All of this is same-host evidence on one database per run.
