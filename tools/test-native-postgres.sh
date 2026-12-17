@@ -35,6 +35,8 @@ ready
 run_case postgres real_postgres races_recovery_and_replay_on_postgres
 docker exec "$cid" createdb -U postgres native_triggers
 run_case native_triggers trigger_postgres trigger_races_discovery_and_rollback
+docker exec "$cid" createdb -U postgres native_trigger_contenders
+run_case native_trigger_contenders trigger_postgres trigger_contenders_of_one_revision_advance_it_once
 docker kill --signal=KILL "$cid" >/dev/null
 docker start "$cid" >/dev/null
 ready

@@ -3213,8 +3213,26 @@ The native `accepted_request_waits_for_exact_catalog_projection_across_reopen`
 test exercises the bounded SQLite **R32-P12** path: an accepted request waits
 across reopen while a newer evaluation and same-task catalog fact are present,
 then its exact projection enables one root on the original run. An unrelated
-ordinary invocation can still be claimed during the wait. This is not
-installed or PostgreSQL projection evidence.
+ordinary invocation can still be claimed during the wait. The
+`lagging_projection_catch_up_races_planners_of_the_original_run` test races two
+dispatchers planning the original run on separate connections against the
+trusted catch-up writer while a newer same-task cut is already published. Each
+dispatcher observes only waits followed by the exact accepted root, and the run
+has one task. The PostgreSQL `catalog_task_postgres` fixture separately covers
+the wait, reconnection and exact-cut planning under the per-intent lock; it has
+no catch-up command from a retained evaluation. Neither is installed evidence.
+
+Two evaluations that read one cursor revision (**R32-P09**) cannot both
+advance it. SQLite serializes acceptance with `BEGIN IMMEDIATE` and compares
+the head revision (and, for a stock sensor, the full original cursor) inside
+that transaction; PostgreSQL locks the trigger head row. The stock-format
+`stock_sensor_evaluations_of_one_cursor_revision_have_one_winner` test races two
+fenced ordinary evaluators per round, on separate connections, with a third
+connection holding the write lock until both have verified their results.
+Each round admits one winner: its cursor, catalog cut, intent, sensor binding,
+receipt and outbox event commit together and plan one logical run. The loser is
+stale; its own cut, evaluation, receipt and differing payload for the same
+request key are absent, and its retry stays stale.
 
 ```sh
 cargo test --offline --locked -j 1 -p flow-store --lib native_task::trigger

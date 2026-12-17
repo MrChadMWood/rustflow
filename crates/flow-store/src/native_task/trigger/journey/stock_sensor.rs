@@ -16,6 +16,8 @@ const TRIGGER: &str = "ordinary-sensor-v1:orders";
 
 #[path = "stock_sensor_dispatch.rs"]
 mod dispatcher;
+#[path = "stock_sensor_race.rs"]
+mod race;
 
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)

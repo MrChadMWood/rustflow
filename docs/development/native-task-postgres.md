@@ -783,6 +783,13 @@ after discarding the response preserves the original cursor, and that payload
 conflicts and a fault after the head update roll back the entire acceptance.
 After restart it checks cursor state, exact replay and request discovery again.
 
+`trigger_contenders_of_one_revision_advance_it_once` (R32-P09) runs on its own
+fresh database without a gate. Four sessions read the same head revision,
+then race proposals with different cursors and different payloads for one
+shared request key, first on a new head and then on an established one. Each
+round has exactly one acceptance; every other contender and a later retry are
+stale and leave no evaluation, link or intent.
+
 The third test (`native_worker_postgres::join_running_workers`) uses a separate
 fresh database on the same server. Test subprocesses inherit one
 `RUSTFLOW_TEST_POSTGRES` connection profile, open separate sessions, and register

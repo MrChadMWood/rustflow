@@ -411,3 +411,123 @@ fn acknowledged_trigger_intents_after_restart() {
         ]
     );
 }
+
+/// R32-P09 without a deterministic gate: four independent sessions read the
+/// same head revision, then propose different cursors and different payloads
+/// for one shared request key. On first use and on an existing head, exactly
+/// one advances the revision; every loser is stale and leaves no evaluation,
+/// link or intent. Run on its own fresh database.
+#[test]
+#[ignore = "requires a fresh local PostgreSQL database; see native-task-postgres.md"]
+fn trigger_contenders_of_one_revision_advance_it_once() {
+    const CONTENDERS: usize = 4;
+    const ROUNDS: i64 = 3;
+    let trigger = "p09-contended";
+    let mut admin = session();
+    PostgresTasks::initialize(&mut admin, &deployment()).unwrap();
+    let mut stores: Vec<_> = (0..CONTENDERS).map(|_| attach()).collect();
+    let observer = attach();
+    let mut accepted = Vec::new();
+    for round in 0..ROUNDS {
+        // Every contender independently reads the same revision before any
+        // of them proposes an advance.
+        let read: Vec<_> = stores
+            .iter()
+            .map(|store| store.trigger_cursor(trigger).unwrap())
+            .collect();
+        assert!(read.iter().all(|cursor| cursor.revision == round));
+        let key = format!("round-{round}");
+        let proposals: Vec<_> = (0..CONTENDERS)
+            .map(|index| TriggerEvaluation {
+                next_cursor: vec![round as u8, index as u8],
+                requests: vec![request(&key, &[index as u8 + 1])],
+                ..proposal(trigger, &format!("r{round}-c{index}"), read[index].revision)
+            })
+            .collect();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(CONTENDERS));
+        let racers: Vec<_> = std::mem::take(&mut stores)
+            .into_iter()
+            .zip(proposals.clone())
+            .map(|(store, evaluation)| {
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    let result = store.accept_trigger_evaluation(&evaluation);
+                    (store, result)
+                })
+            })
+            .collect();
+        let results: Vec<_> = racers
+            .into_iter()
+            .map(|racer| {
+                let (store, result) = racer.join().unwrap();
+                stores.push(store);
+                result
+            })
+            .collect();
+        let winners: Vec<_> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(index, result)| result.as_ref().ok().map(|cursor| (index, cursor)))
+            .collect();
+        let [(winner, cursor)] = winners.as_slice() else {
+            panic!("expected one winner in round {round}: {results:?}");
+        };
+        for (index, result) in results.iter().enumerate() {
+            if index != *winner {
+                assert!(
+                    matches!(result, Err(Error::Rejected(Rejection::Stale))),
+                    "loser {index} in round {round}: {result:?}"
+                );
+                assert_eq!(
+                    observer
+                        .lookup_trigger_evaluation(trigger, &proposals[index].id)
+                        .unwrap(),
+                    None
+                );
+            }
+        }
+        let expected = TriggerCursor {
+            revision: round + 1,
+            value: proposals[*winner].next_cursor.clone(),
+        };
+        assert_eq!(*cursor, &expected);
+        assert_eq!(observer.trigger_cursor(trigger).unwrap(), expected);
+        assert_eq!(
+            observer
+                .lookup_trigger_evaluation(trigger, &proposals[*winner].id)
+                .unwrap()
+                .as_ref(),
+            Some(&proposals[*winner])
+        );
+        // A stale loser retried after the fact is still stale.
+        let loser = (winner + 1) % CONTENDERS;
+        assert!(matches!(
+            stores[loser].accept_trigger_evaluation(&proposals[loser]),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+        accepted.push((key, proposals[*winner].requests[0].clone()));
+    }
+    let intents = observer
+        .discover_trigger_requests(None, MAX_DISCOVERY_PAGE)
+        .unwrap();
+    assert_eq!(
+        intents
+            .iter()
+            .map(|intent| (intent.trigger.as_str(), &intent.request))
+            .collect::<Vec<_>>(),
+        accepted
+            .iter()
+            .map(|(_, request)| (trigger, request))
+            .collect::<Vec<_>>()
+    );
+    let rows: i64 = admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.trigger_evaluation)
+                  + (SELECT count(*) FROM flow_native_v1.trigger_evaluation_request)",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 2 * ROUNDS);
+}
