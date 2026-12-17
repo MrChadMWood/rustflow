@@ -322,26 +322,113 @@ impl SqliteTaskStore {
             if !preview.tasks.iter().any(|row| row.name == task) {
                 return Ok(Cancellation::NotFound);
             }
+            cancel_preview_task(tx, deployment, &preview, task)
+        })
+    }
+
+    /// Record one durable run-wide cancellation intent and apply the same
+    /// per-task native decision to every task in one write transaction.
+    /// Accepted completions that already won stay accepted; dispatched work is
+    /// held, never relabelled cancelled; nothing else can start afterwards.
+    /// Repeating the command returns the same per-task resolutions.
+    pub fn cancel_local_preview_run(&mut self) -> Result<RunCancellation> {
+        require(self.deployment.namespace == NAMESPACE)?;
+        self.write(|tx, deployment| {
+            let preview = Self::read_preview_with_inputs(tx, Some((deployment, None)), now(tx)?)?;
+            let revision = preview.revision.clone().ok_or(CommandError::Format)?;
+            // Refuse rather than leave an unlisted (private or foreign)
+            // invocation runnable under a run-wide intent.
+            let stored: i64 = tx.query_row(
+                "SELECT count(*) FROM invocation WHERE run <> ?1 OR revision <> ?2 OR
+                 task NOT IN (SELECT value FROM json_each(?3))",
+                params![
+                    RUN,
+                    revision,
+                    serde_json::to_string(
+                        &preview
+                            .tasks
+                            .iter()
+                            .map(|row| &row.name)
+                            .collect::<Vec<_>>()
+                    )
+                    .map_err(|_| CommandError::Format)?
+                ],
+                |row| row.get(0),
+            )?;
+            if stored != 0 || preview.tasks.is_empty() {
+                return Err(Rejection::Conflict.into());
+            }
+            tx.execute(
+                "INSERT INTO preview_run_cancellation (singleton, run, revision, requested_at_ms)
+                 VALUES (1, ?1, ?2, ?3) ON CONFLICT (singleton) DO NOTHING",
+                params![RUN, revision, now(tx)?.max(1)],
+            )?;
+            require(tx.query_row(
+                "SELECT (run, revision) = (?1, ?2) FROM preview_run_cancellation",
+                params![RUN, revision],
+                |row| row.get::<_, bool>(0),
+            )?)?;
+            let mut tasks = BTreeMap::new();
+            for row in &preview.tasks {
+                let outcome = cancel_preview_task(tx, deployment, &preview, &row.name)?;
+                if outcome == Cancellation::NotFound {
+                    return Err(CommandError::Format);
+                }
+                tasks.insert(row.name.clone(), outcome);
+            }
+            Ok(RunCancellation { tasks })
+        })
+    }
+
+    /// Read the durable run-wide intent, if any, with each task's retained
+    /// resolution. This never changes state and does not assert physical stop.
+    pub fn local_preview_run_cancellation(&self) -> Result<Option<RunCancellation>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let revision: Option<String> = tx
+            .query_row(
+                "SELECT revision FROM preview_run_cancellation WHERE run = ?1",
+                [RUN],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(revision) = revision else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let rows = {
+            let mut statement = tx.prepare(
+                "SELECT task, state FROM invocation WHERE run = ?1 AND revision = ?2 ORDER BY task",
+            )?;
+            statement
+                .query_map(params![RUN, revision], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut tasks = BTreeMap::new();
+        for (task, state) in rows {
             let id = InvocationId {
                 run: RUN.into(),
-                revision: preview.revision.ok_or(CommandError::Format)?,
-                task: task.into(),
+                revision: revision.clone(),
+                task: task.clone(),
             };
-            if preview
-                .stock_named
-                .is_some_and(|plan| plan.is_consumer(&id))
-                && super::preview_placement::installed(tx)?.is_some()
-            {
-                let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
-                // A sealed configured consumer can be cancelled only before
-                // its first dispatch. Private claims and their fences stay
-                // subject to the existing route.
-                if stored.epoch == 0 && matches!(stored.state.as_str(), "ready" | "cancelled") {
-                    return cancel_stored(tx, deployment, stored);
+            let resolution = match state.as_str() {
+                "accepted" => Cancellation::AlreadyAccepted,
+                "cancelled" => Cancellation::CancelledBeforeDispatch,
+                "cancel_held" | "held" if super::hold::exclusion_released(&tx, &id)? => {
+                    Cancellation::ExclusionReleased
                 }
-            }
-            cancel_in_transaction(tx, deployment, &id)
-        })
+                "cancel_held" | "held" => Cancellation::HeldForRecovery,
+                // The intent and every per-task decision commit together.
+                _ => return Err(CommandError::Format),
+            };
+            tasks.insert(task, resolution);
+        }
+        tx.commit()?;
+        if tasks.is_empty() {
+            return Err(CommandError::Format);
+        }
+        Ok(Some(RunCancellation { tasks }))
     }
 
     pub(super) fn read_local_preview(
@@ -1020,3 +1107,33 @@ pub fn failure_state(worker: String, digest: &str, object: bool) -> Option<TaskS
 
 #[cfg(test)]
 mod tests;
+
+/// Apply the exact-name native cancellation decision to one listed task of
+/// an already validated preview read, inside the caller's write transaction.
+fn cancel_preview_task(
+    tx: &Connection,
+    deployment: &Deployment,
+    preview: &PreviewRead,
+    task: &str,
+) -> Result<Cancellation> {
+    let id = InvocationId {
+        run: RUN.into(),
+        revision: preview.revision.clone().ok_or(CommandError::Format)?,
+        task: task.into(),
+    };
+    if preview
+        .stock_named
+        .as_ref()
+        .is_some_and(|plan| plan.is_consumer(&id))
+        && super::preview_placement::installed(tx)?.is_some()
+    {
+        let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
+        // A sealed configured consumer can be cancelled only before
+        // its first dispatch. Private claims and their fences stay
+        // subject to the existing route.
+        if stored.epoch == 0 && matches!(stored.state.as_str(), "ready" | "cancelled") {
+            return cancel_stored(tx, deployment, stored);
+        }
+    }
+    cancel_in_transaction(tx, deployment, &id)
+}

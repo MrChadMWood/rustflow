@@ -606,11 +606,11 @@ fn deadline() -> Instant {
 fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_success() {
     use Decision::{Satisfied, Unsatisfied, Wait};
     use UnsatisfiedAction::{FailBeforeExecution, Skip, WaitForRepair};
-    let p = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-        true,
-    )
-    .unwrap();
+    // Composed custody fixture, not a wall-clock oracle: candidate limits with
+    // only the reader/owner lifetimes raised (see `crate::test_profiles`).
+    let p = crate::test_profiles::fixture_profile(include_bytes!(
+        "../../../profiles/candidates/prepared-python-linux.json"
+    ));
     let native_scratch = Scratch::new("daily-predecessor-custody");
     let path = native_scratch.path().join("native.sqlite");
     let (_scratch, _, _) = routing_controls_fixture::with_construction(&p, |store, base, root| {

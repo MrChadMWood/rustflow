@@ -81,7 +81,8 @@ fn consume_pin(tx: &mut Transaction<'_>, expected: &Deployment) -> Result<(), Er
             AND NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id <> $1)
             AND EXISTS (SELECT 1 FROM flow_native_v1.local_preview_v1
                          WHERE singleton AND NOT linked AND NOT ordinary_inputs_sealed
-                           AND ordinary_input_bindings IS NULL)",
+                           AND ordinary_input_bindings IS NULL
+                           AND run_cancel_requested_ms IS NULL)",
                 &[&expected.incarnation],
             )?
             .try_get::<_, bool>(0)?;

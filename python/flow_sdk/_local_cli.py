@@ -769,9 +769,14 @@ def main(argv=None):
         help="hand off a drained domain while admitted tasks keep their own claims",
     )
     cancel = commands.add_parser(
-        "cancel", help="request cancellation of one stored task", allow_abbrev=False
+        "cancel", help="request cancellation of one stored task or the whole run",
+        allow_abbrev=False,
     )
-    cancel.add_argument("task", metavar="TASK", help="exact task name")
+    cancel.add_argument("task", metavar="TASK", nargs="?", help="exact task name")
+    cancel.add_argument(
+        "--run", action="store_true",
+        help="record a run-wide cancellation intent and report each task's winner",
+    )
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
@@ -1117,6 +1122,8 @@ def main(argv=None):
         if verb in ("skip-task", "backfill-skip", "backfill-cancel"):
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
+    if options.command == "cancel" and (options.task is None) != options.run:
+        parser.error("select exactly one of TASK or --run")
     if options.command == "validate-asset-yaml":
         try:
             status = local._native(
@@ -1821,6 +1828,8 @@ def main(argv=None):
                     else:
                         raise ValueError("recency requires --at-ms and --max-age-ms; event-time uses --at-unix-seconds")
             request = args, frame
+        elif options.command == "cancel" and options.run:
+            request = local._cancel_run_request(options.db, postgres=options.postgres)
         else:  # cancel
             request = local._cancel_request(
                 options.task, options.db, postgres=options.postgres

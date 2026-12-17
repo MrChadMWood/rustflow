@@ -123,17 +123,9 @@ pub(super) struct DiscoveryControlCase<'a> {
 #[test]
 fn workflow_expansion_seal_is_durable_and_reserves_original_slots() {
     // This debug fixture tests corruption and rollback, not candidate timing.
-    // Give individual reads and the retained writer (whose clock runs across
-    // the entire fixture) finite headroom, without changing work or space limits.
+    // The genuine fixture binds it to the private fixture profile (finite
+    // reader/owner wall-clock headroom, unchanged work and space limits).
     // Explicit snapshot expiry and inherited deadline checks still run below.
-    let candidate = flow_model::profile::parse(TASK_CANDIDATE_PROFILE, true).unwrap();
-    let mut profile = candidate.payload;
-    profile["limits"]["reader_lifetime_ms"] = "8192".into();
-    profile["limits"]["invocation_deadline_ms"] = "60000".into();
-    profile["profile_id"] = identity::content_id("profile", &profile, candidate.limits)
-        .unwrap()
-        .into();
-    let profile_bytes = serde_json::to_vec(&profile).unwrap();
     genuine_fixture_with_profile(
         FixtureSettings {
             pure: false,
@@ -149,7 +141,7 @@ fn workflow_expansion_seal_is_durable_and_reserves_original_slots() {
             discovery: Some((b"{\"key\":\"a\",\"inputs\":{\"label\":{\"tag\":\"text\",\"value\":\"one\"}}}\n{\"key\":\"b\",\"inputs\":{\"label\":{\"tag\":\"text\",\"value\":\"two\"}}}\n", None)),
             discovery_inputs: &["label"],
         },
-        &profile_bytes,
+        TASK_CANDIDATE_PROFILE,
     );
 }
 

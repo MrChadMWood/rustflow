@@ -36,6 +36,8 @@ pub struct PreviewInspection {
     pub link: Option<flow_store::native_task::local_preview::PreviewRerun>,
     pub placement_revision: Option<i64>,
     pub object_plan: Option<flow_model::ordinary_object::ObjectPlan>,
+    /// The durable run-wide cancellation intent and each task's resolution.
+    pub run_cancellation: Option<RunCancellation>,
 }
 
 impl PostgresTasks {
@@ -86,6 +88,7 @@ impl PostgresTasks {
             link: rerun_target::read_validated_link(&mut tx)?,
             placement_revision: placement::read_head(&mut tx)?,
             object_plan: objects.map(|plan| plan.objects),
+            run_cancellation: read_run_cancellation(&mut tx)?,
         };
         tx.commit()?;
         Ok(view)
@@ -219,6 +222,65 @@ impl PostgresTasks {
             // lock: claim, retry recording and completion may have won first.
             read_tasks(tx, &self.deployment, Some(&id))?;
             cancel_locked(tx, &self.deployment, &locked)
+        })
+    }
+
+    /// Record one durable run-wide cancellation intent and apply the same
+    /// per-task native decision to every task, under the claim lock order,
+    /// in one transaction. Accepted completions that already won stay
+    /// accepted and dispatched work is held; nothing else can start. A repeat
+    /// returns the same per-task resolutions without changing state.
+    pub fn cancel_local_preview_run(&mut self) -> Result<RunCancellation, Error> {
+        self.command(|tx| {
+            require_preview(tx, &self.deployment)?;
+            placement::lock_head(tx, false)?;
+            let rows = tx.query(
+                "SELECT run, revision, task FROM flow_native_v1.invocation
+                 ORDER BY run, revision, task LIMIT $1",
+                &[&i64::from(MAX_TASKS + 1)],
+            )?;
+            if rows.is_empty() || rows.len() > MAX_TASKS as usize {
+                return Err(Rejection::Conflict.into());
+            }
+            let mut locked = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let id = invocation_id(row);
+                validate(id.is_valid())?;
+                // Refuse rather than leave a foreign invocation runnable.
+                if id.run != RUN || id.revision != invocation_id(&rows[0]).revision {
+                    return Err(Rejection::Conflict.into());
+                }
+                locked.push(lock_invocation(tx, &id)?.ok_or(Error::Invariant)?);
+            }
+            // Validate the preview pins after acquiring every invocation lock;
+            // claims, retries and completions may have won first.
+            let listed = read_tasks(tx, &self.deployment, None)?
+                .into_iter()
+                .map(|row| row.name)
+                .collect::<BTreeSet<_>>();
+            if listed
+                != locked
+                    .iter()
+                    .map(|row| row.invocation.id.task.clone())
+                    .collect()
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            let at = clock_ms(tx)?.max(1);
+            tx.execute(
+                "UPDATE flow_native_v1.local_preview_v1 SET run_cancel_requested_ms = $1
+                 WHERE singleton AND run_cancel_requested_ms IS NULL",
+                &[&at],
+            )?;
+            let mut tasks = BTreeMap::new();
+            for invocation in &locked {
+                let outcome = cancel_locked(tx, &self.deployment, invocation)?;
+                if outcome == Cancellation::NotFound {
+                    return Err(Error::Invariant);
+                }
+                tasks.insert(invocation.invocation.id.task.clone(), outcome);
+            }
+            Ok(RunCancellation { tasks })
         })
     }
 
@@ -1058,4 +1120,45 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Read the durable run-wide intent with each task's retained resolution.
+fn read_run_cancellation(tx: &mut impl TransactionSql) -> Result<Option<RunCancellation>, Error> {
+    if tx
+        .query_opt(
+            "SELECT 1 FROM flow_native_v1.local_preview_v1
+             WHERE singleton AND run_cancel_requested_ms IS NOT NULL",
+            &[],
+        )?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let rows = tx.query(
+        "SELECT run, revision, task, state FROM flow_native_v1.invocation
+         WHERE run = $1 ORDER BY revision, task LIMIT $2",
+        &[&RUN, &i64::from(MAX_TASKS + 1)],
+    )?;
+    if rows.is_empty() || rows.len() > MAX_TASKS as usize {
+        return Err(Error::Invariant);
+    }
+    let mut tasks = BTreeMap::new();
+    for row in &rows {
+        let id = invocation_id(row);
+        let state: String = row.try_get(3)?;
+        let resolution = match state.as_str() {
+            "complete" => Cancellation::AlreadyAccepted,
+            "cancelled" => Cancellation::CancelledBeforeDispatch,
+            "held" | "cancel_held" if super::hold::exclusion_released(tx, &id)? => {
+                Cancellation::ExclusionReleased
+            }
+            "held" | "cancel_held" => Cancellation::HeldForRecovery,
+            // The intent and every per-task decision commit together.
+            _ => return Err(Error::Invariant),
+        };
+        if tasks.insert(id.task, resolution).is_some() {
+            return Err(Error::Invariant);
+        }
+    }
+    Ok(Some(RunCancellation { tasks }))
 }
