@@ -45,13 +45,16 @@ writer transaction and checks the resolved dependency against the original
 producer's successful receipt. Replay trusts retained metadata from the SQLite
 writer; it does not establish integrity against arbitrary database rewrites.
 
+The stock SQLite worker selects the retained successful producer receipt through
+`expand_ready_local_keyed_children`. `inspect_local_keyed_children` reads the task
+snapshot, original receipt and key-to-ID projection in one read transaction.
 Submitting the keyed graph atomically marks its SQLite format in `user_version`
 and installs the keyed attachment. Open requires the marked format and its
 matching schema, including before sealing and for a sealed empty result. The
-ordinary preview format is unchanged. Exact selected rerun and inactive restore
-refuse keyed sources. This native boundary has no installed authoring or runner
-integration, configured placement or PostgreSQL route. Full installed S18
-remains open.
+ordinary preview format is unchanged. The
+[installed keyed route](../../runbooks/local-preview.md#run-keyed-children-from-one-ordinary-json-result)
+does not include selected rerun, inactive restore, configured placement, or
+PostgreSQL.
 
 ```sh
 CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/keyed-child-store.XXXXXX)" \

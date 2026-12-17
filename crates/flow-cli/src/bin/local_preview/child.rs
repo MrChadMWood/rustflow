@@ -463,6 +463,9 @@ pub fn verify_declarations(python: &Path, plan: &Plan) -> Result<()> {
     let mut request = serde_json::json!({
         "version": 1, "original": plan.source, "tasks": plan.tasks,
     });
+    if let Some(template) = &plan.keyed_child {
+        request["keyed_child"] = serde_json::json!(template);
+    }
     if !plan.codec_origins.is_empty() {
         request["codec_origins"] = serde_json::json!(plan.codec_origins);
     }

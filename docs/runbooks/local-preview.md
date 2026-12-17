@@ -186,6 +186,58 @@ Missing or corrupt object bytes do not cause automatic producer
 reexecution. The existing 2 KiB inline transport limit for the separate
 legacy bytes route does not apply to managed objects.
 
+### Run keyed children from one ordinary JSON result
+
+On unconfigured local SQLite, select a plain Python leaf function with
+`--keyed-child`. Declare one ordinary `@task` producer with JSON v1 and
+`max_bytes` at most 1 MiB. Return a list of rows with exactly `key` and `inputs`.
+Every row supplies all named leaf arguments, including keyword-only parameters.
+The leaf returns an ordinary scalar (`False` and `None` are both successes).
+
+```python
+from flow_sdk.local import task
+
+@task(output_codec={"id": "json", "max_bytes": 65536})
+def discover():
+    return [{"key": "north", "inputs": {"count": 3}},
+            {"key": "south", "inputs": {"count": 0}}]
+
+def score(*, count):
+    return count > 0
+```
+
+```sh
+mkdir -m 700 objects
+flow run source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
+flow inspect --db keyed.sqlite
+flow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
+flow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score
+```
+
+The SDK uses `keyed_child="score"` on `run` and `resume`. Keep the original
+source and declaration for resume. With one worker, each `--max-attempts 1`
+command stops after one attempt; exit 1 reports incomplete work. A stop just
+after the producer accepts leaves no children yet. The next command seals the
+entire expansion from that accepted return before claiming a child. Missing or
+invalid bytes before sealing refuse the whole batch. Resume after sealing uses
+the original argument rows and does not reopen the producer blob or repeat
+accepted tasks. Ambiguous attempts retain the ordinary hold policy.
+
+Keys are case-sensitive NFC identities, independent of row order. Duplicate
+normalized keys refuse the entire expansion. The native limits are 63 rows, 256
+UTF-8 bytes per key, 1 MiB for the producer result and aggregate canonical rows
+and keys, depth 32, and 4,096 JSON nodes. Input values use structural JSON
+(including integers of magnitude below 2⁵³); argument values are not NFC
+normalized. `[]` seals a successful empty expansion.
+
+`inspect` works without source or the artifact root. `keyed_children` reports the
+template digest and callable, original successful producer receipt, and `children`
+as a key-to-task-ID map (`null` until sealed). The `tasks` map reports outcomes
+under those IDs. Inspection does not decode or expose the argument rows.
+This route covers one producer and one leaf template; YAML, linked and selected
+reuse, passive restore, configured placement, PostgreSQL, collection tasks and
+nested expansion are outside this route.
+
 ### Run a control join after a known failure
 
 `after` normally requires successful completion. For a control-only join in an

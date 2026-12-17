@@ -22,8 +22,9 @@ pub(super) const VERSION: i32 = (1 << 16) | FORMAT_VERSION;
 pub(super) const TASK_PREFIX: &str = "map-v1:";
 const MAX_ROWS: usize = local_preview::MAX_TASKS as usize - 1;
 const KEY_BYTES: usize = 256;
+pub const MAX_KEYED_CHILD_BYTES: usize = 1024 * 1024;
 const LIMITS: Limits = Limits {
-    bytes: 1024 * 1024,
+    bytes: MAX_KEYED_CHILD_BYTES,
     depth: 32,
     nodes: 4096,
     integer_digits: 128,
@@ -46,6 +47,14 @@ impl KeyedChildTemplate {
         };
         template.rows()?;
         Ok(template)
+    }
+
+    pub fn task(&self) -> &str {
+        &self.task
+    }
+
+    pub fn inputs(&self) -> &[String] {
+        &self.inputs
     }
 
     fn rows(&self) -> Result<KeyedRowContract> {
@@ -85,6 +94,29 @@ pub struct KeyedChildSeal {
     #[serde(serialize_with = "serialize_artifact")]
     pub artifact: ArtifactRef,
     pub children: Vec<KeyedChildBinding>,
+}
+
+/// Passive receipt and identity projection. Argument rows stay in the store.
+#[derive(Serialize)]
+pub struct KeyedChildInspection {
+    pub template_digest: String,
+    pub template_task: String,
+    pub producer_task: String,
+    pub producer_receipt: Option<Receipt>,
+    pub children: Option<BTreeMap<String, String>>,
+}
+
+impl KeyedChildBinding {
+    pub fn invocation_for(&self, producer: &Invocation) -> Invocation {
+        Invocation {
+            id: self.invocation.clone(),
+            inputs: hash(
+                b"rustflow/sqlite/keyed-child-input/v1\0",
+                self.row.as_bytes(),
+            ),
+            ..producer.clone()
+        }
+    }
 }
 
 impl SqliteTaskStore {
@@ -210,6 +242,70 @@ impl SqliteTaskStore {
         Ok(seal)
     }
 
+    /// Select the only successful receipt eligible for this exact declaration.
+    /// A pending, failed or held producer confers no expansion authority.
+    pub fn expand_ready_local_keyed_children(
+        &mut self,
+        template_digest: &str,
+        artifacts: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Option<KeyedChildSeal>> {
+        let receipt = {
+            self.require_stock_keyed_children()?;
+            let tx = self.conn.unchecked_transaction()?;
+            require_active(&tx, &self.deployment)?;
+            let (retained, _) = read_authority(&tx, template_digest)?;
+            producer_receipt(&tx, &self.deployment, &retained.producer.id)?
+        };
+        receipt
+            .map(|receipt| {
+                self.expand_local_keyed_children(template_digest, &receipt, artifacts, deadline)
+            })
+            .transpose()
+    }
+
+    /// One coherent passive task and expansion snapshot, without CAS I/O.
+    pub fn inspect_local_keyed_children(
+        &self,
+    ) -> Result<Option<(Vec<local_preview::TaskSnapshot>, KeyedChildInspection)>> {
+        let tx = self.conn.unchecked_transaction()?;
+        if !present(&tx)? {
+            return Ok(None);
+        }
+        self.require_stock_keyed_children()?;
+        let digest = tx.query_row(
+            "SELECT digest FROM keyed_child_declaration WHERE singleton = 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )?;
+        let (retained, _) = read_authority(&tx, &digest)?;
+        let id = &retained.producer.id;
+        let receipt = producer_receipt(&tx, &self.deployment, id)?;
+        let children = match &receipt {
+            Some(receipt) => Source::read(&tx, &self.deployment, &digest, receipt)?
+                .replay(&tx)?
+                .map(|seal| {
+                    seal.children
+                        .into_iter()
+                        .map(|child| (child.key, child.invocation.task))
+                        .collect()
+                }),
+            None => None,
+        };
+        let (_, tasks, _) = Self::read_preview(&tx, Some((&self.deployment, None)), now(&tx)?)?;
+        tx.commit()?;
+        Ok(Some((
+            tasks,
+            KeyedChildInspection {
+                template_digest: digest,
+                template_task: retained.template.task,
+                producer_task: id.task.clone(),
+                producer_receipt: receipt,
+                children,
+            },
+        )))
+    }
+
     fn require_stock_keyed_children(&self) -> Result<()> {
         if !matches!(self.schema, NativeSchema::Configured)
             || self.deployment.namespace != local_preview::NAMESPACE
@@ -218,6 +314,24 @@ impl SqliteTaskStore {
         }
         Ok(())
     }
+}
+
+fn producer_receipt(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<Option<Receipt>> {
+    let commit: Option<String> = tx
+        .query_row(
+            "SELECT commit_id FROM accepted
+             WHERE (run, revision, task) = (?1, ?2, ?3) AND succeeded = 1",
+            params![id.run, id.revision, id.task],
+            |row| row.get(0),
+        )
+        .optional()?;
+    commit
+        .map(|commit| lookup(tx, &deployment.namespace, &commit)?.ok_or(CommandError::Format))
+        .transpose()
 }
 
 fn declaration(
@@ -484,17 +598,6 @@ impl Source {
         Ok(self.seal(children))
     }
 
-    fn invocation(&self, child: &KeyedChildBinding) -> Invocation {
-        Invocation {
-            id: child.invocation.clone(),
-            inputs: hash(
-                b"rustflow/sqlite/keyed-child-input/v1\0",
-                child.row.as_bytes(),
-            ),
-            ..self.declaration.producer.clone()
-        }
-    }
-
     fn admit(
         &self,
         tx: &Connection,
@@ -503,7 +606,7 @@ impl Source {
     ) -> Result<KeyedChildSeal> {
         let parent = std::slice::from_ref(&self.declaration.producer.id.task);
         for child in &seal.children {
-            let invocation = self.invocation(child);
+            let invocation = child.invocation_for(&self.declaration.producer);
             let id = &invocation.id;
             tx.execute(
                 "INSERT INTO keyed_child_binding (run, revision, task, key, row, inputs)
@@ -590,7 +693,7 @@ impl Source {
             remaining = remaining
                 .checked_sub(child.key.len() + child.row.len())
                 .ok_or(CommandError::Format)?;
-            let invocation = self.invocation(&child);
+            let invocation = child.invocation_for(&self.declaration.producer);
             if row.get_ref(5)?.as_str().ok() != Some(&invocation.inputs) {
                 return Err(CommandError::Format);
             }

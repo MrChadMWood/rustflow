@@ -440,6 +440,11 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         raise ValueError("unexpected object descriptors")
     if admitted_fixture:
         return _admitted_request(message, stages, descriptor_mode=descriptor_mode)
+    if descriptor_mode:
+        from . import _local_keyed
+
+        if _local_keyed.is_row_request(message):
+            return _local_keyed.worker_request(message, stages)
     if "empty_asset" in message:
         if (
             message.keys() != {
