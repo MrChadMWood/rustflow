@@ -43,6 +43,10 @@ ready
 run_case postgres real_postgres acknowledged_decisions_after_restart
 run_case native_triggers trigger_postgres acknowledged_trigger_intents_after_restart
 
+# R32-P21: a logical copy of an active database comes up inactive.
+run_case postgres physical_binding_postgres active_backup_restores_inactive_and_refuses_surviving_authority
+run_case postgres physical_binding_postgres recreated_deployment_table_in_place_is_inactive
+
 docker exec "$cid" createdb -U postgres native_workers
 run_case native_workers native_worker_postgres join_running_workers
 

@@ -350,7 +350,18 @@ deployment incarnation history are unsupported. Use an administrative client.
    before loading: no worker routes, credentials or role access to the
    target. Do not disable constraints or triggers or load untrusted dumps.
    **A raw restore contains the source's identity and active bit.** It is
-   not yet staged. Never attach workers to it or initialize it.
+   not yet staged. Never attach workers to it or initialize it. Commands on
+   it are nevertheless refused as `Inactive`: `deployment.physical_binding`
+   records `system_identifier:database_oid:deployment_table_oid` whenever
+   authority is installed (initialization and restore activation), and every
+   active check compares it with the current session's physical identity.
+   A logical reload into another database, another cluster or the same
+   database via `pg_restore --clean` therefore never resumes the copied
+   authority, even when the dump was taken while active and its workers
+   survive. A physical clone (base backup, PITR, storage snapshot or promoted
+   replica) keeps that identity and must be fenced externally.
+   `stage_restore` clears the stored flag; validation and activation refuse
+   until it is cleared.
 3. Call `PostgresTasks::stage_restore(&mut admin, &copied)` with the exact
    dumped namespace/incarnation. It durably disables native writes on the
    copy without changing task/history rows. Then call
