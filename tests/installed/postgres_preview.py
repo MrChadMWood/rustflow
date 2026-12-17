@@ -77,8 +77,6 @@ class Journey:
             f"{label}: expected exit {code}, got {result.returncode}\n"
             f"stdout: {stdout}\nstderr: {stderr}",
         )
-        if code != 0:
-            print(f"DEBUG {label[:60]} -> {result.returncode}: {stderr.strip()[:200]}", file=sys.stderr)
         if error is not None:
             require(
                 error in stderr, f"{label}: unexpected refusal diagnostic: {stderr}"

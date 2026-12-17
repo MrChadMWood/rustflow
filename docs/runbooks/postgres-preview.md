@@ -701,8 +701,9 @@ confirmation permits PostgreSQL to accept consumption.
 
 PostgreSQL refuses an out-of-order request before any dispatch grant, so the
 refusal is definite: no attempt, reservation, operation key or inbox write
-exists, and except for `ORDERED_DECLARATION_REFUSED` no declaration either. `ordered-deliver` then prints no report and exits with the
-CONFLICT status 7 and one of these codes:
+exists, and except for `ORDERED_DECLARATION_REFUSED` no declaration either.
+`ordered-deliver` then prints no report and exits with the CONFLICT status 7
+and one of these codes:
 
 | Code | The request |
 | --- | --- |

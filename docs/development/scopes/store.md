@@ -991,11 +991,16 @@ conflict. The edge is checked first from the request alone
 (`BatchOutOfOrder`), then the scope contract (`ContractMismatch`), then the
 verified order window and plan (`ScopeAlreadyInitial` for an initial request on
 a later batch, `PredecessorMissing` for a prior that is not the adjacent
-nonempty batch). Each check runs in the read-only matcher or inside the
-declaring transaction before any write, so that transaction rolls back. A
-claim-time recheck of a retained recipe keeps the generic conflict. The stock
-routes report the stable `ORDERED_*` codes (flow-model category CONFLICT,
-exit 7). Every other declaration, claim or apply failure stays unconfirmed.
+nonempty batch, `SelectionMismatch` for a group that skips a batch). Each
+check runs in the read-only matcher or inside the declaring transaction before
+any write, so that transaction rolls back. A claim-time recheck of a retained
+recipe keeps the generic conflict. The stock routes report the stable
+`ORDERED_*` codes (flow-model category CONFLICT, exit 7). The PostgreSQL route
+reports any other domain rejection from its read-only preflight, matcher,
+declaration or reservation, before a dispatch grant, as
+`ORDERED_DECLARATION_REFUSED` (also exit 7). A preflight selection error is
+`ORDERED_SELECTION_MISMATCH`. Every later failure, and every storage or
+transport failure, stays unconfirmed.
 `ordered_declaration_refusals_are_classified_before_any_write` covers SQLite
 (`flow-store` lib) and PostgreSQL 16.4 (`grouped_order_postgres`, run by
 `tools/test-grouped-order-cases.sh`).
