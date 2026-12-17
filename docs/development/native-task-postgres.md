@@ -201,36 +201,50 @@ fingerprint and the deployment check (inspect, or the active-row share lock
 for a command) are pipelined behind it, so they all cost one round trip and
 execute in that order inside the transaction.
 
+A query without parameters runs on the unnamed statement with its parse, bind
+and execute in one round trip, so it costs no separate prepare. The twelve
+required trigger definitions are compared in one statement over parameter
+arrays, and a fresh native schema is created by one multi-statement query
+inside the plan transaction.
+
 The fingerprint is a SHA-256 over the `oid` and `xmin` of the native schema's
 `pg_namespace`, `pg_class`, `pg_attribute`, `pg_index`, `pg_constraint`,
 `pg_trigger` and `pg_proc` rows, plus `session_replication_role`. Any DDL that
 changes one of these rows writes a new row version or OID. The strict format
 checks (`check_format` with its trigger bodies, the preview object check and
-the preview table check) run in full on a connection's first use. Their result
-is kept only after an acknowledged read-only `REPEATABLE READ` snapshot whose
-fingerprint and catalog reads come from one MVCC snapshot. A later transaction
-reuses it only when its own first-statement fingerprint is identical. Otherwise
-it runs the full checks again, so a changed format is refused before any
-decision, also on a connection that verified the old one. Deployment identity,
-task data and placement are always read in the transaction.
+the preview table check) run in full on a connection's first use, and once per
+transaction at most. Their result is kept for later transactions only after an
+acknowledged read-only `REPEATABLE READ` snapshot, whose fingerprint and
+catalog reads come from one MVCC snapshot. A later transaction reuses it only
+when its own first-statement fingerprint is identical. Otherwise it runs the
+full checks again, so a changed format is refused before any decision, also on
+a connection that verified the old one. Deployment identity, task data and
+placement are always read in the transaction.
 `owned_exchange_round_trips_and_format_reverification` in
-`tests/local_preview_postgres.rs` records the counts on PostgreSQL 16.4:
+`tests/local_preview_postgres.rs` records the counts on PostgreSQL 16.4 and
+asserts them as ceilings:
 
-| Steady exchange | Round trips |
+| Exchange | Round trips |
 | --- | --- |
-| `has_work` idle poll (first use on a connection: 26) | 14 |
-| `ready` page | 5 |
+| fresh plan creation (launcher, after connection startup) | 31 |
+| resume plan verification (launcher) | 34 |
+| owner attachment with full format verification | 14 |
+| `has_work` idle poll, steady (first on a connection: 19) | 14 |
+| `ready` page | 4 |
 | ordinary claim | 16 |
 | renewal | 6 |
 | installed inline completion (two transactions) | 33 |
 
-Without format reuse an idle poll takes 27 round trips; before this change each
-query also paid a separate prepare round trip. The test asserts these as
-ceilings. It also disables a required trigger and checks that a verified
-acceptance owner refuses a completion, a command owner refuses a poll and a
-snapshot owner refuses a read, all with `UnsupportedFormat`, with no new
+Before this change an idle poll re-ran the full format check and each query
+paid a separate prepare round trip: more than 50 round trips per poll. The
+test also disables a required trigger and checks that a verified acceptance
+owner refuses a completion, a command owner refuses a poll and a snapshot
+owner refuses a read, all with `UnsupportedFormat` and with no new
 acceptance. After the trigger is restored, the next poll on a verified owner
-runs full verification once (30 round trips), then returns to the steady count.
+runs full verification once (21 instead of 17 round trips at that state),
+then returns to the steady count. Two mutations fail this test: ignoring the
+fingerprint lets the changed-format completion through, and never reusing a
+verified fact exceeds the resume-verification ceiling.
 
 ```sh
 cargo test --offline --locked -p flow-store-postgres --features unix-control \

@@ -198,7 +198,8 @@ in full again when the fingerprint changes and refuses a changed format before
 deciding anything. The opening of each transaction, the fingerprint and the
 deployment check share one network round trip. A steady idle poll takes 14
 round trips, a claim 16, a renewal 6 and an inline completion 33 over two
-transactions, so exchange time scales with the round-trip time to the server.
+transactions; creating or verifying the plan at launch takes 31 to 34. Exchange
+time scales with the round-trip time to the server.
 The [independent-host journey](../development/independent-host-emulation.md)
 passes with 25, 50 and 100 ms of added round-trip time. Slower links are
 unqualified, and a timed-out exchange still stops that worker.

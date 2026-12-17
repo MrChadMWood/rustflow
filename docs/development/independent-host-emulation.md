@@ -102,15 +102,17 @@ round trip. They verify the format in full once per connection and again only
 when the fingerprint changes. The exchange budget is one seventh of the lease
 (5 s for the 35 s lease). [Round trips per
 exchange](native-task-postgres.md#round-trips-per-exchange) gives the design
-and the measured counts. A steady idle poll is 14 round trips; a claim is 16.
+and the measured counts. A steady idle poll is 14 round trips, a claim 16, and plan creation or
+verification at launch 31 to 34.
 Fences and lease windows are unchanged. A completion outside its fence is
 refused, and renewal and completion exchanges stay capped by the acknowledged
 window.
 
 With netem delay, the pre-change wheel (`2afdef4c`) fails its first node within
 seconds at 25 and at 50 ms added RTT. The fixed wheel passes the full journey,
-including the refused late completion, three times each at 25 and 50 ms and
-once at 100 ms. The evidence is in `evidence/development/r32-pg-latency/`.
+including the refused late completion, once without added delay, three times
+each at 25 and 50 ms and twice at 100 ms. The evidence is in
+`evidence/development/r32-pg-latency/`.
 
 ## Which bounded cases emulation can satisfy
 
