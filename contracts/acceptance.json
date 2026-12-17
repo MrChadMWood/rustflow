@@ -1684,8 +1684,13 @@
         "R32-M2-01",
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
-      "current_binding": null
+      "verification_status": "PASS",
+      "current_binding": {
+        "command": "python3 -EBs tests/installed/local_preview.py \"$wheel\" && RF_M405_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-cli --test schedule_operator installed_public_batch_capture::wheel_installed_scheduled_capture_named_check -- --exact --ignored && python3 -EBs tests/installed/ordinary_sensor_atomic.py \"$wheel\" --dispatch && RF_M405_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-cli --test schedule_operator ordinary_catchup::wheel_installed_ordinary_daily_evaluation_only_replays_and_launches -- --exact --ignored && python3 -EBs tests/installed/ordinary_postgres_ordered_inbox.py \"$wheel\" --image postgres:16.4 --reconcile",
+        "inputs": "Linux, an exact stock preview wheel and its installed flow console, locked Cargo dependencies, private scratch, and a cached PostgreSQL 16.4 image. See docs/runbooks/ordinary-placement.md for the control profiles and complete fixture commands.",
+        "covers": "Default workers run an ordinary no-asset DAG. The stock control routes evaluate an exact owner-pinned check, accept and dispatch a sensor request, evaluate and launch one daily schedule occurrence, and reconcile one original held PostgreSQL delivery without repeating its effect. The documented profiles and grants are task- or operation-scoped.",
+        "limitations": "Local SQLite and dedicated socket-only PostgreSQL. Autonomous or shared triggers, general checks and reconciliation contracts, and cross-host placement are outside this binding."
+      }
     },
     {
       "acceptance_id": "R32-WP14",
