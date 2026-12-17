@@ -65,8 +65,9 @@ impl ReservedControl {
         })
     }
 
+    // The worker entry and the TLS test fixture are the only callers.
     #[cfg(any(
-        feature = "remote-pg-inventory-test",
+        all(test, feature = "remote-pg-inventory-test"),
         feature = "operator-shared-worker"
     ))]
     pub(in crate::runner) fn attach_tls(
