@@ -302,7 +302,9 @@ def repair_journey(flow, env, root):
             [flow, *map(str, args)], cwd=root, env=env, capture_output=True, check=False,
         )
         if refused:
-            require(result.returncode != 0 and not result.stdout, (args, result.stdout))
+            # A product refusal, not a command-line parse failure.
+            require(result.returncode != 0 and not result.stdout
+                    and b"usage:" not in result.stderr, (args, result.stdout, result.stderr))
             return None
         require(result.returncode == 0, result.stderr.decode())
         return json.loads(result.stdout)
