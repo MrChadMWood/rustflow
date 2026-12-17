@@ -1181,6 +1181,11 @@ class Gate:
                     )
                     mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
                     ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
+                    self.command(
+                        (*ordered, "--sparse-associated", "--installed-capture", engine,
+                         "--registered-landing"),
+                        log,
+                    )
                     self.command((*ordered, "--two-ordered-consumers", engine), log)
                     self.command((*ordered, "--two-ordered-pass-sensors", flow), log)
                     for verdict in ("pass", "fail"):
