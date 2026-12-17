@@ -305,7 +305,11 @@ an ordinary scalar graph, or for a managed-object graph run with
 `--artifact-root` (see [placed objects](#place-managed-objects-on-the-same-host)),
 to opt in. Assign each task to exactly one domain using tasks or existing
 group selectors. Every domain must have a configured profile compatible with
-all its tasks, and `owner_slot` must name one of those profiles.
+all its tasks, and `owner_slot` must name one of those profiles. Owned mode
+has no shared tasks: to keep a group such as `ingestion` beside an owned
+`loading` domain, give it its own domain. `flow explain` and `flow run`
+refuse a task in no domain or in two, naming each such task and its
+domains, before a database is opened.
 
 ```json
 {
