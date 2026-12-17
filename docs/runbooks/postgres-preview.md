@@ -222,6 +222,19 @@ which admits a fresh attempt of the same invocation after expiry. A selected
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.
 
+If the PostgreSQL server crashes or stops responding while a task body runs,
+the worker cannot confirm its next renewal. It stops the body it owns, starts
+no further work, prints no report and exits `2` within about one renewal
+interval. A body that returns while the server is unresponsive is not
+published: the runner exits `2` with "completion not confirmed" because it
+received no acknowledgement. Neither exit is evidence of rollback or of
+success. Once the server is back, `flow inspect --postgres` shows the original
+attempt as pending (or, if an already sent completion was applied, the exact
+original result). `flow resume dag.py --postgres` with the original source
+waits out the original lease. Under the default policy it then holds that
+attempt, while independent work runs. A dispatched body is never repeated
+merely because the backend was unavailable.
+
 ### Absolute task cutoff
 
 In an unconfigured scalar Python or YAML DAG, set `deadline_at_ms` to a
@@ -1076,6 +1089,7 @@ python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance
 python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --configured-acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
+python3 -B tests/installed/ordinary_fault_boundaries.py "$wheel" --backend-loss --postgres
 ```
 
 The PostgreSQL runner installs the wheel using offline `pip` in a fresh venv.
@@ -1104,6 +1118,12 @@ The configured named acknowledgment witness runs a producer past its initial
 lease, withholds the final acknowledgment, and checks replacement consumption
 of the exact named bundle. It also checks that an unconfirmed final write
 leaves the original prepared attempt held after expiry.
+The backend-loss case uses a disposable server with container storage. It
+kills the server, freezes it with `docker pause` while the body is held, and
+freezes it just as the body returns. In each case the worker publishes nothing
+and starts no dependents, and the body runs once. A gated body is stopped. After
+restart or thaw, the attempt is held and independent work completes. This is
+a same-host process fault, not a network partition, failover, or power loss.
 
 ## Limits
 

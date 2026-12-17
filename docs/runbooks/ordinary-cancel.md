@@ -122,6 +122,22 @@ replacement, and that the new cohort accepts independent work from the exact
 original predecessor while the cancelled body is still running. The installed
 fixture was verified on stock SQLite format 83 and cached PostgreSQL 16.4.
 
+To race cancellation against the return and acceptance of a running body,
+run:
+
+```sh
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --cancel-race
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --cancel-race --postgres
+```
+
+Each iteration uses a fresh store. It starts `flow cancel` at a different offset
+from the body's release, and both winners occur. Each acknowledgement matches
+the retained state. With `already_accepted`, the result and its dependent
+succeed. With `held`, the result has no receipt and the dependent is blocked.
+The original run exits nonzero, and any report it prints shows the hold. A dispatched task is never
+acknowledged or reported as `cancelled`. A repeated `cancel` returns the same
+disposition and changes nothing.
+
 The named cancellation cases use both Python and YAML:
 
 ```sh
