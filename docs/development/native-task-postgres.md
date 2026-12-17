@@ -857,6 +857,16 @@ selection, admission of dynamic graphs, or cross-run input selection. The
 installed PostgreSQL preview polls and recovers leases for a verified retained
 plan of up to 64 tasks; it does not use this multi-page general queue path.
 
+The installed `ordinary_postgres_retry_safe_loss` fixture stops the runner and
+crash-restarts its private PostgreSQL server while the original retry-safe lease
+is still live. Stock `flow resume` verifies the same retained plan, runs an
+independent task before expiry, and polls until it can claim and accept a new
+epoch for the retry-safe task. The default Hold control retains the held
+attempt and blocks its dependent without stopping independent progress.
+Separately, `postgres-placed-scalar-prepared` uses the Unix-socket bridge to
+cancel an original fence after preparation and observes exact native stale
+refusal on its final completion, with the original envelope retained.
+
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
 M1-02 exit: general DAG planning and input selection, automation request
