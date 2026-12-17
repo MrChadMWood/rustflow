@@ -7,7 +7,10 @@ use flow_core::worker_policy::{
     WorkerEligibility, WorkerFacts,
     prebound::{CompatibilityReason, PlacementDenial, PolicySnapshot, TaskPlacement},
 };
-use flow_model::native_task::valid_digest;
+use flow_model::{
+    native_task::valid_digest,
+    ordinary_object::{CodecId, ObjectCodec},
+};
 use flow_store::native_task::{
     RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
 };
@@ -101,6 +104,92 @@ struct Compiled {
     snapshot: PolicySnapshot,
     policy: HardPolicy,
     definitions: BTreeSet<DefinitionRevision>,
+    objects: ObjectRequirements,
+}
+
+/// Capability namespaces the runner derives from the validated object graph.
+/// Authored `requires` and profile `capabilities` cannot declare them.
+const DERIVED_PREFIXES: [&str; 3] = ["decoder:", "project:", "artifact:"];
+/// Access to the run's managed local artifact root.
+const ARTIFACT_ACCESS: &str = "artifact:managed";
+
+fn derived_label(label: &str) -> bool {
+    DERIVED_PREFIXES
+        .iter()
+        .any(|prefix| label.starts_with(prefix))
+}
+
+/// Object facts required by each task of the exact graph, and their union:
+/// what this local runtime provides after verifying codec origins and the
+/// configured artifact root.
+#[derive(Default)]
+struct ObjectRequirements {
+    tasks: BTreeMap<String, BTreeSet<String>>,
+    local: BTreeSet<String>,
+}
+
+impl ObjectRequirements {
+    fn derive(graph: &Graph<'_>) -> Result<Self> {
+        let mut result = Self::default();
+        if !graph.artifacts {
+            return Ok(result);
+        }
+        let project = |codec: &ObjectCodec| -> Result<Option<String>> {
+            let Some(module) = codec.module.as_deref() else {
+                return Ok(None);
+            };
+            // Placed custom codecs always carry a verified origin pin.
+            let [(_, origin)] = graph
+                .codec_origins
+                .iter()
+                .filter(|(name, _)| name == module)
+                .collect::<Vec<_>>()[..]
+            else {
+                return Err(Error::PlacementConfig);
+            };
+            Ok(Some(format!("project:{origin}")))
+        };
+        for entry in &graph.entries {
+            let task = entry.task;
+            let mut required = BTreeSet::new();
+            let writes = task.output_codec.iter().chain(task.named_outputs.values());
+            let mut reads = Vec::new();
+            for (parameter, producer) in &task.inputs {
+                let producer = graph
+                    .by_name
+                    .get(producer.as_str())
+                    .map(|&index| graph.entries[index].task)
+                    .ok_or(Error::PlacementConfig)?;
+                let codec = match task.input_slots.get(parameter) {
+                    Some(slot) => producer.named_outputs.get(slot),
+                    None => producer.output_codec.as_ref(),
+                };
+                reads.extend(codec);
+            }
+            for codec in &reads {
+                required.insert(decoder(codec));
+            }
+            for codec in writes.chain(reads.iter().copied()) {
+                required.insert(ARTIFACT_ACCESS.to_owned());
+                required.extend(project(codec)?);
+            }
+            result.local.extend(required.iter().cloned());
+            result.tasks.insert(task.name.clone(), required);
+        }
+        Ok(result)
+    }
+}
+
+fn decoder(codec: &ObjectCodec) -> String {
+    match (codec.id, codec.module.as_deref()) {
+        (CodecId::Json, _) => format!("decoder:json-v{}", codec.version),
+        (CodecId::Pickle, _) => format!("decoder:pickle-v{}", codec.version),
+        (CodecId::Custom, module) => format!(
+            "decoder:custom.{}-v{}",
+            module.unwrap_or_default(),
+            codec.version
+        ),
+    }
 }
 
 impl Compiled {
@@ -149,11 +238,26 @@ impl Config {
                 .keys()
                 .any(|name| !graph.by_name.contains_key(name.as_str()))
             || self
+                .requires
+                .values()
+                .chain(self.profiles.values().map(|profile| &profile.capabilities))
+                .flatten()
+                .any(|label| derived_label(label))
+            || self
                 .group_routes
                 .values()
                 .flatten()
                 .any(|slot| !self.profiles.contains_key(slot))
         {
+            return Err(Error::PlacementConfig);
+        }
+        let objects = ObjectRequirements::derive(graph)?;
+        if self.profiles.values().any(|profile| {
+            profile
+                .object_access
+                .as_ref()
+                .is_some_and(|access| !access.is_subset(&objects.local))
+        }) {
             return Err(Error::PlacementConfig);
         }
         let definitions: BTreeSet<_> = graph
@@ -212,7 +316,14 @@ impl Config {
                                 })
                                 .cloned()
                                 .collect(),
-                            capabilities: profile.capabilities.clone(),
+                            // Local slots share the verified runtime; a
+                            // profile can only withhold derived object facts.
+                            capabilities: profile
+                                .capabilities
+                                .iter()
+                                .chain(profile.object_access.as_ref().unwrap_or(&objects.local))
+                                .cloned()
+                                .collect(),
                             allow: profile.allow.clone(),
                             exclude: profile.exclude.clone(),
                             ..WorkerFacts::default()
@@ -230,20 +341,26 @@ impl Config {
             snapshot,
             policy,
             definitions,
+            objects,
         })
     }
 
+    /// Bind the authored requirements and the object facts derived for the task.
     fn task_placement(
         &self,
         definition: &DefinitionRevision,
+        derived: Option<&BTreeSet<String>>,
     ) -> Result<(TaskPlacement, TaskRequirements)> {
         let binding = TaskPlacement {
             task: definition.task.clone(),
             capabilities: self
                 .requires
                 .get(&definition.task)
+                .into_iter()
+                .chain(derived)
+                .flatten()
                 .cloned()
-                .unwrap_or_default(),
+                .collect(),
         };
         binding
             .encode_for_submit()
@@ -275,7 +392,8 @@ impl Config {
         let mut rows = Vec::new();
         for definition in &compiled.definitions {
             // Validate even unselected tasks: the query concerns a whole config.
-            let (_, required) = self.task_placement(definition)?;
+            let (_, required) =
+                self.task_placement(definition, compiled.objects.tasks.get(&definition.task))?;
             if task.is_some_and(|name| name != definition.task) {
                 continue;
             }
@@ -332,7 +450,8 @@ impl Config {
         let mut offline_only = BTreeSet::new();
         for definition in &compiled.definitions {
             let name = &definition.task;
-            let (binding, required) = self.task_placement(definition)?;
+            let (binding, required) =
+                self.task_placement(definition, compiled.objects.tasks.get(&definition.task))?;
             let compatible = candidates
                 .iter()
                 .filter(|(_, worker)| worker.reasons(&required).is_empty());
@@ -674,6 +793,165 @@ mod tests {
             config.explain(&graph, Some("a"), None),
             Err(Error::PlacementConfig)
         ));
+    }
+
+    #[test]
+    fn object_requirements_derive_from_codecs_origins_and_artifacts() {
+        let origin = flow_model::identity::blob_digest(b"codec origin");
+        let request = |placement: serde_json::Value, artifacts: bool| {
+            let mut plan = json!({
+                "version": 1, "source": "...", "artifacts": artifacts,
+                "codec_origins": [["pkg.codec", origin]],
+                "tasks": [
+                    {"name": "custom", "inputs": {}, "output_codec":
+                        {"id": "custom", "module": "pkg.codec", "version": 1, "max_bytes": 64}},
+                    {"name": "pickled", "inputs": {}, "output_codec":
+                        {"id": "pickle", "version": 1, "max_bytes": 64}},
+                    {"name": "both", "inputs": {"a": "custom", "b": "pickled"}},
+                    {"name": "scalar", "inputs": {}},
+                    {"name": "after", "inputs": {"v": "scalar"}}
+                ],
+                "placement": placement,
+            });
+            if !artifacts {
+                for task in plan["tasks"].as_array_mut().unwrap() {
+                    task.as_object_mut().unwrap().remove("output_codec");
+                }
+                plan.as_object_mut().unwrap().remove("codec_origins");
+            }
+            Plan::read_ordinary_sqlite(&serde_json::to_vec(&plan).unwrap()[..]).unwrap()
+        };
+        let limited = json!({"profiles": {
+            "full": {}, "limited": {"object_access": ["artifact:managed"]}
+        }});
+        let plan = request(limited.clone(), true);
+        let graph = Graph::new(&plan).unwrap();
+        let config = plan.placement.as_ref().unwrap();
+        let prepared = config
+            .prepare(&graph, Mode::Run, ObjectRoute::Placed)
+            .unwrap();
+        let labels = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
+        let project = format!("project:{origin}");
+        let expected: [(&str, BTreeSet<String>); 5] = [
+            ("after", labels(&[])),
+            (
+                "both",
+                labels(&[
+                    "artifact:managed",
+                    "decoder:custom.pkg.codec-v1",
+                    "decoder:pickle-v1",
+                    &project,
+                ]),
+            ),
+            ("custom", labels(&["artifact:managed", &project])),
+            ("pickled", labels(&["artifact:managed"])),
+            ("scalar", labels(&[])),
+        ];
+        for (task, capabilities) in &expected {
+            assert_eq!(
+                &prepared.bindings[*task].capabilities, capabilities,
+                "{task}"
+            );
+        }
+        // Omitted access provides every derived fact of this exact graph.
+        assert_eq!(
+            prepared.snapshot.workers["full"].capabilities,
+            expected[1].1.clone()
+        );
+        assert_eq!(
+            prepared.eligible["full"],
+            expected
+                .iter()
+                .map(|(task, _)| (*task).to_owned())
+                .collect()
+        );
+        // The limited slot still runs its compatible object and scalar work.
+        assert_eq!(
+            prepared.eligible["limited"],
+            labels(&["after", "pickled", "scalar"])
+        );
+        let rows = config.explain(&graph, None, Some("limited")).unwrap();
+        let denied: Vec<_> = rows
+            .iter()
+            .filter(|row| !row.compatible)
+            .map(|row| serde_json::to_value(row).unwrap())
+            .collect();
+        assert_eq!(
+            denied,
+            [
+                json!({"task":"both","worker":"limited","online":true,"compatible":false,
+                       "reasons":[{"code":"missing_capability","capability":"decoder:custom.pkg.codec-v1"},
+                                  {"code":"missing_capability","capability":"decoder:pickle-v1"},
+                                  {"code":"missing_capability","capability":project}]}),
+                json!({"task":"custom","worker":"limited","online":true,"compatible":false,
+                       "reasons":[{"code":"missing_capability","capability":project}]}),
+            ]
+        );
+
+        // Without a compatible online peer, the consumer is impossible.
+        let alone = request(
+            json!({"profiles": {"limited": {"object_access": ["artifact:managed"]}}}),
+            true,
+        );
+        let graph = Graph::new(&alone).unwrap();
+        assert!(matches!(
+            alone.placement.as_ref().unwrap().prepare(&graph, Mode::Run, ObjectRoute::Placed),
+            Err(Error::PlacementImpossible(task)) if task == "both"
+        ));
+
+        // Derived facts are neither authored requirements nor declarable
+        // capabilities, and access cannot add a fact the graph does not use.
+        for invalid in [
+            json!({"requires": {"scalar": ["decoder:pickle-v1"]}, "profiles": {"local": {}}}),
+            json!({"profiles": {"local": {"capabilities": ["artifact:managed"]}}}),
+            json!({"profiles": {"local": {"capabilities": ["project:etl"]}}}),
+            json!({"profiles": {"local": {"object_access": ["decoder:json-v1"]}}}),
+            json!({"profiles": {"local": {"object_access": ["warehouse"]}}}),
+        ] {
+            let plan = request(invalid.clone(), true);
+            let graph = Graph::new(&plan).unwrap();
+            assert!(
+                matches!(
+                    plan.placement.as_ref().unwrap().prepare(
+                        &graph,
+                        Mode::Run,
+                        ObjectRoute::Placed
+                    ),
+                    Err(Error::PlacementConfig)
+                ),
+                "{invalid}"
+            );
+        }
+        let scalar = request(json!({"profiles": {"local": {"object_access": []}}}), false);
+        let graph = Graph::new(&scalar).unwrap();
+        let prepared = scalar
+            .placement
+            .as_ref()
+            .unwrap()
+            .prepare(&graph, Mode::Run, ObjectRoute::None)
+            .unwrap();
+        assert!(
+            prepared
+                .bindings
+                .values()
+                .all(|b| b.capabilities.is_empty())
+        );
+        let scalar = request(limited, false);
+        let graph = Graph::new(&scalar).unwrap();
+        assert!(matches!(
+            scalar
+                .placement
+                .as_ref()
+                .unwrap()
+                .prepare(&graph, Mode::Run, ObjectRoute::None),
+            Err(Error::PlacementConfig)
+        ));
+        for null in [
+            r#"{"profiles":{"local":{"object_access":null}}}"#,
+            r#"{"profiles":{"local":{"object_access":"artifact:managed"}}}"#,
+        ] {
+            assert!(serde_json::from_str::<Config>(null).is_err(), "{null}");
+        }
     }
 
     #[test]

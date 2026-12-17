@@ -1592,8 +1592,9 @@ def _check_placement(placement, command):
 
     def profile(value):
         return (
-            fields(value, {"capabilities", "online", "allow", "exclude", "supported"})
+            fields(value, {"capabilities", "object_access", "online", "allow", "exclude", "supported"})
             and names(value.get("capabilities", []), _PLACEMENT_FACT_LIMIT)
+            and names(value.get("object_access", []), _PLACEMENT_FACT_LIMIT)
             and type(value.get("online", True)) is bool
             and all(selection(value[key]) for key in ("allow", "exclude") if key in value)
             and mapping(value.get("supported", {}), _TASK_LIMIT, _identifier, _digest)

@@ -58,7 +58,7 @@ impl ReviewedScalar {
             .placement
             .as_ref()
             .ok_or(Error::PlacementConfig)?
-            .task_placement(&definition)?;
+            .task_placement(&definition, None)?;
         let runtime: Manifest =
             serde_json::from_str(RUNTIME_MANIFEST).map_err(|_| Error::Contract)?;
         if entry.invocation.definition != REVIEWED_DEFINITION
@@ -138,10 +138,13 @@ mod tests {
         let config = candidate.placement.as_ref().unwrap();
         assert!(config.profiles.is_empty());
         let (binding, _) = config
-            .task_placement(&DefinitionRevision {
-                task: entry.task.name.clone(),
-                revision: entry.invocation.definition.clone(),
-            })
+            .task_placement(
+                &DefinitionRevision {
+                    task: entry.task.name.clone(),
+                    revision: entry.invocation.definition.clone(),
+                },
+                None,
+            )
             .unwrap();
         let approved = ReviewedScalar::plan().unwrap();
         let submission = approved

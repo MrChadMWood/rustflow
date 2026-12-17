@@ -228,8 +228,17 @@ applicable hard reason, such as `UnsupportedRevision` for a definition revision
 the worker does not support, or one `MissingCapability` per absent label.
 Known object decoder, project and artifact-access requirements are ordinary
 exact capability labels in the planner's binding (for example
-`decoder:pickle-v1`, `project:etl`, `artifact:shared-root`). The store compares
-them as declared facts; it does not probe the worker. The denial rolls back the
+`decoder:pickle-v1`, `project:sha256:…`, `artifact:managed`). The store compares
+them as declared facts; it does not probe the worker. The installed ordinary
+runner derives them from the exact object graph rather than from authored
+labels: `artifact:managed` for every task that writes or reads a managed
+object, one `decoder:<codec>-v<version>` per decoded object input, and
+`project:<origin digest>` for each custom codec module the task encodes or
+decodes, using the verified installed-wheel origin pin. Authored `requires`
+and profile `capabilities` cannot use these namespaces. Local slots share the
+verified runtime, so a profile provides every derived label unless its
+`object_access` list withholds some; it cannot add a label the graph does not
+require (`crates/flow-cli/src/bin/local_preview/placement.rs`). The denial rolls back the
 whole claim transaction: the invocation stays ready at epoch zero with no
 attempt, lease or dispatch, and repeating the denied claim changes nothing.
 The same worker can still claim its compatible work, and a compatible worker
@@ -258,8 +267,14 @@ The SQLite fixtures pause one real transaction in its commit hook, while it
 holds the writer lock. They release it only after the other command has
 reported `SQLITE_BUSY` to its busy handler. The PostgreSQL fixture observes each
 waiter in `pg_blocking_pids` before releasing a separate session's row lock.
-These are native prebound tests on one database. They do not test installed
-derivation of object requirements, independent hosts or task-domain ownership.
+These are native prebound tests on one database. The installed check
+`tests/installed/ordinary_object_capabilities.py` (SQLite, and `--postgres`)
+covers derived object requirements: a slot withholding the pickle or JSON
+decoder runs the producer while the consumer stays ready at epoch zero with an
+explained `missing_capability` denial, then a compatible peer takes its first
+attempt; a slot without the custom codec's project or without artifact access
+is explained the same way. Neither covers independent hosts or task-domain
+ownership.
 
 ### PostgreSQL same-slot replacement (WP14, native)
 
