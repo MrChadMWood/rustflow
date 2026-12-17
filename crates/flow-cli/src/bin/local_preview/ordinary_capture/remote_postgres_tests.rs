@@ -87,6 +87,19 @@ impl Server {
         let port = config.get_ports().first().copied().unwrap_or(5432);
         let mut admin = config.connect(NoTls).unwrap();
         let database = format!("rf_destination_{}", std::process::id());
+        // Remove databases of earlier runs so their roles can be recreated.
+        for row in admin
+            .query(
+                "SELECT datname::text FROM pg_database WHERE datname LIKE 'rf\\_destination\\_%'",
+                &[],
+            )
+            .unwrap()
+        {
+            let old: String = row.get(0);
+            admin
+                .batch_execute(&format!("DROP DATABASE {old}"))
+                .unwrap();
+        }
         for statement in [
             format!("DROP DATABASE IF EXISTS {database}"),
             "DROP ROLE IF EXISTS rf_dest_writer, rf_dest_lookup, rf_dest_denied".into(),
