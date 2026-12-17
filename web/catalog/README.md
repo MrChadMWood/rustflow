@@ -2087,7 +2087,21 @@ and a cached `postgres:16.4` image:
 
 The fixture publishes the original held merge and later its exact
 destination-confirmed no-op, alongside the independently confirmed audit.
-The second cut also includes the changed successor. The source snapshot,
-local CAS and destination files are unavailable during export. PostgreSQL is
-stopped before Chromium opens the two sealed cuts. Crossed pins and missing
-evidence must leave the serving root unchanged.
+The second cut also includes the changed successor. For an explicit
+historical target read, add `"ordered_merge_destination": "/absolute/private/merge.sqlite"`
+to the private `flow catalog export-postgres` profile with `ordered_consumption`.
+This is the actual local SQLite inbox written by the stock ordered merge
+under PostgreSQL coordination. The reader opens it read-only and checks the
+original operation's receipt, deliveries and merge effect against the exact
+accepted native confirmation, including its target incarnation. Requested
+observations for a held merge or a missing, changed or crossed receipt refuse
+the export. Omit the field for a native-only export.
+
+The static view displays the recorded SQLite DDL digest and the resulting
+historical orders-row version; the version is the digest of the retained
+ordered merge's resulting business row. The reader uses the observed effect
+record, with no lookup of the current orders table. The profile locator and
+private business row are never included in the snapshot. Source snapshots
+and CAS are unavailable during export; PostgreSQL and the SQLite files are
+offline before Chromium opens the sealed cuts. This covers a historical
+stock merge target, without an SQL transform or column-lineage claim.

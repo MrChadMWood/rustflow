@@ -4,7 +4,10 @@ use super::catalog::{
     postgres_archive_retention::{RequiredArchiveObjects, UNAVAILABLE, read_chain, verify_head},
     publish_postgres_installed, publish_postgres_packed,
 };
-use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
+use crate::{
+    private_operator_config::{read_private_config, validate_private_database},
+    private_postgres_reader::SocketReader,
+};
 use flow_model::{
     Error,
     native_history::{MAX_MANIFEST_BYTES, ObjectPin, OutcomeBatch},
@@ -204,6 +207,7 @@ struct Profile {
     #[serde(default, deserialize_with = "select_ancestry")]
     ordinary_ancestry: Option<AncestrySelection>,
     ordered_consumption: Option<CatalogOrderedSelection>,
+    ordered_merge_destination: Option<PathBuf>,
     archive: Option<ArchiveSelection>,
 }
 
@@ -278,6 +282,7 @@ impl Profile {
                     || profile.supplied_inputs.is_some()
                     || profile.ordinary_ancestry.is_some()
                     || profile.archive.is_some())
+            || profile.ordered_merge_destination.is_some() && profile.ordered_consumption.is_none()
         {
             return Err(SELECTION);
         }
@@ -343,7 +348,14 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         let (read, proof) =
             PostgresTasks::read_catalog_local_ordered(&mut client, &deployment, &selection)
                 .map_err(|_| SELECTION)?;
-        (read, Details::postgres_ordered(proof)?)
+        if let Some(path) = profile.ordered_merge_destination.as_deref() {
+            validate_private_database(path, rustix::process::geteuid().as_raw())
+                .map_err(|_| SELECTION)?;
+        }
+        (
+            read,
+            Details::postgres_ordered(proof, profile.ordered_merge_destination.as_deref())?,
+        )
     } else if let Some(selection) = profile.ordinary_ancestry {
         let (read, ancestry) = selection.read(&mut client, &deployment)?;
         (read, Details::postgres(&[], &[], None, Some(ancestry)))

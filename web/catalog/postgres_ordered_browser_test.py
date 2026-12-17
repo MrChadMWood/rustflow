@@ -1,16 +1,20 @@
 """Publish the installed PostgreSQL ordered merge at its held and confirmed cuts."""
 
 import argparse
+from contextlib import closing
 from copy import deepcopy
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import tempfile
 
 from browser_test import server
 from native_consumption_browser_test import read_generation
 from ordinary_ancestry_browser_test import HEAD, READER, UNAVAILABLE, provision_reader
+from incremental_capture import digest
+from ordinary_postgres_ordered_inbox import copy_inbox
 from ordinary_postgres_orders_merge import DATABASE, journey
 from postgres_preview import Journey
 from playwright.sync_api import expect, sync_playwright
@@ -37,7 +41,7 @@ def pin(deployment, kind, facts):
     )
 
 
-def publisher(pg, directory, cuts):
+def publisher(pg, directory, cuts, target_observations):
     profile_path = pg.root / "ordered-catalog.json"
     profile_path.touch(mode=0o600)
 
@@ -68,6 +72,25 @@ def publisher(pg, directory, cuts):
             assert not (pg.root / "capture/cas").exists()
             assert not list(pg.root.glob("source-*.json"))
             before = pg.snapshot(DATABASE)
+            target = pg.root / "offline-merge.sqlite"
+            if changed:
+                # The stock journey moved this exact destination after the
+                # changed successor committed. Read its old and new versions.
+                profile["ordered_merge_destination"] = str(target)
+                with closing(sqlite3.connect(f"{target.as_uri()}?mode=ro", uri=True)) as db:
+                    for facts in (original, changed):
+                        [input_id] = facts[1]["materializations"]
+                        [record] = db.execute("""
+                            SELECT m.target_schema, m.target_version, m.after_body
+                            FROM inbox_order_merge m JOIN inbox_terminal t USING (operation)
+                            WHERE json_extract(t.confirmation, '$.applied[0]') = ?
+                        """, [input_id]).fetchall()
+                        schema, version, body = record
+                        assert version == digest(body)
+                        target_observations.append(dict(target_schema=schema, target_version=version))
+                assert target_observations[0]["target_schema"] == target_observations[1]["target_schema"]
+                assert target_observations[0]["target_version"] != target_observations[1]["target_version"]
+                target_before = target.read_bytes()
             reply = json.loads(export(profile))
             cuts.append(reply["generation"])
             sealed = {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()}
@@ -82,6 +105,28 @@ def publisher(pg, directory, cuts):
             bad = deepcopy(profile)
             bad["ordered_consumption"]["completed_empty"] = profile["ordered_consumption"]["original"]["producer_commit"]
             assert not export(bad, refused=True)
+            if not changed:
+                assert not export(dict(profile, ordered_merge_destination=str(moved[0][1])), refused=True)
+            else:
+                # A different valid inbox, absent retained evidence, and
+                # crossed tool inputs must all refuse before publishing.
+                damaged = [
+                    copy_inbox(target, pg.root / "crossed-version.sqlite", """
+                        UPDATE inbox_order_merge SET target_version =
+                            (SELECT target_version FROM inbox_order_merge WHERE changed_rows = 0)
+                        WHERE operation = (SELECT operation FROM inbox_order_merge WHERE changed_rows = 1
+                            AND before_body IS NOT NULL)
+                    """),
+                    copy_inbox(target, pg.root / "missing-effect.sqlite",
+                               "DELETE FROM inbox_order_merge WHERE changed_rows = 0"),
+                    copy_inbox(target, pg.root / "crossed-schema.sqlite", """
+                        UPDATE inbox_order_merge SET target_schema = source_schema WHERE changed_rows = 0
+                    """),
+                ]
+                for path in [moved[0][1], pg.root / "second-merge.sqlite", pg.root / "missing.sqlite", *damaged]:
+                    assert not export(dict(profile, ordered_merge_destination=str(path)), refused=True)
+                assert target.read_bytes() == target_before
+                assert all(os.fsencode(target) not in data for data in sealed.values())
             assert {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()} == sealed
             assert pg.snapshot(DATABASE) == before
         finally:
@@ -91,7 +136,7 @@ def publisher(pg, directory, cuts):
     return publish
 
 
-def browse(directory, cuts):
+def browse(directory, cuts, target_observations):
     first, second = cuts
     active = directory / HEAD
     confirmed_head = active.read_bytes()
@@ -105,6 +150,9 @@ def browse(directory, cuts):
     assert original["input"] == dict(confirmed["input"], retained_confirmation=None)
     assert old_run["postgres_ordered"]["audit"] == new_run["postgres_ordered"]["audit"]
     assert old_run["postgres_ordered"]["changed"] is None
+    assert confirmed["effect"]["target_observation"] == target_observations[0]
+    assert new_run["postgres_ordered"]["changed"]["effect"]["target_observation"] == target_observations[1]
+    assert "target_observation" not in new_run["postgres_ordered"]["audit"]["effect"]
     held_head = (directory / "generations" / first / "root.json").read_bytes()
 
     def serve_head(body):
@@ -154,6 +202,7 @@ def browse(directory, cuts):
                     expect(effect.locator("dt:text-is('Hold generation') + dd")).to_have_text(original["hold_generation"])
                     expect(effect).not_to_contain_text(confirmed["input"]["retained_confirmation"]["commit"])
                     expect(changed).to_have_count(0)
+                    expect(effect.get_by_text("Historical target row version")).to_have_count(0)
                 else:
                     expect(effect).to_contain_text("Confirmed no-op")
                     expect(effect.locator("dt:text-is('Changed rows') + dd")).to_have_text("0")
@@ -162,6 +211,11 @@ def browse(directory, cuts):
                     expect(effect).to_contain_text(confirmed["effect"]["receipt_digest"])
                     expect(changed.locator("dt:text-is('Changed rows') + dd")).to_have_text("1")
                     expect(changed).to_contain_text(run["postgres_ordered"]["changed"]["input"]["materialization"])
+                    for region, observed in zip((effect, changed), target_observations, strict=True):
+                        expect(region.locator("dt:text-is('Historical target schema digest') + dd")).to_have_text(
+                            observed["target_schema"])
+                        expect(region.locator("dt:text-is('Historical target row version') + dd")).to_have_text(
+                            observed["target_version"])
                 expect(section).to_contain_text("did not consume earlier backlog")
                 expect(section).to_contain_text(run["postgres_ordered"]["completed_empty"]["commit"])
                 expect(section.get_by_role("button")).to_have_count(0)
@@ -187,11 +241,13 @@ def main():
             catalog = Path(temp) / "catalog"
             catalog.mkdir(mode=0o700)
             cuts = []
+            target_observations = []
             with pg.server(args.image):
-                journey(pg.root, args.wheel.resolve(strict=True), pg, publish=publisher(pg, catalog, cuts))
+                journey(pg.root, args.wheel.resolve(strict=True), pg,
+                        publish=publisher(pg, catalog, cuts, target_observations))
         assert not pg.root.exists()
-        browse(catalog, cuts)
-    print("PASS installed PostgreSQL ordered held/no-op/changed/audit catalog, stopped exact GET")
+        browse(catalog, cuts, target_observations)
+    print("PASS installed ordered held/no-op/changed/audit catalog with historical SQLite target evidence, stopped exact GET")
 
 
 if __name__ == "__main__":
