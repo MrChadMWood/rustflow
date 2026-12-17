@@ -137,6 +137,7 @@ fn placed_deferral_keeps_the_admitted_writer_and_checks_current_continuation_aut
     let bindings = BTreeMap::from([(
         source.id.task.clone(),
         TaskPlacement {
+            runtime: None,
             task: source.id.task.clone(),
             capabilities: capabilities.clone(),
         },

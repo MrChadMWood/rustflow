@@ -189,7 +189,7 @@ impl Control {
     ) -> Result<String, Error> {
         validate(valid_key(worker))?;
         self.command(until, |tx, deployment| {
-            register_worker_in(tx, deployment, worker)
+            register_worker_in(tx, deployment, worker, None)
         })
     }
 

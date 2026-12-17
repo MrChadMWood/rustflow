@@ -198,12 +198,15 @@ fn retained_offline_support_can_be_partial_but_cannot_cross_graphs() {
     let decoded = PolicySnapshot::decode_retained(&retained).unwrap();
     for (task, expected) in [("extract", true), ("load", false)] {
         let binding = TaskPlacement {
+            runtime: None,
             task: task.into(),
             capabilities: BTreeSet::new(),
         }
         .encode_for_submit()
         .unwrap();
-        let report = decoded.discover_task(task, &pin, Some(&binding)).unwrap();
+        let report = decoded
+            .discover_task(task, &pin, Some(&binding), &BTreeMap::new())
+            .unwrap();
         assert!(report.compatible_registered_workers.is_empty());
         let [reader] = report.offline_profiles.as_slice() else {
             panic!("expected one offline declaration");
@@ -262,15 +265,19 @@ fn retained_task_discovery_explains_every_registered_worker() {
     let decoded =
         PolicySnapshot::decode_retained(&policy.encode_for_activation().unwrap()).unwrap();
     let binding = TaskPlacement {
+        runtime: None,
         task: "load".into(),
         capabilities: names(["warehouse"]),
     }
     .encode_for_submit()
     .unwrap();
-    let report = decoded.discover_task("load", &pin, Some(&binding)).unwrap();
+    let report = decoded
+        .discover_task("load", &pin, Some(&binding), &BTreeMap::new())
+        .unwrap();
     assert_eq!(report.compatible_registered_workers, ["w-load"]);
     let explained =
         |worker: &str, reasons: Vec<CompatibilityReason>| RegisteredWorkerCompatibility {
+            runtime: None,
             worker_incarnation: worker.into(),
             compatible: reasons.is_empty(),
             reasons,
@@ -291,6 +298,151 @@ fn retained_task_discovery_explains_every_registered_worker() {
             ),
         ]
     );
+}
+
+#[test]
+fn runtime_pins_explain_both_directions_and_refuse_claims() {
+    use flow_core::worker_policy::prebound::{
+        CompatibilityReason, PlacementCheckError, PlacementDenial, PolicySnapshot, TaskPlacement,
+        check_accepted, check_claim_accepted,
+    };
+    use flow_core::worker_policy::{RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
+    use flow_model::identity::blob_digest;
+
+    let pin = blob_digest(b"runtime graph");
+    let worker = |slot: &str| WorkerFacts {
+        slot: slot.into(),
+        supported: [revision("extract", &pin), revision("load", &pin)].into(),
+        ..WorkerFacts::default()
+    };
+    let policy = PolicySnapshot {
+        tasks: names(["extract", "load"]),
+        workers: BTreeMap::from([
+            ("w-313".into(), worker("py313")),
+            ("w-314".into(), worker("py314")),
+            ("w-blind".into(), worker("blind")),
+        ]),
+        ..PolicySnapshot::default()
+    };
+    let bytes = policy.encode_for_activation().unwrap();
+    let decoded = PolicySnapshot::decode_retained(&bytes).unwrap();
+    let observed = |python: &str| RuntimeObservation {
+        implementation: "CPython".into(),
+        python: python.into(),
+        system: "Linux".into(),
+        machine: "x86_64".into(),
+        sdk: "0.1.0".into(),
+    };
+    let runtimes = BTreeMap::from([
+        ("w-313".to_owned(), observed("3.13.15")),
+        ("w-314".to_owned(), observed("3.14.7")),
+    ]);
+    let binding = |task: &str, runtime| {
+        TaskPlacement {
+            runtime,
+            task: task.into(),
+            capabilities: BTreeSet::new(),
+        }
+        .encode_for_submit()
+        .unwrap()
+    };
+    let pinned = binding(
+        "load",
+        Some(RuntimeRequirement {
+            python: Some("3.14".into()),
+            ..RuntimeRequirement::default()
+        }),
+    );
+    // An absent requirement keeps the existing canonical bytes.
+    assert_eq!(
+        binding("extract", None),
+        br#"{"task":"extract","capabilities":[]}"#
+    );
+    let report = decoded
+        .discover_task("load", &pin, Some(&pinned), &runtimes)
+        .unwrap();
+    assert_eq!(report.compatible_registered_workers, ["w-314"]);
+    let by_worker = report
+        .registered_workers
+        .iter()
+        .map(|entry| (entry.worker_incarnation.as_str(), entry))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        by_worker["w-blind"].reasons,
+        [CompatibilityReason::RuntimeUnobserved]
+    );
+    assert_eq!(by_worker["w-blind"].runtime, None);
+    assert_eq!(
+        by_worker["w-313"].reasons,
+        [CompatibilityReason::InterpreterMismatch {
+            required: "3.14".into(),
+            observed: "3.13.15".into()
+        }]
+    );
+    assert_eq!(
+        by_worker["w-313"].runtime.as_ref(),
+        Some(&runtimes["w-313"])
+    );
+    assert!(by_worker["w-314"].compatible);
+    // The unpinned task is compatible everywhere, observed or not.
+    let unpinned = decoded
+        .discover_task("extract", &pin, Some(&binding("extract", None)), &runtimes)
+        .unwrap();
+    assert_eq!(unpinned.compatible_registered_workers.len(), 3);
+
+    // Declarations alone accept the pair; the claim predicate refuses it.
+    let encoded = runtimes["w-313"].encode().unwrap();
+    assert!(check_accepted(&bytes, Some(&pinned), &pin, "w-313", "py313").is_ok());
+    assert!(matches!(
+        check_claim_accepted(&bytes, Some(&pinned), &pin, "w-313", "py313", Some(&encoded)),
+        Err(PlacementCheckError::Denied(PlacementDenial::Incompatible(reasons)))
+            if reasons == [Ineligible::Runtime(RuntimeMismatch::Interpreter {
+                required: "3.14".into(),
+                observed: "3.13.15".into(),
+            })]
+    ));
+    assert!(matches!(
+        check_claim_accepted(&bytes, Some(&pinned), &pin, "w-blind", "blind", None),
+        Err(PlacementCheckError::Denied(PlacementDenial::Incompatible(reasons)))
+            if reasons == [Ineligible::Runtime(RuntimeMismatch::Unobserved)]
+    ));
+    let matching = runtimes["w-314"].encode().unwrap();
+    assert!(
+        check_claim_accepted(
+            &bytes,
+            Some(&pinned),
+            &pin,
+            "w-314",
+            "py314",
+            Some(&matching)
+        )
+        .is_ok()
+    );
+    // Declaration reasons come first and runtime reasons are appended.
+    let other = binding(
+        "load",
+        Some(RuntimeRequirement {
+            sdk: Some("9.9".into()),
+            ..RuntimeRequirement::default()
+        }),
+    );
+    let foreign = blob_digest(b"other graph");
+    assert!(matches!(
+        check_claim_accepted(&bytes, Some(&other), &foreign, "w-314", "py314", Some(&matching)),
+        Err(PlacementCheckError::Denied(PlacementDenial::Incompatible(reasons)))
+            if reasons == [
+                Ineligible::UnsupportedRevision,
+                Ineligible::Runtime(RuntimeMismatch::Sdk {
+                    required: "9.9".into(),
+                    observed: "0.1.0".into(),
+                }),
+            ]
+    ));
+    // Malformed retained observations are invalid data, not a mismatch.
+    assert!(matches!(
+        check_claim_accepted(&bytes, Some(&pinned), &pin, "w-314", "py314", Some("{}")),
+        Err(PlacementCheckError::InvalidStoredFacts)
+    ));
 }
 
 #[test]

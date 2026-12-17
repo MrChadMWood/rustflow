@@ -35,6 +35,7 @@ pub(super) fn placed_policy(plan: &PreviewMaterialization) -> (TaskPlacement, Po
         ..PolicySnapshot::default()
     };
     let binding = TaskPlacement {
+        runtime: None,
         task: task.clone(),
         capabilities: labels([WRITE, ARTIFACT]),
     };

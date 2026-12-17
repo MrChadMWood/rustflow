@@ -195,6 +195,7 @@ fn policy(group: &str, pool: &str, workers: &[(&str, &str, &str)]) -> PolicySnap
 
 fn placed() -> TaskPlacement {
     TaskPlacement {
+        runtime: None,
         task: TASK.into(),
         capabilities: labels(["executor:python"]),
     }
@@ -478,6 +479,7 @@ fn observe_definition() -> DefinitionRevision {
 
 fn load_placement() -> TaskPlacement {
     TaskPlacement {
+        runtime: None,
         task: LOAD.into(),
         capabilities: labels(["warehouse"]),
     }
@@ -485,6 +487,7 @@ fn load_placement() -> TaskPlacement {
 
 fn observe_placement() -> TaskPlacement {
     TaskPlacement {
+        runtime: None,
         task: OBSERVE.into(),
         capabilities: BTreeSet::new(),
     }
