@@ -38,6 +38,8 @@ use std::{
     reason = "private shared composition; no installed selector"
 )]
 mod admission;
+#[path = "approved_runs.rs"]
+mod approved_runs;
 #[path = "child.rs"]
 mod child;
 #[cfg(test)]
@@ -156,6 +158,8 @@ pub(crate) enum Error {
     InboxUnconfirmed,
     CaptureConfig,
     CaptureSnapshot,
+    NotApproved,
+    ApprovalConflict,
 }
 
 impl Error {
@@ -172,6 +176,8 @@ impl Error {
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
+            Self::NotApproved => "run has no current approval for this exact plan; no attempt was created",
+            Self::ApprovalConflict => "plan does not match the retained run, its approval, or the approved-run database",
             Self::LinkedResumeMismatch => "linked resume requires the retained target and exact original and pinned repair source",
             Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
@@ -1079,6 +1085,10 @@ fn command() -> Result<u8> {
         Some("materialize") => {
             args.next();
             return materialize::run(args);
+        }
+        Some("approved-runs") => {
+            args.next();
+            return approved_runs::execute(args);
         }
         Some("inspect-materialization") => {
             args.next();

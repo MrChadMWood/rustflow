@@ -169,6 +169,40 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    runs = commands.add_parser(
+        "runs",
+        help="operator-approved ordinary runs in one local PostgreSQL database",
+        description=(
+            "Submit, approve, revoke and work operator-approved ordinary runs. One deployment "
+            "operator owns approval for the database; claims require a current approval."
+        ),
+        allow_abbrev=False,
+    )
+    runs_commands = runs.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("submit", "submit one exact plan as a run without approving it"),
+        ("approve", "submit if needed and approve one exact plan for a run"),
+    ):
+        operation = runs_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+        operation.add_argument("--run", required=True, metavar="NAME")
+        _add_yaml(operation)
+        operation.add_argument("--postgres", action="store_true", required=True)
+    revoke = runs_commands.add_parser("revoke", help="revoke one run approval", allow_abbrev=False)
+    revoke.add_argument("--run", required=True, metavar="NAME")
+    revoke.add_argument("--revision", required=True, metavar="SHA256")
+    revoke.add_argument("--postgres", action="store_true", required=True)
+    status = runs_commands.add_parser("status", help="read approval records", allow_abbrev=False)
+    status.add_argument("--postgres", action="store_true", required=True)
+    work = runs_commands.add_parser(
+        "work", help="claim ready work across the supplied approved runs", allow_abbrev=False,
+    )
+    work.add_argument(
+        "--plan", nargs=2, action="append", required=True, metavar=("NAME", "SOURCE"),
+        help="one run and its exact original source (repeat, at most 8)",
+    )
+    work.add_argument("--postgres", action="store_true", required=True)
+    work.add_argument("--workers", type=int, choices=(1, 2), default=1)
     asset_yaml = commands.add_parser(
         "validate-asset-yaml", help="validate an AssetWorkflow YAML file without running it",
         allow_abbrev=False,
@@ -1049,6 +1083,31 @@ def main(argv=None):
             ).returncode
         except local.LocalCommandError as exc:
             print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        return status if status >= 0 else 128 - status
+    if options.command == "runs":
+        try:
+            if options.operation == "work":
+                names = [name for name, _ in options.plan]
+                if len(set(names)) != len(names):
+                    raise ValueError("each --plan run name must be distinct")
+                request = local._approved_request(
+                    "work", plans=dict(options.plan), workers=options.workers,
+                )
+            else:
+                request = local._approved_request(
+                    options.operation,
+                    source=getattr(options, "source", None),
+                    run=getattr(options, "run", None),
+                    revision=getattr(options, "revision", None),
+                    yaml=getattr(options, "yaml", None),
+                )
+            status = local._native(request, capture=False).returncode
+        except (ValueError, local.LocalCommandError) as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        except OSError:
+            print("flow: cannot read local source", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
     if options.command == "run":

@@ -125,3 +125,192 @@ impl TerminalRule {
 }
 
 pub type TerminalRules = std::collections::BTreeMap<String, TerminalRule>;
+
+/// Native run prefix reserved for operator-approved ordinary runs. Other
+/// reserved preview, materialization, trigger and stock runs never use it.
+pub const APPROVED_RUN_PREFIX: &str = "approved:";
+
+fn approved_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// The exact native run ID for an operator-chosen run name.
+pub fn approved_run_id(name: &str) -> Option<String> {
+    approved_name(name).then(|| format!("{APPROVED_RUN_PREFIX}{name}"))
+}
+
+/// Whether a native run belongs to the operator-approved multi-run route.
+/// Admission of such a run always requires a current plan approval.
+pub fn is_approved_run(run: &str) -> bool {
+    run.starts_with(APPROVED_RUN_PREFIX)
+        && run
+            .strip_prefix(APPROVED_RUN_PREFIX)
+            .is_some_and(approved_name)
+}
+
+/// Structural validation for one approved ordinary scalar plan: the shared
+/// plan rules, an approved run, no classified retry, Hold or retry-safe loss.
+/// The caller checks the scalar output contract and the stored invocations.
+pub fn validate_approved_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
+    validate_plan(tasks, true, None)?;
+    if !is_approved_run(&tasks[0].invocation.id.run)
+        || tasks.iter().any(|task| task.retry.is_some())
+    {
+        return Err(Rejection::Invalid);
+    }
+    Ok(())
+}
+
+/// Digest of the exact invocation pins one approval authorizes, independent
+/// of task order. It covers the run, revision, definition, input and output
+/// pins, loss policy, and the sorted predecessor list of every task.
+pub fn approved_plan_pins(tasks: &[PreviewSubmission<'_>]) -> Result<String, Rejection> {
+    #[derive(serde::Serialize)]
+    struct Pin<'a> {
+        task: &'a str,
+        definition: &'a str,
+        inputs: &'a str,
+        output_contract: &'a str,
+        retry_safe: bool,
+        predecessors: &'a [String],
+    }
+    #[derive(serde::Serialize)]
+    struct Pins<'a> {
+        run: &'a str,
+        revision: &'a str,
+        tasks: Vec<Pin<'a>>,
+    }
+    let first = tasks.first().ok_or(Rejection::Invalid)?.invocation;
+    let mut pins: Vec<_> = tasks
+        .iter()
+        .map(|task| Pin {
+            task: &task.invocation.id.task,
+            definition: &task.invocation.definition,
+            inputs: &task.invocation.inputs,
+            output_contract: &task.invocation.output_contract,
+            retry_safe: task.invocation.loss_policy == LossPolicy::RetrySafe,
+            predecessors: task.predecessors,
+        })
+        .collect();
+    pins.sort_by(|a, b| a.task.cmp(b.task));
+    if pins.windows(2).any(|pair| pair[0].task == pair[1].task)
+        || tasks.iter().any(|task| {
+            task.invocation.id.run != first.id.run
+                || task.invocation.id.revision != first.id.revision
+        })
+    {
+        return Err(Rejection::Invalid);
+    }
+    let mut bytes = b"rustflow/approved-plan-pins/v1\0".to_vec();
+    serde_json::to_writer(
+        &mut bytes,
+        &Pins {
+            run: &first.id.run,
+            revision: &first.id.revision,
+            tasks: pins,
+        },
+    )
+    .map_err(|_| Rejection::Invalid)?;
+    Ok(crate::identity::blob_digest(&bytes))
+}
+
+#[cfg(test)]
+mod approved_tests {
+    use super::*;
+    use crate::native_task::InvocationId;
+
+    fn invocation(run: &str, task: &str) -> Invocation {
+        Invocation {
+            id: InvocationId {
+                run: run.into(),
+                revision: "rev".into(),
+                task: task.into(),
+            },
+            definition: "rev".into(),
+            inputs: "in".into(),
+            output_contract: "out".into(),
+            loss_policy: LossPolicy::Hold,
+        }
+    }
+
+    #[test]
+    fn approved_runs_are_disjoint_from_reserved_runs() {
+        assert_eq!(
+            approved_run_id("nightly-a").as_deref(),
+            Some("approved:nightly-a")
+        );
+        assert!(is_approved_run("approved:nightly-a"));
+        for bad in ["", "Nightly", "-a", "a.b", "a:b", &"a".repeat(64)] {
+            assert!(approved_run_id(bad).is_none(), "{bad}");
+        }
+        for reserved in [
+            "local-preview-v1",
+            "local-materialization-v1",
+            "approved:",
+            "approved:A",
+        ] {
+            assert!(!is_approved_run(reserved), "{reserved}");
+        }
+    }
+
+    #[test]
+    fn plan_pins_bind_run_policy_and_edges_not_order() {
+        let a = invocation("approved:x", "a");
+        let b = invocation("approved:x", "b");
+        let edge = vec!["a".to_string()];
+        let none: Vec<String> = vec![];
+        let plan = |a: &Invocation, b: &Invocation, edges: &[String]| {
+            approved_plan_pins(&[
+                PreviewSubmission {
+                    invocation: a,
+                    predecessors: &none,
+                    retry: None,
+                },
+                PreviewSubmission {
+                    invocation: b,
+                    predecessors: edges,
+                    retry: None,
+                },
+            ])
+            .unwrap()
+        };
+        let base = plan(&a, &b, &edge);
+        assert_eq!(
+            base,
+            approved_plan_pins(&[
+                PreviewSubmission {
+                    invocation: &b,
+                    predecessors: &edge,
+                    retry: None
+                },
+                PreviewSubmission {
+                    invocation: &a,
+                    predecessors: &none,
+                    retry: None
+                },
+            ])
+            .unwrap()
+        );
+        assert_ne!(base, plan(&a, &b, &none));
+        let safe = Invocation {
+            loss_policy: LossPolicy::RetrySafe,
+            ..b.clone()
+        };
+        assert_ne!(base, plan(&a, &safe, &edge));
+        let other = (invocation("approved:y", "a"), invocation("approved:y", "b"));
+        assert_ne!(base, plan(&other.0, &other.1, &edge));
+        assert!(
+            validate_approved_plan(&[PreviewSubmission {
+                invocation: &invocation("local-preview-v1", "a"),
+                predecessors: &none,
+                retry: None,
+            }])
+            .is_err()
+        );
+    }
+}
