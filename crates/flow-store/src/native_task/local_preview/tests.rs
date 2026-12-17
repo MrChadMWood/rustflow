@@ -794,6 +794,7 @@ fn resolutions(cancellation: &RunCancellation) -> Vec<(&str, Cancellation)> {
 /// The run-wide intent prevents every never-started task, keeps the per-task
 /// winner for the dispatched one, and is never a completed cancellation
 /// once any completion won or a dispatched result is unresolved.
+#[allow(clippy::too_many_arguments)]
 fn check_run_cancellation(
     path: &std::path::Path,
     worker_store: &mut SqliteTaskStore,

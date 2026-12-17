@@ -179,6 +179,12 @@ fn reason(reason: Ineligible) -> Value {
         Ineligible::MissingCapability(capability) => {
             return json!({"code": "missing_capability", "capability": capability});
         }
+        runtime @ Ineligible::Runtime(_) => {
+            return serde_json::to_value(
+                flow_core::worker_policy::prebound::CompatibilityReason::from(runtime),
+            )
+            .expect("serializable reason");
+        }
     };
     json!({"code": code})
 }
@@ -197,7 +203,9 @@ fn render(report: RetainedPlacementExplanation) -> Value {
         ),
     };
     let runtime = match report.runtime {
-        RuntimeCompatibility::Unknown => "unknown",
+        RuntimeCompatibility::NotRequired => "not_required",
+        RuntimeCompatibility::Match(_) => "match",
+        RuntimeCompatibility::Mismatch(..) => "mismatch",
     };
     json!({
         "version": 1,

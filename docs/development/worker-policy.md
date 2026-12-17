@@ -451,10 +451,53 @@ result and reasons for every accepted incarnation, alongside the existing
 compatible list and offline profiles. The installed
 `flow discover-placement --worker INCARNATION` projects those rows onto one
 registered incarnation, with its own admitted attempts; a replaced incarnation
-is reported as not accepted. Runtime pins remain `unknown` as described below:
-these queries explain definition support, routes, allow-lists, exclusions and
-capability labels (including derived decoder, project and artifact-access
-labels), not observed runtimes.
+is reported as not accepted. These queries explain definition support,
+routes, allow-lists, exclusions and capability labels (including derived
+decoder, project and artifact-access labels), and the version-level runtime
+pins described in [Measured local runtime identity](#measured-local-runtime-identity).
+
+### Measured local runtime identity
+
+The configured local runner is the launcher of its own cohort: it starts each
+online slot's worker with one selected interpreter (the profile's absolute
+`python`, or the runner's own). Before registration it runs that exact
+interpreter once (`-I`, cleared environment, 30-second deadline, 4096-byte
+report) and keeps the SDK's `environment()` projection: `implementation`,
+`python` (release), `system`, `machine` and `sdk` (installed distribution
+version). An interpreter that cannot report refuses the launch. The cohort
+registration transaction retains that canonical JSON once on the fresh
+incarnation's row (`worker.runtime`, at most 1024 bytes, insert-only; SQLite
+format 98, PostgreSQL constraint `worker_runtime_v1`). The measurement is not
+part of the policy snapshot and is never copied from a requirement, profile or
+earlier incarnation. Registrations by other routes (unconfigured, owned
+domains, DB-host registration) retain none.
+
+A task's optional pins come from the placement file's top-level
+`runtime` map (`implementation`, `python` as `MAJOR.MINOR` or an exact
+release, `sdk`; at least one) and are part of its immutable `TaskPlacement`
+binding (absent pins leave existing binding bytes unchanged). Comparison is
+exact, except that a `MAJOR.MINOR` pin matches its releases. Each unmet pin
+is one hard reason: `implementation_mismatch`, `interpreter_mismatch` or
+`sdk_mismatch` with `required` and `observed`; an incarnation without a
+measurement gets `runtime_unobserved`.
+
+- Prospective `flow explain` measures the configured online interpreters and
+  adds these reasons per pair; offline profiles are compared when they register.
+- Retained discovery adds them to `registered_workers` reasons and reports each
+  incarnation's retained `runtime`.
+- `explain_retained_placement` keeps policy and runtime separate:
+  `NotRequired`, `Match(required)` or `Mismatch(required, reasons)`, plus the
+  `observed_runtime`.
+- The native claim transaction (SQLite and PostgreSQL, configured and
+  unconfigured) reads the claiming incarnation's retained measurement and
+  refuses a mismatched or unmeasured runtime before allocating an attempt or
+  advancing the epoch (`PlacementDenial::Incompatible` with
+  `Ineligible::Runtime`).
+
+This is a trusted local measurement, not attestation: a later in-place change
+to the selected environment is not detected, and it does not establish the
+exact relocated-runtime class below, whose digest pins and launch-gate
+verification remain a separate, unimplemented candidate.
 
 The native SQLite `SqliteTaskStore::explain_retained_placement(id,
 worker_incarnation)` reads one snapshot on an attached store, including one
@@ -465,8 +508,8 @@ as are malformed identities. No invocation revision or worker slot fallback is
 allowed. An unregistered incarnation is stale; a registered incarnation omitted
 from an active policy is denied. With a valid registration, an absent invocation
 returns `None`. The query separates `Unconfigured`, declared `Compatible`, and
-`Denied` using the same policy evaluation as claim; its runtime result is
-always `Unknown`. This is a native inspection seam, not an installed API.
+`Denied` using the same policy evaluation as claim; its separate runtime result
+compares the binding's pins with the incarnation's retained measurement. This is a native inspection seam, not an installed API.
 `PostgresTasks::explain_retained_placement` uses the same result types and claim
 policy predicate in a read-only `REPEATABLE READ` transaction. It also requires
 the exact invocation and registered worker incarnation.
@@ -542,8 +585,8 @@ revision. It is `null` when `policy` is `unconfigured`. `policy` can also be
 `reasons`, such as `outside_allow_list` or `worker_not_accepted`, from that
 same snapshot). A denial is a successful advisory read. A fresh process
 using the same profile sees a committed group edit without changing the
-invocation or registration. Every successful read has `runtime: "unknown"`,
-independent of policy incompatibility, `liveness: "not_assessed"` and
+invocation or registration. Every successful read reports `runtime`
+(`not_required`, `match` or `mismatch`) independent of policy incompatibility, `liveness: "not_assessed"` and
 `admission_authority: false`.
 
 Missing or unsafe provisioning, an inactive or wrong deployment, an
@@ -631,7 +674,8 @@ The existing local preview caller is not a source of this selection:
 [`runner::run`](../../crates/flow-cli/src/bin/local_preview/runner.rs) registers
 the configured cohort from the proposed placement before `run_workers` starts
 it. The unconfigured `work` branch registers by slot but does not have a
-deployment-owned relocated runtime selection either. Leave both unpinned.
+deployment-owned relocated runtime selection either. Leave both without
+relocated-class pins (the version-level measurement above is a different class).
 The caller for this candidate is the **private worker-host launcher** that
 provisions and controls the individual worker, immediately before that
 worker's fresh registration, not a submitter configuring a cohort or a reader
@@ -708,8 +752,8 @@ tree  = sha256:6ebc62f0d78b5b5356b1a4c05e0d99789d080c262933a2bc8ea5161a984e8644
 
 The read-only query `explain_retained_placement((one-run, run-v1,
 mapped-instance), W2)` currently reports `v2`, declared `Compatible`, and
-runtime `Unknown`. A future implementation should report runtime `Match` for
-this class only when both exact pins are retained and equal. Exercise the
+runtime `NotRequired` (it has no version-level pins). A future implementation
+of this class should report a match only when both exact pins are retained and equal. Exercise the
 following controls on the same pair without claiming anything:
 
 | Retained runtime evidence | Expected runtime result |
@@ -794,8 +838,9 @@ cohort in `configure_local_preview` before starting the workers;
 `ObservedInterpreter::capture` runs inside runtime code and has no link to
 that transaction or to a launch assigned to one of those incarnations.
 The named SDK submission has authenticated construction evidence, but does not
-submit this class of placed task. Leave all three paths unpinned. In particular,
-do not let the preview submitter fill a worker observation for each slot, even
+submit this class of placed task. Leave all three paths without relocated-class
+pins. In particular, do not let the preview submitter fill a relocated-class
+worker observation for each slot, even
 if it can see the approved runtime manifest or can probe its own interpreter.
 
 The smallest proposed format change is two nullable columns:

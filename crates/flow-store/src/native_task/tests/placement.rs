@@ -53,6 +53,7 @@ fn bound(store: &mut SqliteTaskStore, instance: &str) -> Invocation {
 
 fn binding() -> TaskPlacement {
     TaskPlacement {
+        runtime: None,
         task: LOAD.into(),
         capabilities: labels(["executor:python"]),
     }
@@ -161,7 +162,7 @@ fn retained_explanation_matches_claim_policy_without_dispatching() {
     let initial = explain(&task.id, &worker);
     assert_eq!(initial.placement_revision, None);
     assert_eq!(initial.policy, RetainedPlacementStatus::Unconfigured);
-    assert_eq!(initial.runtime, RuntimeCompatibility::Unknown);
+    assert_eq!(initial.runtime, RuntimeCompatibility::NotRequired);
 
     let mut bad = snapshot(&worker, &blob_digest(b"different executable"));
     bad.workers.get_mut(&worker).unwrap().capabilities.clear();
@@ -169,7 +170,7 @@ fn retained_explanation_matches_claim_policy_without_dispatching() {
     let v1 = writer.activate_placement(None, &bad).unwrap();
     let report = explain(&task.id, &worker);
     assert_eq!(report.placement_revision, Some(v1));
-    assert_eq!(report.runtime, RuntimeCompatibility::Unknown);
+    assert_eq!(report.runtime, RuntimeCompatibility::NotRequired);
     let reasons = PlacementDenial::Incompatible(vec![
         Ineligible::UnsupportedRevision,
         Ineligible::PoolMismatch,
@@ -201,7 +202,7 @@ fn retained_explanation_matches_claim_policy_without_dispatching() {
     assert_eq!(report.worker_slot, "loader");
     assert_eq!(report.placement_revision, Some(v2));
     assert_eq!(report.policy, RetainedPlacementStatus::Compatible);
-    assert_eq!(report.runtime, RuntimeCompatibility::Unknown);
+    assert_eq!(report.runtime, RuntimeCompatibility::NotRequired);
     assert_eq!(
         explain(&task.id, &worker).policy,
         RetainedPlacementStatus::Denied(PlacementDenial::WorkerNotAccepted)
@@ -256,7 +257,7 @@ fn retained_explanation_unpinned_slot_replacement_is_not_runtime_evidence() {
         assert_eq!(report.worker_slot, "loader");
         assert_eq!(report.placement_revision, Some(v2));
         assert_eq!(report.policy, policy);
-        assert_eq!(report.runtime, RuntimeCompatibility::Unknown);
+        assert_eq!(report.runtime, RuntimeCompatibility::NotRequired);
     }
     assert!(matches!(
         reader.explain_retained_placement(&invocation.id, &external),
@@ -356,6 +357,7 @@ fn configured_claim_requires_the_bound_definition_and_accepted_incarnation() {
         admin.submit_placed(
             &a,
             &TaskPlacement {
+                runtime: None,
                 capabilities: BTreeSet::new(),
                 ..binding()
             }
@@ -615,6 +617,7 @@ fn regrouping_held_write_preserves_exact_once_recovery_authority() {
         .submit_placed(
             &ordinary,
             &TaskPlacement {
+                runtime: None,
                 task: ORDINARY.into(),
                 ..binding()
             },

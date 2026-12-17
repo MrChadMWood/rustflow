@@ -90,6 +90,7 @@ fn placed_scalar_checks_selected_task_before_admission() {
             (
                 name.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: name.clone(),
                     capabilities: ["executor:python".into()].into(),
                 },
@@ -214,6 +215,7 @@ fn placed_checkpoint_keeps_the_writer_and_fences_continuation() {
     let binding = BTreeMap::from([(
         "poll".into(),
         TaskPlacement {
+            runtime: None,
             task: "poll".into(),
             capabilities: BTreeSet::new(),
         },
@@ -378,6 +380,7 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
         (
             name.clone(),
             TaskPlacement {
+                runtime: None,
                 task: name,
                 capabilities: BTreeSet::new(),
             },
@@ -556,6 +559,7 @@ fn configured_placement_rollback_cas_and_claim_race() {
         (
             name.clone(),
             TaskPlacement {
+                runtime: None,
                 task: name,
                 capabilities: capabilities.clone(),
             },
@@ -847,4 +851,176 @@ fn configured_placement_rollback_cas_and_claim_race() {
             ).unwrap().get::<_, bool>(0)
         );
     }
+}
+
+/// PostgreSQL retains each launcher measurement with its fresh incarnation in
+/// the cohort registration transaction; the claim transaction refuses a pinned
+/// task for a mismatched or unmeasured runtime before admission, and both query
+/// directions explain it from one snapshot.
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn configured_runtime_pins_refuse_mismatch_and_explain_both_directions() {
+    use flow_core::worker_policy::{
+        RuntimeMismatch, RuntimeObservation, RuntimeRequirement, prebound::CompatibilityReason,
+    };
+    use flow_store::native_task::{RetainedPlacementStatus, RuntimeCompatibility};
+
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_RUNTIME_PINS").expect("fresh fixture config");
+    let mut admin = connect(url);
+    let mut control = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let mut worker = call(PostgresTasks::open_local_preview(connect(url)));
+    let (a, b) = (task("a"), task("b"));
+    let plan = [
+        PreviewSubmission {
+            invocation: &a,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &b,
+            predecessors: &[],
+            retry: None,
+        },
+    ];
+    let required = RuntimeRequirement {
+        python: Some("3.14".into()),
+        ..RuntimeRequirement::default()
+    };
+    let bindings = BTreeMap::from_iter(plan.iter().map(|entry| {
+        let name = entry.invocation.id.task.clone();
+        (
+            name.clone(),
+            TaskPlacement {
+                runtime: (name == "b").then(|| required.clone()),
+                task: name,
+                capabilities: BTreeSet::new(),
+            },
+        )
+    }));
+    let facts = |slot: &str| WorkerFacts {
+        slot: slot.into(),
+        supported: plan
+            .iter()
+            .map(|entry| DefinitionRevision {
+                task: entry.invocation.id.task.clone(),
+                revision: entry.invocation.definition.clone(),
+            })
+            .collect(),
+        ..WorkerFacts::default()
+    };
+    let measured = |python: &str| RuntimeObservation {
+        implementation: "CPython".into(),
+        python: python.into(),
+        system: "Linux".into(),
+        machine: "x86_64".into(),
+        sdk: "0.1.0.dev0+gtest".into(),
+    };
+    let mut policy = PolicySnapshot {
+        tasks: bindings.keys().cloned().collect(),
+        workers: BTreeMap::from([
+            ("py313".into(), facts("py313")),
+            ("py314".into(), facts("py314")),
+        ]),
+        ..PolicySnapshot::default()
+    };
+    // A malformed measurement registers nothing.
+    let mut invalid = policy.clone();
+    invalid
+        .registration_runtimes
+        .insert("py313".into(), measured("/opt/python"));
+    assert!(matches!(
+        control.configure_local_preview(&plan, &bindings, None, &invalid),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(counts(&mut admin), (0, 0, 0, 0));
+    policy.registration_runtimes = BTreeMap::from([
+        ("py313".into(), measured("3.13.15")),
+        ("py314".into(), measured("3.14.7")),
+    ]);
+    let (_, workers) = call(control.configure_local_preview(&plan, &bindings, None, &policy));
+    let (old, new) = (&workers["py313"], &workers["py314"]);
+    let retained: Option<String> = admin
+        .query_one(
+            "SELECT runtime FROM flow_native_v1.worker WHERE incarnation = $1",
+            &[old],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(retained, Some(measured("3.13.15").encode().unwrap()));
+    let snapshot: Vec<u8> = admin
+        .query_one("SELECT snapshot FROM flow_native_v1.placement_policy", &[])
+        .unwrap()
+        .get(0);
+    assert!(!String::from_utf8(snapshot).unwrap().contains("3.13.15"));
+
+    let mismatch = [Ineligible::Runtime(RuntimeMismatch::Interpreter {
+        required: "3.14".into(),
+        observed: "3.13.15".into(),
+    })];
+    assert!(matches!(
+        worker.claim(&b.id, old, 60_000),
+        Err(Error::PlacementDenied(PlacementDenial::Incompatible(reasons))) if reasons == mismatch
+    ));
+    assert_eq!(counts(&mut admin).3, 0, "a refused claim admits nothing");
+    let epoch: i64 = admin
+        .query_one(
+            "SELECT epoch FROM flow_native_v1.invocation WHERE task = 'b'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(epoch, 0);
+
+    let denied = call(worker.explain_retained_placement(&b.id, old)).unwrap();
+    assert_eq!(denied.policy, RetainedPlacementStatus::Compatible);
+    assert_eq!(
+        denied.runtime,
+        RuntimeCompatibility::Mismatch(
+            required.clone(),
+            vec![RuntimeMismatch::Interpreter {
+                required: "3.14".into(),
+                observed: "3.13.15".into(),
+            }]
+        )
+    );
+    assert_eq!(denied.observed_runtime, Some(measured("3.13.15")));
+    assert_eq!(
+        call(worker.explain_retained_placement(&b.id, new))
+            .unwrap()
+            .runtime,
+        RuntimeCompatibility::Match(required)
+    );
+    assert_eq!(
+        call(worker.explain_retained_placement(&a.id, old))
+            .unwrap()
+            .runtime,
+        RuntimeCompatibility::NotRequired
+    );
+    let reports = call(worker.discover_local_preview_placements(None));
+    let b_rows = &reports
+        .iter()
+        .find(|report| report.invocation.task == "b")
+        .unwrap()
+        .compatibility;
+    assert_eq!(
+        b_rows.compatible_registered_workers,
+        std::slice::from_ref(new)
+    );
+    let old_row = b_rows
+        .registered_workers
+        .iter()
+        .find(|row| &row.worker_incarnation == old)
+        .unwrap();
+    assert_eq!(
+        old_row.reasons,
+        [CompatibilityReason::InterpreterMismatch {
+            required: "3.14".into(),
+            observed: "3.13.15".into(),
+        }]
+    );
+    assert_eq!(old_row.runtime, Some(measured("3.13.15")));
+
+    let admitted = call(worker.claim(&b.id, new, 60_000)).unwrap();
+    assert_eq!(admitted.fence.epoch, 1);
+    assert!(call(worker.claim(&a.id, old, 60_000)).is_some());
 }

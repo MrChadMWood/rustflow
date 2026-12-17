@@ -186,9 +186,7 @@ impl PostgresTasks {
             if predecessors::successful(tx, id, &replacement.predecessors)?.is_none() {
                 return Ok(None);
             }
-            if let Some(revision) = policy {
-                placement::check_claim(tx, revision, &replacement, worker, &slot)?;
-            }
+            placement::check_claim(tx, policy, &replacement, worker, &slot)?;
             match write_scope::check_claim(tx, id, Some(request.hold_generation))? {
                 Some(true) => (),
                 None => return Ok(None),

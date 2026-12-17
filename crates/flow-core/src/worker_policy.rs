@@ -2,7 +2,9 @@
 
 mod groups;
 pub mod prebound;
+mod runtime;
 pub use groups::{GroupError, GroupScope, GroupSelector, TaskGroup, TaskGroups, TaskSelection};
+pub use runtime::{MAX_RUNTIME_BYTES, RuntimeMismatch, RuntimeObservation, RuntimeRequirement};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +77,9 @@ pub enum Ineligible {
     PoolMismatch,
     QueueMismatch,
     MissingCapability(String),
+    /// The task's retained runtime requirement is not met by the worker's
+    /// retained runtime observation. Produced only where both are read.
+    Runtime(RuntimeMismatch),
 }
 
 /// One configured candidate for the proposed domain, including candidates that

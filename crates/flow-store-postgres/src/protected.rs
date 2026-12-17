@@ -386,9 +386,7 @@ impl<'a> ClaimRequest<'a> {
             named_output.as_ref().map(|(expected, _)| *expected),
             &predecessors,
         )?;
-        if let Some(revision) = policy.revision {
-            placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
-        }
+        placement::check_claim(tx, policy.revision, &invocation, worker_incarnation, &slot)?;
         // A retried standalone materialization batch keeps its reservation.
         let transfer = if materialization {
             preview_materialization::retained_generation(tx, &invocation, invocation.epoch + 1)?

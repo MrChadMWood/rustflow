@@ -262,7 +262,11 @@ def audit(log):
 
     checked = 0
     start = "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    # The private reader pins its session search path before the role check.
+    session_path = "SET SEARCH_PATH TO PG_CATALOG"
     for statements in sessions.values():
+        assert statements[0] == session_path and statements.count(session_path) == 1, statements
+        statements = statements[1:]
         assert statements[0].startswith("SELECT EXISTS"), statements
         assert statements[1] == start and statements.count(start) == 1, statements
         assert statements[2] == "SET LOCAL SEARCH_PATH TO PG_CATALOG", statements

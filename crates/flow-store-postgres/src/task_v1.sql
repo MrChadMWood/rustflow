@@ -22,7 +22,10 @@ CREATE TABLE flow_native_v1.worker (
     incarnation text COLLATE "C" PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid()::text,
     -- Historical identity, not a reference to the mutable current incarnation.
     deployment text COLLATE "C" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
-    logical_id text COLLATE "C" NOT NULL
+    logical_id text COLLATE "C" NOT NULL,
+    -- Launcher-measured runtime bound once at registration; NULL when unobserved.
+    runtime text COLLATE "C",
+    CONSTRAINT worker_runtime_v1 CHECK (runtime IS NULL OR octet_length(runtime) BETWEEN 2 AND 1024)
 );
 
 CREATE TABLE flow_native_v1.placement_policy (

@@ -33,6 +33,7 @@ fn placed(
         .submit_placed(
             &invocation,
             &TaskPlacement {
+                runtime: None,
                 task: LOAD.into(),
                 capabilities,
             },

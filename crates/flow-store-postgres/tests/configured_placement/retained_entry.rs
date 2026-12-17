@@ -112,6 +112,7 @@ fn independently_provisioned_retained_placement_is_a_read_only_point_query() {
     let unapproved = owner.register_worker("loader").unwrap();
     let task = invocation("mapped-0", 'b');
     let binding = TaskPlacement {
+        runtime: None,
         task: TASK.into(),
         capabilities: labels(["executor:python"]),
     };
@@ -163,7 +164,7 @@ fn independently_provisioned_retained_placement_is_a_read_only_point_query() {
             "placement_revision": revision,
             "policy": policy,
             "reasons": reasons,
-            "runtime": "unknown",
+            "runtime": "not_required",
             "liveness": "not_assessed",
             "admission_authority": false
         })

@@ -98,7 +98,13 @@ fn validate_domains(
             &[name],
         )? {
             let candidates = initial
-                .discover_task(task.try_get(0)?, task.try_get(1)?, task.try_get(2)?)
+                // Owned domains carry no runtime requirements (the runner refuses them).
+                .discover_task(
+                    task.try_get(0)?,
+                    task.try_get(1)?,
+                    task.try_get(2)?,
+                    &BTreeMap::new(),
+                )
                 .map_err(|_| Error::Invariant)?;
             let compatible: BTreeSet<_> = candidates
                 .compatible_registered_workers

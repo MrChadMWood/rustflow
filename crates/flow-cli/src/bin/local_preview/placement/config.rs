@@ -1,7 +1,7 @@
 //! Wire shapes for placement declarations, without policy execution.
 
 use crate::runner::wire::Object;
-use flow_core::worker_policy::{GroupScope, GroupSelector, TaskSelection};
+use flow_core::worker_policy::{GroupScope, GroupSelector, RuntimeRequirement, TaskSelection};
 use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, Visitor},
@@ -32,6 +32,10 @@ pub(in crate::runner) struct Config {
     pub(super) strict_routes: bool,
     #[serde(default, deserialize_with = "unique_map")]
     pub(super) requires: BTreeMap<String, BTreeSet<String>>,
+    /// Hard runtime pins per task, retained in the task's immutable binding
+    /// and compared with each worker's launcher-measured runtime.
+    #[serde(default, deserialize_with = "object_map")]
+    pub(super) runtime: BTreeMap<String, RuntimeRequirement>,
     #[serde(default, deserialize_with = "unique_map")]
     pub(super) prefer: BTreeMap<String, String>,
     #[serde(deserialize_with = "object_map")]
@@ -108,6 +112,11 @@ pub(super) struct Profile {
     pub(super) object_access: Option<BTreeSet<String>>,
     #[serde(default = "online")]
     pub(super) online: bool,
+    /// Absolute path of the trusted local interpreter (for example a venv's
+    /// `bin/python`) this slot's worker launches task code with. Defaults to
+    /// the runner's interpreter.
+    #[serde(default)]
+    pub(super) python: Option<String>,
     #[serde(default, deserialize_with = "allow_selection")]
     pub(super) allow: Option<TaskSelection>,
     #[serde(default, deserialize_with = "selection")]

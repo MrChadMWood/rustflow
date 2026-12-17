@@ -180,6 +180,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
             (
                 task.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: task.clone(),
                     capabilities: [capability.into()].into(),
                 },
@@ -718,6 +719,7 @@ fn retained_active_handoff_keeps_claims_and_fences_the_stale_owner() {
             (
                 task.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: task.clone(),
                     capabilities: ["main".into()].into(),
                 },
@@ -1057,6 +1059,7 @@ fn owned_object_domain_accepts_verified_bytes_once_across_retained_handoff() {
             (
                 task.clone(),
                 TaskPlacement {
+                    runtime: None,
                     task: task.clone(),
                     capabilities: ["artifact:managed".into(), "decoder:json-v1".into()].into(),
                 },
