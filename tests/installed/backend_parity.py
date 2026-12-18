@@ -902,6 +902,30 @@ def scenario_once(store):
     require(store.effects() == {"load": 1}, "once scope repeated")
 
 
+RECOVERY_SDK = """\
+import json
+import sys
+
+import flow_sdk
+
+spec = json.loads(sys.argv[1])
+target = spec["target"]
+if isinstance(target, dict):
+    target = flow_sdk.PostgresRecoverySocket(**target)
+reads = {key: spec[key] for key in ("namespace", "incarnation") if key in spec}
+try:
+    if spec["operation"] == "reconcile":
+        result = flow_sdk.reconcile_once(target, native_executable=spec["flow"], **spec["request"])
+    else:
+        result = flow_sdk.once_reconciliation_history(
+            target, *spec["invocation"], native_executable=spec["flow"], **reads)
+    print(json.dumps(result))
+except flow_sdk.NativeCommandError as error:
+    print(json.dumps({"code": str(error)}))
+    sys.exit(2)
+"""
+
+
 class Recovery:
     """`flow recovery` on either backend, with exact hold selectors."""
 
@@ -919,6 +943,21 @@ class Recovery:
 
     def read(self, label, verb, task, run="local-preview-v1"):
         return self(label, verb, run, self.revision, task, read=True)["data"]
+
+    def sdk(self, label, operation, *, expect=0, **spec):
+        """The same recovery through the installed flow_sdk functions."""
+        store = self.store
+        script = store.write(RECOVERY_SDK, "recovery_sdk.py")
+        if isinstance(store.backend, Postgres):
+            spec["target"] = {"socket_dir": str(store.backend.journey.socket), "port": 5432,
+                              "database": store.database, "role": "postgres"}
+            if operation == "history":
+                spec.update(self.authority)
+        else:
+            spec["target"] = str(store.db)
+        spec.update(operation=operation, flow=str(store.flow))
+        return store.invoke(label, [store.flow.with_name("python"), "-I", script,
+                                    json.dumps(spec)], expect=expect)
 
     def hold(self, task):
         data = self.read(f"hold {task}", "hold", task)
@@ -983,6 +1022,16 @@ def scenario_once_resolution(store):
     require(recovery.reconcile("reconcile replay", "confirmed", confirmed, "41")["data"] == record,
             "exact reconciliation replay differs")
     recovery.reconcile("reconcile changed", "confirmed", confirmed, "42", expect=2)
+    request = {"namespace": recovery.identity[0], "incarnation": recovery.identity[1],
+               "run": "local-preview-v1", "revision": recovery.revision, "task": "confirmed",
+               "attempt": confirmed["attempt"], "hold_generation": int(confirmed["generation"]),
+               "value": 41, "actor": "operator:w18", "reason": "destination-confirmed"}
+    require(recovery.sdk("SDK reconcile replay", "reconcile", request=request) == record,
+            "SDK exact replay differs")
+    recovery.sdk("SDK reconcile changed", "reconcile", request={**request, "value": 42},
+                 expect=2)
+    require(recovery.sdk("SDK history", "history", invocation=[
+        "local-preview-v1", recovery.revision, "confirmed"]) == record, "SDK history differs")
     recovery.repeat("repeat reconciled", "confirmed", confirmed,
                     ["local-preview-repeat-v1", recovery.revision, "confirmed"], expect=2)
 
