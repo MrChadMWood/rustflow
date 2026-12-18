@@ -119,6 +119,25 @@ fn workspace_source_reads_every_invocation_from_one_snapshot() {
         .find(|a| before.invocations[a.invocation].id.task == "running")
         .unwrap();
     assert_eq!(dispatch.state, WorkspaceAttemptState::Dispatch);
+    // Lifecycle records are read in the same snapshot: a live dispatch is
+    // claimed and not ended; an accepted attempt ended as accepted.
+    assert!(before.lifecycle);
+    assert!(dispatch.lifecycle.claimed_at_ms.is_some());
+    assert!(dispatch.lifecycle.ended_at_ms.is_none() && dispatch.lifecycle.ended_as.is_none());
+    let ended = before
+        .attempts
+        .iter()
+        .find(|a| before.invocations[a.invocation].id.task == "load")
+        .unwrap();
+    assert_eq!(ended.lifecycle.ended_as.as_deref(), Some("accepted"));
+    assert!(ended.lifecycle.ready_at_ms <= ended.lifecycle.claimed_at_ms);
+    assert!(
+        before
+            .invocations
+            .iter()
+            .all(|i| i.submitted_at_ms.is_some())
+    );
+    assert!(before.workers[0].registered_at_ms.is_some());
     assert_eq!(
         before
             .receipts

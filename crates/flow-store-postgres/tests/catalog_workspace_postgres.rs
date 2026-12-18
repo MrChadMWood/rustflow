@@ -1,5 +1,6 @@
-//! R32-M5-02: one PostgreSQL workspace-catalog source reads every accepted
-//! run of the deployment in one read-only snapshot.
+//! R32-M5-02: one PostgreSQL workspace-catalog source reads every retained
+//! invocation, attempt and worker of the deployment, with their lifecycle
+//! records, in one read-only snapshot.
 use std::time::Duration;
 
 use flow_model::identity::blob_digest;
@@ -45,8 +46,9 @@ fn workspace_source_reads_every_run_and_retained_predecessors_once() {
     };
     PostgresTasks::initialize(&mut client(), &deployment).unwrap();
     let mut reader: Client = client();
-    // Nothing accepted yet: refuse rather than publish an empty catalog.
-    assert!(PostgresTasks::read_workspace_catalog_source(&mut reader, &deployment).is_err());
+    // An empty deployment is a valid, empty source.
+    let empty = PostgresTasks::read_workspace_catalog_source(&mut reader, &deployment).unwrap();
+    assert!(empty.invocations.is_empty() && empty.lifecycle);
 
     let mut store = PostgresTasks::attach(client(), deployment.clone()).unwrap();
     let worker = store.register_worker("worker").unwrap();
@@ -100,10 +102,39 @@ fn workspace_source_reads_every_run_and_retained_predecessors_once() {
     let source = PostgresTasks::read_workspace_catalog_source(&mut reader, &deployment).unwrap();
     assert_eq!(source.deployment, deployment);
     assert_eq!(source.data_bindings, "retained_predecessors");
-    let runs: Vec<_> = source.runs.iter().map(|r| r.run.as_str()).collect();
-    assert_eq!(runs, ["adhoc", "nightly"]);
-    assert!(!source.runs[0].receipts[0].succeeded);
-    assert_eq!(source.runs[1].receipts.len(), 3);
+    assert!(source.validate());
+    let runs: Vec<_> = source
+        .invocations
+        .iter()
+        .map(|i| (i.id.run.as_str(), i.id.task.as_str()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("adhoc", "check"),
+            ("nightly", "prepare"),
+            ("nightly", "raw"),
+            ("nightly", "totals")
+        ]
+    );
+    assert!(!source.receipts[0].succeeded);
+    assert_eq!(source.receipts.len(), 4);
+    assert_eq!(source.invocations[1].predecessors, ["raw"]);
+    // Lifecycle records come from the same snapshot.
+    assert!(
+        source
+            .invocations
+            .iter()
+            .all(|i| i.submitted_at_ms.is_some())
+    );
+    for attempt in &source.attempts {
+        let l = &attempt.lifecycle;
+        assert!(l.ready_at_ms.is_some() && l.ready_at_ms <= l.claimed_at_ms);
+        assert_eq!(l.ended_as.as_deref(), Some("complete"));
+        assert!(l.ended_at_ms >= l.claimed_at_ms);
+    }
+    assert_eq!(source.workers.len(), 1);
+    assert!(source.workers[0].registered_at_ms.is_some());
     let edges: Vec<_> = source
         .edges
         .iter()
@@ -124,13 +155,17 @@ fn workspace_source_reads_every_run_and_retained_predecessors_once() {
     // Scalar returns are not asset materializations.
     assert!(source.partitions.is_empty());
 
-    // More than sixteen accepted runs refuses instead of truncating.
-    for n in 0..15 {
-        let extra = invocation(&format!("extra-{n:02}"), "only");
-        store.submit(&extra).unwrap();
-        run_task(&mut store, &extra.id, true);
-    }
-    assert!(PostgresTasks::read_workspace_catalog_source(&mut reader, &deployment).is_err());
+    // Unaccepted work is retained: a claimed invocation is active.
+    let running = invocation("later", "running");
+    store.submit(&running).unwrap();
+    store.claim(&running.id, &worker, 60_000).unwrap().unwrap();
+    let source = PostgresTasks::read_workspace_catalog_source(&mut reader, &deployment).unwrap();
+    let active = source
+        .attempts
+        .iter()
+        .find(|a| source.invocations[a.invocation].id == running.id)
+        .unwrap();
+    assert!(active.lifecycle.claimed_at_ms.is_some() && active.lifecycle.ended_as.is_none());
     // A stale deployment identity is refused, not read.
     let other = Deployment {
         incarnation: "other".into(),

@@ -148,6 +148,12 @@ pub struct CatalogWorkspaceLifecycle {
     pub claimed_at_ms: Option<i64>,
     pub ended_at_ms: Option<i64>,
     pub last_renewed_at_ms: Option<i64>,
+    /// Lease renewals of the live dispatch.
+    pub renewals: Option<i64>,
+    /// Native state the attempt entered first when its dispatch ended.
+    pub ended_as: Option<String>,
+    /// Whether the worker's own report (worker clock) was recorded.
+    pub reported: Option<bool>,
     pub worker_started_at_ms: Option<i64>,
     pub worker_finished_at_ms: Option<i64>,
     pub cpu_ms: Option<i64>,
@@ -549,17 +555,18 @@ impl SqliteTaskStore {
         let captured_at_ms = u64::try_from(now(tx)?).map_err(|_| CommandError::Format)?;
         let workers = tx
             .prepare(
-                "SELECT incarnation, logical_id, runtime FROM worker ORDER BY incarnation LIMIT ?1",
+                "SELECT incarnation, logical_id, runtime, host, slot, slots, registered_at_ms
+                 FROM worker ORDER BY incarnation LIMIT ?1",
             )?
             .query_map([MAX_WORKSPACE_WORKERS as i64 + 1], |row| {
                 Ok(CatalogWorkspaceWorker {
                     incarnation: row.get(0)?,
                     logical_id: row.get(1)?,
                     runtime: row.get(2)?,
-                    host: None,
-                    slot: None,
-                    slots: None,
-                    registered_at_ms: None,
+                    host: row.get(3)?,
+                    slot: row.get(4)?,
+                    slots: row.get(5)?,
+                    registered_at_ms: row.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -567,8 +574,10 @@ impl SqliteTaskStore {
         let mut invocations = Vec::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT run, revision, task, definition, state, epoch, predecessors, retry_max
-                 FROM invocation ORDER BY run, revision, task LIMIT ?1",
+                "SELECT i.run, i.revision, i.task, i.definition, i.state, i.epoch, i.predecessors,
+                        i.retry_max, l.submitted_at_ms
+                 FROM invocation i LEFT JOIN invocation_lifecycle l USING (run, revision, task)
+                 ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
             let mut rows = stmt.query([MAX_WORKSPACE_INVOCATIONS as i64 + 1])?;
             while let Some(row) = rows.next()? {
@@ -583,7 +592,7 @@ impl SqliteTaskStore {
                     predecessors: serde_json::from_str(&predecessors)
                         .map_err(|_| CommandError::Format)?,
                     retry_max: row.get(7)?,
-                    submitted_at_ms: None,
+                    submitted_at_ms: row.get(8)?,
                 });
                 require(invocations.len() <= MAX_WORKSPACE_INVOCATIONS)?;
             }
@@ -592,8 +601,12 @@ impl SqliteTaskStore {
         {
             let mut stmt = tx.prepare(
                 "SELECT a.run, a.revision, a.task, a.id, a.epoch, a.worker, a.placement_revision,
-                        a.state, f.failed_at_ms, f.eligible_at_ms, a.deployment
+                        a.state, f.failed_at_ms, f.eligible_at_ms, a.deployment,
+                        l.ready_at_ms, l.claimed_at_ms, l.ended_at_ms, l.last_renewed_at_ms,
+                        l.renewals, l.ended_as, l.reported, l.worker_started_at_ms,
+                        l.worker_finished_at_ms, l.cpu_ms, l.peak_rss_bytes, l.failure_message
                  FROM attempt a LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
+                 LEFT JOIN attempt_lifecycle l ON l.attempt = a.id
                  ORDER BY a.run, a.revision, a.task, a.epoch LIMIT ?1",
             )?;
             let mut rows = stmt.query([MAX_WORKSPACE_ATTEMPTS as i64 + 1])?;
@@ -619,7 +632,20 @@ impl SqliteTaskStore {
                         .ok_or(CommandError::Format)?,
                     retry_failed_at_ms: row.get(8)?,
                     retry_eligible_at_ms: row.get(9)?,
-                    lifecycle: CatalogWorkspaceLifecycle::default(),
+                    lifecycle: CatalogWorkspaceLifecycle {
+                        ready_at_ms: row.get(11)?,
+                        claimed_at_ms: row.get(12)?,
+                        ended_at_ms: row.get(13)?,
+                        last_renewed_at_ms: row.get(14)?,
+                        renewals: row.get(15)?,
+                        ended_as: row.get(16)?,
+                        reported: row.get(17)?,
+                        worker_started_at_ms: row.get(18)?,
+                        worker_finished_at_ms: row.get(19)?,
+                        cpu_ms: row.get(20)?,
+                        peak_rss_bytes: row.get(21)?,
+                        failure: row.get(22)?,
+                    },
                 });
                 require(attempts.len() <= MAX_WORKSPACE_ATTEMPTS)?;
             }
@@ -664,7 +690,8 @@ impl SqliteTaskStore {
             deployment: self.deployment.clone(),
             backend: "sqlite",
             captured_at_ms,
-            lifecycle: false,
+            // Format 102 records lifecycle in the transitions themselves.
+            lifecycle: true,
             workers,
             invocations,
             attempts,

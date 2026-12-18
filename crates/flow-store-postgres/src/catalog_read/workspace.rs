@@ -62,8 +62,9 @@ fn read_workspace_at(
 ) -> Result<CatalogWorkspaceSource, Error> {
     let workers = tx
         .query(
-            "SELECT incarnation, logical_id, runtime FROM flow_native_v1.worker
-             ORDER BY incarnation LIMIT $1",
+            "SELECT incarnation, logical_id, runtime, host, slot::bigint, slots::bigint,
+                    registered_at_ms
+             FROM flow_native_v1.worker ORDER BY incarnation LIMIT $1",
             &[&limit(MAX_WORKSPACE_WORKERS)],
         )?
         .iter()
@@ -72,20 +73,23 @@ fn read_workspace_at(
                 incarnation: row.try_get(0)?,
                 logical_id: row.try_get(1)?,
                 runtime: row.try_get(2)?,
-                host: None,
-                slot: None,
-                slots: None,
-                registered_at_ms: None,
+                host: row.try_get(3)?,
+                slot: row.try_get(4)?,
+                slots: row.try_get(5)?,
+                registered_at_ms: row.try_get(6)?,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
     validate(workers.len() <= MAX_WORKSPACE_WORKERS)?;
     let mut invocations = Vec::new();
     for row in tx.query(
-        "SELECT run, revision, task, definition, state, epoch, predecessors,
-                CASE WHEN ordinary_retry_delay_ms IS NULL THEN NULL
-                     ELSE ordinary_retry_max::bigint END
-         FROM flow_native_v1.invocation ORDER BY run, revision, task LIMIT $1",
+        "SELECT i.run, i.revision, i.task, i.definition, i.state, i.epoch, i.predecessors,
+                CASE WHEN i.ordinary_retry_delay_ms IS NULL THEN NULL
+                     ELSE i.ordinary_retry_max::bigint END,
+                l.submitted_at_ms
+         FROM flow_native_v1.invocation i
+         LEFT JOIN flow_native_v1.invocation_lifecycle l USING (run, revision, task)
+         ORDER BY i.run, i.revision, i.task LIMIT $1",
         &[&limit(MAX_WORKSPACE_INVOCATIONS)],
     )? {
         let state: String = row.try_get(4)?;
@@ -96,16 +100,21 @@ fn read_workspace_at(
             epoch: row.try_get(5)?,
             predecessors: row.try_get(6)?,
             retry_max: row.try_get(7)?,
-            submitted_at_ms: None,
+            submitted_at_ms: row.try_get(8)?,
         });
     }
     validate(invocations.len() <= MAX_WORKSPACE_INVOCATIONS)?;
     let mut attempts = Vec::new();
     let mut at = 0;
     for row in tx.query(
-        "SELECT run, revision, task, id, epoch, worker, placement_revision, state,
-                retry_recorded_ms, retry_eligible_ms
-         FROM flow_native_v1.attempt ORDER BY run, revision, task, epoch LIMIT $1",
+        "SELECT a.run, a.revision, a.task, a.id, a.epoch, a.worker, a.placement_revision, a.state,
+                a.retry_recorded_ms, a.retry_eligible_ms,
+                l.ready_at_ms, l.claimed_at_ms, l.ended_at_ms, l.last_renewed_at_ms, l.renewals,
+                l.ended_as, l.reported, l.worker_started_at_ms, l.worker_finished_at_ms,
+                l.cpu_ms, l.peak_rss_bytes, l.failure_message
+         FROM flow_native_v1.attempt a
+         LEFT JOIN flow_native_v1.attempt_lifecycle l ON l.attempt = a.id
+         ORDER BY a.run, a.revision, a.task, a.epoch LIMIT $1",
         &[&limit(MAX_WORKSPACE_ATTEMPTS)],
     )? {
         let id = id_at(&row, 0)?;
@@ -123,7 +132,20 @@ fn read_workspace_at(
             state: WorkspaceAttemptState::from_postgres(&state).ok_or(Error::Invariant)?,
             retry_failed_at_ms: row.try_get(8)?,
             retry_eligible_at_ms: row.try_get(9)?,
-            lifecycle: CatalogWorkspaceLifecycle::default(),
+            lifecycle: CatalogWorkspaceLifecycle {
+                ready_at_ms: row.try_get(10)?,
+                claimed_at_ms: row.try_get(11)?,
+                ended_at_ms: row.try_get(12)?,
+                last_renewed_at_ms: row.try_get(13)?,
+                renewals: row.try_get(14)?,
+                ended_as: row.try_get(15)?,
+                reported: row.try_get(16)?,
+                worker_started_at_ms: row.try_get(17)?,
+                worker_finished_at_ms: row.try_get(18)?,
+                cpu_ms: row.try_get(19)?,
+                peak_rss_bytes: row.try_get(20)?,
+                failure: row.try_get(21)?,
+            },
         });
     }
     validate(attempts.len() <= MAX_WORKSPACE_ATTEMPTS)?;
@@ -172,7 +194,8 @@ fn read_workspace_at(
         deployment: deployment.clone(),
         backend: "postgres",
         captured_at_ms,
-        lifecycle: false,
+        // flow_native_v1 records lifecycle in the transitions themselves.
+        lifecycle: true,
         workers,
         invocations,
         attempts,

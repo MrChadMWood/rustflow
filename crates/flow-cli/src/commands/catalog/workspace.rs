@@ -391,6 +391,20 @@ impl<'a> Src<'a> {
         // when recorded; the coordinator's end of dispatch otherwise.
         let started = l.worker_started_at_ms;
         let finished = l.worker_finished_at_ms.or(l.ended_at_ms);
+        let clock = |worker: Option<i64>, coordinator: Option<i64>| match (worker, coordinator) {
+            (Some(_), _) => json!("worker_reported"),
+            (None, Some(_)) => json!("coordinator"),
+            _ => Value::Null,
+        };
+        // The native state the dispatch ended in, mapped once.
+        let ended_as = l.ended_as.as_deref().map(|state| match state {
+            "expired" => "expired",
+            "held" => "held",
+            "accepted" | "complete" => "accepted",
+            "retry_failed" | "retry_scheduled" => "retry_scheduled",
+            "deferred" => "deferred",
+            _ => "other",
+        });
         Ok(
             json!({"type":"attempt","id":a.id,"deployment":deployment_ref(self.inc),
             "invocation":invocation_ref(self.inc, &inv.id),"number":a.epoch,
@@ -399,7 +413,15 @@ impl<'a> Src<'a> {
             "placement_revision":a.placement_revision.map(|r| r.to_string()),
             "ready_at":at(l.ready_at_ms)?,"claimed_at":at(l.claimed_at_ms)?,
             "started_at":at(started)?,"finished_at":at(finished)?,
-            "ended_at":at(l.ended_at_ms)?,
+            "ended_at":at(l.ended_at_ms)?,"ended_as":ended_as,
+            "last_renewed_at":at(l.last_renewed_at_ms)?,"renewals":l.renewals,
+            "reported":l.reported,
+            "worker_started_at":at(l.worker_started_at_ms)?,
+            "worker_finished_at":at(l.worker_finished_at_ms)?,
+            // Which clock each of started_at, finished_at and duration_ms read.
+            "clocks":{"start":clock(started, None),
+                "finish":clock(l.worker_finished_at_ms, l.ended_at_ms),
+                "duration":clock(l.worker_finished_at_ms.and(started), None)},
             "queue_wait_ms":span(l.ready_at_ms, l.claimed_at_ms),
             "duration_ms":span(started, l.worker_finished_at_ms),
             "retry_failed_at":at(a.retry_failed_at_ms)?,
@@ -1312,7 +1334,7 @@ fn project_into(
                 "automation":if automations_known {"complete"} else {"partial"},
                 "lifecycle_instants":recorded(lifecycle),"worker_identity":recorded(lifecycle),
                 "placement":"not_exported","logs":"not_exported",
-                "resources":recorded(lifecycle),"partition_failures":"not_evaluated",
+                "resources":if lifecycle {"worker_reported"} else {"not_recorded"},"partition_failures":"not_evaluated",
                 "cross_source_order":"not_claimed","input_reads":"not_proven"},
             "collections":listed,"derived":derived}});
     Ok(Projected { root, files })

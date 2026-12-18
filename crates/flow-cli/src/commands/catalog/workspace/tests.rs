@@ -76,6 +76,9 @@ fn timed(start: i64) -> CatalogWorkspaceLifecycle {
         ended_at_ms: Some(start + 61_000),
         worker_started_at_ms: Some(start + 1_500),
         worker_finished_at_ms: Some(start + 60_500),
+        renewals: Some(0),
+        ended_as: Some("accepted".into()),
+        reported: Some(true),
         ..Default::default()
     }
 }
@@ -279,7 +282,7 @@ fn file(projection: &Projection, reference: &Value) -> Value {
     assert!(bytes.len() <= flow_inspect::catalog::MAX_READ_FILE_BYTES);
     catalog::read_page(
         &bytes[..],
-        &projection.root["generation"].as_str().unwrap().to_owned(),
+        projection.root["generation"].as_str().unwrap(),
         *kind,
         reference,
     )
@@ -418,6 +421,11 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
         assert_eq!(attempt["worker"]["type"], "worker");
         assert_eq!(attempt["queue_wait_ms"], 1000);
         assert_eq!(attempt["duration_ms"], 59_000);
+        // Worker-clock values stay marked as worker-reported.
+        assert_eq!(attempt["clocks"]["start"], "worker_reported");
+        assert_eq!(attempt["clocks"]["duration"], "worker_reported");
+        assert_eq!(attempt["worker_started_at"], attempt["started_at"]);
+        assert_eq!(attempt["ended_as"], "accepted");
     }
     let worker = get(
         &projection,
