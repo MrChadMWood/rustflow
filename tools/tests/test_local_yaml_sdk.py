@@ -401,9 +401,7 @@ class LocalYamlSDK(unittest.TestCase):
                 self.assertFalse(self.db.exists())
 
     def test_bounds_and_unsupported_options_refuse_before_execution(self):
-        artifact_error = (
-            "YAML requires --artifact-root exactly when output_codec or record_assets is declared"
-        )
+        artifact_error = "YAML requires --artifact-root exactly when output_codec is declared"
         for execute in (local.run, local.resume):
             for args in (
                 {"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3},

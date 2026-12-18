@@ -2534,9 +2534,8 @@ def _execution_request(
             raise ValueError("named outputs require a supported unconfigured route with an artifact root")
     recorded = any("record_assets" in entry for entry in plan["tasks"])
     if yaml is not None and (objects or recorded) != (artifact_root is not None):
-        raise ValueError(
-            "YAML requires --artifact-root exactly when output_codec or record_assets is declared"
-        )
+        declared = "output_codec or record_assets" if recorded else "output_codec"
+        raise ValueError(f"YAML requires --artifact-root exactly when {declared} is declared")
     if recorded and (
         command not in ("run", "resume") or artifact_root is None or placement is not None
         or keyed_child is not None or repair_source is not None or max_attempts is not None
