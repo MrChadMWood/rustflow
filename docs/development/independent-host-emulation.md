@@ -62,6 +62,19 @@ database, half in each direction. It defaults to 0.
 
 The maintained selector is `postgres-independent-hosts`.
 
+### Root-owned host filesystem
+
+In an unprivileged user namespace the real `/` belongs to the overflow user,
+not to the host's root as on a real machine. Installed capture workspaces
+verify that every ancestor of their private directory belongs to root or to
+the caller, so they refuse to start there. `worker_host(name, index,
+own_root=True)` gives a host its own root: PID 1 recursively binds the visible
+top-level entries (keeping the hidden overlays) into a fresh root-owned tmpfs
+and chroots into it, and commands enter with `nsenter --root`. The R32-B
+journey does not need it. A host restarted on a lost host's retained disk is
+a new host (fresh namespaces, address and PID 1) whose `/run/host` receives
+the old host's files except its relay endpoint.
+
 ## R32-B journey
 
 1. node-a runs `flow run dag.py --postgres --workers 1`. While its body runs
@@ -114,6 +127,18 @@ including the refused late completion, once without added delay, three times
 each at 25 and 50 ms and twice at 100 ms. The evidence is in
 `evidence/development/r32-pg-latency/`.
 
+## R32-E journey
+
+`tests/installed/automation_independent_hosts.py` (selector
+`postgres-automation-independent-hosts`) runs the schedule and sensor crash
+matrix of R32-E on two root-owned hosts against one PostgreSQL 16.4 server. It
+is described in [the store scope](scopes/store.md#automation-crash-matrix-on-independent-hosts-r32-e).
+
+```sh
+TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/automation_independent_hosts.py \
+  "$wheel" --image postgres:16.4 --out "$evidence_dir"
+```
+
 ## Which bounded cases emulation can satisfy
 
 This review covers the acceptance cases whose bindings or limitations cite
@@ -137,7 +162,7 @@ PostgreSQL server.
 | R32-P15, R32-C, R32-P06, R32-P14 | mixed | Cancellation, rerun, repair and retry semantics; "cross-host" appears only as an exclusion | Emulable, but the route-specific journeys must be rerun across hosts. No case text requires distinct hardware. |
 | R32-W15, R32-W19, R32-W20, R32-W25, R32-P29, R32-P30, R32-P31, R32-P32, R32-P33 | mixed | Once-only/held protected scopes. Limitations cite "one host", "leases lapse by renewal deadlines, not network partitions" and "does not prove that a killed process stopped" | Emulable. `kill()` proves that every process of the lost host stopped, and `partition()` provides a real partition. These need the protected orders-merge or inbox routes adapted to the harness. Several remain native-only for reasons unrelated to hosts (no public once-only policy, regrouping). |
 | R32-WP11, R32-WP12, R32-WP16 | mixed | Placement, failover and measured modes. Limitations cite no independent hosts and no process loss | Emulable for liveness and process-loss behavior. WP16 performance comparisons on one shared machine are not independent-host measurements and stay qualified as such. |
-| R32-E | NOT_RUN | Two nodes evaluate the same sensor/schedule occurrence. Limitations include independent-host wake races | Emulable with two hosts running the trigger route against one PostgreSQL. Shared-PostgreSQL trigger routes are themselves still open. |
+| R32-E | now bound | Two nodes evaluate the same sensor/schedule occurrence, with crashes before and after acceptance and before dispatch | Satisfied by emulation for the PostgreSQL one-day schedule and ordered merge sensor routes. Bound to the journey above. |
 | R32-P21 (M3-03) | NOT_RUN | Restore while old nodes exist; independent-host restore is unqualified | Emulable, with old nodes on their own hosts presenting original authority to a restored copy. The current installed binding still needs the native stale-fence probe executable, and activation is unsupported, so this was not lifted here. |
 | R32-P22 | NOT_RUN | Backend unreachable. Limitations exclude remote/TLS, shared-host failover, whole-server crash and general network partition | A general partition is emulable (`partition()`). Remote TLS and failover require a real TLS endpoint and a second database server or managed failover, which this harness does not provide. |
 | R32-A, R32-J, R32-WP13, R32-S14 | mixed | Shared installed object passing with PostgreSQL and reachable versioned S3. Workers cannot read the producer's private files | Host isolation is emulable, but the cases also require a versioned S3/object provider and shared storage. Real external S3 or provider credentials are outside this harness. A local MinIO on the declared network would be the emulable subset. |
