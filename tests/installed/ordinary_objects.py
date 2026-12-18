@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 import re
+import select
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1280,6 +1282,160 @@ def check_placed_custom_checkpoint(root, flow, python, env, *, lose_report=False
         offline.rename(package)
 
 
+CHECKPOINT_SEGMENTS = """\
+@task(inputs={"value": "producer"}, deferral="checkpoint_v1")
+def consumer(value, *, checkpoint):
+    import os
+    from time import sleep
+    from rf_object_fixture.model import Point
+    assert type(value) is Point and value.x == -7 and value.y == "original"
+    if checkpoint is None:
+        record("first")
+        return defer(delay_ms=500, checkpoint=b'{"point":"checked"}')
+    assert checkpoint == b'{"point":"checked"}', checkpoint
+    record("second")
+    Path("body.pid").write_text(str(os.getpid()), encoding="ascii")
+    while True:
+        sleep(0.05)
+"""
+
+
+def check_placed_custom_checkpoint_worker_loss(root, flow, python, env):
+    """Kill the runner and the worker process inside a post-checkpoint segment.
+
+    The first segment commits an object-input checkpoint; a replacement runner
+    re-enters it with the exact committed bytes and the decoded original
+    object, then the runner process group and the worker's own process group
+    are SIGKILLed while that segment is still running. A further replacement
+    never cold-starts the consumer or repeats the uncertain segment: the lost
+    dispatch becomes a durable hold, the committed checkpoint, producer object
+    and receipt stay exact, and source-free inspection needs no codec package.
+    """
+    case = Case(root / "custom-checkpoint-loss", flow, python, env, CUSTOM, CUSTOM_PRODUCE,
+                CUSTOM_CONSUME)
+    source = case.source.read_text(encoding="utf-8")
+    head, _, _ = source.partition('@task(inputs={"value": "producer"})')
+    case.source.write_text(
+        head.replace("from flow_sdk.local import task", "from flow_sdk.local import defer, task")
+        + CHECKPOINT_SEGMENTS, encoding="utf-8",
+    )
+    policies = {name: case.cwd / f"{name}.json" for name in ("initial", "segment", "after", "again")}
+    policies["initial"].write_text('{"profiles":{"initial":{}}}', encoding="utf-8")
+    policies["segment"].write_text('{"expected_revision":1,"profiles":{"segment":{}}}',
+                                   encoding="utf-8")
+    policies["after"].write_text('{"expected_revision":2,"profiles":{"after":{}}}',
+                                 encoding="utf-8")
+    policies["again"].write_text('{"expected_revision":3,"profiles":{"after":{}}}',
+                                 encoding="utf-8")
+
+    def runner(policy):
+        return [flow, "run" if policy == "initial" else "resume", case.source, *case.storage,
+                "--placement", policies[policy]]
+
+    def checkpoint_rows():
+        with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
+            return (
+                conn.execute("SELECT * FROM ordinary_deferral").fetchall(),
+                conn.execute("SELECT * FROM preview_retry_failure").fetchall(),
+                conn.execute("SELECT task, epoch, state FROM attempt ORDER BY task, epoch").fetchall(),
+            )
+
+    first = case.invoke("commit the object-input checkpoint", runner("initial"), code=1)
+    blob = check_object(first["tasks"]["producer"], CUSTOM, case.cas)
+    exact = blob.read_bytes()
+    waiting = first["tasks"]["consumer"]
+    require(waiting == {"status": "deferred", "eligible_at_ms": waiting["eligible_at_ms"]},
+            f"first segment did not commit a checkpoint: {waiting}")
+    journal, retries, attempts = checkpoint_rows()
+    require(len(journal) == 1 and journal[0][-2] in (b'{"point":"checked"}', '{"point":"checked"}'),
+            f"checkpoint bytes were not committed: {journal}")
+    require(not retries and attempts == [("consumer", 1, "deferred"), ("producer", 1, "accepted")],
+            f"checkpoint commit recorded a retry or an ordinary result: {attempts}")
+    check_effects(case.cwd, {"producer": 1, "first": 1})
+    wait_until_eligible(waiting["eligible_at_ms"], max_delay_ms=2000)
+
+    # Re-enter on a new fence and kill the runner and worker mid-segment.
+    pid_file = case.cwd / "body.pid"
+    with subprocess.Popen(runner("segment"), cwd=case.cwd, env=env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as cli:
+        try:
+            deadline = monotonic() + 30
+            while not pid_file.is_file() or not pid_file.read_text(encoding="ascii"):
+                require(cli.poll() is None, "runner exited before the re-entered segment blocked")
+                require(monotonic() < deadline, "re-entered segment did not start")
+                sleep(0.02)
+            body = int(pid_file.read_text(encoding="ascii"))
+            fd = os.pidfd_open(body)
+            try:
+                status = Path(f"/proc/{body}/status").read_text()
+                parent = int(next(line.split()[1] for line in status.splitlines()
+                                  if line.startswith("PPid:")))
+                exe = Path(f"/proc/{parent}/exe").resolve(strict=True)
+                require(exe.name == "flow-local" and exe.is_relative_to(flow.parents[1])
+                        and os.getpgid(parent) == cli.pid,
+                        "re-entered body is not a worker of this installed runner session")
+                in_flight = checkpoint_rows()
+                require(in_flight[2] == [("consumer", 1, "deferred"), ("consumer", 2, "dispatch"),
+                                         ("producer", 1, "accepted")] and in_flight[0] == journal,
+                        f"re-entry did not dispatch a new fence over the same checkpoint: {in_flight}")
+                worker_group = os.getpgid(body)
+                os.killpg(cli.pid, signal.SIGKILL)
+                if worker_group != cli.pid:
+                    os.killpg(worker_group, signal.SIGKILL)
+                poller = select.poll()
+                poller.register(fd, select.POLLIN)
+                require(poller.poll(5000), "killed worker did not exit")
+            finally:
+                os.close(fd)
+            require(cli.wait(timeout=10) == -signal.SIGKILL, "runner did not die by SIGKILL")
+        finally:
+            if cli.poll() is None:
+                os.killpg(cli.pid, signal.SIGKILL)
+                cli.wait(timeout=10)
+    check_effects(case.cwd, {"producer": 1, "first": 1, "second": 1})
+    lost = checkpoint_rows()
+    require(lost == in_flight, "worker loss changed native checkpoint or attempt state")
+    probes = case.probes()
+
+    # A further replacement never repeats the uncertain segment or cold-starts.
+    held = case.invoke("replacement after worker loss", runner("after"), code=1)
+    require(held["tasks"]["consumer"] == {"status": "held"}
+            and held["tasks"]["producer"] == first["tasks"]["producer"]
+            and held["placement_revision"] == 3,
+            f"lost post-checkpoint segment was not held: {held}")
+    require(checkpoint_rows() == (journal, [], [("consumer", 1, "deferred"), ("consumer", 2, "held"),
+                                                ("producer", 1, "accepted")]),
+            "worker loss rewrote the committed checkpoint or recorded a retry")
+    require(blob.read_bytes() == exact, "worker loss changed the accepted object")
+    check_effects(case.cwd, {"producer": 1, "first": 1, "second": 1})
+    require(case.probes() == probes, "the hold decoded or re-imported the object package")
+    require(len(placed_native_facts(case, None)[3]) == 1, "the held consumer gained a receipt")
+    again = case.invoke("resume the held run again", runner("again"), code=1)
+    require(again["tasks"] == held["tasks"] and again["placement_revision"] == 4
+            and checkpoint_rows()[2][1] == ("consumer", 2, "held") and case.probes() == probes,
+            "reopening released the hold, re-entered the segment or changed the report")
+    check_effects(case.cwd, {"producer": 1, "first": 1, "second": 1})
+    after = placed_native_facts(case, None)
+    require(len(after[3]) == 1, "the held consumer gained a receipt")
+    held = again
+
+    purelib = Path(command("locate fixture package", [
+        python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+    ], root, env).strip())
+    package = purelib / PROJECT
+    offline = package.with_name(PROJECT + ".offline")
+    for path in (case.source, case.cas, *policies.values()):
+        path.rename(path.with_name(path.name + ".offline"))
+    package.rename(offline)
+    try:
+        case.inspect(held)
+        require(placed_native_facts(case, None) == after, "offline inspection changed receipts")
+    finally:
+        offline.rename(package)
+    print("worker-loss checkpoint: epoch 2 re-entered with the committed checkpoint, was SIGKILLed "
+          "mid-segment and is held on the next replacement (no cold start, no repeat)", flush=True)
+
+
 def check_passive_placed_pickle_copy(case, report, blob, policy, package):
     identity, run, revision, receipts = facts(case.db)
     attempts = {task: attempt for task, attempt, *_ in placed_native_facts(case, None)[2]}
@@ -1666,6 +1822,8 @@ def main():
                            help="only run configured SQLite custom-codec checkpoint replacement")
     selectors.add_argument("--placed-custom-checkpoint-lost-report", action="store_true",
                            help="run the checkpoint replacement with the first native report undeliverable")
+    selectors.add_argument("--placed-custom-checkpoint-worker-loss", action="store_true",
+                           help="SIGKILL the runner and worker inside a re-entered checkpoint segment")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -1683,7 +1841,9 @@ def main():
                 "LANG": "C.UTF-8",
             }
             flow, python = install(root, wheel, env)
-            if args.placed_custom_checkpoint or args.placed_custom_checkpoint_lost_report:
+            if args.placed_custom_checkpoint_worker_loss:
+                check_placed_custom_checkpoint_worker_loss(root, flow, python, env)
+            elif args.placed_custom_checkpoint or args.placed_custom_checkpoint_lost_report:
                 check_placed_custom_checkpoint(
                     root, flow, python, env, lose_report=args.placed_custom_checkpoint_lost_report,
                 )
@@ -1701,7 +1861,9 @@ def main():
     ) as error:
         print(f"FAIL installed ordinary objects (SQLite): {error}", file=sys.stderr)
         return 1
-    if args.placed_custom_checkpoint_lost_report:
+    if args.placed_custom_checkpoint_worker_loss:
+        scope = "configured custom-codec checkpoint with worker loss"
+    elif args.placed_custom_checkpoint_lost_report:
         scope = "configured custom-codec checkpoint with lost native report"
     elif args.placed_custom_checkpoint:
         scope = "configured custom-codec checkpoint"

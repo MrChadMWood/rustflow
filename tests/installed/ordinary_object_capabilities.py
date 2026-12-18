@@ -24,7 +24,7 @@ from pathlib import Path
 from local_preview import ROOT, command, require
 from ordinary_objects import (
     CUSTOM, CUSTOM_CONSUME, CUSTOM_PRODUCE, JSON_CONSUME, JSON_PRODUCE, PAYLOAD, PICKLE_CONSUME,
-    PICKLE_PRODUCE, PIP, Case, check_consumer, check_nonresult, check_object, fixture_wheel, install,
+    PICKLE_PRODUCE, PIP, PROJECT, Case, check_consumer, check_nonresult, check_object, fixture_wheel, install,
     placed_native_facts, require_fresh_placement, require_placed_refusal,
 )
 
@@ -191,6 +191,53 @@ def check_project(case, origin, postgres=None):
         and placed.explain(discovery, "consumer", "full") == {"status": "compatible"},
         "project requirement was not derived from the codec origin",
     )
+    return report
+
+
+SDK_INSPECT = """\
+import json
+import sys
+from flow_sdk.local import inspect
+print(json.dumps(inspect(postgres=True) if sys.argv[1] == "--postgres" else inspect(sys.argv[1])))
+"""
+
+
+def check_passive_without_package(case, postgres, expected):
+    """Source-free inspection never imports the codec/model package or decodes.
+
+    The fixture package is removed from the venv and the DAG source and
+    artifact root are withheld; CLI and SDK inspection return the exact
+    retained report without changing native state or touching a probe.
+    """
+    placed = Placed(case, postgres)
+    target = ["--postgres"] if postgres is not None else [str(case.db)]
+    before, probes = placed.facts(), case.probes()
+    purelib = Path(command("locate the fixture package", [
+        case.python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+    ], case.cwd, case.env).strip())
+    package = purelib / PROJECT
+    offline = package.with_name(PROJECT + ".offline")
+    hidden = [path for path in (case.source, case.cas, placed.policy) if path.exists()]
+    command("fixture package importable before removal",
+            [case.python, "-I", "-c", f"import {PROJECT}"], case.cwd.parent, case.env)
+    package.rename(offline)
+    for path in hidden:
+        path.rename(path.with_name(path.name + ".offline"))
+    try:
+        command("fixture package not importable after removal",
+                [case.python, "-I", "-c", f"import {PROJECT}"], case.cwd.parent, case.env, code=1)
+        for label, argv in (
+            ("CLI inspect without package, source or CAS", [case.flow, "inspect", *placed.target]),
+            ("SDK inspect without package, source or CAS",
+             [case.python, "-I", "-c", SDK_INSPECT, *target]),
+        ):
+            require(case.invoke(label, argv) == expected, f"{label} changed the report")
+    finally:
+        for path in hidden:
+            path.with_name(path.name + ".offline").rename(path)
+        offline.rename(package)
+    require(placed.facts() == before, "passive inspection changed native state")
+    require(case.probes() == probes, "passive inspection imported the package or decoded")
 
 
 def codec_origin(python, cwd, env):
@@ -255,18 +302,22 @@ def run_postgres(wheel, image):
                 journey.flow_env("json_capabilities"), "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD,
             ), "json", postgres=journey)
             journey.sql("postgres", "CREATE DATABASE pickle_capabilities")
-            check_decoder_and_access(Case(
+            pickled = Case(
                 root / "pickle_capabilities", journey.flow, python,
                 journey.flow_env("pickle_capabilities"), "pickle", PICKLE_PRODUCE, PICKLE_CONSUME,
-            ), "pickle", postgres=journey)
+            )
+            finished = check_decoder_and_access(pickled, "pickle", postgres=journey)
+            check_passive_without_package(pickled, journey, finished)
             journey.sql("postgres", "CREATE DATABASE custom_capabilities")
             env = journey.flow_env("custom_capabilities")
-            check_project(Case(
+            custom = Case(
                 root / "custom_capabilities", journey.flow, python, env, CUSTOM, CUSTOM_PRODUCE,
                 CUSTOM_CONSUME,
-            ), codec_origin(python, root, env), postgres=journey)
-    return ("PostgreSQL JSON and pickle decoders, artifact access and custom codec project "
-            f"(server_version_num={version})")
+            )
+            report = check_project(custom, codec_origin(python, root, env), postgres=journey)
+            check_passive_without_package(custom, journey, report)
+    return ("PostgreSQL JSON and pickle decoders, artifact access, custom codec project and "
+            f"passive inspection without the codec package (server_version_num={version})")
 
 
 def main():
