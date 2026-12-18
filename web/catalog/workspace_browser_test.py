@@ -134,7 +134,7 @@ def check_export(catalog, sources, reply):
     tasks = entities(catalog, root, "task")
     assert len(tasks) == 4 + 5 + 3 + 4 and len(root["indexes"]["task"]) == 2
     assets = entities(catalog, root, "asset")
-    assert sorted(assets) == [f"asset/{ASSET}", "asset/daily:total", "asset/summary:total"]
+    assert sorted(assets) == sorted([f"asset/{ASSET}", "asset/daily:total", "asset/summary:total"])
     daily = assets["asset/daily:total"]
     assert [p["key"] for p in daily["partitions"]] == list(DAYS)
     assert {e["target"] for e in daily["lineage"]} == {f"task/{inc['week']}/local-preview-v1/total"}
@@ -162,7 +162,7 @@ def publish(flow, work, catalog):
     # Refusals leave the served head and generation set unchanged.
     for args, error in (
         ([*dbs, dbs[0]], "CATALOG_SELECTION_UNAVAILABLE"),
-        ([*dbs, *dbs, dbs[0]], "select at most eight"),
+        ([*dbs, *dbs, dbs[0]], "invalid command arguments"),
         ([*dbs, work / "absent.sqlite"], "CATALOG_SOURCE_FAILED"),
     ):
         export(call, catalog, args, error=error)

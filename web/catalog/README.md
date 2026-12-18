@@ -27,6 +27,56 @@ means no shard GET. Submit again to replace the search; neither pagination
 nor opening a result reloads the pinned root. Results describe only the
 published selection, with no live fallback.
 
+## Export a multi-run workspace catalog
+
+Stock local databases each hold one run, and every one reuses the same run ID
+(`local-preview-v1`, `local-materialization-v1`). To search runs and assets,
+inspect partitions and follow lineage across several of them, publish one
+workspace catalog from up to eight owner-private native SQLite databases of the
+same workspace:
+
+```sh
+mkdir snapshot
+flow catalog export-workspace snapshot week.sqlite chain.sqlite dag.sqlite
+python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
+```
+
+Each source is read in **one read-only snapshot** and pinned in **Snapshot
+details** by its incarnation and SHA-256 read cut. The sources are independent
+databases: the generation claims no ordering or join between them, and its
+native incarnation reads `multi-source`. The selected cut digests only the
+native evidence, so re-exporting unchanged databases seals the same cut in a
+new generation. A source is bounded to 16 runs and 256 accepted receipts (and
+the existing 64 tasks and attempts per run); larger sources, duplicate or
+crossed sources, and sources from another workspace refuse the whole export
+before anything is staged. As with every export, a killed or refused export
+leaves the previous `catalog-v1.json` in place; staged generations it did not
+switch to are never referenced.
+
+Identities are namespaced so equal stock run IDs cannot collide:
+
+| Collection | ID | Detail |
+| --- | --- | --- |
+| Runs | `run/<incarnation>/<run>` | Every attempt of its accepted receipts; one `execution` edge per accepted task. |
+| Tasks | `task/<incarnation>/<run>/<task>` | The exact accepted receipt (attempt, epoch, commit, outcome digest, success or failure) and its upstream DATA bindings. |
+| Assets | `asset/<key>` or `binding/<asset_binding>` | One partition row per accepted materialization, each with an `execution` edge to its producer task. |
+
+Partition keys are the keys the route retained: `civil-day:<local start
+seconds>` for a selected two-day window publication, `whole-asset` for an
+unpartitioned asset. An accepted materialization whose route kept no human key
+is listed under its exact native binding with its coordinate as the key, never
+dropped. Upstream DATA edges come only from bindings the route retained, named
+in each source as `mapped-window-sink`, `materialization-dag`, `ordinary-inputs`
+or `not-retained`. They are `supplied` with confidence `reported`: they bind
+two exact accepted receipts of one run and do not prove an actual read.
+Choose **Inspect** on an edge to move one hop; **Back to previous entity**
+retraces the path. Looking up one exact run, task or asset reads one index
+shard (eight rows) and one detail page, never the whole export.
+
+Unaccepted work, recovery holds, checks, schemas, archives and observations are
+not evaluated in this view; a held task has no receipt here. The view grants no
+scheduling, retry or release authority.
+
 ## Export accepted native SQLite metadata
 
 The stock Linux wheel accepts an owner-private native SQLite database and a

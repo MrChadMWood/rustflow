@@ -1287,6 +1287,10 @@ class Gate:
                         log,
                     )
                     self.command(
+                        (browser, "-B", catalog / "workspace_browser_test.py", flow),
+                        log,
+                    )
+                    self.command(
                         (browser, "-B", catalog / "installed_observed_transform_browser_test.py", flow),
                         log,
                     )
