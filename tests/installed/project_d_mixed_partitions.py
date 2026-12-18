@@ -50,6 +50,11 @@ def member(utc, region):
     return {"utc_seconds": utc, "region": region, "input": f"{name}_{utc}", "producer": f"p_{name}_{utc}"}
 
 
+def native_order(rows):
+    """Profile rows list the registered sparse tuples in native space order."""
+    return sorted(rows, key=lambda r: (r["region"], r["utc_seconds"]))
+
+
 def chosen_hours():
     """Every hour of the 25-hour Nov 3 day, plus sparse hours elsewhere in the week."""
     nov3 = [seconds(2024, 11, 3, 4) + 3600 * n for n in range(25)]
@@ -67,12 +72,11 @@ def graph_source(selected, side):
     inputs = {row["input"]: row["producer"] for row in selected} | {side["input"]: side["producer"]}
     day_of = {row["input"]: local_day(row["utc_seconds"]) for row in selected}
     lines += [
-        f"DAY_OF = {day_of!r}",
-        f"DAYS = {DAYS!r}",
-        "",
         f"@task(assets=[{CIVIL!r}, {WHOLE!r}], inputs={inputs!r})",
         f"def total({', '.join(names)}):",
         "    values = dict(locals())",
+        f"    DAY_OF = {day_of!r}",
+        f"    DAYS = {DAYS!r}",
         f"    reference = values.pop({side['input']!r})",
         "    assert reference == 23",
         "    with Path('consumer-calls').open('a', encoding='utf-8') as log:",
@@ -184,7 +188,7 @@ def exercise(root, flow, env):
     # so a dense region x hour product would invent tuples.
     other = [member(utc, OTHER) for utc in (WEEK_START, FOLD - 3600, FOLD, seconds(2024, 11, 5, 15))]
     outside = [member(WEEK_START - 3600, CHOSEN), member(WEEK_END, CHOSEN)]  # before / exclusive end
-    rows = [*outside, *selected, *other]
+    rows = native_order([*outside, *selected, *other])
     active = {r["utc_seconds"] for r in rows} | {seconds(2024, 11, 4, 12)}  # active, no tuple
     side = {"kind": "unpartitioned", "input": "reference", "producer": "z_reference"}
 
@@ -284,7 +288,7 @@ def exercise(root, flow, env):
         j.refuse(label, j.run("run-window", absent, cas, bound, status=None))
     for label, changed in (
         ("missing unpartitioned input", profile | {"exact_input": None}),
-        ("invented sparse tuple", profile | {"members": [*rows, invented]}),
+        ("invented sparse tuple", profile | {"members": native_order([*rows, invented])}),
         ("missing registered tuple", profile | {"members": [r for r in rows if r != selected[5]]}),
         ("missing publication month", {k: v for k, v in profile.items()
                                        if k != "publication_month_start_local_seconds"}),
@@ -329,7 +333,7 @@ def exercise(root, flow, env):
     grown = j.membership(active | {added_hour}, membership)
     shrunk = j.membership((active | {added_hour}) - {retired_hour}, grown, retired=[retired_hour])
     fresh_selected = [r for r in selected if r["utc_seconds"] != retired_hour] + [member(added_hour, CHOSEN)]
-    fresh_rows = [*outside, *fresh_selected, *other]
+    fresh_rows = native_order([*outside, *fresh_selected, *other])
     fresh_space = j.space(shrunk, fresh_rows)
     fresh_profile = profile | {"members": fresh_rows,
                                "registered_source": registered | {"space_revision": fresh_space}}
