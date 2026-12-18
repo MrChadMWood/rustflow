@@ -396,7 +396,9 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Run-local identities. A rerun revision and a materialization ID digest
 # the store's own commit identities, so they differ between stores.
-VOLATILE_KEYS = {"eligible_at_ms", "incarnation", "commit", "attempt", "revision"}
+# A worker incarnation is a SQLite hex token or a PostgreSQL UUID.
+VOLATILE_KEYS = {"eligible_at_ms", "incarnation", "commit", "attempt", "revision",
+                 "worker_incarnation"}
 
 
 class Normalizer:

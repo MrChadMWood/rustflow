@@ -632,6 +632,7 @@ pub(crate) fn installed(
         [help] if help == "--help" || help == "-h" => Ok(json!({"text": concat!(
             "flow recovery authority NATIVE_DB [--json]\n",
             "flow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]\n",
+            "flow recovery list --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION --limit N [--after GENERATION] [--json]\n",
             "flow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
             "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
@@ -676,6 +677,28 @@ pub(crate) fn installed(
             })
         }
         [verb, db] if verb == "authority" => local_authority(Path::new(db)),
+        [
+            verb,
+            flag,
+            dir,
+            port,
+            database,
+            role,
+            namespace,
+            incarnation,
+            page @ ..,
+        ] if verb == "list" && flag == "--postgres-socket" => {
+            list_page(page).and_then(|(limit, after)| {
+                let deployment = flow_model::native_task::Deployment {
+                    namespace: stable(namespace)?.into(),
+                    incarnation: stable(incarnation)?.into(),
+                };
+                let store = PostgresSocket::parse(dir, port, database, role)?.reader(deployment)?;
+                Ok(hold_page(
+                    &store.list_holds(after, limit).map_err(pg_error)?,
+                ))
+            })
+        }
         [verb, db, page @ ..] if verb == "list" => list_page(page).and_then(|(limit, after)| {
             let store = SqliteTaskStore::open_read_only(Path::new(db)).map_err(read_error)?;
             Ok(hold_page(
