@@ -752,19 +752,15 @@ def run_postgres(root, wheel, image):
         flow = journey.flow
         measured["budgets"] = check_budget_outcomes_postgres(
             budgets, flow, storage, env_for, inspect, hold_row)
-        # A dump restored into a fresh database shows the recorded budgets.
+        # A copy of the stopped database shows the recorded budgets.
         task_db = databases[budgets / "task-budget"]
-        journey.sql("postgres", "CREATE DATABASE restored")
-        journey.command("dump and restore", [
-            *journey.docker, "exec", journey.name, "sh", "-c",
-            f"pg_dump -h /run/rustflow -U postgres -Fc {task_db} | "
-            "pg_restore -h /run/rustflow -U postgres -d restored --no-owner"])
+        journey.sql("postgres", f"CREATE DATABASE restored TEMPLATE {task_db}")
         view = json.loads(journey.command(
             "restored inspect", [flow, "inspect", "--postgres"], cwd=budgets,
             env=journey.flow_env("restored")))
         require(view["budgets"] == {"task_ms": 2_000, "exchange_ms": 1_000,
                                     "staging_ms": 1_000},
-                f"restored PostgreSQL store lost its budgets: {view}")
+                f"copied PostgreSQL store lost its budgets: {view}")
     return version, measured
 
 

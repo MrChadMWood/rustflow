@@ -72,6 +72,7 @@ impl Window {
         (self.until_ms, self.stop_at)
     }
 
+    #[cfg(test)]
     fn new(started: Instant, until_ms: i64, stop_at: Instant) -> Self {
         Self::for_claim(started, until_ms, stop_at, LEASE_MS)
     }
