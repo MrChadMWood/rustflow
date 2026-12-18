@@ -14,6 +14,8 @@ mod installed_public_future_poll;
 mod ordinary_catchup;
 #[path = "schedule_operator/scheduled_capture.rs"]
 mod scheduled_capture;
+#[path = "schedule_operator/scheduled_once.rs"]
+mod scheduled_once;
 
 use flow_core::schedule::{
     DailyCivilSchedule, DailyCivilSpec, SCHEDULE_EVALUATION_ID_PREFIX, ScheduleWake, TickDecision,

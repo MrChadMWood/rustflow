@@ -1,4 +1,11 @@
-//! Passive proof of a terminal installed object graph and its original admissions.
+//! Proof of an installed managed-object graph cut and its original admissions.
+//!
+//! The cut may be retained passively or deliberately activated. Every task
+//! has an accepted terminal receipt, was cancelled before its first dispatch,
+//! or is queued without any dispatch (epoch zero, no attempt). Live, held,
+//! uncertain and waiting-retry work refuses. History may span earlier
+//! restore activations; each attempt and worker stays attributed to the
+//! recorded incarnation that admitted it.
 
 use super::*;
 use flow_core::worker_policy::prebound::check_accepted;
@@ -7,24 +14,27 @@ use std::collections::BTreeSet;
 pub(super) fn validate(
     conn: &Connection,
     deployment: &Deployment,
-    installed: &preview_placement::Installed,
-    head: i64,
+    placement: Option<(&preview_placement::Installed, i64)>,
 ) -> Result<Vec<ArtifactRef>> {
     require(deployment.namespace == NAMESPACE)?;
     let plan = ordinary_object::read(conn)?.ok_or(Rejection::Conflict)?;
     require(
         plan.supports_placement()
             && plan.objects.uses_builtin_codecs()
-            && plan.revision == installed.graph_revision,
+            && placement.is_none_or(|(installed, _)| plan.revision == installed.graph_revision),
     )?;
+    if placement.is_none() {
+        require(preview_retry::unconfigured_route(conn)?)?;
+    }
     require(conn.query_row(
-        "SELECT (SELECT count(*) FROM deployment_history) = 1
-            AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
-            AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
-            AND NOT EXISTS (SELECT 1 FROM invocation
-                WHERE NOT (state = 'accepted' OR (state = 'cancelled' AND epoch = 0)))
-            AND NOT EXISTS (SELECT 1 FROM attempt WHERE deployment <> ?1 OR deadline <= 0
-                OR state NOT IN ('accepted', 'retry_failed') OR named_input IS NOT NULL)
+        "SELECT EXISTS (SELECT 1 FROM deployment_history WHERE incarnation = ?1)
+            AND NOT EXISTS (SELECT 1 FROM preview_all_done)
+            AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
+            AND NOT EXISTS (SELECT 1 FROM invocation WHERE deadline_at_ms IS NOT NULL
+                OR NOT (state = 'accepted' OR (state IN ('cancelled', 'ready') AND epoch = 0)))
+            AND NOT EXISTS (SELECT 1 FROM attempt WHERE deadline <= 0
+                OR state NOT IN ('accepted', 'retry_failed') OR named_input IS NOT NULL
+                OR NOT EXISTS (SELECT 1 FROM deployment_history h WHERE h.incarnation = attempt.deployment))
             AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
                 WHERE a.commit_id <> 'local:' || t.id)
             AND NOT EXISTS (SELECT 1 FROM attempt a JOIN attempt b USING (run, revision, task)
@@ -32,29 +42,43 @@ pub(super) fn validate(
         [&deployment.incarnation],
         |row| row.get::<_, bool>(0),
     )?)?;
-    let (revision, tasks) = read_ordinary_graph(conn, true)?;
+    let (revision, tasks) = read_ordinary_graph(conn, placement.is_some())?;
     require(revision.as_deref() == Some(&plan.revision))?;
-    let names = tasks.iter().map(|task| task.name.clone()).collect();
-    validate_admissions(conn, deployment, &names, &installed.graph_revision, head)?;
+    if let Some((installed, head)) = placement {
+        let names = tasks.iter().map(|task| task.name.clone()).collect();
+        validate_admissions(conn, &names, &installed.graph_revision, head)?;
+    }
     restore::validate_passive_object_history(conn, &plan)?;
 
     let mut references = Vec::new();
     for task in tasks {
-        if let TaskState::ObjectSucceeded { bundle, .. } = task.state {
-            // The preview reader verified the codec, artifact namespace and
-            // size limit against the canonical accepted result bundle.
-            let reference = bundle::artifact_return(&bundle).ok_or(CommandError::Format)?;
-            if !references.contains(reference) {
-                references.push(reference.clone());
+        match task.state {
+            TaskState::ObjectSucceeded { bundle, .. } => {
+                // The preview reader verified the codec, artifact namespace and
+                // size limit against the canonical accepted result bundle.
+                let reference = bundle::artifact_return(&bundle).ok_or(CommandError::Format)?;
+                if !references.contains(reference) {
+                    references.push(reference.clone());
+                }
             }
+            TaskState::Succeeded { .. }
+            | TaskState::Failed { .. }
+            | TaskState::ObjectFailed { .. }
+            | TaskState::Cancelled
+            | TaskState::Queued => {}
+            _ => return Err(Rejection::Conflict.into()),
         }
     }
     Ok(references)
 }
 
+/// Check every retained policy revision against the workers it approved and
+/// the attempts it admitted. A revision approves workers of exactly one
+/// recorded incarnation, and later revisions never return to an earlier
+/// incarnation. Registration under an old incarnation is history only: the
+/// claim path still requires the current deployment.
 pub(super) fn validate_admissions(
     conn: &Connection,
-    deployment: &Deployment,
     tasks: &BTreeSet<String>,
     graph_revision: &str,
     head: i64,
@@ -67,7 +91,12 @@ pub(super) fn validate_admissions(
          FROM attempt a JOIN invocation i USING (run, revision, task)
          JOIN worker w ON w.incarnation = a.worker WHERE a.placement_revision = ?1",
     )?;
+    let mut registration = conn.prepare(
+        "SELECT w.logical_id, h.sequence FROM worker w
+         JOIN deployment_history h ON h.incarnation = w.deployment WHERE w.incarnation = ?1",
+    )?;
     let mut previous = 0_i64;
+    let mut sequence = 0_i64;
     let mut approved_workers = BTreeSet::new();
     while let Some(row) = snapshots.next()? {
         let revision: i64 = row.get(0)?;
@@ -81,11 +110,22 @@ pub(super) fn validate_admissions(
         )?;
         policy.verify_offline_definitions(graph_revision)?;
         previous = revision;
+        let mut admitted_under = None;
         for (worker, facts) in policy.workers {
+            let (slot, registered): (String, i64) = registration
+                .query_row([&worker], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+                .ok_or(CommandError::Format)?;
             require(
-                placement::registered_slot(conn, deployment, &worker)? == facts.slot
+                valid_key(&slot)
+                    && slot == facts.slot
+                    && *admitted_under.get_or_insert(registered) == registered
                     && approved_workers.insert(worker),
             )?;
+        }
+        if let Some(registered) = admitted_under {
+            require(registered >= sequence)?;
+            sequence = registered;
         }
         let mut claims = attempts.query([revision])?;
         while let Some(claim) = claims.next()? {

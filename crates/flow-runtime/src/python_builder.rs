@@ -312,6 +312,43 @@ impl BuilderFailure {
         )
     }
 }
+/// Fixed builder refusals that may replace an anonymous closed channel. The
+/// builder writes one such line only for these SDK-loader codes; every other
+/// failure keeps the transport code and its bytes are never surfaced.
+const SURFACED_BUILDER_FAILURES: [&str; 3] = [
+    "UNDECLARED_SDK_MODULE",
+    "UNDECLARED_SDK_IMPORT",
+    "AMBIENT_SDK_IMPORT",
+];
+const SURFACED_EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// After the builder closes its channel, briefly observe its exit. A builder
+/// that exited 125 with a final fixed `BUILDER_FAILED CODE` line reports that
+/// code; any other outcome keeps the original transport error.
+fn surfaced_exit(gate: &mut GatedChild, error: Error, deadline: Instant) -> Error {
+    if error != Error("IPC_TRUNCATED") {
+        return error;
+    }
+    let bound = deadline.min(Instant::now() + SURFACED_EXIT_GRACE);
+    let Ok(observed) = gate.observe_exit_until(bound) else {
+        return error;
+    };
+    if observed.exit_code() != Some(125) {
+        return error;
+    }
+    surfaced_failure(observed.logs()).unwrap_or(error)
+}
+
+fn surfaced_failure(logs: &[u8]) -> Option<Error> {
+    let line = logs.strip_suffix(b"\n")?;
+    let line = line.rsplit(|byte| *byte == b'\n').next()?;
+    let code = line.strip_prefix(b"BUILDER_FAILED ")?;
+    SURFACED_BUILDER_FAILURES
+        .iter()
+        .find(|known| known.as_bytes() == code)
+        .map(|known| Error(known))
+}
+
 impl BuilderSession {
     pub fn with_provider_resources(mut self, resources: &Value) -> Result<Self, Error> {
         crate::provider_registry::validate_resources(resources, self.limits)?;
@@ -351,6 +388,7 @@ impl BuilderSession {
             provider_resources: object!([]),
         };
         if let Err(error) = session.handshake() {
+            let error = surfaced_exit(&mut session.gate, error, session.deadline);
             return Err(session.gate.abort_error(error));
         }
         Ok(session)
@@ -488,6 +526,7 @@ impl BuilderSession {
                         }
                     }
                 }
+                let error = surfaced_exit(&mut self.gate, error, self.deadline);
                 let stopped = self.gate.abort_error(error);
                 if stopped != error {
                     diagnostic = None;
@@ -1102,6 +1141,34 @@ mod candidate_grant_tests {
                 Err(Error("RESOURCE_LIMIT"))
             );
             assert_eq!(remaining, total - 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod surfaced_failure_tests {
+    use super::{Error, surfaced_failure};
+
+    #[test]
+    fn only_a_final_fixed_sdk_loader_line_replaces_the_transport_code() {
+        assert_eq!(
+            surfaced_failure(b"BUILDER_FAILED UNDECLARED_SDK_MODULE\n"),
+            Some(Error("UNDECLARED_SDK_MODULE"))
+        );
+        assert_eq!(
+            surfaced_failure(b"project output\nBUILDER_FAILED AMBIENT_SDK_IMPORT\n"),
+            Some(Error("AMBIENT_SDK_IMPORT"))
+        );
+        for logs in [
+            &b""[..],
+            b"BUILDER_FAILED\n",
+            b"BUILDER_FAILED UNDECLARED_SDK_MODULE",
+            b"BUILDER_FAILED UNDECLARED_SDK_MODULE\nlater\n",
+            b"BUILDER_FAILED UNDECLARED_SDK_MODULE \n",
+            b"BUILDER_FAILED SECRET_VALUE\n",
+            b"xBUILDER_FAILED UNDECLARED_SDK_IMPORT\n",
+        ] {
+            assert_eq!(surfaced_failure(logs), None, "{logs:?}");
         }
     }
 }

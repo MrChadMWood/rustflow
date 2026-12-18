@@ -1,4 +1,6 @@
-//! Passive proof of a terminal local JSON graph under its original authority.
+//! Proof of a stock local-CAS JSON cut, with or without configured placement.
+//! The cut may be retained passively or deliberately activated; queued work
+//! has never been dispatched and runs only under a fresh incarnation.
 
 use super::*;
 use flow_core::worker_policy::prebound::check_accepted;
@@ -6,38 +8,55 @@ use flow_core::worker_policy::prebound::check_accepted;
 pub(super) fn validate_settled(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
-    head: i64,
+    head: Option<i64>,
 ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
     let plan = ordinary_object::read(tx, deployment)?.ok_or(Error::UnsupportedFormat)?;
     if !plan.local_cas() || has_link(tx)? {
         return Err(Error::UnsupportedFormat);
     }
+    let placed = head.is_some();
     validate(
-        tx.query_one(include_str!("../recovery.sql"), &[&false, &true, &false])?
+        tx.query_one(include_str!("../recovery.sql"), &[&false, &placed, &false])?
             .try_get(0)?
             && tx
-                .query_one(include_str!("placed_json.sql"), &[&deployment.incarnation])?
+                .query_one(
+                    include_str!("placed_json.sql"),
+                    &[&deployment.incarnation, &placed],
+                )?
                 .try_get(0)?,
     )?;
     restore::validate_task_history(tx, deployment)?;
     // The preview projection validates the closed graph, the canonical
     // bundles and the fixed retry's exact stored timing and successor epoch.
     let tasks = read_tasks_with_objects(tx, deployment, None, Some(&plan))?;
-    let names = tasks.iter().map(|task| task.name.clone()).collect();
-    validate_admissions(tx, deployment, &names, &plan.revision, head)?;
+    if let Some(head) = head {
+        let names = tasks.iter().map(|task| task.name.clone()).collect();
+        validate_admissions(tx, &names, &plan.revision, head)?;
+    }
     let mut references = BTreeMap::new();
     for task in tasks {
-        if let TaskState::ObjectSucceeded { bundle, .. } = task.state {
-            let reference = bundle::local_return(&bundle).ok_or(Error::Invariant)?;
-            remember(&mut references, reference.clone())?;
+        match task.state {
+            TaskState::ObjectSucceeded { bundle, .. } => {
+                let reference = bundle::local_return(&bundle).ok_or(Error::Invariant)?;
+                remember(&mut references, reference.clone())?;
+            }
+            TaskState::Succeeded { .. }
+            | TaskState::Failed { .. }
+            | TaskState::ObjectFailed { .. }
+            | TaskState::Cancelled
+            | TaskState::Queued => {}
+            _ => return Err(Rejection::Conflict.into()),
         }
     }
     Ok(references)
 }
 
+/// Check each retained policy revision against the workers it approved and
+/// the attempts it admitted. A revision approves workers registered under
+/// exactly one recorded incarnation. Old registrations are history only:
+/// claims still require the current deployment.
 pub(super) fn validate_admissions(
     tx: &mut Transaction<'_>,
-    deployment: &Deployment,
     tasks: &BTreeSet<String>,
     graph_revision: &str,
     head: i64,
@@ -67,19 +86,22 @@ pub(super) fn validate_admissions(
             previous = revision;
             let workers: Vec<_> = policy.workers.keys().cloned().collect();
             let registered = tx.query(
-                "SELECT incarnation, logical_id FROM flow_native_v1.worker
-                 WHERE deployment = $1 AND incarnation = ANY($2)",
-                &[&deployment.incarnation, &workers],
+                "SELECT incarnation, logical_id, deployment FROM flow_native_v1.worker
+                 WHERE incarnation = ANY($1)",
+                &[&workers],
             )?;
             validate(registered.len() == workers.len())?;
+            let mut admitted_under = None;
             for worker in registered {
                 let incarnation: String = worker.try_get(0)?;
                 let slot: &str = worker.try_get(1)?;
+                let deployment: String = worker.try_get(2)?;
                 validate(
                     policy
                         .workers
                         .get(&incarnation)
                         .is_some_and(|facts| facts.slot == slot)
+                        && *admitted_under.get_or_insert_with(|| deployment.clone()) == deployment
                         && approved.insert(incarnation),
                 )?;
             }

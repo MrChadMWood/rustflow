@@ -383,7 +383,9 @@ or a decoder that fails during execution
 records a `decode` failure before the consumer body runs. The accepted
 producer receipt and bytes remain authoritative.
 Settled configured SQLite built-in objects, including pickle, support
-[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
+[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects),
+and a copy whose remaining tasks were never dispatched can be
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 
 Configured managed object runs do not include `--max-attempts`, legacy byte
 artifacts, prospective object `explain`, linked execution, or shared storage.
@@ -493,8 +495,10 @@ Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
 explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-outputs)
 uses the same format and requires both exact original authoring files on resume.
-For built-in pairs, after the producer and all consumers succeed, SQLite supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
+For built-in pairs, after the producer succeeds and each consumer has succeeded
+or was never dispatched, SQLite supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 A pair containing a custom codec supports unconfigured SQLite run, exact
@@ -506,8 +510,10 @@ database for `run` and the same trusted local artifact root. Use one or two
 scalar consumers and set both slots to JSON v1; the example above can keep
 both consumers with `values` set to `[19, 23]`. PostgreSQL supports the same
 producer-only stop, selected-byte resume checks, exact named-slot repair, and
-metadata-only `inspect`. After every task succeeds, a pair or fanout supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json).
+metadata-only `inspect`. After the producer succeeds and each consumer has
+succeeded or was never dispatched, a pair or fanout supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json)
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 Placement, linked selection, and shared workers or storage are outside this
 PostgreSQL route.
 
@@ -1479,6 +1485,14 @@ day or plan cannot replace an enrolled position. A manual submission and a
 scheduled admission compete for that position; the first admission owns it,
 including while it is held. Only a fresh typed scheduled admission can read the
 source. A claimed read failure leaves a hold and cannot be repeated.
+
+A handoff with `--declaration` of an occurrence whose one attempt is unsettled
+or held claims nothing and reads no snapshot. It prints no report and exits
+with the CONFLICT status 7 and `HANDOFF_ALREADY_CLAIMED`, naming the retained
+status. The same applies to two concurrent handoffs of one occurrence: the
+one that loses the claim returns the winner's original receipt if it is
+already accepted, and otherwise exits 7. A position owned by a manual poll is
+still refused with status 2.
 
 To resolve an original receipt after a restart or lost acknowledgement, repeat
 `scheduled-poll` with the same evaluation, plan, and literal snapshot path,
@@ -2644,6 +2658,12 @@ with `flow schedule resolve`. Wake does not start the task body. Launch uses the
 CLI's Python interpreter and claims the original invocation. After a lost
 reply, `resolve-task` reports an exact accepted result, a retained hold, or an
 inconclusive lookup without authorizing another execution.
+
+The root task can declare `once=` scopes whose partition references the
+occurrence period. A lost launch then holds that occurrence's scope across
+relaunches, new schedules and backfills until an explicit `flow recovery`
+resolution. See
+[once scopes on a scheduled ordinary root](ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
 
 For catch-up, provision the full range once using inclusive `first_day` and
 `last_day`. The ordinary SQLite limit is 16 civil days, or 64 for monthly

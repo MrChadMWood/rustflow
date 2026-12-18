@@ -157,8 +157,14 @@ pub(super) fn execute(
             if let Some((receipt, records)) = state.accepted() {
                 return issued.report(receipt, records);
             }
+            // The request's one attempt is already unsettled or held: a
+            // definite owner, never a second capture. `ordinary-receipt`
+            // reads it without a handoff.
+            if state.is_unissued() {
+                return Err(Error::CompletionUnknown);
+            }
             if !state.is_ready() {
-                return issued.report_status(state.status());
+                return Err(Error::HandoffClaimed(state.status()));
             }
             issued.require_declaration(declaration.as_deref())?;
             return execute_claim(store, &issued, snapshot.as_ref(), &root.join("cas"), uid);

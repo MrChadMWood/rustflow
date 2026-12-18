@@ -1114,8 +1114,13 @@ pub(in crate::native_task) fn validate_schedule_history_with_passive_exception(
                     &trigger,
                 )?;
             } else {
-                if !tx.query_row("SELECT scope_count = 0 AND named_only = 0 AND retry_delay_ms IS NULL AND epoch <= 1
-                     FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+                // A bound once root declares only asset scopes on the
+                // ungated route; its guards are validated with once history.
+                if !tx.query_row("SELECT (scope_count = 0 OR (once_only = 1 AND gated_dispatch = 0
+                        AND NOT EXISTS (SELECT 1 FROM declared_write d
+                            WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task) AND d.kind <> 'asset')))
+                        AND named_only = 0 AND retry_delay_ms IS NULL AND epoch <= 1
+                     FROM invocation i WHERE (run, revision, task) = (?1, ?2, ?3)",
                     params![root.id.run, root.id.revision, root.id.task], |r| r.get::<_, bool>(0))? {
                     return Err(CommandError::Format);
                 }
@@ -1206,6 +1211,14 @@ fn settled(tx: &Connection, task: &Invocation) -> Result<bool> {
     match (state.as_str(), epoch, accepted) {
         ("cancelled", 0, false) => Ok(true),
         ("accepted", 1, true) => Ok(true),
+        // A once root whose exclusion an operator released without a repeat
+        // is never automatically repeated; its successor may be admitted.
+        #[cfg(target_os = "linux")]
+        ("held" | "cancel_held", 1, false)
+            if super::super::scheduled_once::released_without_repeat(tx, id)? =>
+        {
+            Ok(true)
+        }
         ("ready", 0, false) | ("claimed" | "held" | "cancel_held", 1, false) => Ok(false),
         _ => Err(CommandError::Format),
     }

@@ -577,9 +577,20 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
     return frame
 
 
+# Fixed SDK-loader refusals the native parent may report instead of an
+# anonymous closed channel. No other exception text leaves the builder.
+SURFACED_BUILDER_FAILURES = frozenset(
+    ("UNDECLARED_SDK_MODULE", "UNDECLARED_SDK_IMPORT", "AMBIENT_SDK_IMPORT")
+)
+
+
 if __name__ == "__main__":
     try:
         main()
-    except BaseException:
-        print("BUILDER_FAILED", file=sys.stderr)
+    except BaseException as error:
+        code = error.args[0] if type(error) is ModuleNotFoundError and len(error.args) == 1 else None
+        if type(code) is str and code in SURFACED_BUILDER_FAILURES:
+            print("BUILDER_FAILED " + code, file=sys.stderr)
+        else:
+            print("BUILDER_FAILED", file=sys.stderr)
         raise SystemExit(125)

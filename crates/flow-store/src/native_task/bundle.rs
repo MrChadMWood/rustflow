@@ -808,7 +808,8 @@ impl SqliteTaskStore {
             // A deliberate ordinary once replacement's success is also the
             // original's accepted result, in this same transaction.
             #[cfg(target_os = "linux")]
-            if id.run == super::preview_once::REPEAT_RUN
+            if (id.run == super::preview_once::REPEAT_RUN
+                || id.run.starts_with(super::scheduled_once::SCHEDULED_REPEAT_PREFIX))
                 && completion.status == OutcomeStatus::Succeeded
                 && !super::preview_once::adopt(tx, deployment, &fence.attempt, &completion.commit)?
             {

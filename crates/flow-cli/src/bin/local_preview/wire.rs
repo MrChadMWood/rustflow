@@ -158,6 +158,12 @@ pub struct OnceScope {
 
 pub const MAX_ONCE_SCOPES: usize = 8;
 
+/// In a once partition key of a schedule-admitted ordinary root, replaced by
+/// the occurrence's period on the schedule clock (epoch day, or epoch hour on
+/// an hourly schedule) when the occurrence is bound. A key without it names
+/// one scope shared by every occurrence.
+pub const ONCE_OCCURRENCE_TOKEN: &str = "occurrence.period";
+
 fn present_once<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<Vec<OnceScope>>, D::Error> {
@@ -647,12 +653,25 @@ enum OrdinaryExecution {
 
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, None, false)
+        Self::read_inner(stdin, false, false, None, false, false)
+    }
+
+    /// One schedule-admitted ordinary root. Its once scopes may reference
+    /// the occurrence period with [`ONCE_OCCURRENCE_TOKEN`].
+    pub fn read_scheduled_root(stdin: impl Read) -> Result<Self> {
+        Self::read_inner(stdin, false, false, None, false, true)
     }
 
     /// Ordinary SQLite execution allows RetrySafe and cooperative checkpoints.
     pub fn read_ordinary_sqlite(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, Some(OrdinaryExecution::Sqlite), false)
+        Self::read_inner(
+            stdin,
+            false,
+            false,
+            Some(OrdinaryExecution::Sqlite),
+            false,
+            false,
+        )
     }
 
     pub fn read_ordinary_postgres(stdin: impl Read) -> Result<Self> {
@@ -662,17 +681,18 @@ impl Plan {
             false,
             Some(OrdinaryExecution::Postgres),
             false,
+            false,
         )
     }
 
     pub fn read_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
-        Self::read_inner(stdin, false, true, None, true)
+        Self::read_inner(stdin, false, true, None, true, false)
     }
 
     pub fn read_materialization(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, true, false, None, false)
+        Self::read_inner(stdin, true, false, None, false, false)
     }
 
     fn read_inner(
@@ -681,6 +701,7 @@ impl Plan {
         allow_object_repair: bool,
         ordinary_execution: Option<OrdinaryExecution>,
         allow_linked_named: bool,
+        scheduled_root: bool,
     ) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
@@ -700,7 +721,7 @@ impl Plan {
             return Err(Error::Contract);
         }
         plan.validate_deferral(ordinary_execution)?;
-        plan.validate_once(ordinary_execution, allow_object_repair)?;
+        plan.validate_once(ordinary_execution, allow_object_repair, scheduled_root)?;
         if let Some(template) = &plan.keyed_child {
             let [producer] = plan.tasks.as_slice() else {
                 return Err(Error::Contract);
@@ -1031,12 +1052,35 @@ impl Plan {
     }
 
     /// Once-only plans use the unconfigured scalar SQLite or PostgreSQL route
-    /// only. Overlapping declarations in one plan could never both be admitted.
-    fn validate_once(&self, ordinary: Option<OrdinaryExecution>, linked: bool) -> Result<()> {
+    /// or one SQLite schedule-admitted ordinary root. Overlapping declarations
+    /// in one plan could never both be admitted. Only a scheduled root may
+    /// reference its occurrence period, and only in a partition key.
+    fn validate_once(
+        &self,
+        ordinary: Option<OrdinaryExecution>,
+        linked: bool,
+        scheduled_root: bool,
+    ) -> Result<()> {
         if !self.has_once() {
             return Ok(());
         }
-        let route = ordinary.is_some() || linked;
+        let declared = || {
+            self.tasks
+                .iter()
+                .filter_map(|task| task.once.as_ref())
+                .flatten()
+        };
+        if declared().any(|scope| {
+            scope.asset.contains(ONCE_OCCURRENCE_TOKEN)
+                || (!scheduled_root
+                    && scope
+                        .partition
+                        .as_deref()
+                        .is_some_and(|partition| partition.contains(ONCE_OCCURRENCE_TOKEN)))
+        }) {
+            return Err(Error::Contract);
+        }
+        let route = ordinary.is_some() || linked || scheduled_root;
         let mut seen: Vec<&OnceScope> = Vec::new();
         for scope in self
             .tasks
@@ -2223,6 +2267,31 @@ mod tests {
             assert!(Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err());
             assert!(Plan::read_ordinary_postgres(invalid.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn only_a_scheduled_root_may_reference_its_occurrence_in_a_once_partition() {
+        let plan = |scope: &str| {
+            format!(
+                r#"{{"version":1,"source":"...","tasks":[{{"name":"root","inputs":{{}},"once":[{scope}]}}]}}"#
+            )
+        };
+        let token = plan(r#"{"asset":"wh:orders","partition":"day-occurrence.period"}"#);
+        let fixed = plan(r#"{"asset":"wh:orders","partition":"d1"}"#);
+        assert!(Plan::read_scheduled_root(token.as_bytes()).is_ok());
+        assert!(Plan::read_scheduled_root(fixed.as_bytes()).is_ok());
+        assert!(Plan::read_ordinary_sqlite(fixed.as_bytes()).is_ok());
+        assert!(Plan::read_ordinary_sqlite(token.as_bytes()).is_err());
+        assert!(Plan::read(token.as_bytes()).is_err());
+        assert!(Plan::read(fixed.as_bytes()).is_err());
+        let asset = plan(r#"{"asset":"wh:occurrence.period"}"#);
+        assert!(Plan::read_scheduled_root(asset.as_bytes()).is_err());
+        // Scheduled roots keep the other once route restrictions.
+        let retry_safe = token.replace(
+            r#""inputs":{},"#,
+            r#""inputs":{},"loss_policy":"retry_safe","#,
+        );
+        assert!(Plan::read_scheduled_root(retry_safe.as_bytes()).is_err());
     }
 
     #[test]

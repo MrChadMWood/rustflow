@@ -128,6 +128,12 @@ pub use preview_once::{
     REPEAT_RUN as ONCE_REPEAT_RUN, replacement_id as once_replacement_id,
 };
 #[cfg(target_os = "linux")]
+mod scheduled_once;
+#[cfg(target_os = "linux")]
+pub use scheduled_once::{
+    RetainedOnceState, SCHEDULED_REPEAT_PREFIX, ScheduledOnceScope, scheduled_replacement_id,
+};
+#[cfg(target_os = "linux")]
 mod ordinary_deferral;
 #[cfg(target_os = "linux")]
 mod ordinary_inputs;

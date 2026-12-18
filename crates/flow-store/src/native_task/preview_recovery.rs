@@ -12,7 +12,7 @@ use super::{
     backfill_campaign::history as campaign_history,
     local_preview::{NAMESPACE, TaskState, preview_artifact, preview_value_artifact},
     materialization::local_text_check::{PREVIEW_CHECK_RUN, capture},
-    preview_rerun_target::read_validated_link,
+    preview_rerun_target::{read_link, read_validated_link},
     restore, *,
 };
 use crate::native_artifacts::LocalArtifacts;
@@ -165,13 +165,13 @@ impl SqliteTaskStore {
         ordinary_deferral::refuse_present(&tx)?;
         super::capture_event_time::refuse_restore(&tx)?;
         super::manual_orders_capture::refuse(&tx)?;
+        // Managed-object, configured and stock named cuts activate only after
+        // their full proof below. Linked named targets stay passive.
         if campaign_history::present(&tx)?
             || super::ordered_consumption::present(&tx)?
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
-            || super::preview_placement::mode(&tx)?.is_some()
-            || predecessors::object_graph(&tx)?
-            || super::named_returns::local_graph(&tx)?
+            || (predecessors::object_graph(&tx)? && read_link(&tx)?.is_some())
         {
             return Err(Rejection::Conflict.into());
         }
@@ -306,9 +306,12 @@ fn validate_existing_preview(
         return Ok(Vec::new());
     }
     if let Some((installed, head)) = super::preview_placement::mode(conn)? {
-        return placed_objects::validate(conn, deployment, &installed, head);
+        return placed_objects::validate(conn, deployment, Some((&installed, head)));
     }
     if predecessors::object_graph(conn)? {
+        if read_link(conn)?.is_none() {
+            return placed_objects::validate(conn, deployment, None);
+        }
         return validate_linked_named_graph(conn, deployment);
     }
     if deployment.namespace != NAMESPACE {
@@ -442,6 +445,8 @@ fn read_stock_named_graph(
     for consumer in tasks.iter().filter(|row| row.name != producer.name) {
         match &consumer.state {
             TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary() => {}
+            // Never dispatched. It can run only after deliberate activation.
+            TaskState::Queued => {}
             TaskState::Cancelled if placement.is_some() => cancelled += 1,
             _ => return Err(Rejection::Conflict.into()),
         }
@@ -450,15 +455,9 @@ fn read_stock_named_graph(
     if let Some((installed, head)) = &placement {
         require(revision.as_deref() == Some(installed.graph_revision.as_str()))?;
         let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_objects::validate_admissions(
-            conn,
-            deployment,
-            &names,
-            &installed.graph_revision,
-            *head,
-        )?;
+        placed_objects::validate_admissions(conn, &names, &installed.graph_revision, *head)?;
     }
-    check_settled_stock_named_metadata(conn, deployment, placement.is_some())?;
+    check_settled_stock_named_metadata(conn, deployment, placement.is_some(), true)?;
     let references = bundle.artifacts().cloned().collect();
     Ok((tasks, references))
 }
@@ -479,30 +478,38 @@ pub(super) fn validate_settled_stock_named_metadata(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<()> {
-    check_settled_stock_named_metadata(conn, deployment, false)
+    check_settled_stock_named_metadata(conn, deployment, false, false)
 }
 
 fn check_settled_stock_named_metadata(
     conn: &Connection,
     deployment: &Deployment,
     placed: bool,
+    restorable: bool,
 ) -> Result<()> {
-    // Only a placed cancellation may be at epoch zero. The native history
-    // scan below ties every attempt and acceptance to its invocation epoch.
+    // Only a placed cancellation, or (for a recovery cut) a queued task that
+    // was never dispatched, may be at epoch zero. A recovery cut may span
+    // earlier restore activations; selected source planning keeps its single
+    // original authority. The native history scan below ties every attempt
+    // and acceptance to its invocation epoch and recorded incarnation.
     require(conn.query_row(
-        "SELECT (SELECT count(*) FROM deployment_history) = 1
-            AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
-            AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
+        "SELECT CASE WHEN ?3 THEN EXISTS (SELECT 1 FROM deployment_history WHERE incarnation = ?1)
+                ELSE (SELECT count(*) FROM deployment_history) = 1
+                    AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
+                    AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
+                    AND NOT EXISTS (SELECT 1 FROM attempt WHERE deployment <> ?1) END
             AND NOT EXISTS (SELECT 1 FROM preview_environment)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
             AND NOT EXISTS (SELECT 1 FROM invocation
-                WHERE NOT (epoch = 1 OR (?2 AND state = 'cancelled' AND epoch = 0)))
-            AND NOT EXISTS (SELECT 1 FROM attempt WHERE epoch <> 1 OR deployment <> ?1
+                WHERE NOT (epoch = 1 OR (?2 AND state = 'cancelled' AND epoch = 0)
+                    OR (?3 AND state = 'ready' AND epoch = 0)))
+            AND NOT EXISTS (SELECT 1 FROM attempt WHERE epoch <> 1
+                OR NOT EXISTS (SELECT 1 FROM deployment_history h WHERE h.incarnation = attempt.deployment)
                 OR state <> 'accepted' OR deadline <= 0 OR named_input IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
                 WHERE a.commit_id <> 'local:' || t.id
                     OR (a.named_input IS NOT NULL) = a.named_bundle)",
-        params![&deployment.incarnation, placed],
+        params![&deployment.incarnation, placed, restorable],
         |row| row.get::<_, bool>(0),
     )?)?;
     check_ordinary_graph(conn, placed, false, true)?;

@@ -43,13 +43,19 @@ fn claim(store: &mut SqliteTaskStore, task: &Invocation, worker: &str) -> Fence 
 }
 
 #[test]
-fn configured_object_copy_requires_terminal_receipts_and_grants_no_native_authority() {
+fn configured_object_cut_activates_under_fresh_incarnation_and_fences_original_workers() {
     use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
     use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectPlan};
 
-    for (codec, settled) in [CodecId::Json, CodecId::Pickle]
+    #[derive(Clone, Copy, PartialEq)]
+    enum Cut {
+        Held,
+        Settled,
+        Queued,
+    }
+    for (codec, cut) in [CodecId::Json, CodecId::Pickle]
         .into_iter()
-        .flat_map(|codec| [false, true].map(|settled| (codec, settled)))
+        .flat_map(|codec| [Cut::Held, Cut::Settled, Cut::Queued].map(|cut| (codec, cut)))
     {
         let scratch = Scratch::new("preview-recovery-placed");
         let source = scratch.path().join("source");
@@ -106,35 +112,10 @@ fn configured_object_copy_requires_terminal_receipts_and_grants_no_native_author
                 None,
             )
             .unwrap();
-        let fence = claim(&mut store, &invocation, &workers["runner"]);
-        assert!(store.deactivate_local_preview(expected).is_err());
-        if settled {
-            let completion = Completion {
-                commit: format!("local:{}", fence.attempt),
-                fence,
-                status: OutcomeStatus::Failed,
-                outcome: local_preview::failed_outcome(),
-            };
-            let receipt = store.complete(&completion).unwrap();
-            assert_eq!(
-                store.deactivate_local_preview(expected).unwrap(),
-                deployment
-            );
-            assert!(SqliteTaskStore::restore_inactive(&source, &target).is_err());
-            SqliteTaskStore::copy_local_preview(&source, &target, expected, None).unwrap();
-            let mut copy = SqliteTaskStore::open(&target).unwrap();
-            assert_eq!(copy.lookup(&completion.commit).unwrap(), Some(receipt));
-            assert!(copy.activate_restored().is_err());
-            assert!(copy.activate_local_preview_restore(expected, None).is_err());
-            assert!(matches!(
-                copy.register_worker("fresh"),
-                Err(CommandError::Rejected(Rejection::Inactive))
-            ));
-            assert!(matches!(
-                copy.claim(&invocation.id, &workers["runner"], MAX_LEASE_MS),
-                Err(CommandError::Rejected(Rejection::Inactive))
-            ));
-        } else {
+        let original = &workers["runner"];
+        if cut == Cut::Held {
+            claim(&mut store, &invocation, original);
+            assert!(store.deactivate_local_preview(expected).is_err());
             assert_eq!(
                 store.cancel(&invocation.id).unwrap(),
                 Cancellation::HeldForRecovery
@@ -143,7 +124,95 @@ fn configured_object_copy_requires_terminal_receipts_and_grants_no_native_author
             store.deactivate().unwrap();
             assert!(SqliteTaskStore::copy_local_preview(&source, &target, expected, None).is_err());
             assert!(!target.exists());
+            continue;
         }
+        let receipt = (cut == Cut::Settled).then(|| {
+            let fence = claim(&mut store, &invocation, original);
+            assert!(store.deactivate_local_preview(expected).is_err());
+            let completion = Completion {
+                commit: format!("local:{}", fence.attempt),
+                fence,
+                status: OutcomeStatus::Failed,
+                outcome: local_preview::failed_outcome(),
+            };
+            (store.complete(&completion).unwrap(), completion)
+        });
+        assert_eq!(
+            store.deactivate_local_preview(expected).unwrap(),
+            deployment
+        );
+        assert!(SqliteTaskStore::restore_inactive(&source, &target).is_err());
+        SqliteTaskStore::copy_local_preview(&source, &target, expected, None).unwrap();
+        let mut copy = SqliteTaskStore::open(&target).unwrap();
+        if let Some((receipt, completion)) = &receipt {
+            assert_eq!(
+                copy.lookup(&completion.commit).unwrap().as_ref(),
+                Some(receipt)
+            );
+        }
+        assert!(copy.activate_restored().is_err());
+        assert!(matches!(
+            copy.register_worker("fresh"),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+        assert!(matches!(
+            copy.claim(&invocation.id, original, MAX_LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+        assert!(copy.activate_local_preview_restore("stale", None).is_err());
+
+        // Deliberate activation installs a fresh, never-recorded incarnation.
+        let fresh = copy.activate_local_preview_restore(expected, None).unwrap();
+        assert_eq!(fresh.namespace, deployment.namespace);
+        assert_ne!(fresh.incarnation, deployment.incarnation);
+        assert!(copy.activate_local_preview_restore(expected, None).is_err());
+        // The handle that activated keeps the old identity and stays fenced.
+        assert!(matches!(
+            copy.claim(&invocation.id, original, MAX_LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+        let mut activated = SqliteTaskStore::open(&target).unwrap();
+        assert_eq!(activated.deployment(), &fresh);
+        assert_eq!(
+            activated.local_preview_recovery_status().unwrap(),
+            (fresh.clone(), true)
+        );
+        let (history, registered): (i64, String) = activated
+            .conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM deployment_history),
+                        (SELECT deployment FROM worker WHERE incarnation = ?1)",
+                [original],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((history, registered.as_str()), (2, expected.as_str()));
+        if let Some((receipt, completion)) = &receipt {
+            assert_eq!(
+                activated.lookup(&completion.commit).unwrap().as_ref(),
+                Some(receipt)
+            );
+        } else {
+            // An original worker that might survive can never claim here.
+            assert!(matches!(
+                activated.claim(&invocation.id, original, MAX_LEASE_MS),
+                Err(CommandError::Rejected(Rejection::Stale))
+            ));
+        }
+        let worker = activated.register_worker("fresh").unwrap();
+        assert_ne!(&worker, original);
+        // The fenced source never regains authority.
+        assert!(matches!(
+            store.claim(&invocation.id, original, MAX_LEASE_MS),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+        assert_eq!(
+            SqliteTaskStore::open_read_only(&source)
+                .unwrap()
+                .local_preview_recovery_status()
+                .unwrap(),
+            (deployment.clone(), false)
+        );
     }
 }
 

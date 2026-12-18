@@ -155,6 +155,8 @@ pub(super) fn execute(profile: &Path, python: &Path) -> Result<Value, Error> {
         prepared: &prepared,
         deployment,
         invocation: invocation.clone(),
+        // Sensor-requested roots refuse once declarations.
+        once: None,
     };
     let Some(result) = resolved
         .prepare_attempt(&mut store, &worker, python)

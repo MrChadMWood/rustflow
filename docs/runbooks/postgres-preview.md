@@ -476,8 +476,10 @@ placement file. It does not change SQL history or overwrite occupied corrupt
 bytes. Restore and passive copy support configured built-in JSON only; they
 refuse pickle and custom objects. Settled configured JSON also supports
 [passive validation of an offline database load](ordinary-recovery.md#passive-validation-of-configured-postgresql-json).
-This configured route excludes activation of a loaded database, linked
-execution, and shared storage other than the versioned S3 store below.
+A validated load can be
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut)
+to run its never-dispatched tasks. This configured route excludes linked
+execution and shared storage other than the versioned S3 store below.
 
 ## Share managed objects through a versioned S3 bucket
 
@@ -1159,6 +1161,14 @@ Repeating a handoff may claim the retained root if it has never activated.
 Once activated, a replay cannot start a second capture. A settled handoff
 returns the original receipt without opening the snapshot. If using a
 version-2 plan, supply the pinned `--declaration` before claim.
+
+While the one attempt is unsettled or held, a repeated or concurrent handoff
+claims nothing and reads no snapshot. It prints no report and exits with the
+CONFLICT status 7 and `HANDOFF_ALREADY_CLAIMED`, naming the retained status.
+This also applies when two hosts hand off the same request at once and one
+loses the claim. If the winner is already accepted, the loser instead returns
+the winner's original receipt. Use `ordinary-receipt` to read the status
+without a handoff, and repeat the handoff to obtain the receipt once it settles.
 
 Manual and scheduled submission compete for one durable owner at each
 stock source position. A crossed plan or a second owner is refused. An
