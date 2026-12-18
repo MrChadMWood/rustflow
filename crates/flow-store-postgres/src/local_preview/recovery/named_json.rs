@@ -50,7 +50,7 @@ pub(super) fn read(
     deployment: &Deployment,
     active: bool,
 ) -> Result<Cut, Error> {
-    let (origin, single) = history_origin(tx, deployment, active)?;
+    let (origin, single) = history_origin(tx, deployment, active, true)?;
     read_cut(
         tx,
         origin,
@@ -61,14 +61,15 @@ pub(super) fn read(
     )
 }
 
-/// A passive configured load keeps its original incarnation and is never rekeyed.
+/// A passive configured load keeps its original incarnation and is never
+/// staged; only a deliberate activation gives it a fresh one.
 pub(super) fn read_placed(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     head: i64,
     active: bool,
 ) -> Result<Cut, Error> {
-    let (origin, single) = history_origin(tx, deployment, active)?;
+    let (origin, single) = history_origin(tx, deployment, active, false)?;
     validate(origin == *deployment)?;
     read_cut(tx, origin, single, NamedHistory::Placed { head })
 }
@@ -77,10 +78,14 @@ fn history_origin(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     active: bool,
+    stageable: bool,
 ) -> Result<(Deployment, bool), Error> {
-    // A staged passive copy has a fresh inactive identity with no workers of
-    // its own. Any other multi-incarnation history must follow a deliberate
-    // activation, so it is read only while that activation is current.
+    // A staged passive copy of an unconfigured cut has a fresh inactive
+    // identity with no workers of its own. Any other multi-incarnation
+    // history follows a deliberate activation. It stays readable after that
+    // activation is fenced again, so a restore of an activated copy is
+    // another inactive copy under the incarnation it was fenced at. Every
+    // admission remains attributed to the recorded incarnation that made it.
     let (recorded, staged): (i64, bool) = {
         let row = tx.query_one(
             "SELECT (SELECT count(*) FROM flow_native_v1.deployment_incarnation),
@@ -89,10 +94,9 @@ fn history_origin(
         )?;
         (row.try_get(0)?, row.try_get(1)?)
     };
-    if recorded == 1 || (recorded == 2 && !active && staged) {
+    if recorded == 1 || (stageable && recorded == 2 && !active && staged) {
         return Ok((passive_origin(tx, deployment, active)?, true));
     }
-    validate(active)?;
     Ok((deployment.clone(), false))
 }
 

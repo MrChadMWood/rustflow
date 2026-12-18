@@ -744,24 +744,18 @@ fn configured_placement_rollback_cas_and_claim_race() {
     #[cfg(target_os = "linux")]
     {
         let expected = &editor.deployment().incarnation;
-        assert!(matches!(
-            PostgresTasks::local_preview_recovery_status(&mut admin),
-            Err(Error::UnsupportedFormat)
-        ));
-        assert!(matches!(
-            PostgresTasks::deactivate_local_preview(&mut admin, expected),
-            Err(Error::UnsupportedFormat)
-        ));
-        // Validation requires an inactive copy before it checks the route's
-        // retained history. The live scalar deployment stays available.
+        // Live claims and a waiting retry are not a settled configured cut:
+        // status and fencing refuse, and the live deployment stays available.
+        let before = counts(&mut admin);
+        assert!(PostgresTasks::local_preview_recovery_status(&mut admin).is_err());
+        assert!(PostgresTasks::deactivate_local_preview(&mut admin, expected).is_err());
+        // Validation and activation require an inactive copy first.
         assert!(matches!(
             PostgresTasks::validate_local_preview_restore(&mut admin, expected, None),
             Err(Error::Rejected(Rejection::Conflict))
         ));
-        assert!(matches!(
-            PostgresTasks::activate_local_preview_restore(&mut admin, expected, None),
-            Err(Error::UnsupportedFormat)
-        ));
+        assert!(PostgresTasks::activate_local_preview_restore(&mut admin, expected, None).is_err());
+        assert_eq!(counts(&mut admin), before);
     }
 
     call(claimer.renew(&root_grant.fence, 60_000));
@@ -830,16 +824,13 @@ fn configured_placement_rollback_cas_and_claim_race() {
                 .unwrap(),
             1,
         );
-        // Even a settled inactive configured scalar cut has no passive
-        // restore route. Passive inspection must still return its evidence.
-        assert!(matches!(
-            PostgresTasks::validate_local_preview_restore(&mut admin, expected, None),
-            Err(Error::UnsupportedFormat)
+        // A settled inactive configured scalar cut, with its completed retry
+        // and pre-dispatch cancellation, validates every policy revision
+        // against its admissions and needs no artifact root.
+        let validated = call(PostgresTasks::validate_local_preview_restore(
+            &mut admin, expected, None,
         ));
-        assert!(matches!(
-            PostgresTasks::activate_local_preview_restore(&mut admin, expected, None),
-            Err(Error::UnsupportedFormat)
-        ));
+        assert_eq!(&validated.incarnation, expected);
         let detached = call(PostgresTasks::inspect_local_preview(&mut admin));
         assert!(detached.tasks == settled);
         assert_eq!(detached.placement_revision, Some(v3));
@@ -849,6 +840,35 @@ fn configured_placement_rollback_cas_and_claim_race() {
                 "SELECT NOT active AND incarnation = $1 FROM flow_native_v1.deployment WHERE singleton",
                 &[expected],
             ).unwrap().get::<_, bool>(0)
+        );
+        // A wrong expectation changes nothing; deliberate activation installs
+        // a fresh incarnation once and keeps the retained history.
+        assert!(PostgresTasks::activate_local_preview_restore(&mut admin, "stale", None).is_err());
+        let fresh = call(PostgresTasks::activate_local_preview_restore(
+            &mut admin, expected, None,
+        ));
+        assert_eq!(fresh.namespace, validated.namespace);
+        assert_ne!(&fresh.incarnation, expected);
+        assert!(PostgresTasks::activate_local_preview_restore(&mut admin, expected, None).is_err());
+        assert_eq!(
+            call(PostgresTasks::local_preview_recovery_status(&mut admin)),
+            (fresh.clone(), true)
+        );
+        let activated = call(PostgresTasks::inspect_local_preview(&mut admin));
+        assert!(activated.tasks == settled);
+        assert_eq!(activated.placement_revision, Some(v3));
+        assert_eq!(counts(&mut admin), count);
+        // The original workers' registrations stay attributed to the old
+        // incarnation; they are history, not authority.
+        assert_eq!(
+            admin
+                .query_one(
+                    "SELECT count(*) FROM flow_native_v1.worker WHERE deployment = $1",
+                    &[&fresh.incarnation],
+                )
+                .unwrap()
+                .get::<_, i64>(0),
+            0
         );
     }
 }

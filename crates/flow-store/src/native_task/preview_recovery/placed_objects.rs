@@ -1,4 +1,5 @@
-//! Proof of an installed managed-object graph cut and its original admissions.
+//! Proof of an installed managed-object graph cut, or of a configured scalar
+//! graph cut, and its original admissions.
 //!
 //! The cut may be retained passively or deliberately activated. Every task
 //! has an accepted terminal receipt, was cancelled before its first dispatch,
@@ -17,12 +18,20 @@ pub(super) fn validate(
     placement: Option<(&preview_placement::Installed, i64)>,
 ) -> Result<Vec<ArtifactRef>> {
     require(deployment.namespace == NAMESPACE)?;
-    let plan = ordinary_object::read(conn)?.ok_or(Rejection::Conflict)?;
-    require(
-        plan.supports_placement()
-            && plan.objects.uses_builtin_codecs()
-            && placement.is_none_or(|(installed, _)| plan.revision == installed.graph_revision),
-    )?;
+    // A configured graph without managed objects keeps only scalar results
+    // (inline or local bytes); its placement history is the same proof.
+    let plan = match ordinary_object::read(conn)? {
+        Some(plan) => Some(plan),
+        None if placement.is_some() && !predecessors::object_graph(conn)? => None,
+        None => return Err(Rejection::Conflict.into()),
+    };
+    if let Some(plan) = &plan {
+        require(
+            plan.supports_placement()
+                && plan.objects.uses_builtin_codecs()
+                && placement.is_none_or(|(installed, _)| plan.revision == installed.graph_revision),
+        )?;
+    }
     if placement.is_none() {
         require(preview_retry::unconfigured_route(conn)?)?;
     }
@@ -43,12 +52,20 @@ pub(super) fn validate(
         |row| row.get::<_, bool>(0),
     )?)?;
     let (revision, tasks) = read_ordinary_graph(conn, placement.is_some())?;
-    require(revision.as_deref() == Some(&plan.revision))?;
+    let graph_revision = match (&plan, placement) {
+        (Some(plan), _) => &plan.revision,
+        (None, Some((installed, _))) => &installed.graph_revision,
+        (None, None) => return Err(Rejection::Conflict.into()),
+    };
+    require(!tasks.is_empty() && revision.as_deref() == Some(graph_revision))?;
     if let Some((installed, head)) = placement {
         let names = tasks.iter().map(|task| task.name.clone()).collect();
         validate_admissions(conn, &names, &installed.graph_revision, head)?;
     }
-    restore::validate_passive_object_history(conn, &plan)?;
+    match &plan {
+        Some(plan) => restore::validate_passive_object_history(conn, plan)?,
+        None => restore::validate_history(conn)?,
+    }
 
     let mut references = Vec::new();
     for task in tasks {
@@ -61,8 +78,15 @@ pub(super) fn validate(
                     references.push(reference.clone());
                 }
             }
-            TaskState::Succeeded { .. }
-            | TaskState::Failed { .. }
+            TaskState::Succeeded { bundle, .. } => {
+                // Opted-in local bytes of a configured scalar result.
+                if let Some(reference) = preview_artifact(&bundle)
+                    && !references.contains(reference)
+                {
+                    references.push(reference.clone());
+                }
+            }
+            TaskState::Failed { .. }
             | TaskState::ObjectFailed { .. }
             | TaskState::Cancelled
             | TaskState::Queued => {}

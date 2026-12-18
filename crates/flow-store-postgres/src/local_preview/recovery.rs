@@ -1,8 +1,8 @@
-//! Installed recovery for dedicated preview databases. Unconfigured scalar
-//! graphs and stock local-CAS JSON cuts (configured or not) can be activated
-//! under a fresh incarnation. Linked JSON and scalar cutoff graphs support
-//! passive validation, and settled checkpoint, owned scalar and stock named
-//! JSON graphs passive rekey.
+//! Installed recovery for dedicated preview databases. Unconfigured and
+//! configured scalar graphs, stock local-CAS JSON cuts (configured or not) and
+//! stock named JSON cuts can be activated under a fresh incarnation. Linked
+//! JSON and scalar cutoff graphs support passive validation, and settled
+//! checkpoint and owned scalar graphs passive rekey.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -37,16 +37,15 @@ struct Preview {
     checkpoint: bool,
     named_json: bool,
     managed_json: bool,
-    objects: bool,
 }
 
 impl Preview {
-    /// A stock local-CAS JSON cut, configured or not, whose activation needs
-    /// its complete object proof rather than the scalar recovery history.
+    /// A stock local-CAS JSON cut, configured or not, or a configured scalar
+    /// cut, whose activation needs its complete placement and object proof
+    /// rather than the unconfigured scalar recovery history.
     fn json_cut(&self) -> bool {
         self.managed_json
             || (self.placed.is_some()
-                && self.objects
                 && !(self.named_json
                     || self.checkpoint
                     || self.owned
@@ -80,9 +79,7 @@ impl Preview {
         } else if self.checkpoint {
             checkpoint_history::read(tx, &self.deployment, self.active)?;
             Ok(BTreeMap::new())
-        } else if self.json_cut() || self.placed.is_some() {
-            // A configured scalar cut is checked by the same reader, which
-            // refuses it because it retains no object proof.
+        } else if self.json_cut() {
             placed_json::validate_settled(tx, &self.deployment, self.placed)
         } else if self.cutoff {
             scalar_cutoff::validate_settled(tx, &self.deployment)?;
@@ -366,8 +363,8 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     }
     let linked_json =
         placed.is_none() && rerun_target::read_link(tx)?.is_some_and(|link| link.objects.is_some());
-    let objects = ordinary_object::exists(tx)?;
-    let managed_json = placed.is_none() && !linked_json && !named_json && objects;
+    let managed_json =
+        placed.is_none() && !linked_json && !named_json && ordinary_object::exists(tx)?;
     if managed_json && (cutoff || checkpoint || rerun_target::check_link_presence(tx)?) {
         return Err(Error::UnsupportedFormat);
     }
@@ -381,7 +378,6 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         checkpoint,
         named_json,
         managed_json,
-        objects,
     })
 }
 

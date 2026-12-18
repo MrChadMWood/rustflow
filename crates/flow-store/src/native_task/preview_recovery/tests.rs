@@ -623,30 +623,120 @@ fn malformed_graph_and_configured_store_refuse_before_effects() {
         )]),
         ..Default::default()
     };
-    store
+    let (_, workers) = store
         .configure_local_preview(&plan, &bindings, None, &policy)
         .unwrap();
-    assert!(matches!(
-        store.local_preview_recovery_status(),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    assert!(matches!(
-        store.deactivate_local_preview(&old),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    require_active(&store.conn, store.deployment()).unwrap();
-    store.deactivate().unwrap();
+    let worker = workers["runner"].clone();
+    let deployment = store.deployment().clone();
+    // A configured scalar cut whose task was never dispatched is restorable.
+    assert_eq!(
+        store.local_preview_recovery_status().unwrap(),
+        (deployment.clone(), true)
+    );
     assert!(matches!(
         SqliteTaskStore::copy_local_preview(&source, &target, &old, None),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert!(!target.exists());
+    assert_eq!(store.deactivate_local_preview(&old).unwrap(), deployment);
+    SqliteTaskStore::copy_local_preview(&source, &target, &old, None).unwrap();
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    assert_eq!(
+        copy.local_preview_recovery_status().unwrap(),
+        (deployment.clone(), false)
+    );
+    assert_eq!(
+        copy.validate_local_preview_restore(&old, None).unwrap(),
+        deployment
+    );
     assert!(matches!(
-        store.validate_local_preview_restore(&old, None),
-        Err(CommandError::Rejected(Rejection::Conflict))
+        copy.claim(&a.id, &worker, MAX_LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let fresh = copy.activate_local_preview_restore(&old, None).unwrap();
+    assert_ne!(fresh.incarnation, old);
+    assert!(copy.activate_local_preview_restore(&old, None).is_err());
+    let mut activated = SqliteTaskStore::open(&target).unwrap();
+    assert_eq!(
+        activated.local_preview_recovery_status().unwrap(),
+        (fresh.clone(), true)
+    );
+    // The original registration is history only on the activated copy.
+    assert!(matches!(
+        activated.claim(&a.id, &worker, MAX_LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert!(matches!(
-        store.activate_local_preview_restore(&old, None),
-        Err(CommandError::Rejected(Rejection::Conflict))
+        store.claim(&a.id, &worker, MAX_LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Inactive))
     ));
+    // A configured graph with an unresolved claim is not a settled cut.
+    let live = scratch.path().join("configured-live");
+    let mut store = SqliteTaskStore::initialize(&live, NAMESPACE).unwrap();
+    let old = store.deployment().incarnation.clone();
+    let (_, workers) = store
+        .configure_local_preview(&plan, &bindings, None, &policy)
+        .unwrap();
+    let worker = workers["runner"].clone();
+    claim(&mut store, &a, &worker);
+    assert!(store.deactivate_local_preview(&old).is_err());
+    require_active(&store.conn, store.deployment()).unwrap();
+}
+
+/// Probe for the installed restore-activation journey on SQLite. The fixture
+/// passes the fenced source, the activated copy, the original deployment, its
+/// registered worker incarnations and one queued, never-dispatched task.
+#[test]
+#[ignore = "probe for the installed SQLite restore-activation fixture"]
+fn activated_sqlite_copy_refuses_original_workers() {
+    let var = |name| std::env::var(name).unwrap();
+    let source = PathBuf::from(var("RUSTFLOW_TEST_I_SOURCE"));
+    let target = PathBuf::from(var("RUSTFLOW_TEST_I_TARGET"));
+    let original: Deployment = serde_json::from_str(&var("RUSTFLOW_TEST_I_ORIGINAL")).unwrap();
+    let workers: Vec<String> = serde_json::from_str(&var("RUSTFLOW_TEST_I_WORKERS")).unwrap();
+    let queued: InvocationId = serde_json::from_str(&var("RUSTFLOW_TEST_I_QUEUED")).unwrap();
+    assert!(!workers.is_empty());
+
+    let mut activated = SqliteTaskStore::open(&target).unwrap();
+    let fresh = activated.deployment().clone();
+    assert_eq!(fresh.namespace, original.namespace);
+    assert_ne!(fresh.incarnation, original.incarnation);
+    assert_eq!(
+        activated.local_preview_recovery_status().unwrap(),
+        (fresh.clone(), true)
+    );
+    for worker in &workers {
+        // A surviving original worker presents its registration to the copy.
+        let claim = activated.claim(&queued, worker, MAX_LEASE_MS);
+        assert!(
+            matches!(claim, Err(CommandError::Rejected(Rejection::Stale))),
+            "original worker {worker} claim on the activated copy: {claim:?}"
+        );
+    }
+    // The fenced source never regains authority for the same workers.
+    let mut fenced = SqliteTaskStore::open(&source).unwrap();
+    assert_eq!(fenced.deployment(), &original);
+    for worker in &workers {
+        let claim = fenced.claim(&queued, worker, MAX_LEASE_MS);
+        assert!(
+            matches!(claim, Err(CommandError::Rejected(Rejection::Inactive))),
+            "original worker {worker} claim on the fenced source: {claim:?}"
+        );
+    }
+    assert!(matches!(
+        fenced.register_worker("probe"),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(
+        activated.local_preview_recovery_status().unwrap(),
+        (fresh.clone(), true)
+    );
+    println!(
+        "Original workers refused on activated SQLite copy: copy claim=Stale \
+         source claim=Inactive register=Inactive; original={} target={} workers={} queued={}",
+        original.incarnation,
+        fresh.incarnation,
+        workers.len(),
+        queued.task,
+    );
 }
