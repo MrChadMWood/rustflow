@@ -1,8 +1,9 @@
 //! Explicit required outputs over the native scoped publication commands.
 
 use super::{
-    Args, AttemptResult, Backend, Entry, Error, Graph, MAX_ARTIFACT_BYTES, Mode, OutcomeWriter,
-    Plan, Preparation, Publication, Result, SocketEndpoint, StagedReply, child, exchange, finish,
+    Args, AttemptResult, Backend, Entry, Error, Graph, MAX_ARTIFACT_BYTES, Mode, ObjectStore,
+    OutcomeWriter, Plan, Preparation, Publication, Result, SocketEndpoint, StagedReply, child,
+    exchange, finish,
     lease::postgres::{EXCHANGE_BUDGET, ReservedControl},
     placement::PlacedMaterialization,
     prepare_attempt, scalar_postgres, store,
@@ -50,6 +51,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         mode: Mode::Run,
         backend,
         artifact_root,
+        object_store: None,
         python,
         workers: 1,
         stop_after_attempt: false,
@@ -891,7 +893,7 @@ where
             &entry,
             &claim,
             timing,
-            cas,
+            cas.map(ObjectStore::from),
             None,
         )?;
         let artifact = matches!(
@@ -918,7 +920,7 @@ where
         &claim,
         value.clone(),
         failure,
-        cas,
+        cas.map(ObjectStore::from),
         None,
         timing,
     )?;
@@ -1199,9 +1201,14 @@ where
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
-        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        artifact: Option<(ObjectStore<'_>, Option<u64>)>,
         timing: Publication,
     ) -> Result<Receipt> {
+        // Materialization keeps its private local CAS.
+        let local = match artifact {
+            Some((store, limit)) => Some((store.local().ok_or(Error::Artifact)?, limit)),
+            None => None,
+        };
         if let Renewal::Postgres(owners) = self.renewal {
             let Publication::Fenced(window) = timing else {
                 return Err(Error::LeaseLost);
@@ -1212,7 +1219,7 @@ where
                 .complete_preview_materialization(
                     completion,
                     bundle,
-                    artifact.map(|(cas, _)| cas),
+                    local.map(|(cas, _)| cas),
                     window.verification_deadline(),
                     || window.io_deadline().min(Instant::now() + EXCHANGE_BUDGET),
                 )
@@ -1228,7 +1235,7 @@ where
                 self.store.accept_completed_empty(completion, bundle)
             }
             (CompletionKind::Output { mixed }, Some(bundle)) => {
-                let (cas, _) = artifact.ok_or(Error::Artifact)?;
+                let (cas, _) = local.ok_or(Error::Artifact)?;
                 if *mixed {
                     self.store
                         .accept_mixed(completion, bundle, cas, timing.verification_deadline())
@@ -1286,7 +1293,7 @@ where
                 &entry,
                 &claim,
                 timing,
-                artifact_input.then_some(cas),
+                artifact_input.then_some(cas.into()),
                 None,
                 |request| {
                     request.artifacts = true;
@@ -1404,8 +1411,12 @@ where
                 mixed: publication.mixed_empty_asset().is_some(),
             },
         };
-        let response =
-            writer.write_outcome(&completion, bundle.as_ref(), Some((cas, None)), timing);
+        let response = writer.write_outcome(
+            &completion,
+            bundle.as_ref(),
+            Some((cas.into(), None)),
+            timing,
+        );
         timing.confirm(&writer, &completion, bundle.as_ref(), response)?;
         return Ok(Some(completion));
     }

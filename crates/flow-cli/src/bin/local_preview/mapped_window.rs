@@ -80,7 +80,7 @@ pub(super) fn run(
         Workers::Unconfigured(1),
         graph,
         None,
-        (Some(&cas), None),
+        (Some((&cas).into()), None),
         |deployment| store::open_sqlite_worker(db, deployment),
     )
 }

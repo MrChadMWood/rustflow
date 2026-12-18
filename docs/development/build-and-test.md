@@ -273,6 +273,15 @@ It exercises replacement while an old worker holds an admitted attempt,
 refusal to dispatch before the retained eligibility time, exact input reuse,
 terminal exhaustion, and a hold after uncertain worker loss.
 
+`ordinary_postgres_s3_objects` exchanges JSON, pickle and custom codec objects
+between two separately provisioned runner directories through a disposable
+MinIO bucket with versioning enabled (`--object-store`) and disposable
+PostgreSQL 16. It needs `curl` and the cached
+`minio/minio:RELEASE.2024-08-17T01-24-54Z` image. A loopback relay
+(`tests/installed/minio_fixture.py`) injects corrupt bytes, substituted
+versions, refused or unversioned uploads and outages; every fault must refuse
+with its code and without acceptance.
+
 ### Paired local workload observations
 
 `tools/ordinary_scalar_measurement.py` measures the same installed DAG on
