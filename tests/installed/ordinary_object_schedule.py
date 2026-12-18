@@ -1,10 +1,12 @@
 """Verify object-passing tasks with all_done joins and deadlines on an installed backend.
 
-A fresh unconfigured `flow run` graph that passes managed objects can pin
-control-only `all_done` joins or absolute task cutoffs (not both). The join
-settles on an object success and a definitive failure, a past cutoff fails
-only its own task, and exact resume and source-free inspection repeat no work.
-Asset declarations on object plans stay refused before any state.
+An unconfigured `flow run` graph that passes managed objects can pin
+control-only `all_done` joins and absolute task cutoffs, in one plan and beside
+classified retries. The join settles on an object success and a definitive
+failure, a past cutoff fails only its own task (and leaves a join after it
+unsettled), a retried producer commits one object, and bounded runs, exact
+resume and source-free inspection repeat no work. Asset declarations on object
+plans stay refused before any state.
 """
 
 import argparse
@@ -89,6 +91,71 @@ def total(rows):
 def late():
     record("late")
     return {"late": True}
+'''
+
+# Joins, cutoffs and a retried producer in one plan, with trusted pickle and
+# JSON objects. PostgreSQL keeps a cutoff task without retry, so the retried
+# producer has none on either backend.
+COMBINED = f'''\
+from pathlib import Path
+from flow_sdk.local import RetryTask, task
+
+
+def record(name):
+    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+    return Path(name + ".effect").read_text(encoding="utf-8").count("\\n")
+
+
+@task(output_codec="pickle", deadline_at_ms=FUTURE)
+def produce():
+    record("produce")
+    return ({{"rows": [1, 2, 3]}}, b"\\x00\\xff")
+
+
+@task(output_codec="json", retry={{"delay_ms": 1, "max_retries": 2}})
+def flaky():
+    if record("flaky") < 3:
+        raise RetryTask()
+    return {{"attempts": 3}}
+
+
+@task(output_codec="json", deadline_at_ms=PAST)
+def late():
+    record("late")
+    return {{"late": True}}
+
+
+@task(inputs={{"rows": "produce", "flaky": "flaky"}}, output_codec="json")
+def total(rows, flaky):
+    record("total")
+    assert rows[1] == b"\\x00\\xff"
+    return {{"sum": sum(rows[0]["rows"]) + flaky["attempts"]}}
+
+
+@task(output_codec="json")
+def broken():
+    record("broken")
+    raise ValueError("{SENTINEL}")
+
+
+@task(after=["broken", "flaky", "total"], trigger_rule="all_done", output_codec="json",
+      deadline_at_ms=FUTURE)
+def summarize():
+    record("summarize")
+    return {{"joined": True}}
+
+
+@task(after=["late", "produce"], trigger_rule="all_done")
+def blocked():
+    record("blocked")
+    return True
+
+
+@task(inputs={{"summary": "summarize", "total": "total"}})
+def after_join(summary, total):
+    record("after_join")
+    return summary["joined"] and total["sum"] == 9
 '''
 
 ASSETS = '''\
@@ -218,6 +285,81 @@ def check_deadlines(journey, backend):
     return {"deadlines": statuses(report)}
 
 
+def check_combined(journey, backend):
+    """Joins, cutoffs and retries in one plan across bounded runs and resume."""
+    name = "combined"
+    cwd = journey.root / name
+    cwd.mkdir()
+    cas = cwd / "cas"
+    cas.mkdir(mode=0o700)
+    start = now_ms()
+    source = cwd / "dag.py"
+    source.write_text(
+        COMBINED.replace("FUTURE", str(start + 600_000)).replace("PAST", str(start - 1_000)),
+        encoding="utf-8",
+    )
+    storage, env = backend.storage(cwd, name)
+    argv = [source, *storage, "--artifact-root", cas]
+    # Each bounded command runs exactly one attempt and exits incomplete.
+    bounded = json.loads(journey.command(
+        f"{name}: bounded run", [journey.flow, "run", *argv, "--max-attempts", "1"],
+        cwd=cwd, env=env, code=1))
+    require(sum(effects(cwd).values()) == 1, f"{name}: bounded run ran {effects(cwd)}")
+    require(bounded["tasks"]["late"]["status"] == "deadline_expired",
+            f"{name}: past cutoff was admitted: {bounded['tasks']['late']}")
+    for step in range(2):
+        before = sum(effects(cwd).values())
+        journey.command(
+            f"{name}: bounded resume {step}", [journey.flow, "resume", *argv, "--max-attempts", "1"],
+            cwd=cwd, env=env, code=1)
+        require(sum(effects(cwd).values()) == before + 1,
+                f"{name}: bounded resume {step} ran {effects(cwd)}")
+    report = json.loads(journey.command(
+        f"{name}: resume", [journey.flow, "resume", *argv], cwd=cwd, env=env, code=1))
+    require(statuses(report) == {
+        "after_join": "succeeded", "blocked": "blocked", "broken": "failed",
+        "flaky": "succeeded", "late": "deadline_expired", "produce": "succeeded",
+        "summarize": "succeeded", "total": "succeeded",
+    }, f"unexpected combined statuses: {statuses(report)}")
+    tasks = report["tasks"]
+    require(tasks["after_join"]["value"] is True, f"combined consumer value: {tasks['after_join']}")
+    require(tasks["produce"]["object"]["codec"]["id"] == "pickle", "produce is not a pickle object")
+    for task in ("flaky", "total", "summarize"):
+        require(tasks[task]["object"]["codec"]["id"] == "json", f"{task} is not a JSON object")
+    seen = effects(cwd)
+    require(seen == {
+        "after_join": 1, "broken": 1, "flaky": 3, "produce": 1, "summarize": 1, "total": 1,
+    }, f"unexpected combined body runs: {seen}")
+    retained = backend.native(cwd)
+    pins, accepted, rules = retained
+    text = json.dumps(retained, default=str)
+    require(str(start + 600_000) in text and str(start - 1_000) in text,
+            f"{name}: cutoffs were not pinned: {pins}")
+    require(rules in ([("blocked", 0), ("summarize", 0)], "blocked|0,summarize|0"),
+            f"{name}: unexpected join pins: {rules}")
+    if backend.postgres:
+        flaky = [row for row in pins.split(",") if row.startswith("flaky|")]
+        require(flaky and flaky[0].split("|")[2] == "3", f"{name}: flaky epochs: {pins}")
+        cutoff = {row.split("|")[0]: row.endswith("|t") for row in accepted.split(",")}
+    else:
+        require([row[2] for row in pins if row[0] == "flaky"] == [3], f"{name}: flaky epochs: {pins}")
+        cutoff = {row[0]: bool(row[3]) for row in accepted}
+    require(cutoff == {
+        "after_join": False, "broken": False, "flaky": False, "produce": True,
+        "summarize": True, "total": False,
+    }, f"{name}: unexpected cutoff evidence: {accepted}")
+    resumed = json.loads(journey.command(
+        f"{name}: exact resume", [journey.flow, "resume", *argv], cwd=cwd, env=env, code=1))
+    require(resumed == report, f"{name}: exact resume changed the report")
+    require(backend.native(cwd) == retained and effects(cwd) == seen,
+            f"{name}: exact resume changed native state or repeated a body")
+    source.unlink()
+    inspected = json.loads(journey.command(
+        f"{name}: source-free inspect", [journey.flow, "inspect", *storage], cwd=cwd, env=env))
+    require(inspected == report, f"{name}: source-free inspection changed the report")
+    return {name: statuses(report)}
+
+
 def check_assets_refused(journey, backend):
     cwd = journey.root / "assets"
     cwd.mkdir()
@@ -261,10 +403,12 @@ def main():
             backend = Backend(journey, args.postgres)
             if args.postgres:
                 with journey.server(args.image, expected_major=16):
-                    result = {**check_join(journey, backend), **check_deadlines(journey, backend)}
+                    result = {**check_join(journey, backend), **check_deadlines(journey, backend),
+                              **check_combined(journey, backend)}
                     check_assets_refused(journey, backend)
             else:
-                result = {**check_join(journey, backend), **check_deadlines(journey, backend)}
+                result = {**check_join(journey, backend), **check_deadlines(journey, backend),
+                          **check_combined(journey, backend)}
                 check_assets_refused(journey, backend)
     except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
         print(f"FAIL installed object schedule ({label}): {error}", file=sys.stderr)

@@ -61,13 +61,13 @@ impl SqliteTaskStore {
     }
 
     /// Install a fresh unconfigured object graph with optional control-only
-    /// `all_done` joins or absolute Unix-ms task cutoffs, in the same
+    /// `all_done` joins and absolute Unix-ms task cutoffs, in the same
     /// transaction as its descriptor map. A join receives no result data and
     /// settles on each parent's accepted object or scalar success or its
-    /// definitive (scalar or object stage) failure. A cutoff bounds admission
-    /// and acceptance, including managed staging; it is not a lease, exchange
-    /// or staging budget. As on the scalar route, one plan does not combine
-    /// joins with cutoffs.
+    /// definitive (scalar or object stage) failure; a parent that reached its
+    /// cutoff unaccepted never settles it. A cutoff bounds admission and
+    /// acceptance, including managed staging and every retry; it is not a
+    /// lease, exchange or staging budget.
     #[doc(hidden)]
     pub fn submit_local_object_schedule(
         &mut self,
@@ -191,19 +191,15 @@ impl SqliteTaskStore {
 }
 
 /// Joins are control-only `all_done` tasks with at least one parent, no
-/// retry and no bound inputs; cutoffs name existing hold-policy tasks. The
-/// combined plan keeps the scalar route's exclusion of joins with cutoffs.
+/// retry and no bound inputs; cutoffs name existing hold-policy tasks,
+/// including joins and tasks with a retry policy.
 fn validate_schedule(
     tasks: &[PreviewSubmission<'_>],
     rules: &TerminalRules,
     deadlines: &BTreeMap<String, i64>,
 ) -> Result<()> {
     let empty = local_preview::input_bindings_digest(&BTreeMap::new())?;
-    require(
-        rules.len() <= tasks.len()
-            && (rules.is_empty() || deadlines.is_empty())
-            && deadlines.len() <= tasks.len(),
-    )?;
+    require(rules.len() <= tasks.len() && deadlines.len() <= tasks.len())?;
     require(rules.iter().all(|(join, rule)| {
         *rule == TerminalRule::AllDone
             && tasks.iter().any(|task| {

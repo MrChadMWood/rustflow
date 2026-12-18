@@ -99,16 +99,21 @@ Managed-object plans use the same scheduler. A retry can take already accepted
 objects as arguments or accept a new managed return using the retained codec.
 A failed input read, decode, encode, size check, or output write is a stage
 failure even if codec code raised `RetryTask`. Object plans with any retry
-declaration cannot use linked rerun.
+declaration cannot use linked rerun. In an unconfigured object plan, retries
+also share the plan with `all_done` joins and `deadline_at_ms` cutoffs; the
+retried attempt that commits its object is the one a join or consumer reads.
 
-Non-default policies are refused on PostgreSQL, legacy bytes-artifact,
-configured scalar placement, materialization, and linked rerun routes. There is no
+Dedicated PostgreSQL applies the same bounded budget to unconfigured scalar
+runs and to unconfigured object runs with a local artifact root; placed
+PostgreSQL objects keep one fixed retry, and an object store takes none.
+Non-default policies are refused on legacy bytes-artifact, configured scalar
+placement, materialization, and linked rerun routes. There is no
 jitter. Uncertain loss still does not authorize repetition.
 
 ### Set an absolute cutoff on a task
 
-On an ordinary, unconfigured scalar SQLite or dedicated PostgreSQL DAG, add
-`deadline_at_ms` to `@task`:
+On an ordinary, unconfigured scalar or managed-object SQLite or dedicated
+PostgreSQL DAG, add `deadline_at_ms` to `@task`:
 
 ```python
 @task(deadline_at_ms=1_800_000_000_000)
@@ -141,8 +146,11 @@ even if multiple workers were requested. Ready work and outstanding dispatches
 still use normal coordination and recovery; a native error remains exit 2.
 
 Deadline-bearing plans cannot use configured placement, artifact mode,
-declared assets, `all_done`, materialization, linked rerun or linked
-resume. This does not add a run-wide deadline, remote cancellation, or a
+declared assets, materialization, linked rerun or linked resume. A scalar
+plan cannot also declare `all_done`; an unconfigured managed-object plan with
+`--artifact-root` can combine cutoffs with
+[`all_done` joins](local-preview.md#run-a-control-join-after-a-known-failure)
+and retries, and its cutoffs apply to managed object acceptance as well. This does not add a run-wide deadline, remote cancellation, or a
 relative task timeout.
 
 ## Verify the exact wheel

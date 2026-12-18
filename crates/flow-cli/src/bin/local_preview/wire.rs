@@ -903,7 +903,7 @@ impl Plan {
                 && (materialization
                     || (plan.artifacts && !plan.has_objects())
                     || plan.placement.is_some()
-                    || plan.has_all_done()
+                    || (plan.has_all_done() && !plan.is_scheduled_object_plan(ordinary_execution))
                     || (matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
                         && plan
                             .tasks
@@ -1253,19 +1253,19 @@ impl Plan {
         })
     }
 
-    /// A fresh unconfigured object graph on either local backend may add
-    /// control-only `all_done` joins or absolute task cutoffs (not both, as
-    /// on the scalar route).
-    /// Placement, linked and repaired revisions, named outputs, deferral
-    /// and asset declarations keep their own routes.
+    /// An unconfigured object graph on either local backend may add
+    /// control-only `all_done` joins and absolute task cutoffs, in one plan
+    /// and beside classified retries (the scalar route keeps joins and
+    /// cutoffs apart). Placement, linked and repaired revisions, named
+    /// outputs, deferral and asset declarations keep their own routes.
     fn is_scheduled_object_plan(&self, ordinary: Option<OrdinaryExecution>) -> bool {
         ordinary.is_some()
+            && self.has_objects()
             && self.placement.is_none()
             && self.repair_source.is_none()
             && self.keyed_child.is_none()
             && !self.has_named()
             && !self.has_deferral()
-            && !(self.has_all_done() && self.has_deadlines())
             && self.tasks.iter().all(|task| {
                 task.assets.is_empty()
                     && task.loss_policy.is_none()
@@ -2862,6 +2862,47 @@ mod tests {
         ] {
             assert!(read_tasks(&format!("{with_deadline},{unsupported}")).is_err());
         }
+    }
+
+    #[test]
+    fn object_plans_pin_joins_cutoffs_and_retries_together() {
+        let plan = |extra: &str| {
+            format!(
+                r#"{{"version":1,"source":"...","artifacts":true,"tasks":[
+                {{"name":"root","inputs":{{}},"deadline_at_ms":1800000000000,
+                  "output_codec":{{"id":"json","version":1,"max_bytes":64}}}},
+                {{"name":"flaky","inputs":{{}},"retry":{{"delay_ms":1,"max_retries":2}},
+                  "output_codec":{{"id":"pickle","version":1,"max_bytes":64}}}},
+                {{"name":"join","inputs":{{}},"after":["flaky","root"],"trigger_rule":"all_done",
+                  "deadline_at_ms":1800000000001}}]{extra}}}"#
+            )
+        };
+        let combined = plan("");
+        for read in [Plan::read_ordinary_sqlite, Plan::read_ordinary_postgres] {
+            let read = read(combined.as_bytes()).unwrap();
+            assert!(read.has_all_done() && read.has_deadlines());
+        }
+        // The scalar route keeps joins and cutoffs apart, configured
+        // placement keeps its own route, and PostgreSQL keeps a cutoff task
+        // without retry.
+        let scalar = combined.replace(
+            r#","output_codec":{"id":"json","version":1,"max_bytes":64}"#,
+            "",
+        );
+        let scalar = scalar.replace(
+            r#","output_codec":{"id":"pickle","version":1,"max_bytes":64}"#,
+            "",
+        );
+        let scalar = scalar.replace(r#""artifacts":true,"#, "");
+        assert!(Plan::read_ordinary_sqlite(scalar.as_bytes()).is_err());
+        let placed = plan(r#","placement":{"profiles":{"local":{}}}"#);
+        assert!(Plan::read_ordinary_sqlite(placed.as_bytes()).is_err());
+        let both = combined.replace(
+            r#""inputs":{},"retry""#,
+            r#""inputs":{},"deadline_at_ms":1,"retry""#,
+        );
+        assert!(Plan::read_ordinary_sqlite(both.as_bytes()).is_ok());
+        assert!(Plan::read_ordinary_postgres(both.as_bytes()).is_err());
     }
 
     #[test]

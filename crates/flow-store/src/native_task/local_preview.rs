@@ -607,7 +607,8 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
-        // Joins and cutoffs share only a fresh unconfigured object graph.
+        // Joins and cutoffs share only a fresh unconfigured object graph,
+        // where they may also share one plan; scalar plans keep them apart.
         if objects.as_ref().is_some_and(|plan| {
             ((control || deadlines) && (plan.linked || configured.is_some()))
                 || (configured.is_some() && !plan.supports_placement())
@@ -615,7 +616,7 @@ impl SqliteTaskStore {
             return Err(CommandError::Format);
         }
         if deadlines
-            && (control
+            && ((control && objects.is_none())
                 || configured.is_some()
                 || super::preview_rerun_target::read_link(tx)?.is_some())
         {

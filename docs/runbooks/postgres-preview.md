@@ -62,11 +62,13 @@ dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
 original source and database. Success-only consumers stay blocked by failed
 parents, and the run still reports incomplete if any task failed. This route
 excludes YAML, placement, linked execution, ancestry projection
-and passive restore. A fresh unconfigured `flow run --artifact-root DIR`
-DAG of built-in JSON `output_codec` tasks can also declare such a join: an
-accepted object or a definitive body or object stage failure settles each
+and passive restore. An unconfigured `flow run --artifact-root DIR` DAG of
+`output_codec` tasks (built-in JSON, trusted pickle or a packaged custom
+codec) can also declare such a join, beside cutoffs and classified retries:
+an accepted object or a definitive body or object stage failure settles each
 parent, and `flow run` installs the plan and its rules in the same fresh
-installation transaction.
+installation transaction. Exact `flow resume`, including after bounded
+`--max-attempts 1` commands, keeps the rules and accepted receipts.
 
 The native store pins `all_done` during the schema owner's fresh local
 installation transaction. The `preview_all_done` relation is empty for other
@@ -103,8 +105,11 @@ incomplete and can be resumed after the reported eligibility time.
 For a fresh, unconfigured object graph, use an empty dedicated database, an
 existing private local CAS directory, and one worker. As on SQLite, the
 codecs are built-in JSON v1, explicitly trusted pickle v1, or a packaged
-custom codec whose installed wheel origin the SDK pins; the unconfigured
-route runs object tasks without retries:
+custom codec whose installed wheel origin the SDK pins. Object tasks can
+declare the bounded [classified retry](ordinary-retry.md) of the unconfigured
+scalar route (up to three retries with fixed or exponential backoff); a
+retried attempt that commits its object is accepted in one transaction. An
+object store and a pre-provisioned first launch take no retries:
 
 ```sh
 flow run dag.py --postgres --artifact-root /absolute/private/cas --max-attempts 1
@@ -276,9 +281,13 @@ lease remain separate. Resume the original database for execution.
 [Settled cutoff graphs can be deactivated and validated on an offline copy](ordinary-recovery.md#passive-validation-of-settled-scalar-cutoffs);
 activation of that copy is refused.
 
-A fresh unconfigured built-in JSON object DAG run with `--artifact-root`
-pins the same cutoffs, applying them to managed object acceptance as well. It
-cannot combine cutoffs with `all_done`, retry, placement or an object store.
+An unconfigured object DAG run or resumed with `--artifact-root` pins the
+same cutoffs, applying them to managed object acceptance as well. Its cutoffs
+can share the plan with `all_done` joins (on the join or a parent) and with
+classified retries on other tasks, including `--max-attempts 1` bounded
+commands; a cutoff task still takes no retry. A parent accepted before its
+cutoff settles a join; one that expires unaccepted leaves it blocked.
+Placement and an object store refuse cutoffs on object plans.
 Configured scalar runs, linked runs, and materialization retain their separate
 execution limits.
 

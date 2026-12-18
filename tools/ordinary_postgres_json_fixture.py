@@ -110,12 +110,13 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             journey.command("SDK selector refusal", args, env=env, code=2, error=error)
         # Unconfigured PostgreSQL object graphs accept trusted pickle v1 and
         # origin-pinned custom codecs (ordinary_object_capabilities.py --postgres
-        # and the S3 lane), and a fresh run pins object cutoffs
-        # (ordinary_object_schedule.py --postgres); only these remain refused
-        # before the endpoint.
+        # and the S3 lane), and classified retries, joins and cutoffs with
+        # max_attempts on run and resume (ordinary_object_schedule.py
+        # --postgres); only these remain refused before the endpoint.
         for label, options, error in (
-            ("retry", '"json", retry={"delay_ms": 1}', "without retries"),
             ("asset", '"json", assets=["ns:out"]', "cannot share"),
+            ("cutoff-retry", '"json", retry={"delay_ms": 1}, deadline_at_ms=1',
+             "cannot be declared on the same task"),
         ):
             edited = source.with_name(label + ".py")
             edited.write_text(SOURCE.replace(
@@ -145,15 +146,14 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ("rerun-postgres", [*storage[1:], "--task", "consumer", "--task", "producer", "--dry-run",
                                 "--repair-task", "consumer", "--repair-task", "producer"],
              {"repair_source": SOURCE}, {}),
-            ("run", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {}),
-            ("run", storage, {}, {"retry": {"delay_ms": 1}}),
-            ("resume", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("resume", [*storage, "--max-attempts", "1"],
              {"placement": {**placement, "expected_revision": 1}}, {}),
-            ("resume", storage, {}, {"retry": {"delay_ms": 1}}),
-            # Cutoffs and object stores stay separate routes.
-            ("run", [*storage, "--max-attempts", "1"], {}, {"deadline_at_ms": 1}),
+            # As on the scalar route, one task does not both retry and carry
+            # a cutoff.
+            ("run", [*storage, "--max-attempts", "1"], {},
+             {"retry": {"delay_ms": 1}, "deadline_at_ms": 1}),
+            ("resume", storage, {}, {"retry": {"delay_ms": 1}, "deadline_at_ms": 1}),
         ):
             frame = {**plan, **fields, "tasks": [{**plan["tasks"][0], **update}, plan["tasks"][1]]}
             result = subprocess.run(

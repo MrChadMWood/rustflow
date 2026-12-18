@@ -932,7 +932,14 @@ pub(crate) fn render(
         {
             return Err(fail(declaration, "YAML_INVALID_DEFERRAL"));
         }
-        if scalar_all_done && let Some(deadline) = scalar_deadline {
+        // A managed-object graph may pin joins and cutoffs together; the
+        // scalar profile keeps them apart.
+        if scalar_all_done
+            && let Some(deadline) = scalar_deadline
+            && !lowered
+                .iter()
+                .any(|producer| producer.get("output_codec").is_some())
+        {
             return Err(fail(deadline, "YAML_ALL_DONE_WITH_DEADLINE"));
         }
         if scalar_all_done && let Some(policy) = scalar_loss_policy {
