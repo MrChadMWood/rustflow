@@ -1939,7 +1939,11 @@ fn command() -> Result<u8> {
                             cas.as_ref().map(OwnedObjectStore::view),
                         );
                     }
-                    let placed_checkpoint = graph.deferral_root().is_some() && prepared.is_some();
+                    // A placed object checkpoint runs on the placed managed
+                    // object route; only a scalar root uses the checkpoint route.
+                    let placed_checkpoint = graph.deferral_root().is_some()
+                        && prepared.is_some()
+                        && graph.objects.is_none();
                     run(
                         match mode {
                             Mode::Run => open(endpoint.initialize())?,
@@ -2474,16 +2478,13 @@ where
                     .expected
                     .map(|expected| -> Result<_> {
                         let cut = if let Some(consumer) = checkpoint {
-                            store
-                                .sqlite()?
-                                .verify_local_object_checkpoint_placement(
-                                    &tasks,
-                                    &placement.bindings,
-                                    expected,
-                                    objects,
-                                    consumer,
-                                )
-                                .map_err(|_| Error::PlacementConflict)?
+                            store.verify_local_object_checkpoint_placement(
+                                &tasks,
+                                &placement.bindings,
+                                expected,
+                                objects,
+                                consumer,
+                            )?
                         } else {
                             store.verify_local_object_placement(
                                 &tasks,
@@ -2501,16 +2502,13 @@ where
                     .map(|(revision, rows)| (*revision, rows.as_slice()));
                 let inputs = graph.input_bindings();
                 if let Some(consumer) = checkpoint {
-                    store
-                        .sqlite_mut()?
-                        .configure_local_object_checkpoint_placement(
-                            &tasks,
-                            &placement.bindings,
-                            exact,
-                            &placement.snapshot,
-                            (objects, &inputs, consumer),
-                        )
-                        .map_err(|_| Error::PlacementConflict)?
+                    store.configure_local_object_checkpoint_placement(
+                        &tasks,
+                        &placement.bindings,
+                        exact,
+                        &placement.snapshot,
+                        (objects, &inputs, consumer),
+                    )?
                 } else {
                     store.configure_local_object_placement(
                         &tasks,

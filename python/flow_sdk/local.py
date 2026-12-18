@@ -138,7 +138,7 @@ _ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
 _CHECKPOINT_REENTRY_SCOPE_ERROR = (
     "loss_policy on a checkpoint task requires a scalar root without an artifact root, "
-    "or a placed SQLite object consumer"
+    "or a placed object consumer with --artifact-root"
 )
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
@@ -420,10 +420,14 @@ def task(
 
     For explicit cooperative deferral, use literal ``deferral="checkpoint_v1"``
     on one scalar root with signature ``(*, checkpoint)``, or one configured
-    SQLite custom-object consumer with a required keyword-only ``checkpoint``
-    alongside its bound inputs. The initial dispatch receives ``None`` and may
-    return ``defer(...)``. The continuation receives the exact checkpoint bytes;
-    object inputs are decoded separately from their original receipts.
+    SQLite or dedicated PostgreSQL custom-object consumer (local artifact root)
+    with a required keyword-only ``checkpoint`` alongside its bound inputs. The
+    initial dispatch receives ``None`` and may return ``defer(...)``. The
+    continuation receives the exact checkpoint bytes; object inputs are decoded
+    separately from their original receipts. On such a checkpoint root,
+    ``loss_policy="retry_safe"`` permits only re-entry from the committed
+    checkpoint after a lost continuation (up to the fourth epoch); a lost first
+    segment and the default Hold stay held.
 
     By default, all upstream tasks must succeed. In an unconfigured scalar
     SQLite or dedicated-socket PostgreSQL run or resume, use
@@ -2492,7 +2496,7 @@ def _execution_request(
         source, yaml=yaml, config=config,
         allow_deferral=(unconfigured_scalar_sqlite or placed_scalar
                         or unconfigured_scalar_postgres
-                        or (not postgres and yaml is None
+                        or (yaml is None and not object_store
                             and placement is not None and artifact_root is not None
                             and command in ("run", "resume")))
         and max_attempts is None,
@@ -2586,10 +2590,10 @@ def _execution_request(
         attempt_args = ["--max-attempts", "1"]
     deferring = any("deferral" in entry for entry in plan["tasks"])
     if deferring and _checkpoint_reentry(plan["tasks"]):
-        # Checkpoint re-entry needs a durably identified root: SQLite
-        # placement (scalar or custom-object consumer), an unconfigured
-        # SQLite scalar root recorded with its plan, or scalar PostgreSQL.
-        if not (placement is not None and not postgres) and artifact_root is not None:
+        # Checkpoint re-entry needs a durably identified root: a scalar root
+        # (configured or not) or a placed custom-object consumer whose bytes
+        # stay in the local artifact root, on SQLite or PostgreSQL.
+        if artifact_root is not None and (placement is None or object_store):
             raise ValueError(_CHECKPOINT_REENTRY_SCOPE_ERROR)
     elif deferring or not (
         unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)

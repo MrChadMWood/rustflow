@@ -126,8 +126,8 @@ fn validate_bindings(
     )?;
     let rows = tx.query(
         "SELECT run, revision, task, inputs, predecessors,
-                NOT retry_safe AND NOT named_only AND named_returns IS NULL
-                AND (placement IS NOT NULL) = $2 AND deadline_at_ms IS NULL
+                (NOT retry_safe OR (checkpoint_v1 AND $2)) AND NOT named_only
+                AND named_returns IS NULL AND (placement IS NOT NULL) = $2 AND deadline_at_ms IS NULL
          FROM flow_native_v1.invocation
          -- A derived once replacement reuses its original's bound inputs.
          WHERE run <> 'local-preview-repeat-v1' LIMIT $1",

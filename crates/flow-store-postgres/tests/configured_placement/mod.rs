@@ -5,6 +5,8 @@ use flow_store_postgres::{PlacementDenial, PolicySnapshot, TaskPlacement};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
+mod object_checkpoint;
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
 mod owned_domain;
 
 fn counts(admin: &mut Client) -> (i64, i64, i64, i64) {

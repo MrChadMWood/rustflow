@@ -11,6 +11,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -1609,6 +1610,231 @@ def check_placed_custom_checkpoint_reentry(root, flow, python, env):
           "committed checkpoint with the decoded object; one accepted consumer receipt", flush=True)
 
 
+def kill_continuation(case, args, flow, in_flight_check):
+    """Start ``args``, wait for the blocked continuation body, then SIGKILL
+    the installed runner's process group and the worker's own group."""
+    pid_file = case.cwd / "body.pid"
+    with subprocess.Popen(args, cwd=case.cwd, env=case.env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as cli:
+        try:
+            deadline = monotonic() + 30
+            while not pid_file.is_file() or not pid_file.read_text(encoding="ascii"):
+                require(cli.poll() is None, "runner exited before the continuation blocked")
+                require(monotonic() < deadline, "continuation did not start")
+                sleep(0.02)
+            body = int(pid_file.read_text(encoding="ascii"))
+            fd = os.pidfd_open(body)
+            try:
+                status = Path(f"/proc/{body}/status").read_text()
+                parent = int(next(line.split()[1] for line in status.splitlines()
+                                  if line.startswith("PPid:")))
+                exe = Path(f"/proc/{parent}/exe").resolve(strict=True)
+                require(exe.name == "flow-local" and exe.is_relative_to(flow.parents[1])
+                        and os.getpgid(parent) == cli.pid,
+                        "continuation body is not a worker of this installed runner session")
+                in_flight = in_flight_check()
+                worker_group = os.getpgid(body)
+                os.killpg(cli.pid, signal.SIGKILL)
+                if worker_group != cli.pid:
+                    os.killpg(worker_group, signal.SIGKILL)
+                poller = select.poll()
+                poller.register(fd, select.POLLIN)
+                require(poller.poll(5000), "killed worker did not exit")
+            finally:
+                os.close(fd)
+            require(cli.wait(timeout=10) == -signal.SIGKILL, "runner did not die by SIGKILL")
+        finally:
+            if cli.poll() is None:
+                os.killpg(cli.pid, signal.SIGKILL)
+                cli.wait(timeout=10)
+    return in_flight
+
+
+def check_postgres_custom_checkpoint_worker_loss(journey, python, *, reentry):
+    """The PostgreSQL form of the placed custom-object checkpoint worker loss.
+
+    A dedicated PostgreSQL deployment and a local artifact root run the same
+    placed custom-codec consumer: its first segment commits a checkpoint, a
+    replacement cohort re-enters it with the exact committed bytes and the
+    decoded original object, and the runner and worker are SIGKILLed inside
+    that continuation. By default (Hold) the next replacement keeps the lost
+    continuation held; with ``loss_policy="retry_safe"`` it waits out the lost
+    lease, fences it and re-enters the same checkpoint on epoch 3, accepted
+    exactly once. Neither path cold-starts the consumer or recomputes the
+    producer; source-free inspection needs no codec package and the
+    object-input checkpoint history has no passive-copy route.
+    """
+    name = "pg_checkpoint_reentry" if reentry else "pg_checkpoint_hold"
+    journey.sql("postgres", f"CREATE DATABASE {name}")
+    env = journey.flow_env(name)
+    case = Case(journey.root / name, journey.flow, python, env, CUSTOM, CUSTOM_PRODUCE,
+                CUSTOM_CONSUME)
+    case.storage = ["--postgres", "--artifact-root", case.cas]
+    source = case.source.read_text(encoding="utf-8")
+    head, _, _ = source.partition('@task(inputs={"value": "producer"})')
+    case.source.write_text(
+        head.replace("from flow_sdk.local import task", "from flow_sdk.local import defer, task")
+        + (CHECKPOINT_REENTRY if reentry else CHECKPOINT_SEGMENTS), encoding="utf-8",
+    )
+    policies = {policy: case.cwd / f"{policy}.json" for policy in ("initial", "segment", "after", "again")}
+    for revision, policy in enumerate(policies):
+        value = {"profiles": {policy: {}}}
+        if revision:
+            value["expected_revision"] = revision
+        policies[policy].write_text(json.dumps(value), encoding="utf-8")
+
+    def runner(policy):
+        return [journey.flow, "run" if policy == "initial" else "resume", case.source,
+                *case.storage, "--placement", policies[policy]]
+
+    def sql(statement):
+        return journey.sql(name, statement).strip()
+
+    def checkpoint_rows():
+        return (
+            sql("SELECT json_agg(json_build_array(task, encode(checkpoint, 'hex'), digest))"
+                " FROM flow_native_v1.ordinary_deferral"),
+            json.loads(sql("SELECT json_agg(json_build_array(task, epoch, state)"
+                           " ORDER BY task, epoch) FROM flow_native_v1.attempt")),
+        )
+
+    def receipts():
+        return placed_native_facts(case, journey)[3]
+
+    first = case.invoke("commit the object-input checkpoint", runner("initial"), code=1)
+    blob = check_object(first["tasks"]["producer"], CUSTOM, case.cas)
+    exact = blob.read_bytes()
+    waiting = first["tasks"]["consumer"]
+    require(waiting == {"status": "deferred", "eligible_at_ms": waiting["eligible_at_ms"]},
+            f"first segment did not commit a checkpoint: {waiting}")
+    journal, attempts = checkpoint_rows()
+    require(b'{"point":"checked"}'.hex() in journal,
+            f"checkpoint bytes were not committed: {journal}")
+    require(attempts == [["consumer", 1, "deferred"], ["producer", 1, "complete"]],
+            f"checkpoint commit recorded a retry or an ordinary result: {attempts}")
+    require(sql("SELECT retry_safe FROM flow_native_v1.invocation WHERE task = 'consumer'")
+            == ("t" if reentry else "f"), "the consumer did not retain its loss policy")
+    require(len(receipts()) == 1, "the checkpoint was accepted as an ordinary return")
+    check_effects(case.cwd, {"producer": 1, "first": 1})
+    wait_until_eligible(waiting["eligible_at_ms"], max_delay_ms=2000)
+
+    def in_flight_check():
+        rows = checkpoint_rows()
+        require(rows == (journal, [["consumer", 1, "deferred"], ["consumer", 2, "active"],
+                                   ["producer", 1, "complete"]]),
+                f"continuation did not claim a new fence over the same checkpoint: {rows}")
+        return rows
+
+    in_flight = kill_continuation(case, runner("segment"), journey.flow, in_flight_check)
+    check_effects(case.cwd, {"producer": 1, "first": 1, "second": 1})
+    require(checkpoint_rows() == in_flight, "worker loss changed native checkpoint or attempt state")
+    lost = next(claim for claim in placed_native_facts(case, journey)[2]
+                if claim[0] == "consumer" and claim[2] == 2)
+    probes = case.probes()
+
+    if reentry:
+        # The replacement waits out the lost lease, then re-enters the checkpoint.
+        final = case.invoke("re-enter the committed checkpoint after worker loss", runner("after"))
+        check_consumer(final["tasks"]["consumer"])
+        history = [["consumer", 1, "deferred"], ["consumer", 2, "expired"],
+                   ["consumer", 3, "complete"], ["producer", 1, "complete"]]
+        effects = {"producer": 1, "first": 1, "second": 2}
+        settled = 0
+    else:
+        final = case.invoke("replacement after worker loss", runner("after"), code=1)
+        require(final["tasks"]["consumer"] == {"status": "held"},
+                f"lost post-checkpoint segment was not held: {final}")
+        history = [["consumer", 1, "deferred"], ["consumer", 2, "held"],
+                   ["producer", 1, "complete"]]
+        effects = {"producer": 1, "first": 1, "second": 1}
+        settled = 1
+    require(final["tasks"]["producer"] == first["tasks"]["producer"]
+            and final["placement_revision"] == 3,
+            f"replacement changed the producer object or placement: {final}")
+    require(checkpoint_rows() == (journal, history),
+            "replacement rewrote the committed checkpoint or reused the lost epoch")
+    after = placed_native_facts(case, journey)
+    accepted = [row for row in after[3] if row[0] == "consumer"]
+    require(len(after[3]) == 2 - settled and len(accepted) == 1 - settled,
+            f"expected {1 - settled} accepted consumer publication: {after[3]}")
+    if reentry:
+        reentered = next(claim for claim in after[2] if claim[0] == "consumer" and claim[2] == 3)
+        require(reentered[2] == 3 and reentered[1] != lost[1]
+                and reentered[3:5] == (3, "after") and lost[2:5] == (2, 2, "segment"),
+                f"re-entry did not use a new fence in the replacement cohort: {after[2]}")
+    require(blob.read_bytes() == exact, "worker loss changed the accepted object")
+    check_effects(case.cwd, effects)
+    if reentry:
+        probes = case.probes()
+        require(probes.get("encode") == b"hit\n" and probes.get("decode") == b"hit\n" * 3,
+                f"each segment must decode the retained object; the producer encodes once: {probes}")
+    else:
+        require(case.probes() == probes, "the hold decoded or re-imported the object package")
+
+    # Reopening neither repeats a body nor changes receipts or attempts.
+    again = case.invoke("reopen the settled replacement", runner("again"), code=settled)
+    require(again["tasks"] == final["tasks"] and again["placement_revision"] == 4,
+            "reopening changed the settled report")
+    require(placed_native_facts(case, journey)[3] == after[3]
+            and checkpoint_rows() == (journal, history), "reopening changed receipts or attempts")
+    check_effects(case.cwd, effects)
+    require(case.probes() == probes, "reopening decoded or re-imported the object package")
+
+    # The object-input checkpoint history has no passive-copy route.
+    retained = journey.snapshot(name)
+    refused = subprocess.run([journey.flow, "recovery-status", "--postgres"], cwd=case.cwd,
+                             env=env, capture_output=True, timeout=30)
+    require(refused.returncode == 2 and not refused.stdout,
+            f"object checkpoint passive-copy status was not refused: {refused}")
+    require(journey.snapshot(name) == retained, "the refused passive copy changed state")
+
+    purelib = Path(command("locate fixture package", [
+        python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+    ], journey.root, env).strip())
+    package = purelib / PROJECT
+    offline = package.with_name(PROJECT + ".offline")
+    for path in (case.source, case.cas, *policies.values()):
+        path.rename(path.with_name(path.name + ".offline"))
+    package.rename(offline)
+    journey.sql("postgres", f"ALTER DATABASE {name} SET default_transaction_read_only = on")
+    try:
+        require(case.invoke("source-free inspect", [journey.flow, "inspect", "--postgres"]) == again,
+                "offline inspection changed the report")
+        require(journey.snapshot(name) == retained, "offline inspection changed state")
+    finally:
+        journey.sql("postgres", f"ALTER DATABASE {name} RESET default_transaction_read_only")
+        offline.rename(package)
+    require(case.probes() == probes, "inspection decoded or re-imported the object package")
+    print(f"PostgreSQL worker-loss checkpoint ({'retry_safe re-entry' if reentry else 'Hold'}): "
+          "SIGKILLed continuation " + ("re-entered on epoch 3, accepted once" if reentry
+                                       else "held on the next replacement"), flush=True)
+
+
+def run_postgres_checkpoint_worker_loss(wheel, image):
+    from postgres_preview import Journey
+    from preview_matrix import POSTGRES_MAJOR, expected_postgres_major
+
+    docker = shutil.which("docker")
+    require(docker is not None, "local Docker with a cached PostgreSQL image is required")
+    major = expected_postgres_major()
+    require(major >= POSTGRES_MAJOR, f"expected PostgreSQL {POSTGRES_MAJOR} or newer")
+    with tempfile.TemporaryDirectory(prefix="rf-objck-pg-") as temp:
+        root = Path(temp).resolve()
+        require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+        require(len(os.fsencode(root / "probe/.s.PGSQL.5432")) < 108,
+                "set TMPDIR to a shorter path for Unix sockets")
+        journey = Journey(root, Path(docker).resolve())
+        journey.install(wheel)
+        python = journey.flow.with_name("python")
+        fixture = fixture_wheel(root)
+        journey.command("offline fixture install", [python, *PIP, "install", "--no-index", fixture])
+        fixture.unlink()
+        with journey.server(image, expected_major=major) as version:
+            check_postgres_custom_checkpoint_worker_loss(journey, python, reentry=False)
+            check_postgres_custom_checkpoint_worker_loss(journey, python, reentry=True)
+    return version
+
+
 def check_passive_placed_pickle_copy(case, report, blob, policy, package):
     identity, run, revision, receipts = facts(case.db)
     attempts = {task: attempt for task, attempt, *_ in placed_native_facts(case, None)[2]}
@@ -1998,12 +2224,27 @@ def main():
     selectors.add_argument("--placed-custom-checkpoint-worker-loss", action="store_true",
                            help="SIGKILL the runner and worker inside a checkpoint continuation: "
                                 "held by default, re-entered under loss_policy=\"retry_safe\"")
+    parser.add_argument("--postgres", action="store_true",
+                        help="with --placed-custom-checkpoint-worker-loss, use a private disposable "
+                             "PostgreSQL server instead of SQLite")
+    parser.add_argument("--image", default="postgres:16.4", help="cached PostgreSQL Docker image")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
+    if args.postgres:
+        if not args.placed_custom_checkpoint_worker_loss:
+            parser.error("--postgres requires --placed-custom-checkpoint-worker-loss")
+        try:
+            version = run_postgres_checkpoint_worker_loss(wheel, args.image)
+        except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+            print(f"FAIL installed ordinary objects (PostgreSQL): {error}", file=sys.stderr)
+            return 1
+        print("PASS installed configured custom-codec checkpoint worker loss: hold and re-entry "
+              f"(PostgreSQL server_version_num={version}): {wheel}")
+        return 0
     try:
         with tempfile.TemporaryDirectory(prefix="rf-objects-") as temp:
             root = Path(temp).resolve()

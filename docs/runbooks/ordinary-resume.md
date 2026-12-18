@@ -230,10 +230,11 @@ continuation (epoch 4); a later loss is held. The declaration cannot be
 combined with `retry` or `deadline_at_ms`, and no other task in the plan may
 declare `loss_policy`. It is supported on SQLite for a scalar root, with or
 without [configured placement](ordinary-placement.md#activate-placement), for
-a configured custom-object checkpoint consumer, and on a scalar dedicated
-PostgreSQL root. Each configured object re-entry needs a replacement
-placement revision. Unconfigured SQLite object checkpoints and PostgreSQL
-object checkpoints refuse the declaration. A first segment is held rather
+a configured custom-object checkpoint consumer, and on dedicated PostgreSQL
+for a scalar root or a configured custom-object checkpoint consumer with a
+local artifact root. Each configured object re-entry needs a replacement
+placement revision. Unconfigured object checkpoints, and PostgreSQL object
+checkpoints on an S3 object store, refuse the declaration. A first segment is held rather
 than restarted because it has committed nothing to re-enter; put work that
 is safe to restart in a separate `retry_safe` task before the checkpoint
 task. A scalar history with re-entered continuations can be
@@ -250,6 +251,8 @@ python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl --po
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --placed
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --yaml --placed
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --reentry
+python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl --placed-custom-checkpoint-worker-loss
+python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl --placed-custom-checkpoint-worker-loss --postgres
 ```
 
 Both invocations install offline in fresh venvs and run outside the checkout.

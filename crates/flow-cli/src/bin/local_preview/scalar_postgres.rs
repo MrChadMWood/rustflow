@@ -590,7 +590,8 @@ impl Worker {
     }
 
     pub(super) fn deferral_work(&mut self, root: &InvocationId) -> Result<DeferralWork> {
-        if matches!(self.route, Route::Json { .. }) {
+        // A placed managed-object graph may have a checkpoint consumer.
+        if self.route == (Route::Json { placed: false }) {
             return Err(Error::Contract);
         }
         Ok(self
@@ -606,7 +607,7 @@ impl Worker {
         started: Instant,
         revision: Option<i64>,
     ) -> Result<Option<(Admission, Vec<u8>)>> {
-        if matches!(self.route, Route::Json { .. }) {
+        if self.route == (Route::Json { placed: false }) {
             return Err(Error::Contract);
         }
         self.commands
@@ -830,7 +831,7 @@ impl Worker {
         bytes: &[u8],
         timing: Publication,
     ) -> Result<()> {
-        if matches!(self.route, Route::Json { .. }) {
+        if self.route == (Route::Json { placed: false }) {
             return Err(Error::Contract);
         }
         let until = publication_deadline(timing)?;
@@ -838,8 +839,10 @@ impl Worker {
             .acceptance
             .defer_ordinary_preview(fence, delay_ms, bytes, until);
         let result = self.accepted_response(result).map(|_| ());
-        if self.route == Route::PlacedCheckpoint
-            && matches!(result, Err(Error::CompletionUnknown))
+        if matches!(
+            self.route,
+            Route::PlacedCheckpoint | Route::Json { placed: true }
+        ) && matches!(result, Err(Error::CompletionUnknown))
             && matches!(
                 self.readback
                     .get_mut()

@@ -163,6 +163,22 @@ pub(super) trait PreviewStore: TaskCommands {
         objects: &ObjectPlan,
         inputs: &OrdinaryInputBindings,
     ) -> Result<(i64, BTreeMap<String, String>)>;
+    fn verify_local_object_checkpoint_placement(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: i64,
+        objects: &ObjectPlan,
+        consumer: &InvocationId,
+    ) -> Result<Vec<TaskSnapshot>>;
+    fn configure_local_object_checkpoint_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<(i64, &[TaskSnapshot])>,
+        snapshot: &PolicySnapshot,
+        inputs: (&ObjectPlan, &OrdinaryInputBindings, &InvocationId),
+    ) -> Result<(i64, BTreeMap<String, String>)>;
     fn local_preview_placement_revision(&self) -> Result<Option<i64>>;
     fn submit_local_preview_plan(
         &mut self,
@@ -333,6 +349,34 @@ macro_rules! impl_preview_store {
             ) -> Result<(i64, BTreeMap<String, String>)> {
                 <$store>::$configure_placed(
                     self, tasks, bindings, expected, snapshot, objects, Some(inputs),
+                )
+                .map_err(|_| Error::PlacementConflict)
+            }
+
+            fn verify_local_object_checkpoint_placement(
+                &self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: i64,
+                objects: &ObjectPlan,
+                consumer: &InvocationId,
+            ) -> Result<Vec<TaskSnapshot>> {
+                <$store>::verify_local_object_checkpoint_placement(
+                    self, tasks, bindings, expected, objects, consumer,
+                )
+                .map_err(|_| Error::PlacementConflict)
+            }
+
+            fn configure_local_object_checkpoint_placement(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: Option<(i64, &[TaskSnapshot])>,
+                snapshot: &PolicySnapshot,
+                inputs: (&ObjectPlan, &OrdinaryInputBindings, &InvocationId),
+            ) -> Result<(i64, BTreeMap<String, String>)> {
+                <$store>::configure_local_object_checkpoint_placement(
+                    self, tasks, bindings, expected, snapshot, inputs,
                 )
                 .map_err(|_| Error::PlacementConflict)
             }

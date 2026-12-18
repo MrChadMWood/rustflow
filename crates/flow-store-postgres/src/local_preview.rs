@@ -1163,7 +1163,11 @@ fn read_tasks_at(
         let checkpoint: bool = row.try_get("checkpoint_v1")?;
         let witness: bool = row.try_get("deferral_witness")?;
         let wake = if checkpoint || witness {
-            if objects.is_some() || named.is_some() || linked {
+            // Only a placed local-CAS object graph has a checkpoint consumer.
+            if objects.is_some_and(|plan| !plan.local_cas() || head.is_none())
+                || named.is_some()
+                || linked
+            {
                 return Err(Error::Invariant);
             }
             ordinary_deferral::wake(tx, deployment, &id)?
@@ -1216,7 +1220,16 @@ fn read_tasks_at(
         }
         if let Some(plan) = objects
             && (id.revision != plan.revision
-                || !plan.valid_attempt_history(head.is_some(), policy, epoch)
+                || !plan.valid_attempt_history(
+                    head.is_some(),
+                    policy,
+                    epoch,
+                    checkpoint.then_some(if retry_safe {
+                        LossPolicy::RetrySafe
+                    } else {
+                        LossPolicy::Hold
+                    }),
+                )
                 || (plan.runner_managed()
                     && head.is_some()
                     && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
