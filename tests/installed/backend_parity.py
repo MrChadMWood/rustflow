@@ -13,6 +13,12 @@ A difference fails unless ``INTENDED`` lists it as documented backend scope
 Each scenario also asserts its expected logical outcome, so that agreement
 cannot hide a shared error.
 
+The once-resolution scenarios resolve held once tasks through ``flow
+recovery`` (``--postgres-socket`` on PostgreSQL, so the disposable server runs
+as the invoking user behind an owner-private socket): reconcile, a recorded
+deliberate repeat run by resume and adopted, a lost replacement reconciled,
+release without repeat, run cancellation after a recorded repeat, and rerun.
+
 ``--concurrent-kill`` is PostgreSQL-specific: four installed processes, each
 with two workers, contend for one run, and one engine is killed while its
 workers hold claims (docs/runbooks/postgres-preview.md).

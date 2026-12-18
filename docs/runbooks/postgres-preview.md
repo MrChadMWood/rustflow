@@ -1497,7 +1497,9 @@ python3 -B tests/installed/backend_parity.py "$wheel" --concurrent-kill
 
 The first command runs the same ordinary scenarios through the public CLI on a
 fresh SQLite database and on a fresh database of one disposable PostgreSQL 16
-server. It compares each step's exit code, report or acknowledgement,
+server. The server runs as the invoking user behind an owner-private (0700)
+socket directory, as `flow recovery --postgres-socket` owner commands
+require. It compares each step's exit code, report or acknowledgement,
 refusal diagnostic, body effects and durable attempts and acceptances. It
 replaces worker, commit, incarnation and wall-clock identities with
 placeholders. The scenarios cover:
@@ -1514,7 +1516,14 @@ placeholders. The scenarios cover:
 - built-in JSON, trusted pickle and packaged custom codec objects without
   placement, trusted pickle under configured placement, named JSON outputs,
   placement routes and an asset materialization;
-- a declared once-only scope that is held after loss and never repeated.
+- a declared once-only scope that is held after loss and never repeated;
+- manual resolution of held once tasks through `flow recovery
+  --postgres-socket` on an owner-private socket: a reconciled result,
+  a recorded deliberate repeat whose replacement `flow resume` runs once and
+  the original adopts, a lost replacement that is reconciled, an exclusion
+  release that keeps the once admission, a run-wide cancellation refused
+  after a recorded repeat, and a rerun that refuses once selections while an
+  unrelated task reruns.
 
 An unconfigured scalar worker keeps its renewal and acceptance owners after a
 lost body whose renewals were acknowledged, or after a definitive stale
