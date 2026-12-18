@@ -876,12 +876,10 @@ impl SqliteTaskStore {
                                     contract,
                                 }
                             }
-                            OutcomeStatus::Failed => failure_state(
-                                worker,
-                                &receipt.outcome,
-                                objects.is_some(),
-                            )
-                            .ok_or(CommandError::Format)?,
+                            OutcomeStatus::Failed => {
+                                failure_state(worker, &receipt.outcome, objects.is_some())
+                                    .ok_or(CommandError::Format)?
+                            }
                         }
                     }
                     ("accepted", Some("accepted"), Some(commit), bytes) if valid_key(&commit) => {

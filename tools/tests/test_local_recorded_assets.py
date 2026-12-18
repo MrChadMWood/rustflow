@@ -1,0 +1,126 @@
+"""Static `record_assets` declarations and worker replies without a native build."""
+
+import unittest
+
+from flow_sdk import _local_worker as worker
+from flow_sdk import local
+from flow_sdk.local import AssetResult
+
+_SOURCE = """\
+from flow_sdk.local import AssetResult, task
+
+@task(output_codec="json")
+def load():
+    return {"rows": [1, 2]}
+
+@task(inputs={"table": "load"}, assets=["s:b", "s:a"], record_assets=True,
+      checks={"positive": "s:a", "named": {"asset": "s:b", "severity": "warn"}})
+def publish(table):
+    return AssetResult({"s:a": b"a", "s:b": b"b"}, checks={"positive": True})
+
+@task(assets=["s:c", "s:d"], record_assets=True, subsettable=True)
+def regions():
+    return {"s:c": b"c"}
+
+@task(after=["publish", "regions"])
+def done():
+    return 1
+"""
+
+
+class RecordedAssetDeclarations(unittest.TestCase):
+    def test_declarations_lower_with_canonical_checks_beside_objects(self):
+        _, tasks = local._plan(_SOURCE)
+        self.assertEqual(tasks["publish"]["assets"], ["s:a", "s:b"])
+        self.assertTrue(tasks["publish"]["record_assets"])
+        self.assertEqual(
+            tasks["publish"]["checks"],
+            {"positive": {"asset": "s:a"}, "named": {"asset": "s:b", "severity": "warn"}},
+        )
+        self.assertTrue(tasks["regions"]["subsettable"])
+        self.assertNotIn("assets", tasks["load"])
+
+    def test_invalid_declarations_are_refused_statically(self):
+        cases = {
+            '@task(assets=["s:a"], checks={"c": "s:a"})': "checks require record_assets",
+            '@task(record_assets=True)': "record_assets requires",
+            '@task(assets=["s:a"], record_assets=True, subsettable=True)': "record_assets requires",
+            '@task(assets=["s:a"], record_assets=True, checks={"c": "s:z"})': "record_assets requires",
+            '@task(assets=["s:a"], record_assets=True, retry={"delay_ms": 1})': "record_assets requires",
+            '@task(assets=["s:a"], record_assets=True, checks={"c": {"asset": "s:a", "severity": "info"}})':
+                "checks must map",
+            '@task(assets=["s:a"], record_assets=False)': "record_assets must be literal True",
+        }
+        for decorator, message in cases.items():
+            source = f"from flow_sdk.local import task\n\n{decorator}\ndef a():\n    return b''\n"
+            with self.subTest(decorator), self.assertRaisesRegex(ValueError, message):
+                local._plan(source)
+        consumer = _SOURCE + '\n@task(inputs={"value": "regions"})\ndef sink(value):\n    return 1\n'
+        with self.assertRaisesRegex(ValueError, "returns no value"):
+            local._plan(consumer)
+        # A plain declaration (without record_assets) still cannot join objects.
+        plain = _SOURCE.replace(', record_assets=True, subsettable=True', '')
+        with self.assertRaisesRegex(ValueError, "output_codec cannot share"):
+            local._plan(plain)
+
+    def test_worker_request_matches_the_exact_declaration(self):
+        request = {
+            "version": 1, "source": _SOURCE, "task": "regions", "inputs": {},
+            "artifacts": True,
+            "recorded_assets": {"assets": ["s:c", "s:d"], "subset": True, "checks": []},
+        }
+        # Object plans stage inputs by descriptor and send no inline artifacts.
+        with self.assertRaises(ValueError):
+            worker._request_message(dict(request), None)
+        for changed in (
+            {"assets": ["s:c"], "subset": True, "checks": []},
+            {"assets": ["s:c", "s:d"], "subset": False, "checks": []},
+            {"assets": ["s:c", "s:d"], "subset": True, "checks": ["x"]},
+        ):
+            with self.subTest(changed), self.assertRaises(ValueError):
+                worker._recorded_request(changed, local._plan(_SOURCE)[1], "regions", None, None)
+        with self.assertRaises(ValueError):
+            worker._recorded_request(None, local._plan(_SOURCE)[1], "regions", None, None)
+        self.assertIsNone(worker._recorded_request(None, local._plan(_SOURCE)[1], "done", None, None))
+
+    def test_replies_require_declared_outputs_and_checks(self):
+        recorded = worker._Recorded(
+            (("s:a", "s:b"), False, {"positive": "s:a", "named": "s:b"})
+        )
+        reply = worker._recorded_reply(
+            AssetResult({"s:b": b"b", "s:a": b"a"}, checks={"positive": False, "named": "error"}),
+            recorded,
+        )
+        self.assertEqual(reply, {
+            "version": 1, "status": "succeeded",
+            "recorded": {"s:a": {"bytes_hex": "61"}, "s:b": {"bytes_hex": "62"}},
+            "checks": {"named": "error", "positive": "fail"},
+        })
+        failed = {"version": 1, "status": "failed"}
+        for value in (
+            {"s:a": b"a"},                                   # required key missing
+            {"s:a": b"a", "s:b": "b"},                        # not bytes
+            {"s:a": b"a", "s:b": b"b", "s:z": b"z"},          # undeclared key
+            AssetResult({"s:a": b"a", "s:b": b"b"}, checks={"other": True}),
+            AssetResult({"s:a": b"a", "s:b": b"b"}, checks={"positive": 1}),
+            {"s:a": b"a" * 2048, "s:b": b"b"},                # over 2 KiB
+            b"only-one-key-allowed-for-bytes",
+        ):
+            with self.subTest(value):
+                self.assertEqual(worker._recorded_reply(value, recorded), failed)
+        subset = worker._Recorded((("s:c", "s:d"), True, {"d": "s:d"}))
+        self.assertEqual(
+            worker._recorded_reply({"s:c": b"c"}, subset)["recorded"], {"s:c": {"bytes_hex": "63"}}
+        )
+        self.assertEqual(worker._recorded_reply({}, subset), failed)
+        self.assertEqual(
+            worker._recorded_reply(AssetResult({"s:c": b"c"}, checks={"d": True}), subset), failed
+        )
+        single = worker._Recorded((("s:a",), False, {}))
+        self.assertEqual(
+            worker._recorded_reply(b"x", single)["recorded"], {"s:a": {"bytes_hex": "78"}}
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

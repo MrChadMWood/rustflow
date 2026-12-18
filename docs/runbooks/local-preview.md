@@ -732,7 +732,9 @@ def totals():
 The all-required native claim reserves all declared assets in that database,
 then accepts all verified references with one receipt and one outbox record. A missing,
 extra, invalid, or oversized output publishes no sibling. The same declaration
-under `flow run` still describes producer intent and does not publish an asset.
+under `flow run` still describes producer intent and does not publish an asset
+unless the task opts in with `record_assets=True`
+([record declared assets in an ordinary run](#record-declared-assets-in-an-ordinary-run)).
 
 Inspect reports the accepted materialization ID, receipt commit, and exact
 artifact reference without loading the source or attesting current byte
@@ -887,6 +889,82 @@ without a retry. A lost lease or unconfirmed outcome in either attempt is
 held as usual and never retried. If the retry's staging also fails, the
 command reports the usual staging diagnostic and the second attempt keeps
 the original reservation in flight, as above.
+
+### Record declared assets in an ordinary run
+
+To record asset outputs from tasks of an ordinary DAG, declare
+`record_assets=True` beside the task's `assets` and run with an artifact root.
+The same plan can pass Python objects between other tasks:
+
+```python
+from flow_sdk.local import AssetResult, task
+
+@task(output_codec="json")
+def load():
+    return {"rows": [3, 4, 5], "label": "daily"}
+
+@task(
+    inputs={"table": "load"},
+    assets=["sales:daily/totals", "sales:daily/summary"],
+    record_assets=True,
+    checks={
+        "positive": "sales:daily/totals",
+        "labelled": {"asset": "sales:daily/summary", "severity": "warn"},
+    },
+)
+def publish(table):
+    total = sum(table["rows"])
+    return AssetResult(
+        {"sales:daily/totals": f"total={total}\n".encode(),
+         "sales:daily/summary": table["label"].encode()},
+        checks={"positive": total > 0},
+    )
+
+@task(assets=["sales:region/east", "sales:region/west"], record_assets=True, subsettable=True)
+def regions():
+    return {"sales:region/east": b"east=7\n"}
+
+@task(after=["publish", "regions"])
+def notify():
+    return True
+```
+
+```sh
+flow run dag.py --db dag.sqlite --artifact-root /absolute/private/cas
+flow run dag.py --postgres --artifact-root /absolute/private/cas
+```
+
+Each recording task pins its own output contract at submission: every
+declared key is a declared write, and every key is required unless the task
+is `subsettable=True` (two or more keys), which accepts any nonempty subset and
+leaves the rest unfilled. Return `bytes` for one key, a dictionary of keys to
+`bytes`, or `AssetResult(outputs, checks=...)`. The total payload is at most
+2 KiB per attempt; one task declares at most 16 keys and 16 checks.
+
+Name checks over declared keys with `checks`; severity is `error` unless
+declared `warn`. Report each verdict as `True` (pass), `False` (fail) or
+`"error"` (could not be evaluated). A declared check over a produced key
+that reports nothing is recorded as `not_run`, never as passing. Verdicts
+never fail the task. One native transaction accepts the task's outcome, its
+materializations and the check results, which name the materializations of
+that same commit. A missing required key, an empty subset, an unknown check or
+a verdict over an unproduced key fails the attempt and records nothing.
+
+The run report shows each recorded key with its materialization ID, exact
+artifact reference and check results. Tasks returning objects or scalars
+record no asset coverage. Other tasks can follow a recording task with
+`after` but cannot take its (absent) return value; it can take scalar, byte or
+object inputs. The [`rustflow.read/1` workspace export](#browse-several-runs-partitions-and-lineage-in-one-catalog)
+includes the materializations and check results.
+
+This route supports a fresh unconfigured `run` and exact `resume` on SQLite or
+dedicated-socket PostgreSQL with a local artifact root. Recording tasks take no
+`retry`, `loss_policy`, `deadline_at_ms`, `trigger_rule`, `output_codec`,
+`outputs` or `once`, and the plan has no placement, object store, `all_done`
+join, deadline, named outputs, deferral or once-only scope. Linked reruns,
+`flow materialize` and partitioned keys keep their own routes. An
+[ordinary YAML DAG](ordinary-yaml.md#record-declared-assets) declares the same
+tasks with `record_assets`, `subsettable` and `checks`.
 
 ### Restore missing bytes for one materialization
 

@@ -1,4 +1,5 @@
 use super::{Error, Result};
+use flow_model::check::Verdict;
 use flow_model::{
     identity::{blob_digest, hex},
     native_task::{MAX_PREDECESSORS, valid_digest},
@@ -12,7 +13,6 @@ use flow_store::native_task::{
     local_preview::{MAX_TASKS, valid_preview_asset_key},
     mapped_window_sink::MAX_MAPPED_DAYS,
 };
-use flow_model::check::Verdict;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -164,7 +164,8 @@ pub struct AssetCheck {
 }
 
 /// Bounds of the ordinary recorded-asset route.
-pub const MAX_RECORDED_ASSETS: usize = flow_store::native_task::preview_materialization::MAX_ORDINARY_OUTPUTS;
+pub const MAX_RECORDED_ASSETS: usize =
+    flow_store::native_task::preview_materialization::MAX_ORDINARY_OUTPUTS;
 pub const MAX_ASSET_CHECKS: usize = 16;
 
 /// One asset or asset partition the task's effect covers.
@@ -874,7 +875,10 @@ impl Plan {
                     || plan.empty_asset.is_some()
                     || plan.requested_asset.is_some()
                     || plan.requested_assets.is_some()
-                    || plan.tasks.iter().any(|task| task.subsettable && !task.record_assets)))
+                    || plan
+                        .tasks
+                        .iter()
+                        .any(|task| task.subsettable && !task.record_assets)))
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
                     || task.resources.len() > 16
@@ -1982,7 +1986,13 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     if reply.recorded.is_some() || reply.checks.is_some() {
-        return match (reply.version, reply.status, reply.value, reply.outputs, reply.recorded) {
+        return match (
+            reply.version,
+            reply.status,
+            reply.value,
+            reply.outputs,
+            reply.recorded,
+        ) {
             (1, Status::Succeeded, None, None, Some(outputs)) => Ok(AttemptReply::Recorded(
                 outputs,
                 reply.checks.unwrap_or_default(),
@@ -2038,6 +2048,112 @@ mod tests {
 
     fn read_tasks(tasks: &str) -> Result<Plan> {
         Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())
+    }
+
+    #[test]
+    fn recorded_assets_share_a_fresh_ordinary_graph_with_objects_only() {
+        let read = |tasks: &str, artifacts: bool, sqlite: bool| {
+            let raw = format!(
+                r#"{{"version":1,"source":"...","artifacts":{artifacts},"tasks":[{tasks}]}}"#
+            );
+            if sqlite {
+                Plan::read_ordinary_sqlite(raw.as_bytes())
+            } else {
+                Plan::read_ordinary_postgres(raw.as_bytes())
+            }
+        };
+        let object = r#"{"name":"load","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":1024}}"#;
+        let publish = r#"{"name":"publish","inputs":{"rows":"load"},"assets":["s:b","s:a"],"record_assets":true,"checks":{"positive":{"asset":"s:a","severity":"warn"}}}"#;
+        let subset = r#"{"name":"regions","inputs":{},"assets":["s:c","s:d"],"record_assets":true,"subsettable":true}"#;
+        let follow = r#"{"name":"done","inputs":{},"after":["publish","regions"]}"#;
+        for sqlite in [true, false] {
+            let plan = read(
+                &format!("{object},{publish},{subset},{follow}"),
+                true,
+                sqlite,
+            )
+            .unwrap();
+            assert!(plan.has_recorded_assets());
+            assert_eq!(
+                plan.tasks
+                    .iter()
+                    .find(|t| t.name == "publish")
+                    .unwrap()
+                    .assets,
+                ["s:a", "s:b"]
+            );
+            // Without a local artifact root the route is refused.
+            assert!(read(&format!("{publish},{object}"), false, sqlite).is_err());
+        }
+        // The standalone and generic routes never admit a recording task.
+        let raw = format!(r#"{{"version":1,"source":"...","artifacts":true,"tasks":[{subset}]}}"#);
+        assert!(Plan::read_materialization(raw.as_bytes()).is_err());
+        assert!(Plan::read(raw.as_bytes()).is_err());
+        assert!(Plan::read_linked(raw.as_bytes()).is_err());
+        for refused in [
+            // A data input from a recording task, or a check on an undeclared key.
+            format!(r#"{subset},{{"name":"sink","inputs":{{"v":"regions"}}}}"#),
+            r#"{"name":"a","inputs":{},"assets":["s:a"],"record_assets":true,"checks":{"c":{"asset":"s:z"}}}"#.into(),
+            // Checks or subset without recording; recording without assets.
+            r#"{"name":"a","inputs":{},"assets":["s:a"],"checks":{"c":{"asset":"s:a"}}}"#.into(),
+            r#"{"name":"a","inputs":{},"record_assets":true}"#.into(),
+            r#"{"name":"a","inputs":{},"assets":["s:a"],"record_assets":true,"subsettable":true}"#.into(),
+            // Recording tasks take no retry, codec or control rule; plain
+            // declarations still cannot share an object graph.
+            r#"{"name":"a","inputs":{},"assets":["s:a"],"record_assets":true,"retry":{"delay_ms":1}}"#.into(),
+            r#"{"name":"a","inputs":{},"assets":["s:a"],"record_assets":true,"output_codec":{"id":"json","version":1,"max_bytes":1}}"#.into(),
+            format!(r#"{object},{{"name":"a","inputs":{{}},"assets":["s:a"]}}"#),
+            format!(r#"{subset},{{"name":"j","inputs":{{}},"after":["regions"],"trigger_rule":"all_done"}}"#),
+            format!(r#"{subset},{{"name":"d","inputs":{{}},"deadline_at_ms":9999999999999}}"#),
+        ] {
+            assert!(read(&refused, true, true).is_err(), "{refused}");
+        }
+        let too_many = (0..17)
+            .map(|n| format!(r#""s:k{n}""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            read(
+                &format!(
+                    r#"{{"name":"a","inputs":{{}},"assets":[{too_many}],"record_assets":true}}"#
+                ),
+                true,
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn recorded_replies_are_distinct_and_bounded() {
+        let reply = parse_reply(
+            br#"{"version":1,"status":"succeeded","recorded":{"s:a":{"bytes_hex":"6869"}},"checks":{"positive":"fail","other":"error"}}"#,
+        )
+        .unwrap();
+        let AttemptReply::Recorded(outputs, checks) = reply else {
+            panic!()
+        };
+        assert_eq!(outputs["s:a"], b"hi");
+        assert_eq!(checks["positive"], Verdict::Fail);
+        assert_eq!(checks["other"], Verdict::Error);
+        for refused in [
+            // No outputs, checks without outputs, a not-run report, a value
+            // beside outputs, a bad key, and a non-success status.
+            &br#"{"version":1,"status":"succeeded","recorded":{}}"#[..],
+            br#"{"version":1,"status":"succeeded","value":1,"checks":{"c":"pass"}}"#,
+            br#"{"version":1,"status":"succeeded","recorded":{"s:a":{"bytes_hex":"00"}},"checks":{"c":"not_run"}}"#,
+            br#"{"version":1,"status":"succeeded","value":1,"recorded":{"s:a":{"bytes_hex":"00"}}}"#,
+            br#"{"version":1,"status":"succeeded","recorded":{"bad":{"bytes_hex":"00"}}}"#,
+            br#"{"version":1,"status":"failed","recorded":{"s:a":{"bytes_hex":"00"}}}"#,
+            br#"{"version":1,"status":"object","size":1,"recorded":{"s:a":{"bytes_hex":"00"}}}"#,
+        ] {
+            assert!(parse_reply(refused).is_err(), "{}", String::from_utf8_lossy(refused));
+        }
+        let oversized = format!(
+            r#"{{"version":1,"status":"succeeded","recorded":{{"s:a":{{"bytes_hex":"{}"}}}}}}"#,
+            "00".repeat(MAX_ARTIFACT_BYTES + 1)
+        );
+        assert!(parse_reply(oversized.as_bytes()).is_err());
     }
 
     #[test]

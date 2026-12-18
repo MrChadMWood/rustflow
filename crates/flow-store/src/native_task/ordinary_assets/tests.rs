@@ -76,7 +76,12 @@ impl Graph {
     /// object -> required (after object); subset is a root; scalar after required.
     fn new() -> Self {
         let objects = objects();
-        let required = contract("required", &["ns:b", "ns:a"], false, &[("a_nonempty", "ns:a")]);
+        let required = contract(
+            "required",
+            &["ns:b", "ns:a"],
+            false,
+            &[("a_nonempty", "ns:a")],
+        );
         let subset = contract("subset", &["ns:c", "ns:d"], true, &[("d_schema", "ns:d")]);
         let invocations = vec![
             invocation("object", objects.digest()),
@@ -223,8 +228,15 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
         .claim(&graph.invocations[0].id, &worker, MAX_LEASE_MS)
         .unwrap()
         .unwrap();
-    let blob = cas.install(br#"{"rows":3}"#.as_slice(), 1024, deadline).unwrap();
-    let stray = asset_bundle(&graph.assets["subset"], "local:x", &[("ns:c", blob.clone())], Verdict::Pass);
+    let blob = cas
+        .install(br#"{"rows":3}"#.as_slice(), 1024, deadline)
+        .unwrap();
+    let stray = asset_bundle(
+        &graph.assets["subset"],
+        "local:x",
+        &[("ns:c", blob.clone())],
+        Verdict::Pass,
+    );
     let mut forged = completion(&object.fence, &stray);
     forged.commit = "local:x".into();
     assert!(
@@ -245,7 +257,12 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
     store
         .complete_local_bundle(&object_commit, &returned, &cas, 1024, deadline)
         .unwrap();
-    assert!(store.materializations(&object_commit.commit).unwrap().is_empty());
+    assert!(
+        store
+            .materializations(&object_commit.commit)
+            .unwrap()
+            .is_empty()
+    );
 
     // Required: a subset is refused; the complete batch with its declared
     // check verdict commits atomically.
@@ -287,9 +304,20 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
             )
             .is_err()
     );
-    let full = asset_bundle(required, &commit, &[("ns:a", a), ("ns:b", b)], Verdict::Fail);
+    let full = asset_bundle(
+        required,
+        &commit,
+        &[("ns:a", a), ("ns:b", b)],
+        Verdict::Fail,
+    );
     store
-        .complete_local_materializations(&completion(&claim.fence, &full), &full, &cas, 4096, deadline)
+        .complete_local_materializations(
+            &completion(&claim.fence, &full),
+            &full,
+            &cas,
+            4096,
+            deadline,
+        )
         .unwrap();
     let records = store.materializations(&commit).unwrap();
     assert_eq!(records.len(), 2);
@@ -341,8 +369,14 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
         .unwrap();
 
     let snapshot = store.local_preview_snapshot().unwrap();
-    assert!(matches!(state(&snapshot, "object"), TaskState::ObjectSucceeded { .. }));
-    assert!(matches!(state(&snapshot, "scalar"), TaskState::Succeeded { .. }));
+    assert!(matches!(
+        state(&snapshot, "object"),
+        TaskState::ObjectSucceeded { .. }
+    ));
+    assert!(matches!(
+        state(&snapshot, "scalar"),
+        TaskState::Succeeded { .. }
+    ));
     let TaskState::AssetSucceeded {
         commit: accepted,
         contract,
@@ -399,7 +433,11 @@ fn local_bytes_plan_accepts_asset_tasks_and_refuses_unsupported_pins() {
         },
         tasks[1],
     ];
-    assert!(store.submit_local_asset_plan(&inline_tasks, None, None, &assets).is_err());
+    assert!(
+        store
+            .submit_local_asset_plan(&inline_tasks, None, None, &assets)
+            .is_err()
+    );
     // An asset task takes no classified retry.
     let mut retried = tasks;
     retried[1].retry = Some(flow_model::ordinary_retry::RetryPolicy {
@@ -407,10 +445,20 @@ fn local_bytes_plan_accepts_asset_tasks_and_refuses_unsupported_pins() {
         max_retries: 1,
         backoff: flow_model::ordinary_retry::RetryBackoff::Fixed,
     });
-    assert!(store.submit_local_asset_plan(&retried, None, None, &assets).is_err());
-    store.submit_local_asset_plan(&tasks, None, None, &assets).unwrap();
+    assert!(
+        store
+            .submit_local_asset_plan(&retried, None, None, &assets)
+            .is_err()
+    );
+    store
+        .submit_local_asset_plan(&tasks, None, None, &assets)
+        .unwrap();
     // The graph is fresh-only.
-    assert!(store.submit_local_asset_plan(&tasks, None, None, &assets).is_err());
+    assert!(
+        store
+            .submit_local_asset_plan(&tasks, None, None, &assets)
+            .is_err()
+    );
     let snapshot = store.local_preview_snapshot().unwrap();
     assert_eq!(snapshot.len(), 2);
     assert!(snapshot.iter().all(|task| task.state == TaskState::Queued));

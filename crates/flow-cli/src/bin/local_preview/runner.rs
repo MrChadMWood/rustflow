@@ -4336,7 +4336,10 @@ enum AttemptResult {
     Recorded(ResultBundle),
     Failed(Option<AttemptFailure>),
     Retryable,
-    Deferred { delay_ms: u32, bytes: Vec<u8> },
+    Deferred {
+        delay_ms: u32,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -4456,13 +4459,22 @@ fn execute_recorded(
     contract: &flow_model::result_bundle::AssetOutputContract,
 ) -> Result<AttemptResult> {
     let checks = entry.task.checks.keys().map(String::as_str).collect();
-    let reply = exchange(store, launch, entry, claim, timing, cas, objects, |request| {
-        request.recorded_assets = Some(wire::RecordedAssets {
-            assets: &entry.task.assets,
-            subset: entry.task.subsettable,
-            checks,
-        });
-    })?;
+    let reply = exchange(
+        store,
+        launch,
+        entry,
+        claim,
+        timing,
+        cas,
+        objects,
+        |request| {
+            request.recorded_assets = Some(wire::RecordedAssets {
+                assets: &entry.task.assets,
+                subset: entry.task.subsettable,
+                checks,
+            });
+        },
+    )?;
     let (outputs, verdicts) = match reply {
         StagedReply::Other(AttemptReply::Recorded(outputs, verdicts)) => (outputs, verdicts),
         StagedReply::Other(AttemptReply::Failed) => return Ok(AttemptResult::Failed(None)),
@@ -4960,7 +4972,9 @@ where
     timing.check()?;
     let local = cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?;
     let response = store.write_assets(&completion, bundle, local, timing);
-    timing.confirm_exact(&completion, response, || store.retains_assets(&completion, bundle))
+    timing.confirm_exact(&completion, response, || {
+        store.retains_assets(&completion, bundle)
+    })
 }
 
 fn finish(

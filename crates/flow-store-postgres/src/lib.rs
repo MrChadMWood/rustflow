@@ -65,6 +65,7 @@ mod once;
 mod once_recovery;
 mod preview_once;
 pub use preview_once::{OnceReconcileRequest, OnceReconciliationRecord};
+mod ordinary_assets;
 mod ordinary_deferral;
 mod ordinary_object;
 pub use ordinary_object::ManagedObjectStorage;

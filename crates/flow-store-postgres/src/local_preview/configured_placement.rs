@@ -485,6 +485,8 @@ fn check_route(
         || head.revision != expected
         || head.installed_preview != expected.is_some()
         || rerun_target::read_link(tx)?.is_some()
+        // Ordinary asset tasks run only in a fresh unconfigured graph.
+        || ordinary_assets::present(tx)?
         || ordinary_object::exists(tx)? != (expected.is_some() && objects)
         || stock_named::present(tx)? != (expected.is_some() && named)
     {

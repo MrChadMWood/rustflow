@@ -1098,6 +1098,7 @@ def _plan(
     infer_inputs = False
     declared_assets = set()
     has_asset_declaration = False
+    plain_asset_declaration = False
     for index, node in enumerate(tree.body):
         if (
             index == 0
@@ -1199,6 +1200,8 @@ def _plan(
                             node, "placement explain does not support assets"
                         )
                     has_asset_declaration = True
+                    if "record_assets" not in options:
+                        plain_asset_declaration = True
                     if not options["assets"]:
                         del options["assets"]  # Preserve the canonical wire omission.
                 assets = options.get("assets", ())
@@ -1270,10 +1273,9 @@ def _plan(
         for options in tasks.values()
     ):
         raise ValueError("a record_assets task returns no value; use after for ordering")
-    if _has_objects(tasks.values()) and any(
-        ("assets" in options or "subsettable" in options) and "record_assets" not in options
-        for options in tasks.values()
-    ):
+    if _has_objects(tasks.values()) and (plain_asset_declaration or any(
+        "subsettable" in options and "record_assets" not in options for options in tasks.values()
+    )):
         raise ValueError("output_codec cannot share a plan with asset declarations")
     if _has_objects(tasks.values()) and any(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
@@ -4605,6 +4607,8 @@ def materialize(
     _reject_deadlines(plan["tasks"])
     _reject_all_done(plan["tasks"])
     _reject_extended_retry(plan["tasks"])
+    if any("record_assets" in entry for entry in plan["tasks"]):
+        raise ValueError("record_assets tasks record their outputs with flow run")
     ordinary, prerequisites = None, ()
     if empty_asset is not None:
         entry = _mixed_producer(plan["tasks"], empty_asset)

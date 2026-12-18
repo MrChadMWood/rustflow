@@ -582,6 +582,28 @@ fn validate_request(
     Ok((digest, bytes))
 }
 
+/// Descriptor pins of a fresh local-CAS object graph that also carries
+/// ordinary asset tasks (which pin their own contracts).
+pub(super) fn local_cas_pins(objects: &ObjectPlan) -> Result<(String, Vec<u8>), Error> {
+    validate(objects.is_valid())?;
+    let bytes = encode(objects, Storage::LocalCas).map_err(|_| Rejection::Invalid)?;
+    validate(bytes.len() <= MAX_PLAN_BYTES)?;
+    Ok((plan_digest(objects, Storage::LocalCas, &bytes), bytes))
+}
+
+pub(super) fn insert_plan_row(
+    tx: &mut impl TransactionSql,
+    revision: &str,
+    digest: &str,
+    bytes: &[u8],
+) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO flow_native_v1.preview_object_plan VALUES (true, $1, $2, $3)",
+        &[&revision, &digest, &bytes],
+    )?;
+    Ok(())
+}
+
 fn plan_digest(objects: &ObjectPlan, storage: Storage, canonical: &[u8]) -> String {
     match storage {
         Storage::SharedS3 => objects.digest(),
@@ -717,6 +739,14 @@ impl RetainedPlan {
     /// restore and passive-copy routes require this.
     pub(super) fn local_cas(&self) -> bool {
         self.storage == Storage::LocalCas
+    }
+
+    /// The exact local-CAS pins of a fresh graph with ordinary asset tasks.
+    pub(super) fn matches_local_pins(&self, revision: &str, digest: &str, bytes: &[u8]) -> bool {
+        self.storage == Storage::LocalCas
+            && self.revision == revision
+            && self.digest == digest
+            && self.bytes == bytes
     }
 
     /// See [`Storage::runner_managed`].
@@ -892,6 +922,24 @@ pub(super) fn validate_replay(
     bundle: Option<&ResultBundle>,
     ordinary: bool,
 ) -> Result<(), Error> {
+    if deployment.namespace == NAMESPACE
+        && let Some(contract) = ordinary_assets::read(tx, &completion.fence.invocation)?
+    {
+        // An accepted asset result replays against its own retained pin.
+        validate(ordinary).map_err(|_| Error::Invariant)?;
+        return ordinary_assets::validate_completion(
+            tx,
+            deployment,
+            &contract,
+            completion,
+            bundle,
+            completion.status == OutcomeStatus::Succeeded,
+        )
+        .map_err(|error| match error {
+            Error::Rejected(_) => Error::Invariant,
+            other => other,
+        });
+    }
     if let Some(plan) = read(tx, deployment)? {
         let invocation =
             read_invocation(tx, &completion.fence.invocation, false)?.ok_or(Error::Invariant)?;

@@ -205,7 +205,8 @@ impl AssetOutputContract {
         let Coverage::Materialized(artifact) = &output.coverage else {
             return Vec::new();
         };
-        let subject = NativeMaterialization::of(workspace, commit, output, artifact).check_subject();
+        let subject =
+            NativeMaterialization::of(workspace, commit, output, artifact).check_subject();
         self.checks
             .iter()
             .filter(|check| check.coordinate == output.coordinate)
@@ -227,7 +228,11 @@ impl AssetOutputContract {
     ) -> Result<ResultBundle, Error> {
         let mut evidence = Vec::with_capacity(outputs.len());
         for (key, artifact) in outputs {
-            let at = self.keys.iter().position(|known| *known == key).ok_or(INVALID_CONTRACT)?;
+            let at = self
+                .keys
+                .iter()
+                .position(|known| *known == key)
+                .ok_or(INVALID_CONTRACT)?;
             let slot = &self.slots[at];
             evidence.push(OutputEvidence {
                 binding: slot.binding.clone(),
@@ -235,7 +240,11 @@ impl AssetOutputContract {
                 coverage: Coverage::Materialized(artifact),
             });
         }
-        let produced = |coordinate: &str| evidence.iter().any(|output| output.coordinate == coordinate);
+        let produced = |coordinate: &str| {
+            evidence
+                .iter()
+                .any(|output| output.coordinate == coordinate)
+        };
         if verdicts.keys().any(|name| {
             !self
                 .checks
@@ -251,7 +260,11 @@ impl AssetOutputContract {
             };
             let subject =
                 NativeMaterialization::of(workspace, commit, output, artifact).check_subject();
-            for check in self.checks.iter().filter(|check| check.coordinate == output.coordinate) {
+            for check in self
+                .checks
+                .iter()
+                .filter(|check| check.coordinate == output.coordinate)
+            {
                 checks.push(ProposedCheck {
                     contract: check.contract.clone(),
                     subject: subject.clone(),
@@ -282,7 +295,10 @@ impl AssetOutputContract {
         if !self.matches(bundle, commit) {
             return None;
         }
-        let ProposedOutcome::Succeeded { outputs, checks, .. } = bundle.proposal() else {
+        let ProposedOutcome::Succeeded {
+            outputs, checks, ..
+        } = bundle.proposal()
+        else {
             return None;
         };
         let mut recorded = Vec::with_capacity(outputs.len());
@@ -290,7 +306,8 @@ impl AssetOutputContract {
             let Coverage::Materialized(artifact) = &output.coverage else {
                 return None;
             };
-            let materialization = NativeMaterialization::of(bundle.workspace(), commit, output, artifact);
+            let materialization =
+                NativeMaterialization::of(bundle.workspace(), commit, output, artifact);
             let subject = materialization.check_subject();
             let verdicts = self
                 .checks
@@ -299,7 +316,9 @@ impl AssetOutputContract {
                 .map(|check| {
                     let verdict = checks
                         .iter()
-                        .find(|proposed| proposed.contract == check.contract && proposed.subject == subject)?
+                        .find(|proposed| {
+                            proposed.contract == check.contract && proposed.subject == subject
+                        })?
                         .verdict
                         .clone();
                     Some((check.name.clone(), check.severity, verdict))
@@ -424,7 +443,8 @@ mod tests {
 
     #[test]
     fn required_needs_every_slot_and_subset_allows_a_nonempty_subset() {
-        let required = AssetOutputContract::new(vec![keyed('b'), keyed('a')], false, vec![]).unwrap();
+        let required =
+            AssetOutputContract::new(vec![keyed('b'), keyed('a')], false, vec![]).unwrap();
         let subset = AssetOutputContract::new(vec![keyed('a'), keyed('b')], true, vec![]).unwrap();
         assert_ne!(required.digest(), subset.digest());
         assert_eq!(
@@ -470,27 +490,45 @@ mod tests {
         // The builder records an unreported declared check as NotRun and
         // refuses verdicts for unknown checks or unproduced outputs.
         let built = contract
-            .bundle(WORKSPACE, "local:1", BTreeMap::from([("ns:a".into(), artifact_of(&pass))]), &BTreeMap::new())
+            .bundle(
+                WORKSPACE,
+                "local:1",
+                BTreeMap::from([("ns:a".into(), artifact_of(&pass))]),
+                &BTreeMap::new(),
+            )
             .unwrap();
-        let ProposedOutcome::Succeeded { checks, .. } = built.proposal() else { panic!() };
+        let ProposedOutcome::Succeeded { checks, .. } = built.proposal() else {
+            panic!()
+        };
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].verdict, Verdict::NotRun);
         assert!(contract.matches(&built, "local:1"));
         for name in ["schema", "unknown"] {
-            assert!(contract
+            assert!(
+                contract
+                    .bundle(
+                        WORKSPACE,
+                        "local:1",
+                        BTreeMap::from([("ns:a".into(), artifact_of(&pass))]),
+                        &BTreeMap::from([(name.to_owned(), Verdict::Pass)]),
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            contract
                 .bundle(
                     WORKSPACE,
                     "local:1",
-                    BTreeMap::from([("ns:a".into(), artifact_of(&pass))]),
-                    &BTreeMap::from([(name.to_owned(), Verdict::Pass)]),
+                    BTreeMap::from([("ns:z".into(), artifact_of(&pass))]),
+                    &BTreeMap::new()
                 )
-                .is_err());
-        }
-        assert!(contract
-            .bundle(WORKSPACE, "local:1", BTreeMap::from([("ns:z".into(), artifact_of(&pass))]), &BTreeMap::new())
-            .is_err());
+                .is_err()
+        );
         // An unknown check target or duplicate contract is refused.
-        assert!(AssetOutputContract::new(vec![keyed('a')], false, vec![check('b', "x", '1')]).is_err());
+        assert!(
+            AssetOutputContract::new(vec![keyed('a')], false, vec![check('b', "x", '1')]).is_err()
+        );
         assert!(
             AssetOutputContract::new(
                 vec![keyed('a'), keyed('b')],
@@ -502,8 +540,12 @@ mod tests {
     }
 
     fn artifact_of(bundle: &ResultBundle) -> ArtifactRef {
-        let ProposedOutcome::Succeeded { outputs, .. } = bundle.proposal() else { panic!() };
-        let Coverage::Materialized(artifact) = &outputs[0].coverage else { panic!() };
+        let ProposedOutcome::Succeeded { outputs, .. } = bundle.proposal() else {
+            panic!()
+        };
+        let Coverage::Materialized(artifact) = &outputs[0].coverage else {
+            panic!()
+        };
         artifact.clone()
     }
 }

@@ -324,7 +324,9 @@ pub(crate) fn recorded_assets(
             }
             _ => json!({"asset": asset_authoring::text(&entry.node)?}),
         };
-        if !check["asset"].as_str().is_some_and(|asset| assets.contains(asset))
+        if !check["asset"]
+            .as_str()
+            .is_some_and(|asset| assets.contains(asset))
             || declared.insert(name.clone(), check).is_some()
         {
             return Err(invalid(&entry.node));

@@ -248,6 +248,40 @@ YAML JSON is available on `run` and `resume`, with or without configured
 placement. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
 YAML does not support body repair.
 
+### Record declared assets
+
+A producer can record declared asset keys as its outputs on `run` and
+`resume`, beside JSON results passed by name. Use the same key strings, checks
+and subset rule as the Python
+[`record_assets=True` declaration](local-preview.md#record-declared-assets-in-an-ordinary-run):
+
+```yaml
+  publish:
+    callable: tasks.publish
+    inputs:
+      table: {task: load, output: result}
+    record_assets: ["sales:daily/totals", "sales:daily/summary"]
+    checks:
+      positive: "sales:daily/totals"
+      labelled: {asset: "sales:daily/summary", severity: warn}
+  regions:
+    callable: tasks.regions
+    record_assets: ["sales:region/east", "sales:region/west"]
+    subsettable: true
+```
+
+`record_assets` lists one to sixteen distinct keys; `subsettable: true` (two or
+more keys) accepts any nonempty subset; each check names one declared key,
+with `severity` `error` (the default) or `warn`. The plain Python function
+returns `bytes`, a dictionary of keys to `bytes`, or
+`flow_sdk.local.AssetResult`. Run with an artifact root:
+
+```sh
+flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
+```
+
+The YAML and equivalent Python declarations lower to the same plan.
+
 ### Pass one slot from two required outputs
 
 On unconfigured SQLite or dedicated local PostgreSQL, declare two named

@@ -381,14 +381,20 @@ fn run_with(
         return match reply {
             AttemptReply::Recorded(outputs, checks)
                 if outputs.keys().all(|key| recorded.assets.contains(key))
-                    && checks.keys().all(|name| recorded.checks.contains(&name.as_str())) =>
+                    && checks
+                        .keys()
+                        .all(|name| recorded.checks.contains(&name.as_str())) =>
             {
                 Ok(AttemptReply::Recorded(outputs, checks))
             }
             reply @ (AttemptReply::Failed | AttemptReply::ResourceFailed(_)) => Ok(reply),
-            reply @ AttemptReply::ObjectFailed(flow_model::ordinary_object::ObjectFailure::Decode
-                | flow_model::ordinary_object::ObjectFailure::InputRead)
-                if request.object_io.as_ref().is_some_and(|io| !io.inputs.is_empty()) =>
+            reply @ AttemptReply::ObjectFailed(
+                flow_model::ordinary_object::ObjectFailure::Decode
+                | flow_model::ordinary_object::ObjectFailure::InputRead,
+            ) if request
+                .object_io
+                .as_ref()
+                .is_some_and(|io| !io.inputs.is_empty()) =>
             {
                 Ok(reply)
             }
