@@ -11,6 +11,7 @@ The helpers do not touch anything except the containers they start.
 """
 
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -18,9 +19,16 @@ import tempfile
 import threading
 from pathlib import Path
 from time import monotonic, sleep
-from xml.etree import ElementTree
 
 MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
+_VERSION_BLOCK = re.compile(rb"<Version>(.*?)</Version>", re.S)
+
+
+def _member(block, name):
+    match = re.search(rb"<" + name + rb">([^<]*)</" + name + rb">", block)
+    if match is None:
+        raise AssertionError(f"version listing lacks {name.decode()}")
+    return match.group(1)
 
 
 def require(condition, message):
@@ -136,13 +144,13 @@ class Minio:
     def versions(self, bucket, prefix=""):
         """[(key, version_id, is_latest)] for every object version under prefix."""
         _, _, body = self.request("GET", f"/{bucket}?versions&prefix={prefix}")
-        ns = "{http://s3.amazonaws.com/doc/2006-03-01/}"
-        return [
-            (entry.findtext(ns + "Key"), entry.findtext(ns + "VersionId"),
-             entry.findtext(ns + "IsLatest") == "true")
-            for entry in ElementTree.fromstring(body)
-            if entry.tag in (ns + "Version", ns + "DeleteMarker")
-        ]
+        # Element order inside <Version> differs between providers (MinIO puts
+        # <IsLatest> before <VersionId>); read each member by name.
+        found = []
+        for version in _VERSION_BLOCK.findall(body):
+            member = {name: _member(version, name) for name in (b"Key", b"VersionId", b"IsLatest")}
+            found.append((member[b"Key"].decode(), member[b"VersionId"].decode(), member[b"IsLatest"] == b"true"))
+        return found
 
     def put(self, bucket, key, data):
         _, headers, _ = self.request("PUT", f"/{bucket}/{key}", data)
