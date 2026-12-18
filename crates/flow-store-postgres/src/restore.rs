@@ -175,6 +175,7 @@ fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> R
         || preview_materialization::has_route(tx)?
         || ordinary_object::blocks_restore(tx)?
         || local_preview::stock_named::present(tx)?
+        || ordinary_assets::present(tx)?
     {
         return Err(Error::UnsupportedFormat);
     }

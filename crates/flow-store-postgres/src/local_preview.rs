@@ -1097,9 +1097,26 @@ fn read_tasks_at(
             &scalar,
             &now,
             &named.as_ref().map(stock_named::Retained::producer_name),
+            &ordinary_assets::PIN_PREFIX,
+            &(ordinary_assets::MAX_BUNDLE_BYTES as i32),
         ],
     )?;
     if rows.len() > MAX_PLAN_TASKS as usize || (head.is_some() && rows.is_empty()) {
+        return Err(Error::Invariant);
+    }
+    // Asset tasks join only a fresh, unconfigured scalar-bytes or local-CAS
+    // object graph: no placement, link, named returns, joins or cutoffs.
+    let mut asset_graph = false;
+    for row in &rows {
+        asset_graph |= row.try_get::<_, bool>("asset")?;
+    }
+    if asset_graph
+        && (head.is_some()
+            || linked
+            || named.is_some()
+            || control_graph
+            || objects.is_some_and(|plan| !plan.local_cas()))
+    {
         return Err(Error::Invariant);
     }
     let mut revision = None;
@@ -1115,6 +1132,11 @@ fn read_tasks_at(
         let inputs: &str = row.try_get("inputs")?;
         let predecessors: Vec<String> = row.try_get("predecessors")?;
         let artifacts: bool = row.try_get("artifacts")?;
+        let mut asset = if row.try_get::<_, bool>("asset")? {
+            Some(ordinary_assets::read(tx, &id)?.ok_or(Error::Invariant)?)
+        } else {
+            None
+        };
         if !id.is_valid()
             || id.run != RUN
             || !valid_digest(&id.revision)
@@ -1122,7 +1144,8 @@ fn read_tasks_at(
             || !valid_digest(inputs)
             || !row.try_get::<_, bool>("ordinary")?
             || (artifacts && head.is_some())
-            || *artifact_mode.get_or_insert(artifacts) != artifacts
+            // Asset tasks pin their own contract outside the shared mode.
+            || (asset.is_none() && *artifact_mode.get_or_insert(artifacts) != artifacts)
             || !valid_binding(&id, row.try_get("placement")?, head)?
             || canonical_predecessors(&id, &predecessors).as_ref() != Some(&predecessors)
         {
@@ -1153,6 +1176,15 @@ fn read_tasks_at(
             .try_get::<_, Option<i32>>("terminal_rule")?
             .map(|code| TerminalRule::from_code(code).ok_or(Error::Invariant))
             .transpose()?;
+        if asset_graph
+            && (checkpoint
+                || witness
+                || retry_safe
+                || policy.is_some()
+                || row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some())
+        {
+            return Err(Error::Invariant);
+        }
         if control_graph
             && (artifacts
                 || checkpoint
@@ -1312,6 +1344,16 @@ fn read_tasks_at(
                             resource: None,
                         })
                     }
+                    (true, Some(bytes)) if let Some(contract) = asset.take() => {
+                        let bundle =
+                            ordinary_assets::decode_accepted(bytes, outcome, &contract, commit)?;
+                        TaskState::AssetSucceeded {
+                            worker,
+                            commit: commit.to_owned(),
+                            bundle,
+                            contract,
+                        }
+                    }
                     (true, Some(_)) if let Some(plan) = producer => {
                         let (_, bundle) =
                             named_returns::read_local_accepted(tx, commit, deployment)?
@@ -1411,7 +1453,8 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
             match state {
                 TaskState::Succeeded { .. }
                 | TaskState::ObjectSucceeded { .. }
-                | TaskState::StockNamedSucceeded { .. } => successes += 1,
+                | TaskState::StockNamedSucceeded { .. }
+                | TaskState::AssetSucceeded { .. } => successes += 1,
                 TaskState::Failed { .. } | TaskState::ObjectFailed { .. } => failures += 1,
                 _ => (),
             }

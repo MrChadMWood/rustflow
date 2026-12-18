@@ -141,6 +141,10 @@ pub use scheduled_once::{
     RetainedOnceState, SCHEDULED_REPEAT_PREFIX, ScheduledOnceScope, scheduled_replacement_id,
 };
 #[cfg(target_os = "linux")]
+mod ordinary_assets;
+#[cfg(target_os = "linux")]
+pub use ordinary_assets::OrdinaryAssetTasks;
+#[cfg(target_os = "linux")]
 mod ordinary_deferral;
 #[cfg(target_os = "linux")]
 mod ordinary_inputs;

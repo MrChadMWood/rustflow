@@ -254,6 +254,26 @@ pub(super) fn read_bundle(
                 return Ok(None);
             };
     let run: &str = row.try_get(2)?;
+    if deployment.namespace == NAMESPACE {
+        let id = InvocationId {
+            run: run.into(),
+            revision: row.try_get(3)?,
+            task: row.try_get(4)?,
+        };
+        if let Some(contract) = ordinary_assets::read(tx, &id)? {
+            // An asset task's verdicts name its own materializations.
+            if !row.try_get::<_, bool>(5)? {
+                return Err(Error::Invariant);
+            }
+            return ordinary_assets::decode_accepted(
+                row.try_get(0)?,
+                row.try_get(1)?,
+                &contract,
+                commit,
+            )
+            .map(Some);
+        }
+    }
     if let Some(plan) = ordinary_object::read(tx, deployment)? {
         let id = InvocationId {
             run: run.into(),
@@ -378,7 +398,8 @@ pub(super) fn decode_bytes(
         || bundle.empty_outputs().is_some()
         || materialization::s3_outputs(&bundle).is_some()
         || materialization::checked_s3_outputs(&bundle).is_some()
-        || materialization::late_s3_outputs(&bundle).is_some())
+        || materialization::late_s3_outputs(&bundle).is_some()
+        || ordinary_assets::local_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest

@@ -21,6 +21,8 @@ enum Evidence {
     VerifiedS3Return,
     VerifiedCheckedS3,
     VerifiedLateS3,
+    /// An ordinary asset task's local materializations, verified durable.
+    VerifiedLocalAsset,
 }
 
 pub(super) struct PreparedAcceptance<'a> {
@@ -527,6 +529,32 @@ pub(super) fn prepare_preview_named<'a>(
     PreparedAcceptance::new(completion, None, bundle, None, Evidence::StockNamed, named)
 }
 
+/// An ordinary asset task's local materializations and check verdicts. The
+/// caller verifies every blob durable before retaining this envelope.
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+pub(super) fn prepare_preview_asset<'a>(
+    completion: &'a Completion,
+    bundle: &'a ResultBundle,
+) -> Result<PreparedAcceptance<'a>, Error> {
+    validate(
+        completion.fence.deployment.namespace == NAMESPACE
+            && completion.fence.invocation.run == RUN
+            && completion.status == OutcomeStatus::Succeeded
+            && bundle.workspace() == NAMESPACE
+            && bundle.status() == completion.status
+            && bundle.outcome_digest() == completion.outcome
+            && bundle.canonical_bytes().len() <= ordinary_assets::MAX_BUNDLE_BYTES,
+    )?;
+    PreparedAcceptance::new(
+        completion,
+        None,
+        Some(bundle),
+        None,
+        Evidence::VerifiedLocalAsset,
+        None,
+    )
+}
+
 #[cfg(feature = "unix-control")]
 pub(super) fn prepare_preview_materialization<'a>(
     completion: &'a Completion,
@@ -603,6 +631,9 @@ pub(super) fn lookup_preview_json_predecessor(
         .map(|bytes| ResultBundle::parse(bytes).map_err(|_| Error::Invariant))
         .transpose()?;
     let accepted = receipt(row, &deployment.namespace);
+    if ordinary_assets::read(tx, &accepted.completion.fence.invocation)?.is_some() {
+        return lookup_asset_predecessor(tx, deployment, accepted, bundle, with_bundle);
+    }
     let managed = bundle.as_ref().and_then(bundle::managed_return).is_some();
     prepare_preview_json(&accepted.completion, bundle.as_ref(), managed)?;
     // Compare the canonical bytes and original fence and validate the retained
@@ -633,6 +664,9 @@ pub(super) fn lookup_preview_predecessor(
         .map(|bytes| bundle::decode_bytes(bytes, row.try_get(9)?, &deployment.namespace))
         .transpose()?;
     let accepted = receipt(row, &deployment.namespace);
+    if ordinary_assets::read(tx, &accepted.completion.fence.invocation)?.is_some() {
+        return lookup_asset_predecessor(tx, deployment, accepted, bundle, with_bundle);
+    }
     validate_preview_inline(deployment, &accepted.completion, bundle.as_ref())?;
     lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?
         .ok_or(Error::Invariant)?;
@@ -640,6 +674,27 @@ pub(super) fn lookup_preview_predecessor(
         return Err(Error::Invariant);
     }
     Ok(Some((accepted, bundle.filter(|_| with_bundle))))
+}
+
+/// An ordinary asset task as a predecessor: its exact accepted receipt is
+/// control evidence only. No task takes a data input from its outputs.
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
+))]
+fn lookup_asset_predecessor(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    accepted: Receipt,
+    bundle: Option<ResultBundle>,
+    with_bundle: bool,
+) -> Result<Option<(Receipt, Option<ResultBundle>)>, Error> {
+    if with_bundle {
+        return Err(Rejection::Conflict.into());
+    }
+    lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?
+        .ok_or(Error::Invariant)?;
+    Ok(Some((accepted, None)))
 }
 
 #[cfg(all(unix, feature = "unix-control"))]
@@ -728,6 +783,7 @@ impl<'a> PreparedAcceptance<'a> {
         route: Evidence,
         named: Option<NamedEvidence<'a>>,
     ) -> Result<Self, Error> {
+        let asset = route == Evidence::VerifiedLocalAsset;
         validate(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
@@ -737,28 +793,12 @@ impl<'a> PreparedAcceptance<'a> {
                         && bundle.is_none()
                         && capture.is_none()
                         && confirmation.is_none()))
-                && bundle.and_then(bundle::local_return).is_some()
-                    == (route == Evidence::VerifiedLocalReturn)
-                && bundle.and_then(preview_outputs).is_some()
-                    == (route == Evidence::VerifiedLocalMaterialization)
-                && bundle.is_some_and(|b| b.mixed_outputs().is_some())
-                    == (route == Evidence::VerifiedLocalMixed)
-                && bundle.and_then(bundle::s3_return).is_some()
-                    == (route == Evidence::VerifiedS3Return)
-                && bundle.is_some_and(|b| b.checked_materialized_outputs().is_some())
-                    == (route == Evidence::VerifiedCheckedS3)
-                && bundle.is_some_and(|b| b.late_reported_materializations().is_some())
-                    == (route == Evidence::VerifiedLateS3)
-                && (route != Evidence::VerifiedLateS3
+                && (!asset
                     || (capture.is_none()
                         && confirmation.is_none()
-                        && bundle.and_then(materialization::late_s3_outputs).is_some()))
-                && (route != Evidence::VerifiedCheckedS3
-                    || (capture.is_none()
-                        && confirmation.is_none()
-                        && bundle
-                            .and_then(materialization::checked_s3_outputs)
-                            .is_some())),
+                        && named.is_none()
+                        && bundle.and_then(ordinary_assets::local_outputs).is_some()))
+                && (asset || Self::route_shape(route, capture, bundle, confirmation)),
         )?;
         let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
         let prepared = capture
@@ -788,6 +828,35 @@ impl<'a> PreparedAcceptance<'a> {
             batch_digest,
             owned_predecessor: None,
         })
+    }
+
+    /// Each verified evidence route matches exactly its bundle shape.
+    fn route_shape(
+        route: Evidence,
+        capture: Option<&EmptyCapture>,
+        bundle: Option<&ResultBundle>,
+        confirmation: Option<&ConsumptionConfirmation>,
+    ) -> bool {
+        bundle.and_then(bundle::local_return).is_some() == (route == Evidence::VerifiedLocalReturn)
+            && bundle.and_then(preview_outputs).is_some()
+                == (route == Evidence::VerifiedLocalMaterialization)
+            && bundle.is_some_and(|b| b.mixed_outputs().is_some())
+                == (route == Evidence::VerifiedLocalMixed)
+            && bundle.and_then(bundle::s3_return).is_some() == (route == Evidence::VerifiedS3Return)
+            && bundle.is_some_and(|b| b.checked_materialized_outputs().is_some())
+                == (route == Evidence::VerifiedCheckedS3)
+            && bundle.is_some_and(|b| b.late_reported_materializations().is_some())
+                == (route == Evidence::VerifiedLateS3)
+            && (route != Evidence::VerifiedLateS3
+                || (capture.is_none()
+                    && confirmation.is_none()
+                    && bundle.and_then(materialization::late_s3_outputs).is_some()))
+            && (route != Evidence::VerifiedCheckedS3
+                || (capture.is_none()
+                    && confirmation.is_none()
+                    && bundle
+                        .and_then(materialization::checked_s3_outputs)
+                        .is_some()))
     }
 
     // The adapter must have taken the active deployment lock in this transaction.
@@ -896,6 +965,7 @@ impl<'a> PreparedAcceptance<'a> {
         // A configured-S3 runner return takes the same placement lock as a
         // local one; the operator shared-S3 route has no placement head.
         let runner_return = route == Evidence::VerifiedLocalReturn
+            || route == Evidence::VerifiedLocalAsset
             || (route == Evidence::VerifiedS3Return
                 && deployment.namespace == NAMESPACE
                 && id.run == RUN
@@ -984,9 +1054,39 @@ impl<'a> PreparedAcceptance<'a> {
             (None, None) => (),
             _ => return Err(Rejection::Conflict.into()),
         }
-        let object_plan = ordinary_object::validate_completion(
-            tx, deployment, invocation, completion, bundle, ordinary,
-        )?;
+        // An ordinary asset task's outputs are verified against its own pin;
+        // it shares only the graph's failure encoding.
+        // Only a declared-write route can carry an asset pin.
+        let asset = if deployment.namespace == NAMESPACE
+            && id.run == RUN
+            && !invocation.ordinary
+            && !invocation.once_only
+            && !invocation.protected
+            && invocation.invocation.loss_policy == LossPolicy::Hold
+        {
+            ordinary_assets::read(tx, id)?
+        } else {
+            None
+        };
+        if (route == Evidence::VerifiedLocalAsset) != (asset.is_some() && bundle.is_some()) {
+            return Err(Rejection::Conflict.into());
+        }
+        let object_plan = if let Some(contract) = &asset {
+            validate(ordinary)?;
+            ordinary_assets::validate_completion(
+                tx,
+                deployment,
+                contract,
+                completion,
+                bundle,
+                route == Evidence::VerifiedLocalAsset,
+            )?;
+            true
+        } else {
+            ordinary_object::validate_completion(
+                tx, deployment, invocation, completion, bundle, ordinary,
+            )?
+        };
         if let Some(head) = materialization_head {
             use preview_materialization::Role;
             let role = if route == Evidence::VerifiedLocalMixed {

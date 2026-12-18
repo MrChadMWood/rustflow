@@ -80,6 +80,40 @@ Focused checks are
 `tests/installed/ordinary_multi_materialization.py` covers the installed
 journey on both backends.
 
+### Ordinary run asset outputs (R32-A adjustment 4)
+
+An ordinary local preview graph (`local-preview-v1`) may contain tasks that
+record declared assets. Each such task pins its own `AssetOutputContract`
+(`flow_model::result_bundle`, format `asset-output-contract-v1`) in
+`invocation.required_outputs`, with `output_contract` set to the pin's digest
+and declared writes covering every declared slot. The slots reuse the
+standalone route's binding/coordinate derivation (`PreviewMaterialization::
+ordinary_contract`), bound to the ordinary run. Other tasks keep the graph's
+shared object-descriptor or local-bytes contract, so no DDL or format change is
+needed; the pin is recognized by its JSON prefix and re-verified (digest, route
+shape, write scope) on every read. Submission (`submit_local_asset_plan`,
+`verify_local_asset_plan`) is fresh, Hold-only and retry-free for recording
+tasks; placement, links, joins, cutoffs, deferral, named returns and once
+scopes refuse such a graph.
+
+Acceptance (`complete_local_materializations` on SQLite,
+`Acceptance::complete_preview_asset_outputs` on PostgreSQL) verifies every
+referenced blob durable in the local CAS before one transaction accepts the
+outcome, materializations and check results. `AssetOutputContract::matches`
+requires every slot unless the pin is subset-capable (then any nonempty
+subset), no returned value, and exactly one check result per declared check on
+each produced output whose subject is that output's materialization under the
+completing commit. Any verdict, including `NotRun` for an unreported check, is
+evidence only. Object and scalar tasks in the same graph still must not
+propose outputs. The snapshot reports accepted tasks as
+`TaskState::AssetSucceeded`, and nothing takes a data input from them.
+
+Focused checks are `native_task::ordinary_assets::tests` (SQLite),
+`result_bundle::asset_outputs::tests` (flow-model) and the ignored
+`flow-store-postgres --test ordinary_assets_postgres` cases registered in
+`tools/native_postgres_cases.py`. `tests/installed/ordinary_asset_run.py`
+covers the installed journey on both backends.
+
 ### Stock SQLite keyed child admission (R32-S18)
 
 `submit_local_keyed_child_plan` installs one unconfigured stock producer and

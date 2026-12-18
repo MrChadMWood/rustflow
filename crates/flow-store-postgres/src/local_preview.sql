@@ -5,8 +5,10 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
        t.state = 'retry_scheduled' AS scheduled, t.retry_recorded_ms, t.retry_eligible_ms,
        r.state = 'retry_scheduled' AS prior_scheduled, r.retry_recorded_ms AS prior_recorded_ms,
        r.retry_eligible_ms AS prior_eligible_ms,
-       CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL AND NOT a.named_bundle THEN 512 ELSE $7::int END
+       CASE WHEN octet_length(a.bundle) <= CASE WHEN starts_with(i.required_outputs, $11::text) THEN $12::int
+                                                WHEN $6::text IS NULL AND NOT a.named_bundle THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
+       coalesce(starts_with(i.required_outputs, $11::text), false) AS asset,
        i.output_contract = $5 AS artifacts, i.checkpoint_v1, j.rule AS terminal_rule,
        t.preview_completion IS NOT NULL AS prepared_completion,
        (f.state IS NOT DISTINCT FROM 'deferred' OR EXISTS (
@@ -17,6 +19,8 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
         AND i.named_only = (i.task IS NOT DISTINCT FROM $10::text)
         AND i.named_only = (i.named_returns IS NOT NULL)
         AND CASE WHEN i.named_only THEN true
+                 -- An ordinary asset task's own digest is checked with its retained pin.
+                 WHEN starts_with(i.required_outputs, $11::text) THEN true
                                          WHEN $6 IS NULL THEN i.output_contract IN ($1, $5)
                                          ELSE i.output_contract = $6 END
         AND (NOT i.retry_safe OR (
@@ -39,9 +43,21 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                     WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task) AND d.kind = 'asset')
                 AND i.scope_count = (SELECT count(*) FROM flow_native_v1.declared_write d
                     WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task))
+            -- An ordinary asset task in a fresh unconfigured graph declares
+            -- every slot of its pin as a whole-asset scope; no other route.
+            WHEN starts_with(i.required_outputs, $11::text) THEN
+                i.scope_count > 0 AND $4::bigint IS NULL AND i.placement IS NULL
+                AND NOT i.retry_safe AND i.epoch <= 1
+                AND i.ordinary_retry_delay_ms IS NULL AND i.deadline_at_ms IS NULL
+                AND NOT i.checkpoint_v1 AND NOT i.named_only AND i.named_returns IS NULL
+                AND i.scope_count = (SELECT count(*) FROM flow_native_v1.declared_write d
+                    WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task) AND d.kind = 'asset')
+                AND i.scope_count = (SELECT count(*) FROM flow_native_v1.declared_write d
+                    WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task))
             ELSE i.scope_count = 0 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
                         WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) END
-        AND i.protected_binding IS NULL AND i.required_outputs IS NULL
+        AND i.protected_binding IS NULL
+        AND (i.required_outputs IS NULL OR starts_with(i.required_outputs, $11::text))
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch
         AND (i.deadline_at_ms IS NULL OR (i.deadline_at_ms > 0 AND (
@@ -67,7 +83,8 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                  OR h.placement_revision > $4::bigint OR h.dispatch_gate IS NOT NULL
                  OR h.id !~ '^[a-zA-Z0-9_.:-]{1,128}$' OR h.worker !~ '^[a-zA-Z0-9_.:-]{1,128}$'
                  OR h.deadline_ms <= 0 OR h.deadline_ms > i.deadline_at_ms
-                 OR (NOT i.once_only AND EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
+                 OR (NOT i.once_only AND NOT coalesce(starts_with(i.required_outputs, $11::text), false)
+                     AND EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
                             WHERE (r.run, r.revision, r.task, r.epoch) = (h.run, h.revision, h.task, h.epoch)))
                  OR EXISTS (SELECT 1 FROM flow_native_v1.protected_key k
                             WHERE (k.run, k.revision, k.task, k.epoch) = (h.run, h.revision, h.task, h.epoch))

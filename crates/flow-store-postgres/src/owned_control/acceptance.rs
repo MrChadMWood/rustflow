@@ -358,6 +358,78 @@ impl Acceptance {
         })
     }
 
+    /// Accept one ordinary asset task's local materializations and check
+    /// verdicts. Every referenced blob is verified durable in the trusted
+    /// runner's local CAS (at most 64 KiB in total, before
+    /// `verification_deadline`) outside SQL; the exact envelope is then
+    /// retained on the live fence and accepted atomically against the
+    /// task's retained [`AssetOutputContract`] under `completion.commit`:
+    /// exact declared slots and completeness, and verdicts for exactly the
+    /// declared checks of this commit's own outputs. Failures use the
+    /// graph's existing inline or object failure routes. Object and scalar
+    /// tasks cannot propose outputs here.
+    ///
+    /// [`AssetOutputContract`]: flow_model::result_bundle::AssetOutputContract
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn complete_preview_asset_outputs(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &flow_store::native_artifacts::LocalArtifacts,
+        verification_deadline: Instant,
+        io_deadline: impl Fn() -> Instant,
+    ) -> Result<Receipt, Error> {
+        let prepared = checkpoint::prepare_preview_asset(completion, bundle)?;
+        let references = ordinary_assets::local_outputs(bundle).ok_or(Rejection::Invalid)?;
+        // Refuse a non-asset task, another commit's subjects or an
+        // incomplete batch before any blob I/O.
+        self.0.snapshot(io_deadline(), |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            let contract = ordinary_assets::read(tx, &completion.fence.invocation)?
+                .ok_or(Rejection::Conflict)?;
+            if !ordinary_assets::matches_success(&contract, bundle, &completion.commit) {
+                return Err(Rejection::Conflict.into());
+            }
+            Ok(())
+        })?;
+        let mut remaining = ordinary_assets::MAX_OUTPUT_BYTES;
+        for reference in references {
+            remaining = remaining
+                .checked_sub(reference.byte_count())
+                .ok_or(Rejection::Conflict)?;
+            cas.verify_durable(reference, reference.byte_count(), verification_deadline)
+                .map_err(Error::Artifact)?;
+        }
+        self.0.command(io_deadline(), |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            prepared.retain_preview(tx, deployment)
+        })?;
+        self.0
+            .command(io_deadline(), |tx, deployment| {
+                local_preview::require_preview(tx, deployment)?;
+                prepared.decide(tx, deployment)
+            })
+            .map_err(after_preparation)
+    }
+
+    /// Read-only reconciliation of an asset task's original receipt and
+    /// canonical bundle on an independently attached owner. It reads no
+    /// blob and cannot accept a missing result.
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn lookup_preview_asset_outputs(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        deadline: Instant,
+    ) -> Result<Option<Receipt>, Error> {
+        checkpoint::prepare_preview_asset(completion, bundle)?;
+        self.0.snapshot(deadline, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            ordinary_assets::read(tx, &completion.fence.invocation)?.ok_or(Rejection::Conflict)?;
+            checkpoint::lookup_preview_result(tx, deployment, completion, Some(bundle))
+        })
+    }
+
     #[cfg(all(target_os = "linux", feature = "unix-control"))]
     pub fn complete_preview_named(
         &mut self,

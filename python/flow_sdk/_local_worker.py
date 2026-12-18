@@ -17,6 +17,7 @@ from inspect import Parameter, signature
 
 from . import _local_object
 from .local import (
+    AssetResult,
     COMPLETED_EMPTY,
     RetryTask,
     _ARTIFACT_LIMIT,
@@ -488,6 +489,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         if message["task"] != producer["name"]:
             raise ValueError("completed-empty worker request does not match local plan")
         return code, producer["name"], {}, False, False, None, None, True
+    recorded = message.pop("recorded_assets", None)
     artifacts = message.pop("artifacts", False)
     object_io = message.pop("object_io", _NO_OBJECT_IO)
     checkpoint = message.pop("object_checkpoint", _NO_CHECKPOINT)
@@ -550,6 +552,8 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
             collect_yields = True
         elif artifacts or materialization_assets is not None:
             raise ValueError("semantic yield followers require ordinary scalar requests")
+    if recorded is not None or any("record_assets" in options for options in tasks.values()):
+        recorded = _recorded_request(recorded, tasks, name, parameter, materialization_assets)
     if _has_objects(tasks.values()):
         if artifacts or parameter is not None or materialization_assets is not None:
             raise ValueError("invalid route for object worker request")
@@ -559,7 +563,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         if checkpoint is not _NO_CHECKPOINT:
             staging["checkpoint"] = None if checkpoint == "first" else checkpoint_bytes(checkpoint)
         retry_enabled = "retry" in tasks[name]
-        return code, name, inputs, retry_enabled, False, None, None, False, None, staging, stages
+        return code, name, inputs, retry_enabled, False, recorded, None, False, None, staging, stages
     if object_io is not _NO_OBJECT_IO or checkpoint is not _NO_CHECKPOINT:
         raise ValueError("object worker request needs an object plan")
     if artifacts:
@@ -609,7 +613,76 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         materialization_assets = _YieldSlots(materialization_assets)
     if mapped_slots is not None:
         materialization_assets = _MappedSlots(mapped_slots)
+    if recorded is not None:
+        materialization_assets = recorded
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
+
+
+class _Recorded(tuple):
+    """A validated ``record_assets`` request: (declared keys, subset, check names)."""
+
+
+def _recorded_request(recorded, tasks, name, parameter, materialization_assets):
+    """Match a recorded-asset request with the exact plan declaration.
+
+    A task declaring ``record_assets`` is only ever run with its request, and a
+    request never names any other task.
+    """
+    options = tasks.get(name)
+    if options is None or ("record_assets" in options) != (recorded is not None):
+        raise ValueError("recorded-asset request does not match local plan")
+    if recorded is None:
+        return None
+    if (
+        type(recorded) is not dict
+        or recorded.keys() != {"assets", "subset", "checks"}
+        or parameter is not None
+        or materialization_assets is not None
+        or recorded["assets"] != options["assets"]
+        or recorded["subset"] is not ("subsettable" in options)
+        or recorded["checks"] != sorted(options.get("checks", {}))
+    ):
+        raise ValueError("recorded-asset request does not match local plan")
+    checks = {check: spec["asset"] for check, spec in options.get("checks", {}).items()}
+    return _Recorded((tuple(options["assets"]), recorded["subset"], checks))
+
+
+_VERDICTS = {True: "pass", False: "fail", "error": "error"}
+
+
+def _recorded_reply(value, recorded):
+    assets, subset, checks = recorded
+    if type(value) is AssetResult:
+        outputs, verdicts = value.outputs, value.checks
+    else:
+        outputs, verdicts = value, {}
+    if type(outputs) is bytes and len(assets) == 1:
+        outputs = {assets[0]: outputs}
+    if type(outputs) is not dict or type(verdicts) is not dict:
+        return {"version": 1, "status": "failed"}
+    # Validate and serialize the same entries even if task code retains them.
+    outputs, verdicts = outputs.copy(), verdicts.copy()
+    if (
+        not outputs
+        or any(type(key) is not str or type(data) is not bytes for key, data in outputs.items())
+        or not outputs.keys() <= set(assets)
+        or (not subset and outputs.keys() != set(assets))
+        or sum(map(len, outputs.values())) > _ARTIFACT_LIMIT
+        or any(
+            type(check) is not str or check not in checks or checks[check] not in outputs
+            or (type(verdict) is not bool and verdict != "error")
+            for check, verdict in verdicts.items()
+        )
+    ):
+        return {"version": 1, "status": "failed"}
+    reply = {
+        "version": 1,
+        "status": "succeeded",
+        "recorded": {key: {"bytes_hex": outputs[key].hex()} for key in sorted(outputs)},
+    }
+    if verdicts:
+        reply["checks"] = {check: _VERDICTS[verdicts[check]] for check in sorted(verdicts)}
+    return reply
 
 
 _MAX_MAPPED_DAYS = 31
@@ -891,6 +964,8 @@ def _execute(
         reply = cooperative_reply(value, first=object_io["checkpoint"] is None)
         if reply is not None:
             return reply
+    if type(materialization_assets) is _Recorded:
+        return _recorded_reply(value, materialization_assets)
     named_outputs = admitted_outputs if admitted_outputs is not None else (object_io or {}).get("outputs")
     if named_outputs is not None:
         if type(value) is not dict or value.keys() != named_outputs.keys():
