@@ -79,6 +79,7 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.postgres("ordinary_placed_json_cancel"), journeys)
         self.assertIn(qualify.journey("ordinary_placed_json_retry"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_retry"), journeys)
+        self.assertIn(qualify.journey("ordinary_postgres_s3_objects"), journeys)
         self.assertIn(
             qualify.journey("ordinary_placed_upstream", "--retry", name="sqlite-placed-retry-ancestry"),
             journeys,

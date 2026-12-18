@@ -796,6 +796,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn storage_choice_is_part_of_the_pinned_output_contract() {
+        let objects = ObjectPlan {
+            outputs: BTreeMap::from([(
+                "producer".into(),
+                ObjectCodec {
+                    id: CodecId::Json,
+                    version: 1,
+                    max_bytes: 64,
+                    module: None,
+                },
+            )]),
+        };
+        let local =
+            PostgresTasks::managed_output_contract(&objects, ManagedObjectStorage::LocalCas);
+        let s3 =
+            PostgresTasks::managed_output_contract(&objects, ManagedObjectStorage::VersionedS3);
+        // A run cannot be resumed against the other storage, nor adopted by
+        // the untagged operator S3 plan.
+        assert_ne!(local, s3);
+        assert_ne!(s3, objects.digest());
+        assert_eq!(local, PostgresTasks::local_json_output_contract(&objects));
+        let bytes = encode(&objects, Storage::ConfiguredS3).unwrap();
+        assert!(bytes.starts_with(CONFIGURED_S3_PLAN_TAG));
+        assert_eq!(plan_digest(&objects, Storage::ConfiguredS3, &bytes), s3);
+        assert!(Storage::ConfiguredS3.runner_managed() && !Storage::SharedS3.runner_managed());
+    }
+
+    #[test]
     fn shared_deadline_pins_allow_mixed_and_past_cutoffs_but_not_retry() {
         let deployment = Deployment {
             namespace: NAMESPACE.into(),
@@ -845,7 +873,7 @@ mod tests {
             invocation.output_contract = PostgresTasks::local_json_output_contract(&objects);
             invocation
         });
-        let mut local_tasks = local_invocations
+        let local_tasks = local_invocations
             .each_ref()
             .map(|invocation| PreviewSubmission {
                 invocation,
@@ -902,10 +930,40 @@ mod tests {
             ),
             Err(Error::Rejected(Rejection::Invalid))
         ));
-        local_tasks[0].retry = Some(RetryPolicy::fixed(1));
-        assert!(ObjectPlanPins::placed_local_json(&deployment, &local_tasks, &objects).is_ok());
-        assert!(ObjectPlanPins::local_json(&deployment, &local_tasks, &objects).is_err());
-        local_tasks[0].retry.as_mut().unwrap().max_retries = 2;
-        assert!(ObjectPlanPins::placed_local_json(&deployment, &local_tasks, &objects).is_err());
+        // Configured S3 storage has exactly the local route's retry rules,
+        // and each storage accepts only its own pinned output contract.
+        for (storage, other) in [
+            (
+                ManagedObjectStorage::LocalCas,
+                ManagedObjectStorage::VersionedS3,
+            ),
+            (
+                ManagedObjectStorage::VersionedS3,
+                ManagedObjectStorage::LocalCas,
+            ),
+        ] {
+            let pinned = invocations.clone().map(|mut invocation| {
+                invocation.output_contract =
+                    PostgresTasks::managed_output_contract(&objects, storage);
+                invocation
+            });
+            let mut tasks = pinned.each_ref().map(|invocation| PreviewSubmission {
+                invocation,
+                predecessors: &[],
+                retry: Some(RetryPolicy::fixed(1)),
+            });
+            tasks[1].retry = None;
+            assert!(
+                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_ok()
+            );
+            assert!(
+                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, other).is_err()
+            );
+            assert!(ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_err());
+            tasks[0].retry.as_mut().unwrap().max_retries = 2;
+            assert!(
+                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_err()
+            );
+        }
     }
 }

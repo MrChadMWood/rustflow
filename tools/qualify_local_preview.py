@@ -549,6 +549,7 @@ JOURNEYS = (
                     "ordinary_postgres_named_json",
                     "ordinary_postgres_named_recovery",
                     "ordinary_postgres_placed_json_retry",
+                    "ordinary_postgres_s3_objects",
                     "ordinary_postgres_placed_json_renewal",
                     "ordinary_postgres_placed_json_recovery",
                     "ordinary_postgres_linked_json_recovery",

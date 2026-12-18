@@ -13,6 +13,12 @@ pub struct CompletionDeadlines {
     pub acceptance: Instant,
 }
 
+/// Reads one exact accepted reference (with a byte limit, before the
+/// deadline) and checks its digest and size outside SQL.
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+pub type ManagedObjectVerifier<'a> = dyn Fn(&flow_model::artifact_ref::ArtifactRef, u64, Instant) -> Result<(), flow_model::Error>
+    + 'a;
+
 impl Acceptance {
     /// See [`Control::round_trips`].
     #[doc(hidden)]
@@ -241,14 +247,7 @@ impl Acceptance {
         &mut self,
         completion: &Completion,
         bundle: &ResultBundle,
-        (verify, byte_limit): (
-            &dyn Fn(
-                &flow_model::artifact_ref::ArtifactRef,
-                u64,
-                Instant,
-            ) -> Result<(), flow_model::Error>,
-            u64,
-        ),
+        (verify, byte_limit): (&ManagedObjectVerifier<'_>, u64),
         placed: bool,
         artifact_deadline: Instant,
         sql_deadline: impl Fn() -> Instant,

@@ -263,6 +263,43 @@ class ObjectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max_attempts"):
             local._run_request(self.source, self.db, 1, max_attempts=1, **opts)
 
+    def test_object_store_passes_only_a_path_and_accepts_only_pinned_s3_references(self):
+        config = self.root / "store.json"
+        with patch.object(local, "environment", side_effect=AssertionError):
+            for command in ("run", "resume"):
+                args, frame = local._run_request(
+                    self.source, None, 1, postgres=True, object_store=config, command=command,
+                )
+                self.assertEqual(args[:4], [command, "--postgres", "--object-store", str(config)])
+                self.assertNotIn("--artifact-root", args)
+                self.assertIs(json.loads(frame)["artifacts"], True)
+                for extra in ({"artifact_root": self.root}, {"max_attempts": 1},
+                              {"postgres": False, "db": self.db}):
+                    request = {"postgres": True, "object_store": config, "command": command, **extra}
+                    db = request.pop("db", None)
+                    with self.assertRaisesRegex(ValueError, "object_store requires"):
+                        local._run_request(self.source, db, 1, **request)
+        with patch.object(local, "_native", return_value=SimpleNamespace(returncode=0)) as native:
+            self.assertEqual(_local_cli.main([
+                "resume", str(self.source), "--postgres", "--object-store", str(config),
+            ]), 0)
+            argv = native.call_args.args[0][0]
+            self.assertEqual(argv[argv.index("--object-store") + 1], str(config))
+        digest = "sha256:" + "a" * 64
+        local_ref = {"format": "artifact-ref-v1", "backend": "local",
+                     "workspace_id": "workspace:r128:" + "0" * 32, "blob_digest": digest,
+                     "byte_count": "3"}
+        s3_ref = {**local_ref, "backend": "s3", "bucket": "flow-objects", "version_id": "v-1"}
+        local._check_artifact(local_ref)
+        local._check_artifact(s3_ref, s3=True)
+        for bad in (local_ref, {**s3_ref, "version_id": "null"}, {**s3_ref, "version_id": ""},
+                    {**s3_ref, "bucket": "Bad_Bucket"}, {**s3_ref, "backend": "local"},
+                    {key: value for key, value in s3_ref.items() if key != "version_id"}):
+            with self.assertRaises(ValueError):
+                local._check_artifact(bad, s3=True)
+        with self.assertRaises(ValueError):
+            local._check_artifact(s3_ref)
+
     def test_managed_task_classifies_only_its_declared_body_retry(self):
         source = _SOURCE.replace(
             _IMPORT, "from flow_sdk.local import RetryTask, task\n"
