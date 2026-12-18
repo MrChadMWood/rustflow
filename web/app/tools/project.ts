@@ -1,6 +1,6 @@
-// Project a simulated deployment (tools/sim.ts) into a rustflow.read/1 export.
+// Project a simulated deployment (tools/sim.ts) into a rustflow.read/2 export.
 // This mirrors what the native projector is expected to emit for the full
-// beta contract (docs/formats/read-model-v1.md); fields RustFlow does not
+// beta contract (docs/formats/read-model-v2.md); fields RustFlow does not
 // record today are produced here so the UI can be exercised against the
 // whole contract. Real exports are tested separately.
 import { ExportWriter, iso, type ContentRef } from "./export-writer.ts";
@@ -155,6 +155,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   }
 
   // ------------------------------------------------------------------ tasks
+  w.boundary();
   const attemptsByTask = new Map<string, SimAttempt[]>();
   for (const a of sim.attempts) (attemptsByTask.get(a.task) ?? attemptsByTask.set(a.task, []).get(a.task)!).push(a);
   const taskRows = sim.tasks.map(t => {
@@ -170,7 +171,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   });
 
   // --------------------------------------------------- runs and invocations
-  const invocationRows: J[] = [];
+  w.boundary();
   const runRows: J[] = [];
   const runsNewest = sim.runs.slice().sort((a, b) => b.created - a.created);
   const matsByAttempt = new Map<SimAttempt, SimMat[]>();
@@ -202,9 +203,9 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
             materializations: w.relation(iref, "materializations", tries.flatMap(a => (matsByAttempt.get(a) ?? []).map(matJson)), REL),
           },
         };
-        addIndex("invocations", `${last.task}/${r.id}`, iref, w.resource(data));
-        invocationRows.push(data);
-        invRefs.push(iref);
+        // Invocations are rows of their run's invocations relation (no
+        // top-level collection or index): they share the run's pack.
+        invRefs.push(data);
       }
     }
     const started = atts.map(a => a.started ?? a.ready);
@@ -227,6 +228,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   }
 
   // ---------------------------------------------------------------- workers
+  w.boundary();
   const attemptsByWorker = new Map<string, SimAttempt[]>();
   for (const a of sim.attempts) if (a.worker) (attemptsByWorker.get(a.worker.incarnation) ?? attemptsByWorker.set(a.worker.incarnation, []).get(a.worker.incarnation)!).push(a);
   const workerRows = sim.workers.map(x => {
@@ -294,15 +296,16 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   edges.sort((a, b) => ((a.id as string) < (b.id as string) ? -1 : 1));
 
   // ------------------------------------------------------------ collections
-  const put = (name: string, rows: J[]) => { collections[name] = w.paged({ collection: name }, rows, PAGE); };
+  w.boundary();
+  // Each collection starts its own pack, so a small collection the shell
+  // lists (holds, automations) never shares a pack with a large one.
+  const put = (name: string, rows: J[]) => { w.boundary(); collections[name] = w.paged({ collection: name }, rows, PAGE); };
   const deployment = { type: "deployment", id: inc, namespace: sim.namespace, backend: sim.backend, active: true, links: { runs: w.relation(dep, "runs", runsNewest.map(r => runRef(r.id)), 500) } };
   addIndex("deployments", inc, dep, w.resource(deployment));
   put("deployments", [deployment]);
   put("assets", assetRows);
   put("tasks", taskRows);
   put("runs", runRows);
-  if (!opt.lean) put("invocations", invocationRows);
-  put("attempts", sim.attempts.slice().sort(byNewest).map(a => attemptRows.get(a)!));
   put("workers", workerRows);
   put("materializations", realMats.map(matJson));
   put("coverage_records", coverageRecs.map(matJson));
@@ -314,6 +317,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   put("lineage_edges", edges);
 
   // ---------------------------------------------------------------- derived
+  w.boundary();
   const idIndex: Record<string, unknown> = {};
   for (const [c, rows] of Object.entries(index)) idIndex[c] = w.idIndex(c, rows, SHARD);
   // Search: two-character prefix shards over every term of every document.
@@ -423,7 +427,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   };
 
   const root = {
-    type: "export", id: sim.generation, format: { name: "rustflow.read", version: "1.0" }, namespace: sim.namespace,
+    type: "export", id: sim.generation, format: { name: "rustflow.read", version: "2.0" }, namespace: sim.namespace,
     captured_at: iso(sim.cut), published_at: iso(sim.published), previous_generation: sim.previousGeneration,
     window: { from: iso(sim.start), to: iso(sim.cut) },
     cut: { kind: "selected_native_sha256", digest: digest(sim.generation + "|cut"), sources: [{
@@ -439,5 +443,5 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
     collections, derived: { id_index: idIndex, search, facets, lineage, rollups },
   };
   w.finish(root);
-  return { files: w.files, bytes: w.bytes, maxFile: w.maxFile, generation: sim.generation };
+  return { files: w.files, bytes: w.bytes, rawBytes: w.rawBytes, bodies: w.bodies, maxFile: w.maxFile, maxPack: w.maxPack, generation: sim.generation };
 }

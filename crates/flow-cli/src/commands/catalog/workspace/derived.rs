@@ -2,7 +2,7 @@
 //! asset facets, lineage adjacency, rollups and per-asset summaries. They
 //! are never authority; a reader can recompute every value from the
 //! canonical collections, and each names what it was derived from.
-use super::files::Files;
+use super::files::{BodyId, Files, cursor};
 use super::{Src, asset_ref, instant, task_ref, worker_ref};
 use flow_model::Error;
 use serde_json::{Map, Value, json};
@@ -40,12 +40,20 @@ pub(super) struct AssetFacts {
     pub(super) materializations: usize,
 }
 
-pub(super) struct Inputs<'a> {
+/// An exported asset and its computed status.
+pub(super) struct AssetRow {
+    pub(super) data: Value,
+    pub(super) status: Value,
+}
+
+pub(super) struct Inputs<'a, 'l> {
     pub(super) srcs: &'a [Src<'a>],
-    pub(super) assets: &'a [AssetFacts],
+    pub(super) assets: &'a [AssetRow],
     pub(super) tasks: &'a [Value],
-    pub(super) runs: &'a [Value],
-    pub(super) lineage: &'a [Value],
+    /// Exported runs as (source, run index).
+    pub(super) runs: &'a [(usize, usize)],
+    /// Every lineage edge, generated once.
+    pub(super) lineage: &'l mut dyn Iterator<Item = Result<Value, Error>>,
     pub(super) open_work: &'a [(usize, usize)],
     pub(super) attempt_order: &'a [(Option<i64>, usize, usize)],
 }
@@ -128,7 +136,7 @@ pub(super) fn asset_summary(
     asset: &Value,
     relations: &[(&str, &Vec<Value>)],
     status: Value,
-) -> Result<Value, Error> {
+) -> Result<BodyId, Error> {
     let share = SUMMARY_BYTES / relations.len().max(1);
     let mut out = Map::new();
     for (name, rows) in relations {
@@ -189,19 +197,43 @@ fn search_terms(name: &str) -> Vec<String> {
     terms
 }
 
-fn refine(prefix: String, docs: Vec<&Value>, out: &mut Vec<(String, Vec<Value>)>) {
+/// One search document: its terms and its serialized body (which repeats
+/// the terms). Kept serialized, about 200 bytes a run, so 100,000 run
+/// documents stay small while shards are formed.
+struct Doc {
+    terms: Vec<String>,
+    body: Box<str>,
+}
+
+impl Doc {
+    fn new(value: &Value) -> Result<Self, Error> {
+        let terms = value["terms"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let body = serde_json::to_string(value).map_err(|_| super::INVALID)?;
+        Ok(Self {
+            terms,
+            body: body.into_boxed_str(),
+        })
+    }
+}
+
+fn refine<'d>(prefix: String, docs: Vec<&'d Doc>, out: &mut Vec<(String, Vec<&'d Doc>)>) {
     if docs.len() <= SEARCH_SHARD_DOCS {
-        out.push((prefix, docs.into_iter().cloned().collect()));
+        out.push((prefix, docs));
         return;
     }
     let n = prefix.chars().count() + 1;
-    let mut sub = BTreeMap::<String, Vec<&Value>>::new();
+    let mut sub = BTreeMap::<String, Vec<&Doc>>::new();
     let mut short = Vec::new();
     for d in docs {
-        let terms = d["terms"].as_array().into_iter().flatten();
         let mut prefixes = BTreeSet::new();
-        for t in terms.filter_map(Value::as_str) {
-            if t == prefix {
+        for t in &d.terms {
+            if *t == prefix {
                 short.push(d);
             }
             if t.starts_with(&prefix) && t.chars().count() >= n {
@@ -216,7 +248,7 @@ fn refine(prefix: String, docs: Vec<&Value>, out: &mut Vec<(String, Vec<Value>)>
     // A term shared by more documents than a shard holds is too common to
     // index; those documents stay findable by their other terms.
     if !short.is_empty() && short.len() <= SEARCH_SHARD_DOCS {
-        out.push((prefix, short.into_iter().cloned().collect()));
+        out.push((prefix, short));
     }
     for (p, ds) in sub {
         refine(p, ds, out);
@@ -227,37 +259,35 @@ fn refine(prefix: String, docs: Vec<&Value>, out: &mut Vec<(String, Vec<Value>)>
 /// `derived` object.
 pub(super) fn project(
     files: &mut Files,
-    inputs: &Inputs<'_>,
+    inputs: &mut Inputs<'_, '_>,
     id_index: Map<String, Value>,
 ) -> Result<Value, Error> {
     // Search over assets, tasks, exported runs, workers and automations.
-    let mut docs = Vec::new();
+    let mut docs: Vec<Doc> = Vec::new();
     for facts in inputs.assets {
         let id = facts.data["id"].as_str().unwrap_or_default();
-        docs.push(
-            json!({"ref":asset_ref(id),"title":id,"detail":"asset","terms":search_terms(id)}),
-        );
+        docs.push(Doc::new(
+            &json!({"ref":asset_ref(id),"title":id,"detail":"asset","terms":search_terms(id)}),
+        )?);
     }
     for task in inputs.tasks {
         let id = task["id"].as_str().unwrap_or_default();
         let inc = task["deployment"]["id"].as_str().unwrap_or_default();
-        docs.push(
-            json!({"ref":task_ref(inc, id),"title":id,"detail":format!("task · {inc}"),
+        docs.push(Doc::new(
+            &json!({"ref":task_ref(inc, id),"title":id,"detail":format!("task · {inc}"),
             "terms":search_terms(id)}),
-        );
+        )?);
     }
-    for run in inputs.runs {
+    for &(si, ri) in inputs.runs {
         // Only the whole run ID is a term: generated IDs share their
         // leading words, which would put every run behind one prefix.
-        let id = run["id"].as_str().unwrap_or_default();
-        let detail = match run["status"].as_str() {
-            Some(status) => format!("run · {status}"),
-            None => "run".to_owned(),
-        };
-        docs.push(
-            json!({"ref":{"type":"run","id":id,"deployment":run["deployment"]["id"]},
-            "title":id,"detail":detail,"terms":[id.to_lowercase()]}),
-        );
+        let src = &inputs.srcs[si];
+        let run = &src.runs[ri];
+        docs.push(Doc::new(
+            &json!({"ref":{"type":"run","id":run.name,"deployment":src.inc},
+            "title":run.name,"detail":format!("run · {}", run.status),
+            "terms":[run.name.to_lowercase()]}),
+        )?);
     }
     for src in inputs.srcs {
         for w in &src.s.workers {
@@ -268,25 +298,23 @@ pub(super) fn project(
             }
             terms.sort();
             terms.dedup();
-            docs.push(
-                json!({"ref":worker_ref(src.inc, &w.incarnation),"title":w.logical_id,
+            docs.push(Doc::new(
+                &json!({"ref":worker_ref(src.inc, &w.incarnation),"title":w.logical_id,
                 "detail":format!("worker · {}", w.incarnation),"terms":terms}),
-            );
+            )?);
         }
         for t in src.s.triggers.iter().filter(|t| t.kind.is_some()) {
-            docs.push(
-                json!({"ref":{"type":"automation","id":t.key,"deployment":src.inc},
+            docs.push(Doc::new(
+                &json!({"ref":{"type":"automation","id":t.key,"deployment":src.inc},
                 "title":t.key,"detail":t.kind,"terms":search_terms(&t.key)}),
-            );
+            )?);
         }
     }
-    let mut shards = BTreeMap::<String, Vec<&Value>>::new();
+    let mut shards = BTreeMap::<String, Vec<&Doc>>::new();
     for d in &docs {
-        let prefixes: BTreeSet<String> = d["terms"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+        let prefixes: BTreeSet<String> = d
+            .terms
+            .iter()
             .filter(|t| t.chars().count() >= 2)
             .map(|t| t.chars().take(2).collect())
             .collect();
@@ -304,15 +332,17 @@ pub(super) fn project(
         let reference = files.derived(
             "search",
             json!(["assets", "tasks", "runs", "workers", "automations"]),
-            json!(ds),
+            ds.iter()
+                .map(|d| serde_json::from_str::<Value>(&d.body).map_err(|_| super::INVALID))
+                .collect::<Result<Value, Error>>()?,
             &[("prefix", json!(prefix))],
         )?;
-        search_shards.push(json!({"prefix":prefix,"ref":reference}));
+        search_shards.push(json!({"prefix":prefix,"ref":cursor(reference)}));
     }
     let search = json!({"covers":["asset","task","run","worker","automation"],"prefix_length":2,
         "shards":search_shards});
     // Asset status and facets.
-    let mut status: Vec<Value> = inputs.assets.iter().map(asset_status).collect();
+    let mut status: Vec<Value> = inputs.assets.iter().map(|a| a.status.clone()).collect();
     let rank = |h: &Value| {
         SEVERITY
             .iter()
@@ -339,8 +369,8 @@ pub(super) fn project(
             *fields.entry(field).or_default().entry(value).or_default() += 1;
         }
     }
-    let facets = json!({"assets":files.derived("facets", json!(["assets"]),
-        json!({"collection":"assets","fields":fields}), &[])?});
+    let facets = json!({"assets":cursor(files.derived("facets", json!(["assets"]),
+        json!({"collection":"assets","fields":fields}), &[])?)});
     // Lineage adjacency at task and asset grain: invocation edges collapse
     // to task-to-task edges per deployment and layer.
     let mut nodes = Vec::new();
@@ -357,7 +387,8 @@ pub(super) fn project(
         );
     }
     let mut edges = BTreeMap::<String, Value>::new();
-    for e in inputs.lineage {
+    for e in &mut *inputs.lineage {
+        let e = e?;
         let collapse = |r: &Value| match r["type"].as_str() {
             Some("invocation") => task_ref(
                 r["deployment"].as_str().unwrap_or_default(),
@@ -397,7 +428,7 @@ pub(super) fn project(
         1,
         |i| Ok(segments[i].clone()),
     )?;
-    let lineage = json!({"first":lineage_first,"total":segments.len()});
+    let lineage = json!({"first":cursor(lineage_first),"total":segments.len()});
     // Rollups from recorded instants only; without lifecycle records they
     // are empty rather than invented.
     let mut task_daily =
@@ -464,24 +495,33 @@ pub(super) fn project(
     }
     let mut run_daily =
         BTreeMap::<(String, String), (usize, BTreeMap<String, usize>, usize, i64)>::new();
-    for run in inputs.runs {
-        let Some(created) = run["created_at"].as_str() else {
+    for &(si, ri) in inputs.runs {
+        let src = &inputs.srcs[si];
+        let run = &src.runs[ri];
+        let Some(created) = run.created else {
             continue;
         };
-        let job = run["trigger"]["source"]["id"]
-            .as_str()
-            .unwrap_or(AD_HOC_JOB)
-            .to_owned();
-        let row = run_daily
-            .entry((job, created[..10].to_owned()))
-            .or_default();
+        // Runs group by the automation that started them (as the run's
+        // trigger names it), else ad hoc.
+        let job = src
+            .s
+            .trigger_runs
+            .get(run.name)
+            .filter(|key| {
+                src.s
+                    .triggers
+                    .iter()
+                    .any(|t| &t.key == *key && t.kind.is_some())
+            })
+            .map_or(AD_HOC_JOB.to_owned(), Clone::clone);
+        let row = run_daily.entry((job, day(created)?)).or_default();
         row.0 += 1;
-        *row.1
-            .entry(run["status"].as_str().unwrap_or("unknown").to_owned())
-            .or_default() += 1;
-        if let Some(d) = run["duration_ms"].as_i64() {
+        *row.1.entry(run.status.to_owned()).or_default() += 1;
+        if let (Some(from), Some(to)) = (run.started, run.finished)
+            && to >= from
+        {
             row.2 += 1;
-            row.3 += d;
+            row.3 += to - from;
         }
     }
     let run_daily: Vec<Value> = run_daily
@@ -506,7 +546,7 @@ pub(super) fn project(
             size,
             row,
         )?;
-        rollups.insert(name.into(), json!({"first":first,"total":count}));
+        rollups.insert(name.into(), json!({"first":cursor(first),"total":count}));
         Ok(())
     };
     roll(

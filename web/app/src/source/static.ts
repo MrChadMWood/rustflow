@@ -1,26 +1,49 @@
 // StaticSource: the Source interface over a published static export.
 // Only this module knows the on-disk layout (catalog-v1.json root pointer,
-// content-addressed generations/<gen>/pages/<sha256>.json files). Every file
-// is size- and SHA-256-verified, bound to the pinned generation and
-// validated before any view sees it.
+// gzip packs at generations/<gen>/packs/<sha256>.json.gz holding bodies).
+// Every pack is size- and SHA-256-verified, bound to the pinned generation
+// and validated before any view sees one of its bodies; same-pack cursors
+// are resolved to absolute ones, so views never see the layout.
 import { deriveLineage, deriveRollup, deriveSearch, rankSearch } from "./derive.ts";
 import { SourceError, type Derived, type ReadTrace, type Source } from "./source.ts";
 import { checkRecord, checkRoot } from "./validate.ts";
-import { contentRef, readVerified, ROOT_LIMIT } from "./verify.ts";
-import type { ContentRef, Cursor, ExportRoot, IdIndexRow, LineageGraph, Page, Ref, Resource, SearchDoc } from "./types.ts";
+import { contentRef, packPath, readPack, readRoot, samePackRef } from "./verify.ts";
+import type { ContentRef, Cursor, ExportRoot, IdIndexRow, Invocation, LineageGraph, Page, Ref, Resource, SearchDoc } from "./types.ts";
 
 export const ROOT_FILE = "catalog-v1.json";
 /** Collections up to this size may be read whole to derive missing indexes in the client. */
 export const CLIENT_DERIVE_MAX = 5000;
+/** Parsed packs kept in memory (each at most 2 MiB of JSON). */
+export const PACK_CACHE = 48;
+/** Pages of a run's invocations relation scanned for one invocation. */
+const INVOCATION_PAGES = 50;
 
 interface Envelope { schema: string; generation: string; kind: string; [k: string]: unknown }
+
+/** Replace every same-pack cursor ({body: n}) with the absolute cursor of `pack`. */
+function resolveCursors(v: unknown, pack: string, size: number, count: number, depth = 0): unknown {
+  if (depth > 64) throw new SourceError("MALFORMED", "An export body is nested too deeply.");
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) v[i] = resolveCursors(v[i], pack, size, count, depth + 1);
+    return v;
+  }
+  if (!v || typeof v !== "object") return v;
+  if (samePackRef(v)) {
+    if (v.body >= count) throw new SourceError("MALFORMED", "A cursor names a body its pack does not hold.");
+    return { pack, size, body: v.body };
+  }
+  const o = v as Record<string, unknown>;
+  for (const k of Object.keys(o)) o[k] = resolveCursors(o[k], pack, size, count, depth + 1);
+  return o;
+}
 
 export class StaticSource implements Source {
   readonly kind = "static" as const;
   private base: URL;
   private rootPromise: Promise<ExportRoot> | null = null;
   private generation = "";
-  private cache = new Map<string, Promise<Envelope>>();
+  /** Insertion-ordered LRU of parsed, verified packs by SHA-256. */
+  private packs = new Map<string, Promise<Envelope[]>>();
   private trace: ReadTrace[] = [];
   private searchDocs: Promise<Derived<SearchDoc[]>> | null = null;
   private lineageP: Promise<Derived<LineageGraph>> | null = null;
@@ -33,7 +56,7 @@ export class StaticSource implements Source {
   root(): Promise<ExportRoot> {
     return (this.rootPromise ??= (async () => {
       const t0 = performance.now();
-      const { value, bytes } = await readVerified(new URL(ROOT_FILE, this.base), null, ROOT_LIMIT);
+      const { value, bytes } = await readRoot(new URL(ROOT_FILE, this.base));
       this.trace.push({ path: ROOT_FILE, bytes, ms: performance.now() - t0, cached: false });
       const { generation, root } = checkRoot(value);
       this.generation = generation;
@@ -41,29 +64,47 @@ export class StaticSource implements Source {
     })());
   }
 
+  private loadPack(ref: ContentRef): Promise<Envelope[]> {
+    let p = this.packs.get(ref.pack);
+    if (p) {
+      // Most recently used last.
+      this.packs.delete(ref.pack);
+      this.packs.set(ref.pack, p);
+      return p;
+    }
+    p = (async () => {
+      const t0 = performance.now();
+      const path = packPath(this.generation, ref.pack);
+      const { value, stored } = await readPack(new URL(path, this.base), ref.pack, ref.size);
+      this.trace.push({ path, bytes: stored, ms: performance.now() - t0, cached: false });
+      const pack = value as Envelope;
+      if (!pack || typeof pack !== "object" || pack.schema !== "rustflow.read/2" || pack.generation !== this.generation) {
+        throw new SourceError("GENERATION", "An export file belongs to another generation or schema; the export changed during this session. Reload to read the current generation.");
+      }
+      const bodies = pack.bodies;
+      if (pack.kind !== "pack" || !Array.isArray(bodies)) throw new SourceError("MALFORMED", "Malformed export pack.");
+      for (const body of bodies as Envelope[]) {
+        if (!body || typeof body !== "object" || body.schema !== "rustflow.read/2" || body.generation !== this.generation) {
+          throw new SourceError("GENERATION", "An export body belongs to another generation or schema.");
+        }
+      }
+      return resolveCursors(bodies, ref.pack, ref.size, bodies.length) as Envelope[];
+    })();
+    this.packs.set(ref.pack, p);
+    p.catch(() => this.packs.delete(ref.pack));
+    while (this.packs.size > PACK_CACHE) this.packs.delete(this.packs.keys().next().value!);
+    return p;
+  }
+
   private async file(cursor: Cursor, kind: "resource" | "page" | "derived"): Promise<Envelope> {
     await this.root();
-    if (typeof cursor === "string" || !contentRef(cursor, this.generation)) {
-      throw new SourceError("MALFORMED", "An export reference is not a content reference of the pinned generation.");
+    if (typeof cursor === "string" || !contentRef(cursor)) {
+      throw new SourceError("MALFORMED", "An export reference is not a pack cursor of the pinned generation.");
     }
-    const ref = cursor as ContentRef;
-    let p = this.cache.get(ref.sha256);
-    if (!p) {
-      p = (async () => {
-        const t0 = performance.now();
-        const { value, bytes } = await readVerified(new URL(ref.path, this.base), ref, ref.size);
-        this.trace.push({ path: ref.path, bytes, ms: performance.now() - t0, cached: false });
-        const env = value as Envelope;
-        if (!env || typeof env !== "object" || env.schema !== "rustflow.read/1" || env.generation !== this.generation) {
-          throw new SourceError("GENERATION", "An export file belongs to another generation or schema; the export changed during this session. Reload to read the current generation.");
-        }
-        return env;
-      })();
-      this.cache.set(ref.sha256, p);
-      p.catch(() => this.cache.delete(ref.sha256));
-    }
-    const env = await p;
-    if (env.kind !== kind) throw new SourceError("MALFORMED", `Expected a ${kind} file.`);
+    const bodies = await this.loadPack(cursor);
+    const env = bodies[cursor.body];
+    if (!env) throw new SourceError("MALFORMED", "A cursor names a body its pack does not hold.");
+    if (env.kind !== kind) throw new SourceError("MALFORMED", `Expected a ${kind} body.`);
     return env;
   }
 
@@ -119,19 +160,20 @@ export class StaticSource implements Source {
   }
 
   async get<T extends Resource>(ref: Ref): Promise<T | null> {
+    if (ref.type === "invocation") return (await this.invocation(ref)) as T | null;
     const root = await this.root();
     const collection = INDEX_OF[ref.type];
     const ranges = collection && root.derived.id_index?.[collection];
     if (!ranges) return null;
-    // Index keys are unique: the native ID (an invocation's task), then
-    // "/"-joined qualifiers (deployment, ...). Every key of one native ID
-    // lies in [id, id + "/\uffff"]; rows are then matched on the full ref.
-    const id = ref.type === "invocation" ? ref.task ?? "" : ref.id ?? "";
+    // Index keys are unique: the native ID, then "/"-joined qualifiers
+    // (deployment, ...). Every key of one native ID lies in
+    // [id, id + "/\uffff"]; rows are then matched on the full ref.
+    const id = ref.id ?? "";
     const lo = id, hi = id + "/\uffff";
     const visit = async (ranges: { first: string; last: string; ref: Cursor }[], depth: number): Promise<T | null> => {
       for (const range of ranges.filter(r => r.first <= hi && r.last >= lo)) {
         const env = await this.file(range.ref, "derived");
-        // A large collection adds one level of range files above the leaves.
+        // A large collection adds one level of range bodies above the leaves.
         if (env.name === "id_index_ranges" && Array.isArray(env.data) && depth === 0) {
           const hit = await visit(env.data as { first: string; last: string; ref: Cursor }[], 1);
           if (hit) return hit;
@@ -149,6 +191,26 @@ export class StaticSource implements Source {
       return null;
     };
     return visit(ranges, 0);
+  }
+
+  /** An invocation is addressed through its run: the run index, then the
+   *  run's `invocations` relation (bounded). */
+  private async invocation(ref: Ref): Promise<Invocation | null> {
+    if (!ref.run) return null;
+    const run = await this.get<Resource>(ref.deployment ? { type: "run", id: ref.run, deployment: ref.deployment } : { type: "run", id: ref.run });
+    if (!run) return null;
+    let p = await this.related<Invocation>(run, "invocations");
+    for (let n = 0; p && n < INVOCATION_PAGES; n++) {
+      for (const row of p.data) {
+        if (row && row.type === "invocation" && matches({ type: "invocation", deployment: row.deployment?.id, run: row.run?.id, revision: row.revision, task: row.task }, ref)) {
+          checkRecord(row, "invocation", "invocation");
+          return row;
+        }
+      }
+      if (!p.page.next) break;
+      p = await this.related<Invocation>(run, "invocations", { cursor: p.page.next });
+    }
+    return null;
   }
 
   search(text: string, opts?: { types?: string[]; limit?: number }): Promise<Derived<SearchDoc[]>> {
@@ -244,7 +306,7 @@ export class StaticSource implements Source {
 }
 
 const INDEX_OF: Record<string, string> = {
-  asset: "assets", task: "tasks", run: "runs", invocation: "invocations", worker: "workers", deployment: "deployments",
+  asset: "assets", task: "tasks", run: "runs", worker: "workers", deployment: "deployments",
   recovery_hold: "recovery_holds", automation: "automations", backfill: "backfills",
 };
 

@@ -350,7 +350,10 @@ pub(super) fn details(
     } else {
         include_str!("inspect_hold.sql")
     };
-    let rows = tx.query(sql, &[run, revision, task, &((MAX_WRITE_SCOPES + 1) as i64)])?;
+    let rows = tx.query(
+        sql,
+        &[run, revision, task, &((MAX_WRITE_SCOPES + 1) as i64)],
+    )?;
     let Some(first) = rows.first() else {
         return Ok(None);
     };

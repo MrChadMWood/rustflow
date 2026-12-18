@@ -1,130 +1,277 @@
-//! Sealed `rustflow.read/1` files of one generation: paged chains sealed
-//! back to front, two-level derived ID indexes, and streaming staging.
+//! Sealed `rustflow.read/2` bodies of one generation, packed into bounded,
+//! gzip-compressed, content-addressed packs (`packs/<sha256>.json.gz`).
 //!
-//! Every file is encoded once, content-addressed and bounded by
-//! `MAX_READ_FILE_BYTES`. A chain is sized in a first pass (row lengths) and
-//! sealed in a second, so a page never exceeds the bound and its `next` is
-//! always the exact reference of the following page. Large exports stream
-//! straight into the staged generation directory; the root is switched only
-//! after every file is verified and the filesystem is synced.
-use super::super::{IO, PUBLICATION_UNKNOWN, Pages, catalog, create_file, sync_dir};
+//! Bodies are appended to one open pack in writing order, so a resource and
+//! the relation pages written just before it share a pack. A caller refers to
+//! an earlier body by the marker `cursor(id)`; when a body is added the
+//! marker becomes `{"body": n}` if the target is in the same pack, or the
+//! absolute `{"pack", "size", "body"}` of its sealed pack. A forward
+//! reference is refused. A chain is sized in a first pass (row lengths) and
+//! sealed back to front, so each `next` names the following page. Every body
+//! is bounded by `MAX_READ_FILE_BYTES` and every pack by
+//! `MAX_READ_PACK_BYTES`; packs are written to the staged generation as they
+//! fill and never retained.
+use super::super::{IO, PUBLICATION_UNKNOWN, catalog, create_file, sync_dir};
 use super::INVALID;
-use flow_inspect::catalog::{MAX_READ_FILE_BYTES, MemberKind, PageKind};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use flow_inspect::catalog::{MAX_READ_FILE_BYTES, MAX_READ_PACK_BYTES};
 use flow_model::{Error, identity};
 use flow_store::native_task::history_scope::UnregisteredGuard;
 use serde_json::{Map, Value, json};
 use std::{
     fs::{self, File},
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
-/// Target bytes of one page; leaves headroom under the per-file bound for
-/// the envelope and the last row.
+/// Target bytes of one page; leaves headroom under the body bound for the
+/// envelope, the last row and resolved cursors.
 const PAGE_TARGET_BYTES: usize = 192 * 1024;
 /// Serialized rows kept between the sizing and sealing passes of one chain;
 /// a larger chain is re-serialized instead of held.
 const ARENA_BYTES: usize = 32 << 20;
+/// Uncompressed bytes after which an open pack is sealed: about 35-75 KB
+/// stored, so an entity page (index leaf, its pack and a summary) stays
+/// under the 300 KB page budget. Index leaves get their own packs.
+pub(super) const PACK_TARGET_BYTES: usize = 512 * 1024;
 /// Rows of one ID-index leaf, and leaves listed directly by the root before
 /// a second index level is added.
 const INDEX_LEAF_ROWS: usize = 1000;
 const INDEX_ROOT_RANGES: usize = 64;
+/// Fast deflate: packs are mostly repeated JSON keys and refs.
+const GZIP_LEVEL: u32 = 3;
+/// The marker prefix of a reference to an earlier body. Inside a JSON string
+/// every `"` is escaped, so these bytes only occur as structure.
+const MARKER: &[u8] = b"{\"$ref\":[";
 
-/// Where sealed files go.
+/// A body: its pack's sequence number and its index in the pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BodyId {
+    pack: u32,
+    body: u32,
+}
+
+/// Marker for a reference to an earlier body, resolved when the referring
+/// body is added.
+pub(super) fn cursor(id: BodyId) -> Value {
+    json!({"$ref":[id.pack, id.body]})
+}
+
+/// Where sealed packs go.
 enum Out {
     #[cfg_attr(not(test), allow(dead_code, reason = "in-memory projection for tests"))]
-    Memory(Pages),
+    Memory(Vec<(String, Vec<u8>)>),
     Stage(ReadStage),
 }
 
 pub(super) struct Files {
     generation: String,
     out: Out,
+    /// Uncompressed JSON of the open pack (header and bodies so far).
+    open: Vec<u8>,
+    open_seq: u32,
+    open_bodies: u32,
+    target: usize,
+    /// (uncompressed SHA-256 hex, uncompressed size) per sealed pack.
+    sealed: Vec<(String, u64)>,
+    /// Packs written, their stored (compressed) bytes, bodies and the
+    /// uncompressed bytes of all packs.
     pub(super) files: u64,
     pub(super) bytes: u64,
+    pub(super) bodies: u64,
+    pub(super) raw_bytes: u64,
 }
 
 /// One ID-index entry; the typed ref is rebuilt from the key when sealed.
 pub(super) struct IndexRow {
     pub(super) key: String,
-    pub(super) reference: Value,
-    pub(super) resource: Value,
+    pub(super) kind: &'static str,
+    pub(super) body: BodyId,
+}
+
+impl IndexRow {
+    /// The typed ref of an index key (see `index_key`).
+    fn reference(&self) -> Value {
+        match self.kind {
+            "deployment" | "asset" => json!({"type":self.kind,"id":self.key}),
+            _ => {
+                let (id, deployment) = self.key.split_once('/').unwrap_or((&self.key, ""));
+                json!({"type":self.kind,"id":id,"deployment":deployment})
+            }
+        }
+    }
 }
 
 impl Files {
-    #[cfg(test)]
-    pub(super) fn memory(generation: &str) -> Self {
-        Self {
+    fn new(generation: &str, out: Out) -> Self {
+        let mut files = Self {
             generation: generation.into(),
-            out: Out::Memory(Vec::new()),
+            out,
+            open: Vec::new(),
+            open_seq: 0,
+            open_bodies: 0,
+            target: PACK_TARGET_BYTES,
+            sealed: Vec::new(),
             files: 0,
             bytes: 0,
-        }
+            bodies: 0,
+            raw_bytes: 0,
+        };
+        files.start_pack();
+        files
+    }
+
+    #[cfg(test)]
+    pub(super) fn memory(generation: &str) -> Self {
+        Self::new(generation, Out::Memory(Vec::new()))
     }
 
     pub(super) fn staged(generation: &str, stage: ReadStage) -> Self {
-        Self {
-            generation: generation.into(),
-            out: Out::Stage(stage),
-            files: 0,
-            bytes: 0,
-        }
+        Self::new(generation, Out::Stage(stage))
     }
 
+    /// Seal the open pack and return the in-memory packs (tests).
     #[cfg(test)]
-    pub(super) fn into_projection(self, root: Value) -> Result<super::Projection, Error> {
+    pub(super) fn into_packs(mut self) -> Result<Vec<(String, Vec<u8>)>, Error> {
+        self.boundary()?;
         match self.out {
-            Out::Memory(pages) => Ok(super::Projection {
-                pages,
-                manifests: Vec::new(),
-                root,
-            }),
+            Out::Memory(packs) => Ok(packs),
             Out::Stage(_) => Err(INVALID),
         }
     }
 
-    pub(super) fn into_stage(self) -> Result<ReadStage, Error> {
+    /// Seal the open pack and return the stage.
+    pub(super) fn into_stage(mut self) -> Result<ReadStage, Error> {
+        self.boundary()?;
         match self.out {
             Out::Stage(stage) => Ok(stage),
             Out::Memory(_) => Err(INVALID),
         }
     }
 
-    /// Seal one file: `{"schema","generation",<members>}` where `members`
-    /// is the serialized object body (without braces) of the envelope.
-    fn seal_raw(&mut self, members: &[u8]) -> Result<Value, Error> {
-        let mut bytes = Vec::with_capacity(members.len() + 96);
-        bytes.extend_from_slice(b"{\"schema\":\"");
-        bytes.extend_from_slice(catalog::READ_SCHEMA.as_bytes());
-        bytes.extend_from_slice(b"\",\"generation\":");
-        serde_json::to_writer(&mut bytes, &self.generation).map_err(|_| INVALID)?;
-        bytes.push(b',');
-        bytes.extend_from_slice(members);
-        bytes.push(b'}');
-        if bytes.len() > MAX_READ_FILE_BYTES {
-            return Err(INVALID);
-        }
-        let reference = catalog::member_reference(&self.generation, MemberKind::ReadFile, &bytes)?;
-        let length = bytes.len() as u64;
-        // Content addressing deduplicates identical files.
-        let new = match &mut self.out {
-            Out::Memory(pages) => {
-                let new = !pages.iter().any(|(_, _, r)| r == &reference);
-                if new {
-                    pages.push((PageKind::Read, bytes, reference.clone()));
-                }
-                new
-            }
-            Out::Stage(stage) => stage.put(&bytes, &reference)?,
-        };
-        if new {
-            self.files += 1;
-            self.bytes += length;
-        }
-        Ok(reference)
+    fn start_pack(&mut self) {
+        self.open.clear();
+        self.open.extend_from_slice(b"{\"schema\":\"");
+        self.open.extend_from_slice(catalog::READ_SCHEMA.as_bytes());
+        self.open.extend_from_slice(b"\",\"generation\":\"");
+        // Generations are `[a-z0-9-]`: no escaping.
+        self.open.extend_from_slice(self.generation.as_bytes());
+        self.open
+            .extend_from_slice(b"\",\"kind\":\"pack\",\"bodies\":[");
+        self.open_bodies = 0;
     }
 
-    /// Seal `{"kind": kind, ...fields}`.
-    fn seal_object(&mut self, kind: &str, fields: Map<String, Value>) -> Result<Value, Error> {
+    /// Uncompressed pack size after which `add` seals the open pack first.
+    pub(super) fn set_pack_target(&mut self, bytes: usize) {
+        self.target = bytes.min(MAX_READ_PACK_BYTES);
+    }
+
+    /// Seal the open pack, so later bodies start a new one (section
+    /// boundaries keep unrelated readers out of one pack).
+    pub(super) fn boundary(&mut self) -> Result<(), Error> {
+        if self.open_bodies == 0 {
+            return Ok(());
+        }
+        self.open.extend_from_slice(b"]}");
+        if self.open.len() > MAX_READ_PACK_BYTES {
+            return Err(INVALID);
+        }
+        let sha = identity::hex(&identity::sha256_bytes(&self.open));
+        let size = self.open.len() as u64;
+        let mut encoder = GzEncoder::new(
+            Vec::with_capacity(self.open.len() / 4),
+            Compression::new(GZIP_LEVEL),
+        );
+        encoder.write_all(&self.open).map_err(|_| INVALID)?;
+        let stored = encoder.finish().map_err(|_| INVALID)?;
+        self.files += 1;
+        self.bytes += stored.len() as u64;
+        self.raw_bytes += size;
+        match &mut self.out {
+            Out::Memory(packs) => packs.push((sha.clone(), self.open.clone())),
+            Out::Stage(stage) => stage.put(&stored, &sha, size)?,
+        }
+        self.sealed.push((sha, size));
+        self.open_seq += 1;
+        self.start_pack();
+        Ok(())
+    }
+
+    /// Replace every marker in `bytes` by the cursor of its body as seen
+    /// from the open pack.
+    fn resolve(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::with_capacity(bytes.len() + 64);
+        let mut at = 0;
+        while let Some(found) = find(&bytes[at..], MARKER) {
+            let start = at + found;
+            out.extend_from_slice(&bytes[at..start]);
+            let rest = &bytes[start + MARKER.len()..];
+            let comma = rest.iter().position(|b| *b == b',').ok_or(INVALID)?;
+            let close = rest.iter().position(|b| *b == b']').ok_or(INVALID)?;
+            if close < comma || rest.get(close + 1) != Some(&b'}') {
+                return Err(INVALID);
+            }
+            let number = |digits: &[u8]| -> Result<u32, Error> {
+                std::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or(INVALID)
+            };
+            let pack = number(&rest[..comma])?;
+            let body = number(&rest[comma + 1..close])?;
+            if pack == self.open_seq {
+                if body >= self.open_bodies {
+                    return Err(INVALID);
+                }
+                write!(out, "{{\"body\":{body}}}").map_err(|_| INVALID)?;
+            } else {
+                let (sha, size) = self.sealed.get(pack as usize).ok_or(INVALID)?;
+                write!(
+                    out,
+                    "{{\"pack\":\"{sha}\",\"size\":{size},\"body\":{body}}}"
+                )
+                .map_err(|_| INVALID)?;
+            }
+            at = start + MARKER.len() + close + 2;
+        }
+        out.extend_from_slice(&bytes[at..]);
+        Ok(out)
+    }
+
+    /// Add one body `{"schema","generation",<members>}`; `members` is the
+    /// serialized object content (without braces), with markers.
+    fn add_raw(&mut self, members: &[u8]) -> Result<BodyId, Error> {
+        let mut body = Vec::with_capacity(members.len() + 96);
+        body.extend_from_slice(b"{\"schema\":\"");
+        body.extend_from_slice(catalog::READ_SCHEMA.as_bytes());
+        body.extend_from_slice(b"\",\"generation\":\"");
+        body.extend_from_slice(self.generation.as_bytes());
+        body.extend_from_slice(b"\",");
+        body.extend_from_slice(members);
+        body.push(b'}');
+        let mut resolved = self.resolve(&body)?;
+        if self.open_bodies > 0 && self.open.len() + resolved.len() + 3 > self.target {
+            self.boundary()?;
+            resolved = self.resolve(&body)?;
+        }
+        if resolved.len() > MAX_READ_FILE_BYTES {
+            return Err(INVALID);
+        }
+        if self.open_bodies > 0 {
+            self.open.push(b',');
+        }
+        self.open.extend_from_slice(&resolved);
+        let id = BodyId {
+            pack: self.open_seq,
+            body: self.open_bodies,
+        };
+        self.open_bodies += 1;
+        self.bodies += 1;
+        Ok(id)
+    }
+
+    /// Add `{"kind": kind, ...fields}`.
+    fn add_object(&mut self, kind: &str, fields: Map<String, Value>) -> Result<BodyId, Error> {
         let mut members = Vec::new();
         members.extend_from_slice(b"\"kind\":");
         serde_json::to_writer(&mut members, kind).map_err(|_| INVALID)?;
@@ -134,23 +281,23 @@ impl Files {
             members.push(b':');
             serde_json::to_writer(&mut members, value).map_err(|_| INVALID)?;
         }
-        self.seal_raw(&members)
+        self.add_raw(&members)
     }
 
-    pub(super) fn resource(&mut self, data: &Value) -> Result<Value, Error> {
+    pub(super) fn resource(&mut self, data: &Value) -> Result<BodyId, Error> {
         let mut fields = Map::new();
         fields.insert("data".into(), data.clone());
-        self.seal_object("resource", fields)
+        self.add_object("resource", fields)
     }
 
-    /// A derived, unpaged file.
+    /// A derived, unpaged body.
     pub(super) fn derived(
         &mut self,
         name: &str,
         derived_from: Value,
         data: Value,
         extra: &[(&str, Value)],
-    ) -> Result<Value, Error> {
+    ) -> Result<BodyId, Error> {
         let mut fields = Map::new();
         fields.insert("name".into(), json!(name));
         fields.insert("derived_from".into(), derived_from);
@@ -158,13 +305,13 @@ impl Files {
             fields.insert((*key).into(), value.clone());
         }
         fields.insert("data".into(), data);
-        self.seal_object("derived", fields)
+        self.add_object("derived", fields)
     }
 
-    /// Seal a paged chain of `count` rows produced by `row(i)`, back to
-    /// front, and return the first page's reference. An empty listing is one
-    /// empty page. `head` names the listing (`collection`, or `subject` and
-    /// `relation`, or a derived `name` and `derived_from`).
+    /// Add a paged chain of `count` rows produced by `row(i)`, back to
+    /// front, and return the first page. An empty listing is one empty page.
+    /// `head` names the listing (`collection`, or `subject` and `relation`,
+    /// or a derived `name` and `derived_from`).
     pub(super) fn chain(
         &mut self,
         kind: &str,
@@ -172,7 +319,7 @@ impl Files {
         count: usize,
         size: usize,
         mut row: impl FnMut(usize) -> Result<Value, Error>,
-    ) -> Result<Value, Error> {
+    ) -> Result<BodyId, Error> {
         // Pass 1: row sizes (and, while small, the rows themselves).
         let mut lengths = Vec::with_capacity(count);
         let mut arena: Option<Vec<u8>> = Some(Vec::new());
@@ -219,8 +366,8 @@ impl Files {
             head_bytes.push(b':');
             serde_json::to_writer(&mut head_bytes, value).map_err(|_| INVALID)?;
         }
-        // Pass 2: seal from the last page so each `next` is an exact reference.
-        let mut next = Value::Null;
+        // Pass 2: seal from the last page so each `next` names an earlier body.
+        let mut next: Option<BodyId> = None;
         for (number, range) in chunks.iter().enumerate().rev() {
             let mut members = head_bytes.clone();
             members.extend_from_slice(b",\"data\":[");
@@ -237,11 +384,11 @@ impl Files {
             }
             members.extend_from_slice(b"],\"page\":");
             let page = json!({"number":number + 1,"size":size,"count":range.len(),
-                "total":count,"next":next});
+                "total":count,"next":next.map_or(Value::Null, cursor)});
             serde_json::to_writer(&mut members, &page).map_err(|_| INVALID)?;
-            next = self.seal_raw(&members)?;
+            next = Some(self.add_raw(&members)?);
         }
-        Ok(next)
+        next.ok_or(INVALID)
     }
 
     pub(super) fn page_rows(
@@ -249,7 +396,7 @@ impl Files {
         head: &[(&str, Value)],
         rows: &[Value],
         size: usize,
-    ) -> Result<Value, Error> {
+    ) -> Result<BodyId, Error> {
         self.chain("page", head, rows.len(), size, |i| Ok(rows[i].clone()))
     }
 
@@ -258,7 +405,7 @@ impl Files {
         subject: &Value,
         relation: &str,
         rows: &[Value],
-    ) -> Result<Value, Error> {
+    ) -> Result<BodyId, Error> {
         self.page_rows(
             &[("subject", subject.clone()), ("relation", json!(relation))],
             rows,
@@ -267,8 +414,9 @@ impl Files {
     }
 
     /// Derived ID index of one collection: leaves of unique sorted keys and,
-    /// when the leaves would not fit the root, one level of range files.
-    /// Returns the root's range list `[{first, last, ref}]`.
+    /// when the leaves would not fit the root, one level of range bodies.
+    /// Each leaf gets its own small pack so a point read stays small.
+    /// Returns the root's range list `[{first, last, ref}]` (with markers).
     pub(super) fn id_index(
         &mut self,
         collection: &str,
@@ -280,6 +428,9 @@ impl Files {
         if rows.windows(2).any(|w| w[0].key == w[1].key) {
             return Err(INVALID);
         }
+        self.boundary()?;
+        let target = self.target;
+        self.set_pack_target(PAGE_TARGET_BYTES);
         let derived_from = json!({"collection":collection});
         let mut leaves = Vec::new();
         let mut at = 0;
@@ -289,8 +440,9 @@ impl Files {
             let mut data = Vec::new();
             while end < rows.len() && data.len() < INDEX_LEAF_ROWS {
                 let r = &rows[end];
-                let entry = json!({"key":r.key,"ref":r.reference,"resource":r.resource});
-                let length = serde_json::to_vec(&entry).map_err(|_| INVALID)?.len();
+                let entry = json!({"key":r.key,"ref":r.reference(),"resource":cursor(r.body)});
+                // Resolved cursors are longer than markers.
+                let length = serde_json::to_vec(&entry).map_err(|_| INVALID)?.len() + 96;
                 if !data.is_empty() && bytes + length > PAGE_TARGET_BYTES {
                     break;
                 }
@@ -304,26 +456,70 @@ impl Files {
                 Value::Array(data),
                 &[("collection", json!(collection))],
             )?;
-            leaves.push(json!({"first":rows[at].key,"last":rows[end - 1].key,"ref":reference}));
+            leaves.push(
+                json!({"first":rows[at].key,"last":rows[end - 1].key,"ref":cursor(reference)}),
+            );
             at = end;
         }
-        if leaves.len() <= INDEX_ROOT_RANGES {
-            return Ok(leaves);
-        }
-        let mut ranges = Vec::new();
-        for group in leaves.chunks(INDEX_LEAF_ROWS) {
-            let first = group[0]["first"].clone();
-            let last = group[group.len() - 1]["last"].clone();
-            let reference = self.derived(
-                "id_index_ranges",
-                derived_from.clone(),
-                Value::Array(group.to_vec()),
-                &[("collection", json!(collection))],
-            )?;
-            ranges.push(json!({"first":first,"last":last,"ref":reference}));
-        }
+        let ranges = if leaves.len() <= INDEX_ROOT_RANGES {
+            leaves
+        } else {
+            let mut ranges = Vec::new();
+            for group in leaves.chunks(INDEX_LEAF_ROWS) {
+                let first = group[0]["first"].clone();
+                let last = group[group.len() - 1]["last"].clone();
+                let reference = self.derived(
+                    "id_index_ranges",
+                    derived_from.clone(),
+                    Value::Array(group.to_vec()),
+                    &[("collection", json!(collection))],
+                )?;
+                ranges.push(json!({"first":first,"last":last,"ref":cursor(reference)}));
+            }
+            ranges
+        };
+        self.boundary()?;
+        self.set_pack_target(target);
         Ok(ranges)
     }
+
+    /// Serialize `value` (the root) with every marker resolved to an
+    /// absolute cursor. The open pack must be sealed first.
+    pub(super) fn finish_value(&mut self, value: &Value) -> Result<Vec<u8>, Error> {
+        self.boundary()?;
+        let bytes = serde_json::to_vec(value).map_err(|_| INVALID)?;
+        self.resolve(&bytes)
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = needle[0];
+    let mut at = 0;
+    while at + needle.len() <= haystack.len() {
+        let rel = haystack[at..].iter().position(|b| *b == first)?;
+        let start = at + rel;
+        if haystack.len() - start < needle.len() {
+            return None;
+        }
+        if &haystack[start..start + needle.len()] == needle {
+            return Some(start);
+        }
+        at = start + 1;
+    }
+    None
+}
+
+/// Decompress one stored pack (gzip) within the uncompressed bound.
+pub(super) fn inflate(stored: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    GzDecoder::new(stored)
+        .take(MAX_READ_PACK_BYTES as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| IO)?;
+    if out.len() > MAX_READ_PACK_BYTES {
+        return Err(IO);
+    }
+    Ok(out)
 }
 
 /// A read-model generation staged in the destination while it is projected.
@@ -332,10 +528,10 @@ impl Files {
 pub(in super::super) struct ReadStage {
     destination: PathBuf,
     generation_dir: PathBuf,
-    page_dir: PathBuf,
+    pack_dir: PathBuf,
     guard: UnregisteredGuard,
-    /// SHA-256 and size of every file this stage wrote.
-    written: Vec<([u8; 32], u64)>,
+    /// Uncompressed SHA-256 hex and size of every pack this stage wrote.
+    written: Vec<(String, u64)>,
     switched: bool,
 }
 
@@ -356,64 +552,61 @@ impl ReadStage {
         }
         let generation_dir = dir.join(generation);
         fs::create_dir(&generation_dir).map_err(|_| IO)?;
-        let page_dir = generation_dir.join("pages");
+        let pack_dir = generation_dir.join("packs");
         let stage = Self {
             destination,
             generation_dir,
-            page_dir,
+            pack_dir,
             guard,
             written: Vec::new(),
             switched: false,
         };
-        fs::create_dir(&stage.page_dir).map_err(|_| IO)?;
+        fs::create_dir(&stage.pack_dir).map_err(|_| IO)?;
         Ok(stage)
     }
 
-    fn put(&mut self, bytes: &[u8], reference: &Value) -> Result<bool, Error> {
-        let name = format!("{}.json", reference["sha256"].as_str().ok_or(INVALID)?);
-        let path = self.page_dir.join(name);
+    fn put(&mut self, stored: &[u8], sha: &str, size: u64) -> Result<(), Error> {
+        let path = self.pack_dir.join(format!("{sha}.json.gz"));
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
             Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(bytes).map_err(|_| IO)?;
-                self.written
-                    .push((identity::sha256_bytes(bytes), bytes.len() as u64));
-                Ok(true)
+                file.write_all(stored).map_err(|_| IO)?;
+                self.written.push((sha.to_owned(), size));
+                Ok(())
             }
             // Identical content: already written by this stage.
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(_) => Err(IO),
         }
     }
 
-    /// Verify every staged file, sync the filesystem once, write the app
+    /// Verify every staged pack, sync the filesystem once, write the app
     /// files and sealed root, then switch the head by rename.
     pub(in super::super) fn finish(
         mut self,
-        root: &Value,
+        root: &[u8],
         app: &[(&str, &[u8])],
     ) -> Result<(), Error> {
-        // Every file was encoded and bounded when sealed; read each back and
-        // require the exact bytes (size and SHA-256) before the switch.
-        for (digest, size) in &self.written {
-            let path = self
-                .page_dir
-                .join(format!("{}.json", identity::hex(digest)));
-            let bytes = flow_inspect::header::read_bounded(
+        // Read each pack back and require the exact uncompressed bytes (size
+        // and SHA-256) before the switch.
+        for (sha, size) in &self.written {
+            let path = self.pack_dir.join(format!("{sha}.json.gz"));
+            let stored = flow_inspect::header::read_bounded(
                 File::open(path).map_err(|_| IO)?,
-                MAX_READ_FILE_BYTES,
+                MAX_READ_PACK_BYTES + 4096,
             )
             .map_err(|_| IO)?;
-            if bytes.len() as u64 != *size || identity::sha256_bytes(&bytes) != *digest {
+            let bytes = inflate(&stored)?;
+            if bytes.len() as u64 != *size || identity::hex(&identity::sha256_bytes(&bytes)) != *sha
+            {
                 return Err(IO);
             }
         }
         {
-            let dir = File::open(&self.page_dir).map_err(|_| IO)?;
+            let dir = File::open(&self.pack_dir).map_err(|_| IO)?;
             rustix::fs::syncfs(&dir).map_err(|_| IO)?;
         }
         for (name, bytes) in app {
@@ -431,13 +624,15 @@ impl ReadStage {
                 create_file(&path, bytes)?;
             }
         }
-        let bytes = serde_json::to_vec(root).map_err(|_| IO)?;
+        if root.len() > MAX_READ_FILE_BYTES {
+            return Err(IO);
+        }
         let sealed = self.generation_dir.join("root.json");
-        create_file(&sealed, &bytes)?;
+        create_file(&sealed, root)?;
         fs::hard_link(&sealed, self.generation_dir.join("root.tmp")).map_err(|_| IO)?;
         let generations = self.destination.join("generations");
         for path in [
-            &self.page_dir,
+            &self.pack_dir,
             &self.generation_dir,
             &generations,
             &self.destination,

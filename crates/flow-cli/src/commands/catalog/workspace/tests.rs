@@ -280,20 +280,48 @@ fn sources() -> Vec<CatalogWorkspaceSource> {
     vec![window, chain]
 }
 
+/// Make every same-pack cursor `{"body": n}` in `value` absolute.
+fn absolute(value: &mut Value, sha: &str, size: u64) {
+    match value {
+        Value::Object(fields) if fields.len() == 1 && fields.contains_key("body") => {
+            let body = fields["body"].clone();
+            *value = json!({"pack":sha,"size":size,"body":body});
+        }
+        Value::Object(fields) => fields.values_mut().for_each(|v| absolute(v, sha, size)),
+        Value::Array(items) => items.iter_mut().for_each(|v| absolute(v, sha, size)),
+        _ => {}
+    }
+}
+
+/// The body an absolute cursor names, read from its verified pack, with
+/// its same-pack cursors made absolute (as the static reader does).
 fn file(projection: &Projection, reference: &Value) -> Value {
-    let (kind, bytes, _) = projection
-        .pages
+    let fields = reference.as_object().expect("cursor");
+    assert_eq!(fields.len(), 3, "absolute cursor {reference}");
+    let sha = reference["pack"].as_str().unwrap();
+    let bytes = projection.packs.get(sha).expect("sealed pack");
+    assert!(bytes.len() <= flow_inspect::catalog::MAX_READ_PACK_BYTES);
+    assert_eq!(reference["size"].as_u64().unwrap(), bytes.len() as u64);
+    assert_eq!(identity::hex(&identity::sha256_bytes(bytes)), sha);
+    let pack: Value = serde_json::from_slice(bytes).unwrap();
+    let generation = &projection.root["generation"];
+    assert_eq!(pack["schema"], "rustflow.read/2");
+    assert_eq!(&pack["generation"], generation);
+    assert_eq!(pack["kind"], "pack");
+    let mut body = pack["bodies"][reference["body"].as_u64().unwrap() as usize].clone();
+    assert!(serde_json::to_vec(&body).unwrap().len() <= flow_inspect::catalog::MAX_READ_FILE_BYTES);
+    assert_eq!(body["schema"], "rustflow.read/2");
+    assert_eq!(&body["generation"], generation);
+    absolute(&mut body, sha, bytes.len() as u64);
+    body
+}
+
+/// Every invocation (or attempt) of every exported run, through the runs.
+fn members(projection: &Projection, relation: &str) -> Vec<Value> {
+    collection(projection, "runs")
         .iter()
-        .find(|(_, _, r)| r == reference)
-        .expect("sealed file");
-    assert!(bytes.len() <= flow_inspect::catalog::MAX_READ_FILE_BYTES);
-    catalog::read_page(
-        &bytes[..],
-        projection.root["generation"].as_str().unwrap(),
-        *kind,
-        reference,
-    )
-    .unwrap()
+        .flat_map(|run| listing(projection, &run["links"][relation]))
+        .collect()
 }
 
 /// Every record of a paged listing, following opaque `next` references.
@@ -351,6 +379,20 @@ fn lookup_prefix(projection: &Projection, collection: &str, prefix: &str) -> Vec
 }
 
 fn get(projection: &Projection, collection: &str, reference: &Value) -> Value {
+    if reference["type"] == "invocation" {
+        // Through the run: invocations have no index of their own.
+        let run = get(
+            projection,
+            "runs",
+            &json!({"type":"run","id":reference["run"],"deployment":reference["deployment"]}),
+        );
+        let found: Vec<_> = listing(projection, &run["links"]["invocations"])
+            .into_iter()
+            .filter(|i| i["revision"] == reference["revision"] && i["task"] == reference["task"])
+            .collect();
+        assert_eq!(found.len(), 1, "{reference} listed once by its run");
+        return found[0].clone();
+    }
     let key = index_key(reference);
     let hits = lookup_prefix(projection, collection, &key);
     let found: Vec<_> = hits.into_iter().filter(|(r, _)| r == reference).collect();
@@ -384,8 +426,8 @@ fn rollup(projection: &Projection, name: &str) -> Vec<Value> {
 fn one_generation_projects_every_collection_and_hops_across_sources() {
     let projection = project("g1", sources()).unwrap();
     let root = &projection.root;
-    assert_eq!(root["schema"], "rustflow.read/1");
-    assert_eq!(root["data"]["format"]["version"], "1.1");
+    assert_eq!(root["schema"], "rustflow.read/2");
+    assert_eq!(root["data"]["format"]["version"], "2.0");
     assert_eq!(root["data"]["window"]["to"], "2026-12-01T00:00:00.000Z");
     assert_eq!(root["data"]["window"]["from"], "2026-11-17T00:00:00.000Z");
     // The same stock run ID in two databases remains two runs, told apart by
@@ -401,8 +443,6 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
     assert_eq!(deployments, [json!("aaaa"), json!("bbbb")]);
     for name in [
         "deployments",
-        "invocations",
-        "attempts",
         "tasks",
         "workers",
         "assets",
@@ -419,12 +459,20 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
             "{name}"
         );
     }
-    assert_eq!(collection(&projection, "invocations").len(), 7);
-    assert_eq!(collection(&projection, "attempts").len(), 7);
+    // Invocations and attempts are reached through their runs.
+    for name in ["invocations", "attempts"] {
+        assert!(root["data"]["collections"][name].is_null(), "{name}");
+        assert!(
+            root["data"]["derived"]["id_index"][name].is_null(),
+            "{name}"
+        );
+    }
+    assert_eq!(members(&projection, "invocations").len(), 7);
+    assert_eq!(members(&projection, "attempts").len(), 7);
     assert_eq!(collection(&projection, "deployments").len(), 2);
     // Every attempt names its worker; the worker resource carries its
     // registration, host and capacity.
-    for attempt in collection(&projection, "attempts") {
+    for attempt in members(&projection, "attempts") {
         assert_eq!(attempt["worker"]["type"], "worker");
         assert_eq!(attempt["queue_wait_ms"], 1000);
         assert_eq!(attempt["duration_ms"], 59_000);
@@ -631,7 +679,7 @@ fn native_states_map_once_to_the_public_lifecycle() {
         )],
     )
     .unwrap();
-    let status: BTreeMap<String, String> = collection(&projection, "invocations")
+    let status: BTreeMap<String, String> = members(&projection, "invocations")
         .iter()
         .map(|i| {
             (
@@ -658,7 +706,7 @@ fn native_states_map_once_to_the_public_lifecycle() {
             .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
             .collect()
     );
-    let attempts: BTreeMap<String, String> = collection(&projection, "attempts")
+    let attempts: BTreeMap<String, String> = members(&projection, "attempts")
         .iter()
         .map(|a| {
             (
@@ -712,17 +760,39 @@ fn chains_split_by_bytes_and_seal_exact_next_references() {
     let mut files = Files::memory("g1");
     let wide = "x".repeat(50_000);
     let first = files
-        .chain("page", &[("collection", json!("wide"))], 20, 500, |i| {
+        .chain("page", &[("collection", json!("wide"))], 30, 500, |i| {
             Ok(json!({"type":"run","id":format!("r{i:02}"),"pad":wide}))
         })
         .unwrap();
-    let projection = files.into_projection(json!({"generation":"g1"})).unwrap();
+    let root = files.finish_value(&json!({"first":cursor(first)})).unwrap();
+    let first = serde_json::from_slice::<Value>(&root).unwrap()["first"].clone();
+    let projection = Projection {
+        root: json!({"generation":"g1"}),
+        packs: files.into_packs().unwrap().into_iter().collect(),
+        files: 0,
+        bytes: 0,
+    };
     let rows = listing(&projection, &first);
-    assert_eq!(rows.len(), 20);
-    assert_eq!(rows[19]["id"], "r19");
-    // Under the page target, so several pages; never one over the bound.
-    let pages = projection.pages.len();
-    assert!(pages >= 5, "{pages} pages");
+    assert_eq!(rows.len(), 30);
+    assert_eq!(rows[29]["id"], "r29");
+    // Under the page target, so several pages (bodies), and a 1 MiB pack
+    // holds at most about five of them; never one over the bound.
+    let bodies: usize = projection
+        .packs
+        .values()
+        .map(|p| {
+            serde_json::from_slice::<Value>(p).unwrap()["bodies"]
+                .as_array()
+                .unwrap()
+                .len()
+        })
+        .sum();
+    assert!(bodies >= 5, "{bodies} pages");
+    assert!(
+        projection.packs.len() >= 2,
+        "{} packs",
+        projection.packs.len()
+    );
     // A row that alone exceeds the page target refuses the whole chain.
     let mut files = Files::memory("g1");
     let huge = "x".repeat(300_000);
@@ -738,34 +808,112 @@ fn chains_split_by_bytes_and_seal_exact_next_references() {
     let empty = files
         .page_rows(&[("collection", json!("none"))], &[], 500)
         .unwrap();
-    let projection = files.into_projection(json!({"generation":"g1"})).unwrap();
+    let root = files.finish_value(&json!({"first":cursor(empty)})).unwrap();
+    let empty = serde_json::from_slice::<Value>(&root).unwrap()["first"].clone();
+    let projection = Projection {
+        root: json!({"generation":"g1"}),
+        packs: files.into_packs().unwrap().into_iter().collect(),
+        files: 0,
+        bytes: 0,
+    };
     assert!(listing(&projection, &empty).is_empty());
 }
 
 #[test]
+fn a_run_reads_from_one_pack_and_cursors_name_earlier_bodies() {
+    let projection = project("g1", sources()).unwrap();
+    let run = get(
+        &projection,
+        "runs",
+        &json!({"type":"run","id":"local-materialization-v1","deployment":"aaaa"}),
+    );
+    let index = &projection.root["data"]["derived"]["id_index"]["runs"];
+    let leaf = file(&projection, &index[0]["ref"]);
+    let row = leaf["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["key"] == "local-materialization-v1/aaaa")
+        .unwrap()
+        .clone();
+    // The run, its relation pages and every invocation's relations share
+    // the run's pack: stored as same-pack cursors, made absolute on read.
+    let pack = row["resource"]["pack"].clone();
+    for relation in ["invocations", "attempts"] {
+        assert_eq!(run["links"][relation]["pack"], pack, "{relation}");
+    }
+    for invocation in listing(&projection, &run["links"]["invocations"]) {
+        for link in invocation["links"].as_object().unwrap().values() {
+            assert_eq!(link["pack"], pack);
+        }
+    }
+    let raw: Value = serde_json::from_slice(&projection.packs[pack.as_str().unwrap()]).unwrap();
+    let stored = &raw["bodies"][row["resource"]["body"].as_u64().unwrap() as usize];
+    assert_eq!(
+        stored["data"]["links"]["invocations"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    // Packs are bounded and compressed on disk; the projection counts them.
+    assert!(projection.files >= 2 && projection.bytes > 0);
+    // A cursor to a body not yet written is refused.
+    let mut files = Files::memory("g1");
+    let first = files.resource(&json!({"type":"run"})).unwrap();
+    assert!(files.resource(&json!({"next":cursor(first)})).is_ok());
+    let ahead = json!({"$ref":[0, 9]});
+    assert!(files.resource(&json!({"next":ahead})).is_err());
+    assert!(files.resource(&json!({"next":{"$ref":[7, 0]}})).is_err());
+}
+
+#[test]
 fn id_indexes_are_unique_and_two_level_at_scale() {
+    let mut files = Files::memory("g1");
+    let run = files.resource(&json!({"type":"run"})).unwrap();
     let rows = |n: usize| {
         (0..n)
             .map(|i| IndexRow {
                 key: format!("run-{i:06}/aaaa"),
-                reference: json!({"type":"run","id":format!("run-{i:06}"),"deployment":"aaaa"}),
-                resource: json!({"path":"generations/g1/pages/x.json","sha256":"x","size":1}),
+                kind: "run",
+                body: run,
             })
             .collect::<Vec<_>>()
     };
-    let mut files = Files::memory("g1");
     // 100,000 runs: the root lists a bounded number of ranges.
     let ranges = files.id_index("runs", rows(100_000)).unwrap();
     assert!(ranges.len() <= 64, "{} root ranges", ranges.len());
-    let projection = files.into_projection(json!({"generation":"g1"})).unwrap();
+    let root = files.finish_value(&json!(ranges)).unwrap();
+    let ranges: Vec<Value> = serde_json::from_slice(&root).unwrap();
+    let projection = Projection {
+        root: json!({"generation":"g1"}),
+        packs: files.into_packs().unwrap().into_iter().collect(),
+        files: 0,
+        bytes: 0,
+    };
     let branch = file(&projection, &ranges[0]["ref"]);
     assert_eq!(branch["name"], "id_index_ranges");
     let leaf = file(&projection, &branch["data"][0]["ref"]);
     assert_eq!(leaf["name"], "id_index");
     assert_eq!(leaf["data"][0]["key"], "run-000000/aaaa");
+    // The typed ref is rebuilt from the key; the resource is another pack's body.
+    assert_eq!(
+        leaf["data"][0]["ref"],
+        json!({"type":"run","id":"run-000000","deployment":"aaaa"})
+    );
+    assert_eq!(
+        file(&projection, &leaf["data"][0]["resource"])["data"]["type"],
+        "run"
+    );
+    // Each leaf is its own small pack, so a point read stays small.
+    assert_ne!(
+        leaf["data"][0]["resource"]["pack"],
+        branch["data"][0]["ref"]["pack"]
+    );
     // A small collection keeps one level.
-    let mut files = Files::memory("g1");
-    assert_eq!(files.id_index("runs", rows(10)).unwrap().len(), 1);
+    let mut small = Files::memory("g1");
+    small.resource(&json!({"type":"run"})).unwrap();
+    assert_eq!(small.id_index("runs", rows(10)).unwrap().len(), 1);
     // A repeated key is refused, never piled into one unbounded shard.
     let mut duplicate = rows(3);
     duplicate[2].key = duplicate[1].key.clone();
@@ -893,21 +1041,26 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
         let damaged = files
             .resource(&json!({"type":"run","id":"damaged"}))
             .unwrap();
-        let path = output.join(damaged["path"].as_str().unwrap());
-        let bytes = fs::read(&path).unwrap();
-        fs::write(
-            &path,
+        let root = files.finish_value(&cursor(damaged)).unwrap();
+        let reference: Value = serde_json::from_slice(&root).unwrap();
+        let path = output
+            .join("generations")
+            .join(&generation)
+            .join("packs")
+            .join(format!("{}.json.gz", reference["pack"].as_str().unwrap()));
+        let bytes = files::inflate(&fs::read(&path).unwrap()).unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(
+            &mut encoder,
             String::from_utf8(bytes)
                 .unwrap()
-                .replace("damaged", "dAmaged"),
+                .replace("damaged", "dAmaged")
+                .as_bytes(),
         )
         .unwrap();
+        fs::write(&path, encoder.finish().unwrap()).unwrap();
         let stage = files.into_stage().unwrap();
-        assert!(
-            stage
-                .finish(&json!({"generation":generation}), &[])
-                .is_err()
-        );
+        assert!(stage.finish(&root, &[]).is_err());
     }
     assert!(!output.join("generations").join(&generation).exists());
     assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
@@ -937,20 +1090,23 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
     assert_eq!(root["data"]["previous_generation"], first["generation"]);
     // The same native evidence yields the same selected cut.
     assert_eq!(root["data"]["cut"]["digest"], first["cut"]);
-    // Every staged file of the served generation verifies.
-    let pages = output
+    // Every staged pack of the served generation is listed in the reply.
+    let packs = output
         .join("generations")
         .join(next["generation"].as_str().unwrap())
-        .join("pages");
+        .join("packs");
     assert_eq!(
-        fs::read_dir(&pages).unwrap().count() as u64,
+        fs::read_dir(&packs).unwrap().count() as u64,
         next["files"].as_u64().unwrap()
     );
-    // The read-model web app ships beside the legacy reader, byte for byte.
+    // The read-model web app is the whole frontend, byte for byte; the
+    // legacy reader is not shipped.
     for (name, bytes) in READ_APP {
         assert_eq!(fs::read(output.join(name)).unwrap(), bytes, "{name}");
     }
-    assert!(output.join("index.html").is_file());
+    for legacy in ["catalog.js", "source.js", "catalog.css", "app.html"] {
+        assert!(!output.join(legacy).exists(), "{legacy}");
+    }
 
     // Too many sources, a missing source, or a duplicated source refuse
     // before any staging.
@@ -1030,12 +1186,26 @@ fn workspace_scale_measurement() {
     }
     assert!(s.validate());
     let built = started.elapsed();
+    // Publishing memory: peak resident memory above the built sources
+    // (Linux /proc; the source is fully resident before publishing).
+    let status = |key: &str| -> u64 {
+        let text = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.trim().trim_end_matches(" kB").trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let sources_kib = status("VmRSS:");
     let reply = publish(&output, vec![s]).unwrap();
+    let peak_kib = status("VmHWM:");
     eprintln!(
-        "SCALE runs={runs} build_source={built:?} publish={:?} files={} bytes={}",
+        "SCALE runs={runs} build_source={built:?} publish={:?} files={} bytes={} bodies={} uncompressed_bytes={} source_rss_kib={sources_kib} peak_rss_kib={peak_kib} publish_rss_above_sources_kib={}",
         started.elapsed() - built,
         reply["files"],
-        reply["bytes"]
+        reply["bytes"],
+        reply["bodies"],
+        reply["uncompressed_bytes"],
+        peak_kib.saturating_sub(sources_kib)
     );
 }
 

@@ -1,8 +1,9 @@
-"""Engine-stopped browser journeys for the rustflow.read/1 web app.
+"""Engine-stopped browser journeys for the rustflow.read/2 web app.
 
 A plain static GET server serves one export directory with the built app
-files (dist/) beside it, exactly as `flow catalog` publishes them. No
-RustFlow process runs. Usage (Playwright for Python and its Chromium):
+files (dist/) beside it, exactly as `flow catalog` publishes them; the app
+is the export's index.html, loaded at the export root URL. No RustFlow
+process runs. Usage (Playwright for Python and its Chromium):
 
     python browser_test.py demo  EXPORT_DIR --evidence DIR
     python browser_test.py real  EXPORT_DIR --evidence DIR --label sqlite
@@ -14,9 +15,11 @@ non-GET request or cross-origin request.
 """
 
 import argparse
-import re
 import functools
+import os
+import re
 import gzip
+import hashlib
 import json
 import shutil
 import tempfile
@@ -30,7 +33,7 @@ from playwright.sync_api import expect, sync_playwright
 
 HERE = Path(__file__).resolve().parent
 DIST = HERE.parent / "dist"
-APP_FILES = ("app.html", "app.js", "app.css", "app-layout.js")
+APP_FILES = ("index.html", "app.js", "app.css", "app-layout.js")
 AXE = HERE.parent / "node_modules" / "axe-core" / "axe.min.js"
 
 
@@ -46,7 +49,7 @@ class Handler(SimpleHTTPRequestHandler):
     shipped = False  # serve the app files the export itself carries
 
     def translate_path(self, path):
-        name = path.split("?", 1)[0].split("#", 1)[0].lstrip("/")
+        name = path.split("?", 1)[0].split("#", 1)[0].lstrip("/") or "index.html"
         if name in APP_FILES and not self.shipped:
             return str(DIST / name)
         return super().translate_path(path)
@@ -86,6 +89,14 @@ def server(directory):
             t.join()
 
 
+def body(export, cursor):
+    """One body of a rustflow.read/2 export by absolute cursor, verified."""
+    gen = json.loads((Path(export) / "catalog-v1.json").read_text())["generation"]
+    raw = gzip.decompress((Path(export) / "generations" / gen / "packs" / f"{cursor['pack']}.json.gz").read_bytes())
+    assert len(raw) == cursor["size"] and hashlib.sha256(raw).hexdigest() == cursor["pack"]
+    return json.loads(raw)["bodies"][cursor["body"]]
+
+
 CSP_PROBE = """
 window.__csp = [];
 document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI));
@@ -95,7 +106,7 @@ document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.vi
 class Session:
     def __init__(self, pw, base, seen, evidence, label, *, viewport=(1440, 960), bypass_csp=False):
         self.base, self.seen, self.evidence, self.label = base, seen, Path(evidence), label
-        self.browser = pw.chromium.launch()
+        self.browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         self.ctx = self.browser.new_context(viewport=dict(width=viewport[0], height=viewport[1]), bypass_csp=bypass_csp,
                                             color_scheme="light")
         self.ctx.add_init_script(CSP_PROBE)
@@ -108,7 +119,7 @@ class Session:
         self.shots = []
 
     def goto(self, hash_=""):
-        self.page.goto(self.base + "app.html" + hash_)
+        self.page.goto(self.base + hash_)
 
     def shot(self, name):
         p = self.evidence / f"{self.label}-{name}.png"
@@ -207,7 +218,7 @@ def demo(args):
         report["focus_nodes_depth3"] = p.locator("g.node").count()
         assert report["focus_nodes_depth3"] >= 4, "expected >= 3 hops of lineage around the asset"
         # Whole graph (small): all three layers are drawn, distinct
-        p.goto(base + "app.html#/lineage")
+        p.goto(base + "#/lineage")
         p.wait_for_selector("g.node", timeout=20000)
         p.wait_for_timeout(300)
         layers = [p.locator(f"path.edge.{l}").count() for l in ("declared", "execution", "observed")]
@@ -219,7 +230,7 @@ def demo(args):
         expect(p.locator("path.edge.observed")).to_have_count(0)
         p.locator(".layer-observed input").check()
         # Runs list -> run timeline by worker -> attempt panel
-        p.goto(base + "app.html#/runs")
+        p.goto(base + "#/runs")
         wait_ready(p, "Runs")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
         s.shot("runs")
@@ -240,7 +251,7 @@ def demo(args):
         p.wait_for_timeout(200)
         assert p.url != url
         # A queued attempt shows why it waits
-        p.goto(base + "app.html#/cluster")
+        p.goto(base + "#/cluster")
         wait_ready(p, "Cluster")
         expect(p.locator(".node-card").first).to_be_visible()
         s.shot("cluster")
@@ -251,50 +262,50 @@ def demo(args):
             expect(p.get_by_text("Why it is waiting")).to_be_visible()
             s.shot("queued-why")
             report["queued_explained"] = True
-        p.goto(base + "app.html#/cluster")
+        p.goto(base + "#/cluster")
         wait_ready(p, "Cluster")
         p.locator(".node-card").first.click()
         wait_ready(p)
         s.shot("worker")
         # Recovery holds with commands; Automation; Export; Task
-        p.goto(base + "app.html#/recovery")
+        p.goto(base + "#/recovery")
         wait_ready(p, "Recovery holds")
         expect(p.locator(".copy-cmd code").filter(has_text="flow recovery hold").first).to_be_visible()
         expect(p.locator(".copy-cmd code").filter(has_text="flow recovery reconcile-once").first).to_be_visible()
         s.shot("recovery")
-        p.goto(base + "app.html#/automation")
+        p.goto(base + "#/automation")
         wait_ready(p, "Automation")
         p.locator("main table a.link").first.click()
         expect(p.locator("ul.timeline li").first).to_be_visible()
         s.shot("automation")
         p.get_by_role("link", name="Backfills").click()
         s.shot("backfills")
-        p.goto(base + "app.html#/tasks/build_daily_sales")
+        p.goto(base + "#/tasks/build_daily_sales")
         wait_ready(p, "build_daily_sales")
         s.shot("task")
-        p.goto(base + "app.html#/export")
+        p.goto(base + "#/export")
         wait_ready(p, "Export")
         s.shot("export")
-        p.goto(base + "app.html#/catalog")
+        p.goto(base + "#/catalog")
         wait_ready(p, "Catalog")
         s.shot("catalog")
         # Dark theme
-        p.goto(base + "app.html#/")
+        p.goto(base + "#/")
         wait_ready(p, "Overview")
         p.get_by_role("button", name="Use dark theme").click()
         expect(p.locator("html")).to_have_attribute("data-theme", "dark")
         s.shot("overview-dark")
-        p.goto(base + "app.html#/lineage?focus=asset~analytics.sales_daily&depth=2")
+        p.goto(base + "#/lineage?focus=asset~analytics.sales_daily&depth=2")
         p.wait_for_selector("g.node", timeout=20000)
         s.shot("lineage-dark")
-        p.goto(base + "app.html#/runs")
+        p.goto(base + "#/runs")
         wait_ready(p, "Runs")
         p.locator(".vbody .vrow a.link.mono").first.click()
         wait_ready(p)
         s.shot("run-dark")
         # Narrow viewport
         p.set_viewport_size(dict(width=390, height=844))
-        p.goto(base + "app.html#/")
+        p.goto(base + "#/")
         wait_ready(p, "Overview")
         s.shot("overview-mobile")
         s.check_clean()
@@ -321,7 +332,7 @@ def real(args):
         s.goto()
         wait_ready(p, "Overview")
         s.shot("overview")
-        p.goto(base + "app.html#/catalog")
+        p.goto(base + "#/catalog")
         wait_ready(p, "Catalog")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
         s.shot("catalog")
@@ -338,7 +349,7 @@ def real(args):
         p.get_by_role("link", name="Partitions").click()
         wait_ready(p)
         s.shot("asset-partitions")
-        p.goto(base + "app.html#/runs")
+        p.goto(base + "#/runs")
         wait_ready(p, "Runs")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
         # Run status is exported (a public lifecycle status per run).
@@ -353,28 +364,28 @@ def real(args):
         s.shot("run")
         p.get_by_role("button", name="By worker").click()
         s.shot("run-by-worker")
-        p.goto(base + "app.html#/lineage")
+        p.goto(base + "#/lineage")
         wait_ready(p, "Lineage")
         p.wait_for_selector("g.node", timeout=20000)
         p.locator("g.node .hit").first.focus()
         p.keyboard.press("Enter")
         expect(p.locator("aside.inspector h3")).to_be_visible()
         s.shot("lineage")
-        p.goto(base + "app.html#/cluster")
+        p.goto(base + "#/cluster")
         wait_ready(p, "Cluster")
         s.shot("cluster")
-        p.goto(base + "app.html#/recovery")
+        p.goto(base + "#/recovery")
         wait_ready(p, "Recovery holds")
         # Holds are exported: the page never claims they were not evaluated.
         expect(p.get_by_text("Recovery holds are not evaluated by this export")).to_have_count(0)
         if label == "sqlite":
             expect(p.locator("main").get_by_text("prior dispatch unresolved", exact=False).first).to_be_visible()
-        p.goto(base + "app.html#/export")
+        p.goto(base + "#/export")
         wait_ready(p, "Export")
         expect(p.get_by_text(root["id"])).to_be_visible()
         s.shot("export")
         # Exact-ID search for a run
-        first_run = json.loads((Path(args.export) / root["collections"]["runs"]["first"]["path"]).read_text())["data"][0]
+        first_run = body(args.export, root["collections"]["runs"]["first"])["data"][0]
         report["search_s"] = search(p, first_run["id"][:12], first_run["id"][:12])
         wait_ready(p)
         s.check_clean()
@@ -390,17 +401,18 @@ def real(args):
 
 
 def tamper(args):
-    """Change one byte of one sealed page: the app must refuse, never render it."""
+    """Change one byte of one sealed pack: the app must refuse, never render it."""
     report = {"mode": "tamper"}
     with tempfile.TemporaryDirectory(prefix="r32-web-tamper-") as tmp:
         dst = Path(tmp) / "export"
         shutil.copytree(args.export, dst)
-        root = json.loads((dst / "catalog-v1.json").read_text())["data"]
-        page_path = dst / root["collections"]["runs"]["first"]["path"]
-        raw = bytearray(page_path.read_bytes())
+        ptr = json.loads((dst / "catalog-v1.json").read_text())
+        first = ptr["data"]["collections"]["runs"]["first"]
+        pack_path = dst / "generations" / ptr["generation"] / "packs" / f"{first['pack']}.json.gz"
+        raw = bytearray(gzip.decompress(pack_path.read_bytes()))
         i = raw.index(b'"data"')
         raw[i + 1] = ord("D")  # same size, different digest
-        page_path.write_bytes(bytes(raw))
+        pack_path.write_bytes(gzip.compress(bytes(raw), 6))
         with server(dst) as (base, seen), sync_playwright() as pw:
             s = Session(pw, base, seen, args.evidence, "tamper")
             s.goto("#/runs")
@@ -413,7 +425,7 @@ def tamper(args):
             s.close()
         # A root pointer naming another major version is refused with a hint.
         ptr = json.loads((dst / "catalog-v1.json").read_text())
-        ptr["schema"] = "rustflow.read/2"
+        ptr["schema"] = "rustflow.read/3"
         (dst / "catalog-v1.json").write_text(json.dumps(ptr))
         with server(dst) as (base, seen), sync_playwright() as pw:
             s = Session(pw, base, seen, args.evidence, "tamper-major")
@@ -444,16 +456,19 @@ def perf(args):
             cdp.send("Network.clearBrowserCache")
             n0 = len(s.requests)
             t0 = time.perf_counter()
-            p.goto(base + "app.html" + hash_)
+            p.goto(base + hash_)
             wait_ready(p, ready_text, timeout=60000)
             if sel:
                 p.wait_for_selector(sel, timeout=60000)
             dt = time.perf_counter() - t0
-            data = [u for m, u in s.requests[n0:] if not any(u.endswith(f) for f in APP_FILES)]
-            blobs = [(Path(args.export) / u[len(base):]).read_bytes() for u in data if (Path(args.export) / u[len(base):]).is_file()]
+            data = [u for m, u in s.requests[n0:] if u.startswith(base) and u[len(base):].split("#")[0] not in ("", *APP_FILES)]
+            paths = [Path(args.export) / u[len(base):] for u in data]
+            blobs = [(q.name, q.read_bytes()) for q in paths if q.is_file()]
             shell = [u for u in data if u.endswith("catalog-v1.json")]
-            return {"seconds": round(dt, 3), "data_files": len(data), "data_bytes": sum(map(len, blobs)),
-                    "data_bytes_gzip": sum(len(gzip.compress(b, 6)) for b in blobs),
+            # Packs are stored gzip (their transfer size); the plain root is
+            # counted as a gzip-encoding server would send it.
+            return {"seconds": round(dt, 3), "data_files": len(data), "data_bytes": sum(len(b) for _, b in blobs),
+                    "data_bytes_gzip": sum(len(b) if n.endswith(".gz") else len(gzip.compress(b, 6)) for n, b in blobs),
                     "files_excluding_root": len(data) - len(shell), "files": [u[len(base):][-24:] for u in data]}
 
         report["overview"] = measured("#/", "Overview", ".attn")
@@ -483,7 +498,7 @@ def perf(args):
         box.press("Escape")
         # Runs: 100k-row virtual list, load all pages then scroll
         t0 = time.perf_counter()
-        p.goto(base + "app.html#/runs")
+        p.goto(base + "#/runs")
         wait_ready(p, "Runs", timeout=60000)
         p.wait_for_selector(".vbody .vrow")
         report["runs_first_rows_s"] = round(time.perf_counter() - t0, 3)
@@ -500,9 +515,9 @@ def perf(args):
         # --no-lineage: an export without the synthetic task_NNNN lineage
         # (for example a projector scale export) skips the layout budget.
         for focus_task, depth in () if args.no_lineage else ((last_task, "3"), (last_task, "all"), ("task_0100", "all"), ("task_0010", "all"), ("task_0001", "all")):
-            p.goto(base + "app.html#/")
+            p.goto(base + "#/")
             p.evaluate("delete document.documentElement.dataset.layoutMs")
-            p.goto(base + f"app.html#/lineage?focus=task~{focus_task}~&depth={depth}")
+            p.goto(base + f"#/lineage?focus=task~{focus_task}~&depth={depth}")
             p.wait_for_function("() => document.documentElement.dataset.layoutMs", timeout=180000)
             legend = p.locator(".lin-legend").inner_text()
             runs_l.append({"focus": focus_task, "depth": depth, "legend": legend, "layout_ms": p.evaluate("document.documentElement.dataset.layoutMs"),
@@ -535,7 +550,7 @@ def perf(args):
 
 
 def root_first(export, root, coll):
-    return json.loads((Path(export) / root["collections"][coll]["first"]["path"]).read_text())["data"][0]
+    return body(export, root["collections"][coll]["first"])["data"][0]
 
 
 def main():
@@ -554,7 +569,8 @@ def main():
     out.write_text(json.dumps(report, indent=1, default=str) + "\n")
     print(json.dumps(report, indent=1, default=str))
     if args.mode == "perf":
-        failed = [k for k, v in report["budgets"].items() if not v]
+        # None is a budget this export skips (--no-lineage), not a failure.
+        failed = [k for k, v in report["budgets"].items() if v is False]
         print("PERF BUDGETS:", "PASS" if not failed else "FAIL " + ", ".join(failed))
     print("PASS", args.mode, args.label if args.mode == "real" else "")
 

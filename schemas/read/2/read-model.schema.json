@@ -1,17 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:rustflow:read:1",
-  "title": "rustflow.read/1 read model (static export and future read API)",
-  "description": "Every file of a static export, and every body a future GET /v1/... returns, is one of the envelopes below. Readers validate the fields they know strictly and ignore unknown fields (minor versions are additive). A missing optional field and null both mean 'not known in this export'; an empty array means 'known to be none'. Enums marked with x-open accept new snake_case values in a minor version; readers render them as 'Other: <value>'. See docs/formats/read-model-v1.md.",
-  "x-format-version": "1.1",
+  "$id": "urn:rustflow:read:2",
+  "title": "rustflow.read/2 read model (static export and future read API)",
+  "description": "Every body of a static export, and every body a future GET /v1/... returns, is one of the envelopes below; a static export stores bodies in gzip packs (pack_file). Readers validate the fields they know strictly and ignore unknown fields (minor versions are additive). A missing optional field and null both mean 'not known in this export'; an empty array means 'known to be none'. Enums marked with x-open accept new snake_case values in a minor version; readers render them as 'Other: <value>'. See docs/formats/read-model-v2.md.",
+  "x-format-version": "2.0",
   "oneOf": [
     {"$ref": "#/$defs/root_file"},
     {"$ref": "#/$defs/resource_file"},
     {"$ref": "#/$defs/page_file"},
-    {"$ref": "#/$defs/derived_file"}
+    {"$ref": "#/$defs/derived_file"},
+    {"$ref": "#/$defs/pack_file"}
   ],
   "$defs": {
-    "schema_tag": {"const": "rustflow.read/1"},
+    "schema_tag": {"const": "rustflow.read/2"},
     "generation": {"type": "string", "pattern": "^[a-z0-9-]{1,48}$"},
     "instant": {
       "description": "RFC 3339 UTC instant with millisecond precision, derived losslessly from native *_ms integers (D7).",
@@ -26,18 +27,26 @@
     "text": {"type": "string", "maxLength": 4096},
     "snake": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 64},
     "content_ref": {
-      "description": "Static content reference to exact published bytes of the pinned generation. Readers check size and SHA-256 before parsing.",
+      "description": "Static absolute cursor: body 'body' of the pack of the pinned generation whose uncompressed JSON has this SHA-256 and size (stored at generations/<generation>/packs/<pack>.json.gz). Readers check size and SHA-256 before parsing.",
       "type": "object",
-      "required": ["path", "sha256", "size"],
+      "required": ["pack", "size", "body"],
+      "additionalProperties": false,
       "properties": {
-        "path": {"type": "string", "pattern": "^generations/[a-z0-9-]{1,48}/pages/[0-9a-f]{64}\\.json$"},
-        "sha256": {"$ref": "#/$defs/sha256_hex"},
-        "size": {"type": "integer", "minimum": 1}
+        "pack": {"$ref": "#/$defs/sha256_hex"},
+        "size": {"type": "integer", "minimum": 1, "maximum": 2097152},
+        "body": {"type": "integer", "minimum": 0}
       }
     },
+    "same_pack_ref": {
+      "description": "Static same-pack cursor: body 'body' of the pack that contains this cursor. Readers resolve it to the absolute form before use.",
+      "type": "object",
+      "required": ["body"],
+      "additionalProperties": false,
+      "properties": {"body": {"type": "integer", "minimum": 0}}
+    },
     "cursor": {
-      "description": "Opaque page cursor. A static export uses a content reference; a server returns an opaque token string.",
-      "oneOf": [{"$ref": "#/$defs/content_ref"}, {"type": "string", "minLength": 1, "maxLength": 2048}]
+      "description": "Opaque cursor. A static export uses an absolute or same-pack cursor; a server returns an opaque token string.",
+      "oneOf": [{"$ref": "#/$defs/content_ref"}, {"$ref": "#/$defs/same_pack_ref"}, {"type": "string", "minLength": 1, "maxLength": 2048}]
     },
     "listing": {
       "description": "Entry point of a paged listing (collection, relation or paged derived file).",
@@ -120,6 +129,18 @@
             }
           }
         }
+      }
+    },
+
+    "pack_file": {
+      "description": "Static storage only: one gzip pack (generations/<generation>/packs/<sha256>.json.gz) of at most 2 MiB uncompressed JSON. Each body is exactly a body a live GET /v1/... returns, at most 512 KiB.",
+      "type": "object",
+      "required": ["schema", "generation", "kind", "bodies"],
+      "properties": {
+        "schema": {"$ref": "#/$defs/schema_tag"},
+        "generation": {"$ref": "#/$defs/generation"},
+        "kind": {"const": "pack"},
+        "bodies": {"type": "array", "minItems": 1, "items": {"oneOf": [{"$ref": "#/$defs/resource_file"}, {"$ref": "#/$defs/page_file"}, {"$ref": "#/$defs/derived_file"}]}}
       }
     },
 
@@ -216,7 +237,7 @@
         "format": {
           "type": "object",
           "required": ["name", "version"],
-          "properties": {"name": {"const": "rustflow.read"}, "version": {"type": "string", "pattern": "^1\\.[0-9]+$"}}
+          "properties": {"name": {"const": "rustflow.read"}, "version": {"type": "string", "pattern": "^2\\.[0-9]+$"}}
         },
         "namespace": {"$ref": "#/$defs/native_id"},
         "captured_at": {"$ref": "#/$defs/instant"},
@@ -259,6 +280,7 @@
           "additionalProperties": {"$ref": "#/$defs/coverage_code"}
         },
         "collections": {
+          "description": "Canonical paged collections. Invocations and attempts have none: they are reached through their run, task and worker relations.",
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/snake"},
           "additionalProperties": {"$ref": "#/$defs/listing"}
@@ -355,7 +377,7 @@
         "latest_materialization": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "lineage_source": {"type": ["string", "null"]},
         "code": {"type": ["object", "null"]},
-        "summary": {"description": "1.1: derived asset_summary file with the newest rows of each relation and the asset status; never authority.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/cursor"}]},
+        "summary": {"description": "derived asset_summary file with the newest rows of each relation and the asset status; never authority.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/cursor"}]},
         "links": {"$ref": "#/$defs/links"}
       }
     },
@@ -387,7 +409,7 @@
         "inputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
         "outputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
         "placement_selector": {"type": ["object", "null"]},
-        "definitions": {"description": "1.1: native definition digests of the retained invocations of this task.", "type": ["array", "null"], "items": {"type": "string"}},
+        "definitions": {"description": "native definition digests of the retained invocations of this task.", "type": ["array", "null"], "items": {"type": "string"}},
         "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
         "links": {"$ref": "#/$defs/links"}
       }
@@ -407,7 +429,7 @@
         "commit": {"type": ["string", "null"]},
         "outcome_digest": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
         "input_route": {"type": ["string", "null"]},
-        "predecessors": {"description": "1.1: invocations of the same run and revision that must succeed first.", "type": ["array", "null"], "items": {"$ref": "#/$defs/invocation_ref"}},
+        "predecessors": {"description": "invocations of the same run and revision that must succeed first.", "type": ["array", "null"], "items": {"$ref": "#/$defs/invocation_ref"}},
         "submitted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
@@ -431,8 +453,8 @@
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "duration_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
         "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
-        "revisions": {"description": "1.1: native revisions whose invocations share this run ID.", "type": ["array", "null"], "items": {"$ref": "#/$defs/native_id"}},
-        "by_status": {"description": "1.1: invocation count per public status.", "type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
+        "revisions": {"description": "native revisions whose invocations share this run ID.", "type": ["array", "null"], "items": {"$ref": "#/$defs/native_id"}},
+        "by_status": {"description": "invocation count per public status.", "type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
         "links": {"$ref": "#/$defs/links"}
       }
     },
@@ -453,14 +475,14 @@
         "claimed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
-        "ended_at": {"description": "1.1: coordinator instant the attempt's dispatch ended (acceptance, expiry, hold or retry).", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
-        "ended_as": {"description": "1.1: how the dispatch ended (expired, held, accepted, retry_scheduled, deferred).", "type": ["string", "null"], "x-open": true},
+        "ended_at": {"description": "coordinator instant the attempt's dispatch ended (acceptance, expiry, hold or retry).", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "ended_as": {"description": "how the dispatch ended (expired, held, accepted, retry_scheduled, deferred).", "type": ["string", "null"], "x-open": true},
         "last_renewed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "renewals": {"type": ["integer", "null"], "minimum": 0},
-        "reported": {"description": "1.1: whether the worker's own report was recorded.", "type": ["boolean", "null"]},
-        "worker_started_at": {"description": "1.1: worker clock, as reported.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
-        "worker_finished_at": {"description": "1.1: worker clock, as reported.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
-        "clocks": {"description": "1.1: the clock each of started_at, finished_at and duration_ms read: worker_reported or coordinator; null when not recorded.", "type": ["object", "null"], "properties": {"start": {"type": ["string", "null"]}, "finish": {"type": ["string", "null"]}, "duration": {"type": ["string", "null"]}}},
+        "reported": {"description": "whether the worker's own report was recorded.", "type": ["boolean", "null"]},
+        "worker_started_at": {"description": "worker clock, as reported.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "worker_finished_at": {"description": "worker clock, as reported.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "clocks": {"description": "the clock each of started_at, finished_at and duration_ms read: worker_reported or coordinator; null when not recorded.", "type": ["object", "null"], "properties": {"start": {"type": ["string", "null"]}, "finish": {"type": ["string", "null"]}, "duration": {"type": ["string", "null"]}}},
         "retry_failed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "retry_eligible_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "queue_wait_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
@@ -573,8 +595,8 @@
       "required": ["type", "id", "state", "scope"],
       "properties": {
         "state": {"type": "string", "enum": ["open", "resolved"]},
-        "scope": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "asset_key": {"description": "1.1: the native asset scope name when it is not an exported asset ID.", "type": ["string", "null"]}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}},
-        "scopes": {"description": "1.1: every declared write of the hold; 'scope' is the first.", "type": ["array", "null"], "items": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "asset_key": {"description": "1.1: the native asset scope name when it is not an exported asset ID.", "type": ["string", "null"]}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}}},
+        "scope": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "asset_key": {"description": "the native asset scope name when it is not an exported asset ID.", "type": ["string", "null"]}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}},
+        "scopes": {"description": "every declared write of the hold; 'scope' is the first.", "type": ["array", "null"], "items": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "asset_key": {"description": "the native asset scope name when it is not an exported asset ID.", "type": ["string", "null"]}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}}},
         "task": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "invocation": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/invocation_ref"}]},
@@ -659,13 +681,13 @@
     },
 
     "id_index_range": {
-      "description": "1.1: one range of a derived ID index: [first, last] keys and the file holding them (an id_index leaf, or id_index_ranges one level up). Keys are unique: the native ID (an invocation's task) then '/'-joined qualifiers.",
+      "description": "one range of a derived ID index: [first, last] keys and the file holding them (an id_index leaf, or id_index_ranges one level up). Keys are unique: the native ID then '/'-joined qualifiers.",
       "type": "object",
       "required": ["first", "last", "ref"],
       "properties": {"first": {"type": "string"}, "last": {"type": "string"}, "ref": {"$ref": "#/$defs/cursor"}}
     },
     "asset_summary": {
-      "description": "1.1: newest rows of each asset relation and the asset status in one file. Derived; each relation keeps its total and whether every row is included.",
+      "description": "newest rows of each asset relation and the asset status in one file. Derived; each relation keeps its total and whether every row is included.",
       "type": "object",
       "required": ["asset", "relations"],
       "properties": {

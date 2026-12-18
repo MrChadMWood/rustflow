@@ -1,4 +1,4 @@
-// Generate a schema-valid rustflow.read/1 fixture export.
+// Generate a schema-valid rustflow.read/2 fixture export.
 //   node tools/fixture.ts demo  <out-dir>
 //   node tools/fixture.ts large <out-dir> [--runs N] [--attempts-per-run N]
 // Output is deterministic for a given profile and options.

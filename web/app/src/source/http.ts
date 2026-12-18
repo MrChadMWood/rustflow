@@ -1,15 +1,18 @@
 // HttpSource: documented stub for the deferred live mode (design §7).
 //
-// A future read API serves exactly the bodies a static export contains:
+// A future read API serves exactly the bodies a static export packs:
 //   root()                         GET /v1/export
 //   list(c, {cursor})              GET /v1/<collection>[?cursor=<token>]
 //   get({type, id, deployment})    GET /v1/<collection>/<id>[?deployment=<incarnation>]
+//   get(invocation ref)            GET /v1/invocations/<run>/<revision>/<task>?deployment=<incarnation>
+//                                  (statically: the row of the run's invocations relation)
 //   related(r, rel, {cursor})      GET <r.links[rel]> (an opaque token or URL), then ?cursor=<token>
 //   search(q, {types, limit})      GET /v1/search?q=&types=&limit=
 //   lineage()                      GET /v1/lineage
 //   rollup(name)                   GET /v1/rollups/<name>
 //   derived(cursor, name)          GET <cursor> (for example an asset summary)
-// Cursors are opaque strings there; static content references never are.
+// Cursors are opaque strings there; static pack cursors ({pack, size, body})
+// never are, and only StaticSource knows the pack layout.
 // Authentication, authorization and any mutation surface are new work and
 // are not part of this static-only release, so this class refuses to run.
 import { SourceError, type Derived, type ReadTrace, type Source } from "./source.ts";

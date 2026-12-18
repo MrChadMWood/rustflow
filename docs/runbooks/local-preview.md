@@ -3469,13 +3469,14 @@ databases of the same workspace into a dedicated directory:
 flow catalog export-workspace "$SNAPSHOT" week.sqlite chain.sqlite dag.sqlite
 ```
 
-The export is the versioned `rustflow.read/1` read model: canonical paged
-collections, resources and relations (deployments, runs, invocations,
-attempts, workers, assets, materializations, lineage edges) plus a derived ID
-index. Each database is read in one read-only snapshot; refs carry the
-deployment incarnation where a native ID such as a stock run ID is only unique
-within one deployment, and looking up one old run reads one index shard, its
-resource and its first relation page. The contract, bounds and limitations are
+The export is the versioned `rustflow.read/2` read model, served with the
+RustFlow web app as its `index.html`: canonical paged collections, resources
+and relations (deployments, runs with their invocations and attempts, tasks,
+workers, assets, materializations, holds, checks, automations, lineage edges)
+plus derived indexes, stored in content-addressed gzip packs. Each database is
+read in one read-only snapshot; refs carry the deployment incarnation where a
+native ID such as a stock run ID is only unique within one deployment, and
+looking up one old run reads one index leaf and the run's pack. The contract, bounds and limitations are
 in
 the repository's `web/catalog/README.md` (section `export-a-multi-run-workspace-catalog`).
 Dedicated PostgreSQL databases use
