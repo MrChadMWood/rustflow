@@ -8,7 +8,13 @@ JOIN flow_native_v1.invocation i USING (run, revision, task)
 JOIN flow_native_v1.attempt t
   ON (t.run, t.revision, t.task, t.id, t.epoch) = (a.run, a.revision, a.task, a.attempt, i.epoch)
 JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+-- Only the physically bound active deployment settles parents (lib.rs physical_binding!).
 JOIN flow_native_v1.deployment d ON d.singleton AND d.active AND d.incarnation = w.deployment
+  AND d.physical_binding = (SELECT c.system_identifier::text || ':' || db.oid::text || ':'
+                 || pg_catalog.to_regclass('flow_native_v1.deployment')::oid::text
+            FROM pg_catalog.pg_control_system() c
+            CROSS JOIN pg_catalog.pg_database db
+           WHERE db.datname = pg_catalog.current_database())
 WHERE a.run = $1 AND a.revision = $2 AND a.task = ANY($3)
   AND i.state = 'complete' AND t.state = 'complete' AND t.deadline_ms > 0
   AND i.definition = i.revision AND i.output_contract = $4

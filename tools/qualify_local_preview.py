@@ -109,6 +109,15 @@ INSTALLED_CAPTURE = tuple(
         "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
     )
 )
+# R32-H: a native exporter or stock pack is killed at each link boundary;
+# the wheel-installed history commands resume without loss or duplicate rows.
+INSTALLED_HISTORY = tuple(
+    cargo_test(case, f"-j 2 -p flow-store --lib {case} -- --ignored --test-threads=1")
+    for case in (
+        "wheel_installed_history_resumes_after_link_loss",
+        "wheel_installed_stock_pack_resumes_after_link_loss",
+    )
+)
 INSTALLED_MAPPED_SENSOR = cargo_test(
     "wheel-installed-mapped-sensor",
     "-j 2 -p flow-store --lib "
@@ -335,6 +344,10 @@ NATIVE = (
             cargo_test(
                 "artifact-verification",
                 "-p flow-store --test artifact_verification",
+            ),
+            cargo_test(
+                "sealed-s3-observation",
+                "-p flow-runtime --test sealed_s3_observation",
             ),
             cargo_test("child", "-p flow-cli --bin flow-local child::tests"),
             cargo_test("ordinary-object-model", "-p flow-model --lib ordinary_object::tests"),
@@ -602,6 +615,8 @@ JOURNEYS = (
             journey("ordinary_shared_join"),
             journey("ordinary_route_claim_race"),
             postgres("ordinary_route_claim_race"),
+            journey("ordinary_configurable_workers"),
+            postgres("ordinary_configurable_workers"),
             postgres("ordinary_shared_join"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
@@ -1059,6 +1074,9 @@ class Gate:
             }
             for spec in INSTALLED_CAPTURE:
                 self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), capture)
+            for spec in INSTALLED_HISTORY:
+                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"),
+                           {"RF_M503_INSTALLED_FLOW": flow})
             spec = INSTALLED_MAPPED_SENSOR
             self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), {
                 "RF_MAPPED_SENSOR_INSTALLED_PYTHON": str(python),
@@ -1622,6 +1640,7 @@ def workspace_summary(reports):
 def inventory(installed_supplements=False):
     for phase, checks in (*NATIVE, *JOURNEYS, ("installed-timer", INSTALLED_TIMER),
                           ("installed-capture", INSTALLED_CAPTURE),
+                          ("installed-history", INSTALLED_HISTORY),
                           ("installed-mapped-sensor", (INSTALLED_MAPPED_SENSOR,)),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:

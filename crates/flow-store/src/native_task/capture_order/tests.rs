@@ -1516,9 +1516,9 @@ fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
                 request,
                 OrderedCaptureBoundary::Initial
             ),
-            Err(CommandError::Selection(flow_model::Error(
-                "CAPTURE_ORDER_INITIAL_BOUNDARY_MISMATCH"
-            )))
+            Err(CommandError::OrderRefused(
+                flow_core::capture_order::OrderRefusal::ScopeAlreadyInitial
+            ))
         ));
         assert!(matches!(
             submit(
@@ -1531,9 +1531,10 @@ fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
                     first: next
                 }),
             ),
-            Err(CommandError::Selection(flow_model::Error(
-                "CAPTURE_ORDER_SUFFIX_BOUNDARY_MISMATCH"
-            )))
+            // The completed-empty anchor is not a nonempty predecessor batch.
+            Err(CommandError::OrderRefused(
+                flow_core::capture_order::OrderRefusal::PredecessorMissing
+            ))
         ));
         assert!(read_invocation(&store.conn, &id).unwrap().is_none());
     }
@@ -3100,4 +3101,192 @@ fn dense_calendar_gate_needs_explicit_coverage_after_nonempty_batch() {
         let expected = if scope == "sparse" { 3 } else { 2 };
         assert_eq!(inbox.effect_count().unwrap(), expected);
     }
+}
+
+/// Definite ordered refusals are classified before any write: the declaring
+/// transaction rolls back, so no invocation, recipe or key is recorded. The
+/// true predecessor is then accepted, so only the order reason refused.
+#[test]
+fn ordered_declaration_refusals_are_classified_before_any_write() {
+    use flow_core::capture_order::OrderRefusal;
+    let scratch = Scratch::new("ordered-refusals");
+    let path = scratch.path().join("coord");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let authority = store.deployment().clone();
+    let worker = store.register_worker("worker").unwrap();
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    // Nonempty batches at revisions 1, 3 and 4; revision 2 is empty.
+    let schema = seed(&mut store, &worker, &artifacts, 4);
+    let input = |run: &str| [store.materializations(run).unwrap().remove(0).id];
+    let (b1, b3, b4) = (input("capture-1"), input("capture-3"), input("capture-4"));
+    let policy = blob_digest(b"only-ordered");
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let exact_for = |consumer, inputs: &[String], cut, after, limit: usize| {
+        ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            consumer,
+            target: "warehouse",
+            target_incarnation: "v1",
+            generation: NonZeroU64::MIN,
+            source: "orders",
+            cut,
+            policy: &policy,
+            after,
+            limit: u32::try_from(limit).unwrap(),
+            readers: &readers,
+            exact_inputs: Some(inputs),
+        })
+        .unwrap()
+    };
+    let exact =
+        |inputs: &[String], cut, after| exact_for("ordered", inputs, cut, after, inputs.len());
+    let scope = ConsumptionScope::new(WS, "ordered", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let grouped_scope =
+        ConsumptionScope::new(WS, "grouped", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let pin = |revision, commit| InitialBoundary { revision, commit };
+    let (p1, p3, p4) = (
+        pin(1, "capture-1"),
+        pin(3, "capture-3"),
+        pin(4, "capture-4"),
+    );
+    let writes = WriteSet::new(
+        StableKey::new(WS).unwrap(),
+        &[WriteScope::Resource(StableKey::new("inbox").unwrap())],
+    )
+    .unwrap();
+    store
+        .bind_ordered_capture_scope(&authority, &scope, "orders", &policy, p1)
+        .unwrap();
+    store
+        .bind_grouped_ordered_capture_scope(&authority, &grouped_scope, "orders", &policy, p1)
+        .unwrap();
+    let definition = blob_digest(b"def");
+    let id = |key| invocation(key, blob_digest(b"placeholder")).id;
+    let declared = |store: &SqliteTaskStore| {
+        store
+            .conn
+            .query_row("SELECT count(*) FROM invocation", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let before = declared(&store);
+    let (exact3, exact4) = (exact(&b3, 3, 2), exact(&b4, 4, 3));
+    for (key, request, boundary, refusal) in [
+        // B4 cannot restart the scope as a new initial boundary,
+        (
+            "b4-initial",
+            &exact4,
+            OrderedCaptureBoundary::Initial,
+            OrderRefusal::ScopeAlreadyInitial,
+        ),
+        // skip its nonempty predecessor B3,
+        (
+            "b4-after-b1",
+            &exact4,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: p1,
+                first: p4,
+            }),
+            OrderRefusal::PredecessorMissing,
+        ),
+        // or name a later batch as the prior of B3.
+        (
+            "b3-after-b4",
+            &exact3,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: p4,
+                first: p3,
+            }),
+            OrderRefusal::BatchOutOfOrder,
+        ),
+    ] {
+        let result = store.submit_ordered_gated_consumption(
+            id(key),
+            definition.clone(),
+            &scope,
+            request,
+            boundary,
+            &writes,
+        );
+        assert!(
+            matches!(result, Err(CommandError::OrderRefused(found)) if found == refusal),
+            "{key}: {result:?}"
+        );
+        assert!(read_invocation(&store.conn, &id(key)).unwrap().is_none());
+    }
+    // A strict scope refuses an atomic group as a contract mismatch.
+    let group = [b3[0].clone(), b4[0].clone()];
+    let grouped = store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+        id: &id("grouped"),
+        definition: &definition,
+        scope: &scope,
+        exact: &exact(&group, 4, 2),
+        boundary: OrderedCaptureBoundary::After(CaptureOrderSuffix {
+            prior: p1,
+            first: p3,
+        }),
+        writes: &writes,
+    });
+    assert!(
+        matches!(
+            grouped,
+            Err(CommandError::OrderRefused(OrderRefusal::ContractMismatch))
+        ),
+        "{grouped:?}"
+    );
+    // A group that skips the nonempty B3 is not contiguous, even when its
+    // page covers B3.
+    let skipping = store.submit_grouped_ordered_gated_consumption(OrderedCaptureLoad {
+        id: &id("skipping"),
+        definition: &definition,
+        scope: &grouped_scope,
+        exact: &exact_for("grouped", &[b1[0].clone(), b4[0].clone()], 4, 0, 3),
+        boundary: OrderedCaptureBoundary::Initial,
+        writes: &writes,
+    });
+    assert!(
+        matches!(
+            skipping,
+            Err(CommandError::OrderRefused(OrderRefusal::SelectionMismatch))
+        ),
+        "{skipping:?}"
+    );
+    assert_eq!(
+        declared(&store),
+        before,
+        "a refused declaration wrote an invocation"
+    );
+    // A read-only match of a refused edge is just as definite.
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert!(matches!(
+        reader.matches_ordered_gated_consumption(
+            &authority,
+            &id("b3-after-b4"),
+            &definition,
+            &scope,
+            &exact3,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: p4,
+                first: p3
+            }),
+            p1,
+            &writes,
+        ),
+        Err(CommandError::OrderRefused(OrderRefusal::BatchOutOfOrder))
+    ));
+    // The true predecessor is accepted; only the order reason refused.
+    store
+        .submit_ordered_gated_consumption(
+            id("b3-after-b1"),
+            definition.clone(),
+            &scope,
+            &exact3,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: p1,
+                first: p3,
+            }),
+            &writes,
+        )
+        .unwrap();
+    assert_eq!(declared(&store), before + 1);
 }
