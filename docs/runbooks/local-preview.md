@@ -3389,6 +3389,29 @@ turn of the failing source repeats the exact GET; the same failure again is
 30 seconds. Inspection, lineage snapshots and exact replay need neither the
 bucket nor the configuration.
 
+### Browse several runs, partitions and lineage in one catalog
+
+Every stock local database holds one run under a reused run ID. To search runs,
+tasks and assets, inspect partitions and follow lineage across several of them,
+publish one workspace catalog from up to eight owner-private native SQLite
+databases of the same workspace into a dedicated directory:
+
+```sh
+flow catalog export-workspace "$SNAPSHOT" week.sqlite chain.sqlite dag.sqlite
+```
+
+The export is the versioned `rustflow.read/1` read model: canonical paged
+collections, resources and relations (deployments, runs, invocations,
+attempts, workers, assets, materializations, lineage edges) plus a derived ID
+index. Each database is read in one read-only snapshot; refs carry the
+deployment incarnation where a native ID such as a stock run ID is only unique
+within one deployment, and looking up one old run reads one index shard, its
+resource and its first relation page. The contract, bounds and limitations are
+in
+the repository's `web/catalog/README.md` (section `export-a-multi-run-workspace-catalog`).
+Dedicated PostgreSQL databases use
+`flow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`.
+
 ### Browse native metadata and observed lineage with the engine stopped
 
 Use an owner-private native SQLite database and a dedicated, existing

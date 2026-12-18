@@ -1302,6 +1302,10 @@ class Gate:
                         log,
                     )
                     self.command(
+                        (browser, "-B", catalog / "workspace_browser_test.py", flow),
+                        log,
+                    )
+                    self.command(
                         (browser, "-B", catalog / "installed_observed_transform_browser_test.py", flow),
                         log,
                     )
@@ -1418,6 +1422,10 @@ class Gate:
                         )
                         self.command(
                             (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel, "--worked-case"),
+                            log,
+                        )
+                        self.command(
+                            (browser, "-B", catalog / "workspace_postgres_browser_test.py", wheel),
                             log,
                         )
                         self.command(

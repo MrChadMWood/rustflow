@@ -57,6 +57,11 @@ mod ordinary_ancestry;
 pub use ordinary_ancestry::{CatalogReceiptLineage, OrdinaryAncestry};
 mod supplied_inputs;
 pub use supplied_inputs::{CatalogSuppliedInputSelection, CatalogSuppliedInputs};
+mod workspace;
+pub use workspace::{
+    CatalogWorkspaceEdge, CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceRun,
+    CatalogWorkspaceSource, MAX_WORKSPACE_RECEIPTS, MAX_WORKSPACE_RUNS,
+};
 
 pub const MAX_CATALOG_BATCHES: usize = 8;
 pub const MAX_CATALOG_INVOCATIONS: usize = 64;
