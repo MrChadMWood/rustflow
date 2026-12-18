@@ -28,7 +28,10 @@ pub(super) fn validate(
     if let Some(plan) = &plan {
         require(
             plan.supports_placement()
-                && plan.objects.uses_builtin_codecs()
+                // Recovery verifies bytes by digest and never decodes, so a
+                // trusted pickle or packaged custom codec needs no import;
+                // resume re-checks the pinned codec origin before decoding.
+                && plan.objects.is_valid()
                 && placement.is_none_or(|(installed, _)| plan.revision == installed.graph_revision),
         )?;
     }

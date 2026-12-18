@@ -494,15 +494,6 @@ fn encode(objects: &ObjectPlan, storage: Storage) -> Result<Vec<u8>, serde_json:
     Ok(bytes)
 }
 
-/// A retained local plan that pins a codec other than built-in JSON. Only a
-/// fresh (configured or unconfigured) local graph can install one.
-pub(super) fn has_trusted_local_codecs(
-    tx: &mut impl TransactionSql,
-    deployment: &Deployment,
-) -> Result<bool, Error> {
-    Ok(read(tx, deployment)?.is_some_and(|plan| plan.local_cas() && !local_codecs(&plan.objects)))
-}
-
 /// A retained graph whose accepted bytes live in a configured versioned
 /// bucket. Passive copy and restore routes have no exercised S3 path.
 pub(super) fn has_configured_s3(

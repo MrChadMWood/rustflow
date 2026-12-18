@@ -10,8 +10,8 @@ only the queued consumer, which reads the retained producer object under the
 new authority. The activated copy is then fenced and restored again: the
 second copy validates its multi-incarnation history, activates under another
 fresh incarnation and runs nothing. Lanes cover unconfigured managed JSON,
-configured JSON, a configured scalar graph, configured stock named fanout and
-an unconfigured stock named pair, on SQLite or (with --postgres) a private
+configured JSON, configured trusted pickle and packaged custom codecs, a
+configured scalar graph, configured stock named fanout and an unconfigured stock named pair, on SQLite or (with --postgres) a private
 PostgreSQL 16 server over a Unix socket using an offline dump and load.
 """
 
@@ -27,6 +27,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from local_preview import ROOT, command, require
+from ordinary_objects import CUSTOM, PIP, PROJECT, fixture_wheel
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects, install
 from postgres_preview import Journey
@@ -52,6 +53,33 @@ def count(batch):
     # The retained object, not a recomputation from today's seed.
     assert batch == {"rows": ["ready", 1.25, False, None], "seed": "original"}
     return len(batch["rows"])
+"""
+PICKLE_DAG = HEADER + """
+@task(output_codec="pickle")
+def produce():
+    record("produce")
+    seed = Path("seed").read_text(encoding="utf-8")
+    return (frozenset({seed}), b"\\x00\\xff", {4: [None, False]})
+
+@task(inputs={"batch": "produce"})
+def count(batch):
+    record("count")
+    assert batch == (frozenset({"original"}), b"\\x00\\xff", {4: [None, False]})
+    return 4
+"""
+CUSTOM_DAG = HEADER + f"""
+@task(output_codec={CUSTOM!r})
+def produce():
+    from {PROJECT}.model import Point
+    record("produce")
+    return Point(4, Path("seed").read_text(encoding="utf-8"))
+
+@task(inputs={{"batch": "produce"}})
+def count(batch):
+    from {PROJECT}.model import Point
+    record("count")
+    assert type(batch) is Point and batch.x == 4 and batch.y == "original"
+    return batch.x
 """
 SCALAR_DAG = HEADER + """
 @task()
@@ -105,6 +133,8 @@ LANES = {
                      ["count"], [], {"count": 4}),
     "placed_json": (OBJECT_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
     "placed_scalar": (SCALAR_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "placed_pickle": (PICKLE_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "placed_custom": (CUSTOM_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
     "placed_named": (NAMED_DAG, [], NAMED_ROUTES, ["right_sum"], ["left_sum"],
                      {"left_sum": 19, "right_sum": 46}),
     "named_pair": (NAMED_DAG, ["--workers", "1", "--max-attempts", "1"], None,
@@ -484,6 +514,14 @@ def fence_probe(backend, probe, source, target, active, workers, queued):
     print(lines[0], flush=True)
 
 
+def install_codec(root, flow, env):
+    """Install the packaged custom codec fixture beside the preview wheel."""
+    fixture = fixture_wheel(root)
+    command("offline codec fixture install",
+            [flow.with_name("python"), *PIP, "install", "--no-index", fixture], root, env)
+    fixture.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -509,6 +547,7 @@ def main():
             require(docker, "PostgreSQL lanes need Docker with a cached image")
             journey = Journey(root, Path(docker).resolve())
             journey.install(wheel)
+            install_codec(root, journey.flow, journey.env)
             with journey.server(args.image) as version:
                 backend = Backend(root, journey.flow, journey.env, journey)
                 for lane in lanes:
@@ -517,6 +556,7 @@ def main():
         else:
             env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
             flow, _ = install(root, wheel, env)
+            install_codec(root, flow, env)
             backend = Backend(root, flow, env, None)
             for lane in lanes:
                 check_lane(backend, lane, probe)
