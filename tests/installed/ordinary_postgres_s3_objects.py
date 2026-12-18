@@ -366,6 +366,10 @@ def check_exchange(journey, a, b, minio, proxy, origin):
     return origin
 
 
+SDK_INSPECT = ("import json; from flow_sdk.local import inspect; "
+               "print(json.dumps(inspect(postgres=True)))")
+
+
 def check_passive_without_packages(journey, host, proxy, case, expected):
     """Source-free PostgreSQL inspection never imports, decodes or reads the store.
 
@@ -393,12 +397,13 @@ def check_passive_without_packages(journey, host, proxy, case, expected):
         journey.command("the fixture package is no longer importable", [
             host.python, "-I", "-c", f"import {PROJECT}",
         ], cwd=host.root, env=host.env(case.db), code=1)
-        # The SDK inspect() validator does not yet accept S3 references; the
-        # local-CAS PostgreSQL lanes cover SDK inspection without packages.
-        label = "CLI inspect without package, source or store"
-        report = json.loads(journey.command(f"{host.name}: {label}", [host.flow, "inspect", "--postgres"],
-                                            cwd=cwd, env=host.env(case.db)))
-        require(report == expected, f"{label} changed the report: {report} != {expected}")
+        for label, argv in (
+            ("CLI inspect without package, source or store", [host.flow, "inspect", "--postgres"]),
+            ("SDK inspect without package, source or store", [host.python, "-I", "-c", SDK_INSPECT]),
+        ):
+            report = json.loads(journey.command(f"{host.name}: {label}", argv, cwd=cwd,
+                                                env=host.env(case.db)))
+            require(report == expected, f"{label} changed the report: {report} != {expected}")
     finally:
         proxy.mode = "pass"
         hidden.rename(case.source)
