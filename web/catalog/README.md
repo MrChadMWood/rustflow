@@ -66,12 +66,34 @@ seconds>` for a selected two-day window publication, `whole-asset` for an
 unpartitioned asset. An accepted materialization whose route kept no human key
 is listed under its exact native binding with its coordinate as the key, never
 dropped. Upstream DATA edges come only from bindings the route retained, named
-in each source as `mapped-window-sink`, `materialization-dag`, `ordinary-inputs`
-or `not-retained`. They are `supplied` with confidence `reported`: they bind
+in each source as `mapped-window-sink`, `materialization-dag`, `ordinary-inputs`,
+`retained-predecessors` (PostgreSQL, below) or `not-retained`. They are `supplied` with confidence `reported`: they bind
 two exact accepted receipts of one run and do not prove an actual read.
 Choose **Inspect** on an edge to move one hop; **Back to previous entity**
 retraces the path. Looking up one exact run, task or asset reads one index
 shard (eight rows) and one detail page, never the whole export.
+
+### From one PostgreSQL deployment
+
+A dedicated PostgreSQL database can hold several runs (the stock run, the
+materialization chain and operator-approved `approved:<name>` runs). Publish
+every accepted run of it as one workspace catalog through the same
+owner-private SELECT-only Unix-socket reader profile used by `export-postgres`
+(`version`, `socket_dir`, `socket_owner_uid`, `port`, `database`,
+`reader_role`, `namespace`, `deployment_incarnation`, nothing else):
+
+```sh
+flow catalog export-workspace-postgres /abs/workspace-reader.json snapshot
+```
+
+All runs are read in one `REPEATABLE READ` read-only transaction that first
+checks the exact active deployment, so the generation is one consistent cut
+across them; the same run and receipt bounds apply. PostgreSQL retains each
+task's predecessor list but not its parameter names, so edges between tasks are
+`declared` (source `Retained predecessor (DATA input or ordering)`, confidence
+`reported`) and the source reads `retained-predecessors`. Accepted
+materializations are listed under their exact native binding, because this
+route keeps no human asset key.
 
 Unaccepted work, recovery holds, checks, schemas, archives and observations are
 not evaluated in this view; a held task has no receipt here. The view grants no

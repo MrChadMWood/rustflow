@@ -136,10 +136,9 @@ fn main() -> std::process::ExitCode {
         // Three selectors, up to four assets, both optional sections, and
         // one extra operand so overlong requests cannot be truncated to valid ones.
         3 + 4 + (1 + flow_store::native_task::MAX_CATALOG_INVOCATIONS) + 4 + 2 + 1
-    } else if kind
-        .as_deref()
-        .is_some_and(|verb| verb == "__catalog_export_workspace_sqlite")
-    {
+    } else if kind.as_deref().is_some_and(|verb| {
+        verb == "__catalog_export_workspace_sqlite" || verb == "__catalog_export_workspace_postgres"
+    }) {
         // Destination, up to eight sources, and one operand to detect overflow.
         1 + 8 + 1
     } else if kind.as_deref().is_some_and(|verb| verb == "mapped") {

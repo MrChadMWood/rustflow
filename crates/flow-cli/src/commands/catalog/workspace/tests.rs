@@ -277,6 +277,33 @@ fn one_generation_indexes_runs_tasks_assets_partitions_and_hops_across_sources()
 }
 
 #[test]
+fn retained_predecessors_project_as_declared_edges_not_data_inputs() {
+    let mut source = sources().pop().unwrap();
+    source.data_bindings = "retained-predecessors";
+    for e in &mut source.edges {
+        e.input = None;
+    }
+    let projection = project("g1", vec![source]).unwrap();
+    let detail = lookup(
+        &projection,
+        "task",
+        "task/aaaa/local-materialization-v1/totals",
+    );
+    let lineage = detail["lineage"].as_array().unwrap();
+    assert_eq!(lineage.len(), 1);
+    assert_eq!(lineage[0]["kind"], "declared");
+    assert_eq!(
+        lineage[0]["source"],
+        "Retained predecessor (DATA input or ordering)"
+    );
+    assert_eq!(
+        lineage[0]["target"],
+        "task/aaaa/local-materialization-v1/prepare"
+    );
+    assert_eq!(detail["receipt"]["data_bindings"], "retained-predecessors");
+}
+
+#[test]
 fn contradictory_or_crossed_sources_refuse_the_whole_generation() {
     let refuse = |change: &dyn Fn(&mut Vec<CatalogWorkspaceSource>)| {
         let mut s = sources();
@@ -292,6 +319,10 @@ fn contradictory_or_crossed_sources_refuse_the_whole_generation() {
         s[0].edges
             .push(edge("local-preview-v1", "absent", "x", "early"))
     });
+    // Unnamed (predecessor) edges and named DATA edges cannot be mixed
+    // across routes: each source states which kind it retained.
+    refuse(&|s| s[0].edges[0].input = None);
+    refuse(&|s| s[0].data_bindings = "retained-predecessors");
     refuse(&|s| s[0].runs[0].receipts[0].invocation.task = "bad task".into());
     refuse(&|s| {
         let rows = (0..=MAX_DETAIL_ROWS as u8).map(|n| {

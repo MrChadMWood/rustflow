@@ -299,11 +299,13 @@ def main(argv=None):
     export_workspace.add_argument("dbs", metavar="DB", nargs="+", help="owner-private native SQLite database")
     export_workspace_postgres = catalog_commands.add_parser(
         "export-workspace-postgres",
-        help="publish every accepted run of one dedicated PostgreSQL deployment as one catalog",
+        help="publish every accepted run of up to eight dedicated PostgreSQL deployments as one catalog",
         allow_abbrev=False,
     )
-    export_workspace_postgres.add_argument("profile", metavar="PROFILE", help="absolute owner-private reader profile")
     export_workspace_postgres.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
+    export_workspace_postgres.add_argument(
+        "profiles", metavar="PROFILE", nargs="+", help="owner-private reader profile"
+    )
     check_sqlite = catalog_commands.add_parser(
         "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
     )
@@ -1621,8 +1623,11 @@ def main(argv=None):
                 *(os.path.abspath(db) for db in options.dbs),
             ], None
         elif options.command == "catalog" and options.operation == "export-workspace-postgres":
+            if len(options.profiles) > 8:
+                export_workspace_postgres.error("select at most eight PostgreSQL reader profiles")
             request = [
-                "__catalog_export_workspace_postgres", options.profile, os.path.abspath(options.directory),
+                "__catalog_export_workspace_postgres", os.path.abspath(options.directory),
+                *(os.path.abspath(profile) for profile in options.profiles),
             ], None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [

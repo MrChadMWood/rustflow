@@ -281,14 +281,14 @@ pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error>
     export_sqlite(db, Path::new(destination), run, rest, true)
 }
 
-/// Installed entry point for an already-read PostgreSQL workspace source.
+/// Installed entry point for already-read PostgreSQL workspace sources.
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn publish_workspace_postgres(
     destination: &Path,
-    source: flow_store::native_task::CatalogWorkspaceSource,
+    sources: Vec<flow_store::native_task::CatalogWorkspaceSource>,
 ) -> Result<Value, Error> {
-    workspace::publish(destination, vec![source])
+    workspace::publish(destination, sources)
 }
 
 /// Installed entry point: one multi-run workspace catalog from owner-private

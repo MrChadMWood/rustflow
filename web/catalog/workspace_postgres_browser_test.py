@@ -2,12 +2,12 @@
 
 Usage: CATALOG_BROWSER_PYTHON -B web/catalog/workspace_postgres_browser_test.py WHEEL
 
-The exact wheel, in a fresh virtual environment, runs four runs in one
-dedicated PostgreSQL 16.4 database: two operator-approved four-task DAG runs,
-the stock ordinary run and the dependent scalar materialization chain.
-`flow catalog export-workspace-postgres` reads all of them through a
-SELECT-only Unix-socket login in one read-only snapshot and seals one
-generation. Refusals keep the previous head and leave the database dump
+The exact wheel, in a fresh virtual environment, runs two operator-approved
+four-task DAG runs in one PostgreSQL 16.4 database and the stock ordinary run
+and dependent scalar materialization chain in their own dedicated databases.
+`flow catalog export-workspace-postgres` reads every run of the three through
+SELECT-only Unix-socket logins, each database in one read-only snapshot, and
+seals one generation. Refusals keep the previous head and leave the database dump
 unchanged. With the container stopped, Chromium on a plain static server
 searches runs and tasks, opens the materialized asset, traverses three
 retained predecessor hops and looks up one old run with exactly one index
@@ -34,105 +34,127 @@ from local_preview import require  # noqa: E402
 from postgres_preview import Journey  # noqa: E402
 from preview_matrix import POSTGRES_IMAGE  # noqa: E402
 
-DATABASE = "workspace_catalog"
+DATABASES = ("ws_approved", "ws_chain", "ws_stock")
 READER = "stopped_ancestry_reader"
 UNAVAILABLE = "CATALOG_SELECTION_UNAVAILABLE"
-RUNS = ("approved:adhoc", "approved:nightly", "local-materialization-v1", "local-preview-v1")
 
 
 def produce(pg):
-    pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
-    cwd = pg.root / DATABASE
+    """Stock routes need a dedicated database each; approved runs share one."""
+    cwd = pg.root / "authoring"
     cwd.mkdir(mode=0o700)
     cas = cwd / "cas"
     cas.mkdir(mode=0o700)
-    env = pg.flow_env(DATABASE)
-
-    def flow(*argv, code=0, error=None):
-        return pg.command(" ".join(map(str, argv[:2])), [pg.flow, *map(str, argv)], cwd=cwd, env=env,
-                          code=code, error=error, timeout=120)
-
     dag = cwd / "dag.py"
     dag.write_text(DAG, encoding="utf-8")
     chain = cwd / "chain.py"
     chain.write_text(CHAIN, encoding="utf-8")
-    flow("run", dag, "--postgres", "--workers", "2")
-    materialized = json.loads(flow("materialize", chain, "--artifact-root", cas, "--postgres"))
-    require(materialized, "materialization produced no report")
+
+    def flow(db, *argv):
+        return json.loads(pg.command(" ".join(map(str, argv[:2])), [pg.flow, *map(str, argv)], cwd=cwd,
+                                     env=pg.flow_env(db), timeout=120))
+
+    for db in DATABASES:
+        pg.sql("postgres", f"CREATE DATABASE {db}")
+    flow("ws_chain", "materialize", chain, "--artifact-root", cas, "--postgres")
+    flow("ws_stock", "run", dag, "--postgres", "--workers", "2")
     for name in ("nightly", "adhoc"):
-        approval = json.loads(flow("runs", "approve", dag, "--run", name, "--postgres"))["approval"]
+        approval = flow("ws_approved", "runs", "approve", dag, "--run", name, "--postgres")["approval"]
         require(approval["state"] == "approved", f"{name} not approved")
-    report = json.loads(flow("runs", "work", "--plan", "nightly", dag, "--plan", "adhoc", dag,
-                             "--postgres", "--workers", "2"))
+    report = flow("ws_approved", "runs", "work", "--plan", "nightly", dag, "--plan", "adhoc", dag,
+                  "--postgres", "--workers", "2")
     for name in ("nightly", "adhoc"):
         tasks = report["runs"][name]["tasks"]
         require(len(tasks) == 4 and all(t["succeeded"] for t in tasks.values()), f"{name} incomplete")
-    namespace, incarnation = pg.sql(
-        DATABASE, "SELECT namespace || ' ' || incarnation FROM flow_native_v1.deployment").split()
-    return cwd, {"namespace": namespace, "incarnation": incarnation}
+    deployments = {}
+    for db in DATABASES:
+        namespace, incarnation = pg.sql(
+            db, "SELECT namespace || ' ' || incarnation FROM flow_native_v1.deployment").split()
+        deployments[db] = {"namespace": namespace, "incarnation": incarnation}
+    return cwd, deployments
 
 
-def export(pg, profile_path, profile, destination, error=None):
-    profile_path.write_text(json.dumps(profile), encoding="utf-8")
-    out = pg.command("workspace export", [pg.flow, "catalog", "export-workspace-postgres", profile_path,
-                                          destination], code=0 if error is None else 2, error=error)
+def export(pg, destination, profiles, error=None):
+    out = pg.command("workspace export", [pg.flow, "catalog", "export-workspace-postgres", destination,
+                                          *profiles], code=0 if error is None else 2, error=error)
     return None if error is not None else json.loads(out)
 
 
-def check_export(catalog, deployment):
+def check_export(catalog, deployments):
     root = json.loads((catalog / HEAD).read_text())
-    [source] = root["workspace_sources"]
-    inc = deployment["incarnation"]
-    assert source["incarnation"] == inc and source["data_bindings"] == "retained-predecessors", source
-    assert source["runs"] == len(RUNS) and source["receipts"] == 4 * 3 + 3, source
+    inc = {db: d["incarnation"] for db, d in deployments.items()}
+    assert [s["incarnation"] for s in root["workspace_sources"]] == sorted(inc.values())
+    by = {s["incarnation"]: s for s in root["workspace_sources"]}
+    assert all(s["data_bindings"] == "retained-predecessors" for s in by.values())
+    assert by[inc["ws_approved"]]["runs"] == 2 and by[inc["ws_approved"]]["receipts"] == 8
+    assert by[inc["ws_stock"]]["runs"] == 1 and by[inc["ws_stock"]]["receipts"] == 4
     assert root["native"]["incarnation"] == "multi-source"
     rows = {kind: [row for r in root["indexes"][kind] for row in member(catalog, r["ref"])]
             for kind in ("run", "task", "asset")}
-    assert sorted(r["id"] for r in rows["run"]) == sorted(f"run/{inc}/{run}" for run in RUNS)
-    assert len(rows["task"]) == 15 and len(root["indexes"]["task"]) == 2
-    [asset] = rows["asset"]
+    assert sorted(r["id"] for r in rows["run"]) == sorted([
+        f"run/{inc['ws_approved']}/approved:adhoc", f"run/{inc['ws_approved']}/approved:nightly",
+        f"run/{inc['ws_stock']}/local-preview-v1", f"run/{inc['ws_chain']}/local-materialization-v1",
+    ])
+    chain_tasks = by[inc["ws_chain"]]["receipts"]
+    assert len(rows["task"]) == 8 + 4 + chain_tasks
+    assert rows["asset"], "the accepted materialization is not listed"
+    asset = rows["asset"][0]
     detail = member(catalog, asset["detail"])
-    [partition] = detail["partitions"]
-    [producer] = [e["target"] for e in detail["lineage"]]
-    assert producer.startswith(f"task/{inc}/local-materialization-v1/"), producer
+    key = detail["partitions"][0]["key"]
+    producers = {e["target"] for e in detail["lineage"]}
+    assert all(p.startswith(f"task/{inc['ws_chain']}/local-materialization-v1/") for p in producers), producers
     tasks = {r["id"]: r for r in rows["task"]}
-    report = member(catalog, tasks[f"task/{inc}/approved:nightly/report"]["detail"])
-    upstream = sorted(e["target"] for e in report["lineage"])
-    assert upstream == [f"task/{inc}/approved:nightly/enrich", f"task/{inc}/approved:nightly/extract"]
+    run = f"task/{inc['ws_approved']}/approved:nightly"
+    report = member(catalog, tasks[f"{run}/report"]["detail"])
+    assert sorted(e["target"] for e in report["lineage"]) == [f"{run}/enrich", f"{run}/extract"]
     assert all(e["kind"] == "declared" and e["confidence"] == "reported" for e in report["lineage"])
-    hops = [f"task/{inc}/approved:nightly/{t}" for t in ("enrich", "clean", "extract")]
-    return root, asset["id"], partition["key"], hops
+    hops = [f"{run}/{t}" for t in ("enrich", "clean", "extract")]
+    return root, asset["id"], key, hops
 
 
 def journey(pg, work):
-    cwd, deployment = produce(pg)
-    uid = provision_reader(pg, (DATABASE,), tables=None)
+    cwd, deployments = produce(pg)
+    uid = provision_reader(pg, DATABASES, tables=None)
     host = work / "http"
     catalog = host / "catalog"
     catalog.mkdir(parents=True, mode=0o700)
-    profile_path = cwd / "workspace.json"
-    profile_path.touch(mode=0o600)
-    profile = dict(version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432,
-                   database=DATABASE, reader_role=READER, **{
-                       "namespace": deployment["namespace"],
-                       "deployment_incarnation": deployment["incarnation"]})
-    before = pg.snapshot(DATABASE)
-    first = export(pg, profile_path, profile, catalog)
+    profiles = []
+    for db in DATABASES:
+        path = cwd / f"{db}.json"
+        path.touch(mode=0o600)
+        profile = dict(version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432, database=db,
+                       reader_role=READER, namespace=deployments[db]["namespace"],
+                       deployment_incarnation=deployments[db]["incarnation"])
+        path.write_text(json.dumps(profile), encoding="utf-8")
+        profiles.append((path, profile))
+    paths = [path for path, _ in profiles]
+    before = {db: pg.snapshot(db) for db in DATABASES}
+    first = export(pg, catalog, paths)
     raw = (catalog / HEAD).read_bytes()
-    root, asset, key, hops = check_export(catalog, deployment)
+    root, asset, key, hops = check_export(catalog, deployments)
     assert root["generation"] == first["generation"]
     generations = set((catalog / "generations").iterdir())
-    # A stale incarnation or wrong role is refused; the head and pages stay.
-    export(pg, profile_path, dict(profile, deployment_incarnation="0" * 32), catalog, error=UNAVAILABLE)
-    export(pg, profile_path, dict(profile, reader_role="postgres"), catalog, error="CATALOG_SOURCE_FAILED")
+    # One stale incarnation, a wrong role or a duplicate refuses the whole
+    # export; the head and pages stay.
+    stale = cwd / "stale.json"
+    stale.touch(mode=0o600)
+    stale.write_text(json.dumps(dict(profiles[0][1], deployment_incarnation="0" * 32)), encoding="utf-8")
+    export(pg, catalog, [*paths[1:], stale], error=UNAVAILABLE)
+    role = cwd / "role.json"
+    role.touch(mode=0o600)
+    role.write_text(json.dumps(dict(profiles[0][1], reader_role="postgres")), encoding="utf-8")
+    export(pg, catalog, [role, *paths[1:]], error="CATALOG_SOURCE_FAILED")
+    export(pg, catalog, [*paths, paths[0]], error=UNAVAILABLE)
     assert (catalog / HEAD).read_bytes() == raw and set((catalog / "generations").iterdir()) == generations
-    # Republication reads a fresh snapshot and seals the same selected cut.
-    again = export(pg, profile_path, profile, catalog)
+    # Republication reads fresh snapshots and seals the same selected cut.
+    again = export(pg, catalog, list(reversed(paths)))
     assert again["generation"] != first["generation"]
-    replay, *_ = check_export(catalog, deployment)
+    replay, *_ = check_export(catalog, deployments)
     assert replay["native"]["read_cut"] == root["native"]["read_cut"]
-    assert pg.snapshot(DATABASE) == before, "export modified logical database state"
-    return (catalog / HEAD).read_bytes(), replay, asset, key, hops, deployment["incarnation"]
+    for db in DATABASES:
+        assert pg.snapshot(db) == before[db], f"export modified {db}"
+    old = deployments["ws_approved"]["incarnation"]
+    return (catalog / HEAD).read_bytes(), replay, asset, key, hops, old
 
 
 def browse(host, raw, root, asset, key, hops, inc):
@@ -145,7 +167,8 @@ def browse(host, raw, root, asset, key, hops, inc):
             requests = []
             page.on("request", lambda request: requests.append((request.method, request.url)))
             page.goto(url)
-            expect(page.locator("#snapshot")).to_contain_text(root["workspace_sources"][0]["read_cut"])
+            for source in root["workspace_sources"]:
+                expect(page.locator("#snapshot")).to_contain_text(source["read_cut"])
 
             def find(kind, query, mode="exact"):
                 page.get_by_label("Collection").select_option(kind)
@@ -162,7 +185,7 @@ def browse(host, raw, root, asset, key, hops, inc):
             fetched = [u.removeprefix(url) for _, u in requests]
             assert len(fetched) == 2 and fetched[0] in run_pages, fetched
 
-            find("run", f"run/{inc}/", mode="prefix")
+            find("run", "run/", mode="prefix")
             expect(page.locator("#results button")).to_have_count(4)
             find("task", f"task/{inc}/approved:nightly/", mode="prefix")
             expect(page.locator("#results button")).to_have_count(4)
@@ -204,7 +227,7 @@ def main():
             raw, root, asset, key, hops, inc = journey(pg, work)
         # The PostgreSQL server and every RustFlow process are stopped here.
         browse(work / "http", raw, root, asset, key, hops, inc)
-    print(f"PASS installed PostgreSQL {version} workspace catalog: four runs in one snapshot, refusals keep "
+    print(f"PASS installed PostgreSQL {version} workspace catalog: four runs from three databases, refusals keep "
           f"the head, GET-only Chromium browsed runs/tasks/asset and three predecessor hops: {wheel}")
 
 
