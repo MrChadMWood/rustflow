@@ -622,6 +622,8 @@ JOURNEYS = (
             postgres("ordinary_route_claim_race"),
             journey("ordinary_configurable_workers"),
             postgres("ordinary_configurable_workers"),
+            # Stock S3 OpenLineage route against a disposable versioned MinIO.
+            journey("s3_observation", name="s3-observation-route"),
             postgres("ordinary_shared_join"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",

@@ -16,6 +16,8 @@ rustix = { workspace = true, features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rusqlite.workspace = true
+# HTTPS for the configured versioned S3 client (ring provider only).
+rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12", "ring"] }
 
 [features]
 operator-observation-reader = ["rustix/time"]

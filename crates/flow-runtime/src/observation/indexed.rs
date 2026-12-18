@@ -43,6 +43,16 @@ fn step_admitted(
     b: &mut model::Budget,
 ) -> Result<Value, Error> {
     let context = store.indexed_context(intent, catalog, b)?;
+    step_in_context(store, intent, &context, directory, b)
+}
+
+pub(super) fn step_in_context(
+    store: &mut Store<'_>,
+    intent: &str,
+    context: &flow_store::IndexedContext,
+    directory: &Path,
+    b: &mut model::Budget,
+) -> Result<Value, Error> {
     if let Some(original) = context.get("original") {
         if super::sealed_s3::sealed_turn(&original["record"]["payload"]["data"]) {
             return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
@@ -55,14 +65,14 @@ fn step_admitted(
     if r.is_sealed_s3() {
         return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
     }
-    if let Some(turn) = store.indexed_resume_raw(intent, &context, b)? {
+    if let Some(turn) = store.indexed_resume_raw(intent, context, b)? {
         return Ok(json!({"turn":turn,"source_access":"NOT_REQUIRED","reads":"0","lists":"0"}));
     }
     let prior = &context["previous_source"]["record"]["payload"]["data"];
     if prior["progress"]["closed"] == true || !context["closed_generation"].is_null() {
         let turn = store.indexed_turn(
             intent,
-            &context,
+            context,
             IndexedTurnInput {
                 discovery: None,
                 selection: None,
@@ -78,21 +88,21 @@ fn step_admitted(
     }
     let scope = match ReadScope::granted(directory, b) {
         Ok(scope) => scope,
-        Err(e) if unavailable(e.0) => return record_unavailable(store, intent, &context, e, b),
+        Err(e) if unavailable(e.0) => return record_unavailable(store, intent, context, e, b),
         Err(e) => return Err(e),
     };
     if scope.root_witness()? != sd["root"] {
         return record_unavailable(
             store,
             intent,
-            &context,
+            context,
             Error("OBSERVATION_SCOPE_MISMATCH"),
             b,
         );
     }
     let head_file = match scope.read_indexed(model::locator(&r.value()["head_locator"])?, b) {
         Ok(file) => file,
-        Err(e) if unavailable(e.0) => return record_unavailable(store, intent, &context, e, b),
+        Err(e) if unavailable(e.0) => return record_unavailable(store, intent, context, e, b),
         Err(e) => return Err(e),
     };
     if head_file.witness()["uid"] != sd["root"]["uid"]
@@ -101,7 +111,7 @@ fn step_admitted(
         return record_unavailable(
             store,
             intent,
-            &context,
+            context,
             Error("UNSAFE_OBSERVATION_SOURCE"),
             b,
         );
@@ -122,7 +132,7 @@ fn step_admitted(
     {
         let turn = store.indexed_turn(
             intent,
-            &context,
+            context,
             IndexedTurnInput {
                 discovery: None,
                 selection: None,
@@ -158,7 +168,7 @@ fn step_admitted(
                     return Err(Error("OBSERVATION_CONFLICT"));
                 }
             }
-            let retained = store.indexed_retained_chain(&context, &head, b)?;
+            let retained = store.indexed_retained_chain(context, &head, b)?;
             let chain = if let Some(chain) = retained {
                 chain
             } else {
@@ -207,9 +217,9 @@ fn step_admitted(
             b.work(4)?;
             head_file.check(&scope)?;
             let did = flow_store::observation_intent("indexed-discovery", intent, b.limits)?;
-            store.indexed_discovery(&did, &context, head, head_file.witness(), chain, b)?
+            store.indexed_discovery(&did, context, head, head_file.witness(), chain, b)?
         };
-        let selection = store.indexed_selection(&context, &discovery)?;
+        let selection = store.indexed_selection(context, &discovery)?;
         let index = model::count(&selection["index"])? as usize;
         let segment = selection["manifest"]["segments"]
             .as_array()
@@ -224,7 +234,7 @@ fn step_admitted(
         file.check(&scope)?;
         store.indexed_turn(
             intent,
-            &context,
+            context,
             IndexedTurnInput {
                 discovery: Some(&discovery),
                 selection: Some(&selection),
@@ -247,7 +257,7 @@ fn step_admitted(
         Ok(turn) => turn,
         Err(Error("OBSERVATION_UNCHANGED")) => store.indexed_turn(
             intent,
-            &context,
+            context,
             IndexedTurnInput {
                 discovery: None,
                 selection: None,
@@ -261,7 +271,7 @@ fn step_admitted(
         )?,
         Err(e) if poisoned(e.0) => store.indexed_turn(
             intent,
-            &context,
+            context,
             IndexedTurnInput {
                 discovery: None,
                 selection: None,

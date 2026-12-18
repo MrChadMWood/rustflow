@@ -43,6 +43,8 @@ mod python_location;
 #[cfg(target_os = "linux")]
 pub mod python_worker;
 pub mod replacement_worker;
+#[cfg(target_os = "linux")]
+pub mod s3_client;
 pub mod saved_plan;
 pub mod sdk_bundle;
 pub mod secrets;
