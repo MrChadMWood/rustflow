@@ -385,7 +385,7 @@ producer receipt and bytes remain authoritative.
 Settled configured SQLite built-in objects, including pickle, support
 [passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects),
 and a copy whose remaining tasks were never dispatched can be
-[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut).
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-cut).
 
 Configured managed object runs do not include `--max-attempts`, legacy byte
 artifacts, prospective object `explain`, linked execution, or shared storage.
@@ -498,7 +498,7 @@ uses the same format and requires both exact original authoring files on resume.
 For built-in pairs, after the producer succeeds and each consumer has succeeded
 or was never dispatched, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
-and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-cut).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 A pair containing a custom codec supports unconfigured SQLite run, exact
@@ -513,7 +513,7 @@ producer-only stop, selected-byte resume checks, exact named-slot repair, and
 metadata-only `inspect`. After the producer succeeds and each consumer has
 succeeded or was never dispatched, a pair or fanout supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json)
-and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-cut).
 Placement, linked selection, and shared workers or storage are outside this
 PostgreSQL route.
 

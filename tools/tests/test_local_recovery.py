@@ -20,6 +20,7 @@ _DB = "source db"
 _TARGET = "recovery db"
 _ROOT = Path("/path with spaces/cas")
 _PRIVATE = "operator-private-detail"
+_STORE = Path("/path with spaces/object-store.json")
 
 
 def _result(report, status=0):
@@ -51,6 +52,12 @@ class LocalRecovery(unittest.TestCase):
                 self._check_request(
                     verb, cli + root, native + root, report, _OLD, artifact_root=_ROOT, **selector
                 )
+                if postgres:
+                    store = ["--object-store", str(_STORE)]
+                    self._check_request(
+                        verb, cli + store, native + store, report, _OLD, object_store=_STORE,
+                        **selector,
+                    )
         for root in (None, _ROOT):
             root_args = ["--artifact-root", str(root)] if root is not None else []
             self._check_request(
@@ -122,6 +129,21 @@ class LocalRecovery(unittest.TestCase):
             self.assertNotIn(_PRIVATE, stderr.getvalue())
             self.assertEqual(stdout.getvalue(), "")
             run.assert_not_called()
+
+    def test_object_store_requires_postgres_validate_or_activate_without_root(self):
+        for operation, kwargs in (
+            (local.recovery_validate, {"db": Path(_DB), "object_store": _STORE}),
+            (local.recovery_activate, {"postgres": True, "object_store": _STORE,
+                                       "artifact_root": _ROOT}),
+            (local.recovery_validate, {"postgres": True, "object_store": "relative.json"}),
+        ):
+            with (
+                self.subTest(kwargs=kwargs),
+                patch.object(local.subprocess, "run", side_effect=AssertionError) as run,
+            ):
+                with self.assertRaises(ValueError):
+                    operation(_OLD, **kwargs)
+                run.assert_not_called()
 
     def test_invalid_sdk_selectors_are_refused_before_launch(self):
         for call in (
