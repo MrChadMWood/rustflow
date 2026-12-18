@@ -83,15 +83,24 @@ struct RetainedMixed<T> {
     mapped_window_sink_v2: T,
 }
 
-/// Exactly two days of the same civil asset, in increasing local date
-/// order, plus a distinct whole asset. All three slots are required.
+/// Two or more days of the same civil asset, in strictly increasing local
+/// date order within one month, plus a distinct whole asset. Every slot is
+/// required. `further_day_start_local_seconds` selects days after the second
+/// one; it is omitted from the retained envelope when empty, so a two-day
+/// request keeps its original encoding and plan revision.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MappedWindowTwoDaySink {
     pub civil: MappedWindowSink,
     pub second_day_start_local_seconds: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub further_day_start_local_seconds: Vec<i64>,
     pub unpartitioned_asset: String,
 }
+
+/// Selected days per v3 request. A month bounds the strictly increasing
+/// local days, so this is the calendar bound rather than a preview cap.
+pub const MAX_MAPPED_DAYS: usize = 31;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,7 +115,8 @@ pub struct MappedWindowTwoDayPin {
     pub calendar_contract_id: String,
     pub output_contract: String,
     pub civil_asset: String,
-    pub days: [MappedWindowDaySlot; 2],
+    /// At least two, in strictly increasing local date order.
+    pub days: Vec<MappedWindowDaySlot>,
     pub unpartitioned_asset: String,
     pub unpartitioned_coordinate: AssetCoordinate,
     pub unpartitioned_slot: ScopedOutputSlot,
@@ -131,7 +141,7 @@ pub struct MappedWindowTwoDayEvidence {
 pub struct MappedWindowTwoDayAcceptance {
     pub receipt: Receipt,
     /// In the same date order as the request; matched by coordinate AND binding.
-    pub days: [NativeMaterialization; 2],
+    pub days: Vec<NativeMaterialization>,
     pub unpartitioned: NativeMaterialization,
 }
 
@@ -180,7 +190,8 @@ pub struct MappedWindowSinkAcceptance {
 
 struct Prepared {
     pin: MappedWindowSinkPin,
-    two_day: Option<(i64, MappedWindowDaySlot)>,
+    /// The first selected day's start and every later selected day.
+    two_day: Option<(i64, Vec<MappedWindowDaySlot>)>,
     roots: Vec<Invocation>,
     sink: Invocation,
     predecessors: Vec<String>,
@@ -191,7 +202,10 @@ struct Prepared {
 enum Shape<'a> {
     Single,
     Mixed(&'a str),
-    TwoDay { second_day: i64, sibling: &'a str },
+    TwoDay {
+        later_days: &'a [i64],
+        sibling: &'a str,
+    },
 }
 
 fn invalid(_: flow_model::Error) -> CommandError {
@@ -254,10 +268,17 @@ impl MappedWindowSink {
             .map_err(invalid)?;
         require(month.start() == self.anchor_local_seconds)?;
         let day = Self::selected_day(month, self.day_start_local_seconds)?;
-        let second = match shape {
-            Shape::TwoDay { second_day, .. } => {
-                require(second_day > day.start())?;
-                Some(Self::selected_day(month, second_day)?)
+        let later = match shape {
+            Shape::TwoDay { later_days, .. } => {
+                require(!later_days.is_empty() && later_days.len() < MAX_MAPPED_DAYS)?;
+                let mut previous = day.start();
+                let mut selected = Vec::with_capacity(later_days.len());
+                for &start in later_days {
+                    require(start > previous)?;
+                    selected.push(Self::selected_day(month, start)?);
+                    previous = start;
+                }
+                Some(selected)
             }
             _ => None,
         };
@@ -284,11 +305,17 @@ impl MappedWindowSink {
             utc_intervals,
         } = self.civil_output(day, &calendar, &revision, &mut charge)?;
         let mut slots = vec![slot.clone()];
-        let two_day = second
-            .map(|second| {
-                let second = self.civil_output(second, &calendar, &revision, &mut charge)?;
-                slots.push(second.slot.clone());
-                Ok::<_, CommandError>((day_start_local_seconds, second))
+        let two_day = later
+            .map(|later| {
+                let later = later
+                    .into_iter()
+                    .map(|day| {
+                        let output = self.civil_output(day, &calendar, &revision, &mut charge)?;
+                        slots.push(output.slot.clone());
+                        Ok::<_, CommandError>(output)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok::<_, CommandError>((day_start_local_seconds, later))
             })
             .transpose()?;
         let sibling = match shape {
@@ -480,10 +507,17 @@ impl MappedWindowTwoDaySink {
     }
 
     fn prepare(&self) -> Result<Prepared> {
-        require(self.civil.inputs.len() >= 2 && self.civil.exact_input_pin.is_some())?;
+        require(
+            self.civil.inputs.len() >= 2
+                && self.civil.exact_input_pin.is_some()
+                && self.further_day_start_local_seconds.len() < MAX_MAPPED_DAYS - 1,
+        )?;
+        let later_days: Vec<i64> = std::iter::once(self.second_day_start_local_seconds)
+            .chain(self.further_day_start_local_seconds.iter().copied())
+            .collect();
         self.civil.prepare_outputs(
             Shape::TwoDay {
-                second_day: self.second_day_start_local_seconds,
+                later_days: &later_days,
                 sibling: &self.unpartitioned_asset,
             },
             &json!(RetainedTwoDay {
@@ -524,23 +558,23 @@ impl Prepared {
     }
 
     fn two_day_pin(&self) -> Result<MappedWindowTwoDayPin> {
-        let (start, second) = self.two_day.as_ref().ok_or(Rejection::Invalid)?;
+        let (start, later) = self.two_day.as_ref().ok_or(Rejection::Invalid)?;
         let mixed = self.pin.mixed.as_ref().ok_or(CommandError::Format)?;
+        let first = MappedWindowDaySlot {
+            day_start_local_seconds: *start,
+            coordinate: self.pin.coordinate.clone(),
+            slot: self.pin.slot.clone(),
+            utc_intervals: self.pin.utc_intervals.clone(),
+        };
         Ok(MappedWindowTwoDayPin {
             invocation: self.pin.invocation.clone(),
             inputs: self.pin.inputs.clone(),
             calendar_contract_id: self.pin.calendar_contract_id.clone(),
             output_contract: self.pin.output_contract.clone(),
             civil_asset: mixed.civil_asset.clone(),
-            days: [
-                MappedWindowDaySlot {
-                    day_start_local_seconds: *start,
-                    coordinate: self.pin.coordinate.clone(),
-                    slot: self.pin.slot.clone(),
-                    utc_intervals: self.pin.utc_intervals.clone(),
-                },
-                second.clone(),
-            ],
+            days: std::iter::once(first)
+                .chain(later.iter().cloned())
+                .collect(),
             unpartitioned_asset: mixed.unpartitioned_asset.clone(),
             unpartitioned_coordinate: mixed.coordinate.clone(),
             unpartitioned_slot: mixed.slot.clone(),
@@ -667,7 +701,8 @@ impl Prepared {
     }
 
     fn slot_count(&self) -> usize {
-        1 + usize::from(self.pin.mixed.is_some()) + usize::from(self.two_day.is_some())
+        1 + usize::from(self.pin.mixed.is_some())
+            + self.two_day.as_ref().map_or(0, |(_, later)| later.len())
     }
 
     fn accepted(&self, tx: &Connection, deployment: &Deployment) -> Result<Option<Accepted>> {
@@ -1119,10 +1154,11 @@ impl SqliteTaskStore {
             let accepted_coverage = plan
                 .accepted(tx, &self.deployment)?
                 .map(|mut accepted| {
-                    let days = [
-                        accepted.take(&pin.days[0].slot)?,
-                        accepted.take(&pin.days[1].slot)?,
-                    ];
+                    let days = pin
+                        .days
+                        .iter()
+                        .map(|day| accepted.take(&day.slot))
+                        .collect::<Result<Vec<_>>>()?;
                     let unpartitioned = accepted.take(&pin.unpartitioned_slot)?;
                     Ok::<_, CommandError>(MappedWindowTwoDayAcceptance {
                         receipt: accepted.finish()?,

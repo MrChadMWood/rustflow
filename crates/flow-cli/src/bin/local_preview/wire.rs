@@ -10,6 +10,7 @@ use flow_model::{
 use flow_store::native_task::{
     keyed_children::{KeyedChildTemplate, MAX_KEYED_CHILD_BYTES},
     local_preview::{MAX_TASKS, valid_preview_asset_key},
+    mapped_window_sink::MAX_MAPPED_DAYS,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{
@@ -23,7 +24,9 @@ const MAX_RUN_BYTES: usize = 512 * 1024;
 pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 2048;
-pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 1024;
+// Hex output bytes plus envelope. The mapped v3 slot reply adds up to 31
+// day keys and one whole-asset key, about 50 bytes of framing per slot.
+pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 2048;
 
 use flow_model::ordinary_object::{
     AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan, ResourceFailure,
@@ -468,6 +471,9 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 pub(super) struct MonthlyTwoDayPublication {
     pub(super) civil: MonthlyPublication,
     pub(super) second_day_start_local_seconds: i64,
+    /// Optional later days of the same civil asset, after the second day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) further_day_start_local_seconds: Vec<i64>,
     pub(super) unpartitioned_asset: String,
 }
 
@@ -1390,7 +1396,7 @@ impl<'de, const BY_SLOT: bool> de::Visitor<'de> for Outputs<BY_SLOT> {
         self,
         mut map: A,
     ) -> std::result::Result<Self::Value, A::Error> {
-        let max_slots = if BY_SLOT { 3 } else { 4 };
+        let max_slots = if BY_SLOT { MAX_MAPPED_DAYS + 1 } else { 4 };
         let min_slots = if BY_SLOT { 3 } else { 2 };
         let mut outputs = BTreeMap::new();
         let mut total = 0;
@@ -1408,7 +1414,7 @@ impl<'de, const BY_SLOT: bool> de::Visitor<'de> for Outputs<BY_SLOT> {
         }
         if outputs.len() < min_slots {
             return Err(de::Error::custom(if BY_SLOT {
-                "mapped materialization requires three exact slots"
+                "mapped materialization requires at least three exact slots"
             } else {
                 "materialization batch requires at least two outputs"
             }));
@@ -1837,6 +1843,54 @@ mod tests {
         ] {
             assert!(parse_mapped_slots_reply(invalid.as_bytes(), &expected).is_err());
         }
+    }
+
+    #[test]
+    fn a_full_month_of_mapped_day_slots_fits_the_reply_bound() {
+        // Thirty-one days and the whole asset, with every inline byte used.
+        let mut expected: BTreeMap<String, &str> = (0..MAX_MAPPED_DAYS as i64)
+            .map(|day| {
+                (
+                    format!("civil-day:{}", 1730419200 + day * 86400),
+                    "daily:total",
+                )
+            })
+            .collect();
+        expected.insert("whole-asset".into(), "summary:total");
+        let entries = |share: usize| {
+            expected
+                .keys()
+                .enumerate()
+                .map(|(index, key)| {
+                    let size = if index == 0 { share } else { 0 };
+                    format!(r#""{key}":{{"bytes_hex":"{}"}}"#, "00".repeat(size))
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let frame = |share| {
+            format!(
+                r#"{{"version":3,"status":"succeeded","slots":{{{}}}}}"#,
+                entries(share)
+            )
+        };
+        let full = frame(MAX_ARTIFACT_BYTES);
+        assert!(full.len() <= MAX_REPLY_BYTES);
+        assert!(matches!(
+            parse_mapped_slots_reply(full.as_bytes(), &expected),
+            Ok(AttemptReply::Materialized(rows)) if rows.len() == MAX_MAPPED_DAYS + 1
+        ));
+        assert!(
+            parse_mapped_slots_reply(frame(MAX_ARTIFACT_BYTES + 1).as_bytes(), &expected).is_err()
+        );
+        // A thirty-third slot is refused even when every key is well formed.
+        let mut extra = expected.clone();
+        extra.insert("civil-day:1733097600".into(), "daily:total");
+        let over = frame(0).replace(
+            r#""whole-asset""#,
+            r#""civil-day:1733097600":{"bytes_hex":""},"whole-asset""#,
+        );
+        assert!(parse_mapped_slots_reply(over.as_bytes(), &extra).is_err());
     }
 
     #[test]

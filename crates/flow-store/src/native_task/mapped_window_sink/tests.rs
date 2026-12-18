@@ -780,6 +780,24 @@ fn two_day_request() -> MappedWindowTwoDaySink {
     MappedWindowTwoDaySink {
         civil: request(),
         second_day_start_local_seconds: NOV_5,
+        further_day_start_local_seconds: vec![],
+        unpartitioned_asset: "summary:total".into(),
+    }
+}
+
+const NOV_1: i64 = 1730419200;
+const NOV_4: i64 = 1730678400;
+const NOV_30: i64 = 1732924800;
+
+/// Nov 1, 3 (25 hours), 4, 5 and 30 of the civil asset plus the sibling.
+fn several_day_request() -> MappedWindowTwoDaySink {
+    MappedWindowTwoDaySink {
+        civil: MappedWindowSink {
+            day_start_local_seconds: NOV_1,
+            ..request()
+        },
+        second_day_start_local_seconds: 1730592000,
+        further_day_start_local_seconds: vec![NOV_4, NOV_5, NOV_30],
         unpartitioned_asset: "summary:total".into(),
     }
 }
@@ -823,13 +841,16 @@ struct TwoDayFixture {
 
 impl TwoDayFixture {
     fn new(label: &str) -> Self {
+        Self::with(label, &two_day_request())
+    }
+
+    fn with(label: &str, request: &MappedWindowTwoDaySink) -> Self {
         let scratch = Scratch::new(label);
         let source = scratch.path().join("db");
         let mut writer = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
         let reader = SqliteTaskStore::open_read_only(&source).unwrap();
-        let request = two_day_request();
-        let pin = writer.submit_mapped_window_two_day_sink(&request).unwrap();
-        assert_eq!(counts(&reader), (4, 3, true, 0, 0));
+        let pin = writer.submit_mapped_window_two_day_sink(request).unwrap();
+        assert_eq!(counts(&reader), (4, pin.days.len() as i64 + 1, true, 0, 0));
         let worker = writer.register_worker("v3_worker").unwrap();
         let mut data = BTreeMap::new();
         for (name, producer) in &pin.inputs {
@@ -986,7 +1007,9 @@ fn two_day_bundle_uses_one_original_fence_and_reads_exact_days_without_cas() {
     assert!(before.accepted_coverage.is_none());
     assert_eq!(before.inputs, f.data);
 
-    let [first, second] = &f.pin.days;
+    let [first, second] = f.pin.days.as_slice() else {
+        panic!("v3 two-day pin has exactly two days");
+    };
     for (day, start) in [(first, 1730592000), (second, NOV_5)] {
         assert_eq!(day.day_start_local_seconds, start);
         let partition = day.coordinate.partition.as_ref().unwrap();
@@ -1279,4 +1302,136 @@ fn incomplete_two_day_report_expires_into_the_original_hold_without_repeat() {
             "held_scopes": 3, "accepted_coverage": [], "new_claim": false,
         })
     );
+}
+
+#[test]
+fn several_day_plan_keeps_the_two_day_encoding_and_refuses_unordered_days() {
+    // An empty extension is omitted, so a two-day request keeps its exact
+    // retained envelope and native plan revision.
+    let two_day = two_day_request();
+    let encoded = serde_json::to_string(&two_day).unwrap();
+    assert!(!encoded.contains("further_day_start_local_seconds"));
+    let parsed: MappedWindowTwoDaySink = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(
+        parsed.requested_pin().unwrap(),
+        two_day.requested_pin().unwrap()
+    );
+
+    let scratch = Scratch::new("mapped-window-invalid-several-day");
+    let mut writer = SqliteTaskStore::initialize(&scratch.path().join("db"), NAMESPACE).unwrap();
+    for further in [
+        vec![NOV_5, NOV_4],                           // out of order
+        vec![NOV_4, NOV_4],                           // duplicate
+        vec![1730592000],                             // repeats the second day
+        vec![NOV_4, NOV_4 + 3600],                    // not a local midnight
+        vec![NOV_4, NOV_30 + 86400],                  // December, outside the month
+        (1..40).map(|n| NOV_5 + n * 86400).collect(), // more days than a month
+    ] {
+        let mut v3 = several_day_request();
+        v3.further_day_start_local_seconds = further;
+        assert!(v3.requested_pin().is_err());
+        assert!(writer.submit_mapped_window_two_day_sink(&v3).is_err());
+    }
+    assert_eq!(counts(&writer), (0, 0, false, 0, 0));
+}
+
+#[test]
+fn several_day_bundle_requires_every_requested_day_and_reads_them_in_order() {
+    let request = several_day_request();
+    let mut f = TwoDayFixture::with("mapped-window-several-day", &request);
+    let starts = [NOV_1, 1730592000, NOV_4, NOV_5, NOV_30];
+    assert_eq!(
+        f.pin
+            .days
+            .iter()
+            .map(|day| day.day_start_local_seconds)
+            .collect::<Vec<_>>(),
+        starts
+    );
+    let hours: Vec<i64> = f
+        .pin
+        .days
+        .iter()
+        .map(|day| {
+            (day.utc_intervals.last().unwrap().end_utc - day.utc_intervals[0].start_utc) / 3600
+        })
+        .collect();
+    assert_eq!(hours, [24, 25, 24, 24, 24]);
+    for (day, start) in f.pin.days.iter().zip(starts) {
+        assert_eq!(day.slot.scope.asset, f.pin.days[0].slot.scope.asset);
+        assert_eq!(
+            day.slot.scope.partition.as_ref().unwrap().as_str(),
+            format!("civil-day:{start}")
+        );
+    }
+    // Each day keeps the coordinate and logical slice it has in a two-day plan.
+    let two_day = two_day_request().requested_pin().unwrap();
+    assert_eq!(f.pin.days[1].coordinate, two_day.days[0].coordinate);
+    assert_eq!(f.pin.days[3].slot.scope, two_day.days[1].slot.scope);
+    assert_ne!(f.pin.days[3].slot.binding, two_day.days[1].slot.binding);
+
+    let before = f.evidence();
+    assert_eq!(before.requested_coverage, f.pin);
+    assert!(before.accepted_coverage.is_none());
+    let admission = f.claim().unwrap();
+    let outputs: Vec<OutputEvidence> = f
+        .pin
+        .days
+        .iter()
+        .map(|day| &day.slot)
+        .chain([&f.pin.unpartitioned_slot])
+        .enumerate()
+        .map(|(index, slot)| OutputEvidence {
+            coordinate: slot.coordinate.clone(),
+            binding: slot.binding.clone(),
+            coverage: Coverage::Materialized(
+                f.cas
+                    .install(
+                        format!("slot {index}").as_bytes(),
+                        MAX_OUTPUT_BYTES,
+                        f.deadline,
+                    )
+                    .unwrap(),
+            ),
+        })
+        .collect();
+    // A successful report of only some requested days is not acceptance.
+    for skipped in 0..outputs.len() {
+        let mut partial = outputs.clone();
+        partial.remove(skipped);
+        assert!(
+            f.complete(&admission.fence, &three_slot_bundle(partial).unwrap())
+                .is_err()
+        );
+    }
+    assert_eq!(f.evidence(), before);
+    assert_eq!(f.settlement_counts(), (0, 0, 1, 0));
+
+    let mut reversed = outputs.clone();
+    reversed.reverse();
+    let receipt = f
+        .complete(&admission.fence, &three_slot_bundle(reversed).unwrap())
+        .unwrap();
+    let after = f.evidence();
+    assert_eq!(after.requested_coverage, before.requested_coverage);
+    let accepted = after.accepted_coverage.unwrap();
+    assert_eq!(accepted.receipt, receipt);
+    assert_eq!(accepted.days.len(), starts.len());
+    for (row, output) in accepted
+        .days
+        .iter()
+        .chain([&accepted.unpartitioned])
+        .zip(&outputs)
+    {
+        assert_eq!(row.commit, receipt.completion.commit);
+        assert_eq!(
+            (&row.coordinate, &row.binding),
+            (&output.coordinate, &output.binding)
+        );
+        assert_eq!(
+            Coverage::Materialized(row.artifact.clone()),
+            output.coverage
+        );
+    }
+    assert_eq!(reservation(&f.reader), (1, true));
 }
