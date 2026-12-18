@@ -773,7 +773,7 @@ def main(argv=None):
         "--retained", metavar="NAME", action="append",
         help="read one owner-provisioned retained named execution (Linux SQLite)",
     )
-    inspect_selection.add_argument(
+    inspect.add_argument(
         "--attempts", action="store_true",
         help="read recorded run, worker and attempt lifecycle instants instead of the task report",
     )

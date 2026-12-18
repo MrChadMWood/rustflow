@@ -143,6 +143,8 @@ fn transitions_record_instants_hosts_failures_and_restore_checks() {
     call(store.renew(&up_claim.fence, 60_000));
     // Not applied to a live attempt by an unrelated command.
     call(store.stage_attempt_report(&up_claim.fence.attempt, report(None)));
+    // Only a renewal that extends the deadline counts; keep them apart.
+    thread::sleep(Duration::from_millis(5));
     call(store.renew(&up_claim.fence, 60_000));
     let live = call(store.attempt_lifecycle(&up_claim.fence.attempt)).unwrap();
     assert_eq!(live.status, AttemptStatus::Running);

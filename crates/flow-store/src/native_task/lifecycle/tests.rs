@@ -117,6 +117,8 @@ fn transitions_record_instants_hosts_and_bounded_failures() {
     store
         .stage_attempt_report(&up_claim.fence.attempt, report(None))
         .unwrap();
+    // Only a renewal that extends the deadline counts; keep them apart.
+    thread::sleep(Duration::from_millis(5));
     store.renew(&up_claim.fence, 60_000).unwrap();
     let live = store
         .attempt_lifecycle(&up_claim.fence.attempt)
