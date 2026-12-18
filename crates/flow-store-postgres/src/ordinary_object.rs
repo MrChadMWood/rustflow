@@ -1052,6 +1052,8 @@ mod tests {
             )
             .is_ok()
         );
+        // A fresh unconfigured local CAS plan may pin cutoffs; a placed
+        // local route may not (runner-managed cutoffs are fresh-route only).
         assert!(
             validate_request(
                 &deployment,
@@ -1060,6 +1062,17 @@ mod tests {
                 &exact,
                 Storage::LocalCas,
                 PlanRoute::Ordinary,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                &deployment,
+                &local_tasks,
+                &objects,
+                &exact,
+                Storage::LocalCas,
+                PlanRoute::Placed,
             )
             .is_err()
         );
