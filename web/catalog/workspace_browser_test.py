@@ -249,8 +249,20 @@ def browse(flow, work):
                 expect(page.locator("#status")).to_contain_text(f"Showing task {back}")
 
             # Tasks are a searchable collection with exact receipts.
+            # A prefix can span two of the eight-row shards: page through them.
             find("task", f"task/{inc['week']}/", mode="prefix")
-            expect(page.locator("#results button")).to_have_count(5)
+            found = []
+            while True:
+                expect(page.locator("#status")).to_contain_text("Prefix page")
+                found += page.locator("#results button").evaluate_all("bs => bs.map(b => b.dataset.id)")
+                if page.locator("#next").is_disabled():
+                    break
+                before = page.locator("#status").text_content()
+                page.locator("#next").click()
+                expect(page.locator("#status")).not_to_have_text(before)
+            assert sorted(found) == sorted(
+                f"task/{inc['week']}/local-preview-v1/{t}"
+                for t in ("a_open", "b_fold_early", "c_fold_late", "d_reference", "total")), found
 
             assert requests and all(m == "GET" and u.startswith(url) for m, u in requests), requests
 
