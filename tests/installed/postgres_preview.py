@@ -111,11 +111,24 @@ class Journey:
             )
 
     @contextmanager
-    def server(self, image, *, persistent=False, expected_major=None, namespace_loopback=False):
+    def server(self, image, *, persistent=False, expected_major=None, namespace_loopback=False,
+               owner_private=False):
         # The server user can create the socket; the host's 0700 parent keeps it
         # private. Trust authentication is confined to this throwaway cluster.
+        # With owner_private the server runs as the invoking Unix user and its
+        # socket directory and endpoint are 0700, as `flow recovery
+        # --postgres-socket` owner commands require.
         self.socket.mkdir()
-        self.socket.chmod(0o777)
+        self.socket.chmod(0o700 if owner_private else 0o777)
+        if owner_private:
+            uid, gid = os.getuid(), os.getgid()
+            user = f'install -d -m 0700 -o {uid} -g {gid} "$PGDATA"; ' + (
+                f"getent passwd {uid} >/dev/null || useradd --no-create-home --uid {uid} rfowner; "
+            )
+            runas, permissions = f"{uid}:{gid}", "-c unix_socket_permissions=0700 "
+        else:
+            user = 'install -d -m 0700 -o postgres -g postgres "$PGDATA"; '
+            runas, permissions = "postgres", ""
         cid = self.root / "container-id"
         major = expected_postgres_major() if expected_major is None else expected_major
         # The official 18+ images moved their volume up one level. Set PGDATA
@@ -143,12 +156,13 @@ class Journey:
                     "--entrypoint=sh",
                     image,
                     "-ec",
-                    'install -d -m 0700 -o postgres -g postgres "$PGDATA"; '
-                    'if [ ! -s "$PGDATA/PG_VERSION" ]; then '
-                    'gosu postgres initdb --auth-local=trust --auth-host=reject -D "$PGDATA"; fi; '
-                    'exec gosu postgres postgres -D "$PGDATA" '
+                    user
+                    + 'if [ ! -s "$PGDATA/PG_VERSION" ]; then '
+                    f"gosu {runas} initdb -U postgres --auth-local=trust --auth-host=reject "
+                    '-D "$PGDATA"; fi; '
+                    f'exec gosu {runas} postgres -D "$PGDATA" '
                     f"-c listen_addresses={'127.0.0.1' if namespace_loopback else ''} "
-                    "-c unix_socket_directories=/run/rustflow",
+                    f"{permissions}-c unix_socket_directories=/run/rustflow",
                 ],
                 timeout=45,
             )

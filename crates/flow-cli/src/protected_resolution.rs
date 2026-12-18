@@ -357,7 +357,8 @@ pub(crate) fn repeat_once(args: &[OsString]) -> Result<Value, Error> {
 
 /// Reconcile a held ordinary once-only invocation (original or its
 /// deliberate replacement) to an operator-confirmed result without executing
-/// it again. Same owner-private SQLite boundary as the exclusion release.
+/// it again. Same owner-private SQLite path or PostgreSQL socket boundary as
+/// the exclusion release.
 #[cfg(target_os = "linux")]
 pub(crate) fn reconcile_once(args: &[OsString]) -> Result<Value, Error> {
     use flow_model::{
@@ -366,8 +367,19 @@ pub(crate) fn reconcile_once(args: &[OsString]) -> Result<Value, Error> {
     use flow_store::native_task::OnceReconcileRequest;
     const DENIED: Error = Error("ONCE_RECONCILE_DENIED");
     const UNKNOWN: Error = Error("ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY");
+    let (postgres, args) = match args {
+        [flag, dir, port, database, role, rest @ ..] if flag == "--postgres-socket" => (
+            Some(PostgresSocket::parse(dir, port, database, role)?),
+            rest,
+        ),
+        _ => (None, args),
+    };
+    let (db, args) = match (&postgres, args) {
+        (None, [db, rest @ ..]) => (Some(db), rest),
+        (Some(_), rest) => (None, rest),
+        (None, []) => return Err(INVALID),
+    };
     let [
-        db,
         namespace,
         incarnation,
         run,
@@ -415,7 +427,18 @@ pub(crate) fn reconcile_once(args: &[OsString]) -> Result<Value, Error> {
     if request.hold_generation <= 0 {
         return Err(INVALID);
     }
-    let path = Path::new(db);
+    if let Some(postgres) = postgres {
+        let mut store =
+            postgres.owner(request.authority.clone(), DENIED, "rustflow_once_reconcile")?;
+        let record = store
+            .reconcile_preview_once(&request)
+            .map_err(|error| match error {
+                flow_store_postgres::Error::Rejected(_) => DENIED,
+                _ => UNKNOWN,
+            })?;
+        return Ok(once_reconciliation_record(&record));
+    }
+    let path = Path::new(db.ok_or(INVALID)?);
     crate::private_operator_config::validate_private_database(
         path,
         rustix::process::geteuid().as_raw(),
@@ -439,6 +462,20 @@ pub(crate) fn reconcile_once(args: &[OsString]) -> Result<Value, Error> {
 pub(crate) fn once_reconciliation_history(path: &Path, id: &InvocationId) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
     let record = store.lookup_once_reconciliation(id).map_err(read_error)?;
+    Ok(json!({"invocation":id,"found":record.is_some(),
+        "record":record.as_ref().map(once_reconciliation_record)}))
+}
+
+/// Read retained once reconciliation history through a read-only socket
+/// session bound to the expected deployment.
+#[cfg(target_os = "linux")]
+pub(crate) fn postgres_once_reconciliation_history(
+    socket: &PostgresSocket<'_>,
+    deployment: flow_model::native_task::Deployment,
+    id: &InvocationId,
+) -> Result<Value, Error> {
+    let store = socket.reader(deployment)?;
+    let record = store.lookup_once_reconciliation(id).map_err(pg_error)?;
     Ok(json!({"invocation":id,"found":record.is_some(),
         "record":record.as_ref().map(once_reconciliation_record)}))
 }
@@ -604,6 +641,8 @@ pub(crate) fn installed(
             "flow recovery once-recovery NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery reconcile-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
             "flow recovery once-reconciliation NATIVE_DB RUN REVISION TASK [--json]\n",
+            "flow recovery reconcile-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
+            "flow recovery once-reconciliation --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
             "flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
             "flow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
             "flow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
@@ -682,14 +721,21 @@ pub(crate) fn installed(
             revision,
             task,
         ] if flag == "--postgres-socket"
-            && (verb == "hold" || verb == "exclusion-release" || verb == "once-recovery") =>
+            && (verb == "hold"
+                || verb == "exclusion-release"
+                || verb == "once-recovery"
+                || verb == "once-reconciliation") =>
         {
             invocation(run, revision, task).and_then(|id| {
                 let deployment = flow_model::native_task::Deployment {
                     namespace: stable(namespace)?.into(),
                     incarnation: stable(incarnation)?.into(),
                 };
-                let store = PostgresSocket::parse(dir, port, database, role)?.reader(deployment)?;
+                let socket = PostgresSocket::parse(dir, port, database, role)?;
+                if verb == "once-reconciliation" {
+                    return postgres_once_reconciliation_history(&socket, deployment, &id);
+                }
+                let store = socket.reader(deployment)?;
                 let record = if verb == "hold" {
                     store
                         .inspect_hold(&id)

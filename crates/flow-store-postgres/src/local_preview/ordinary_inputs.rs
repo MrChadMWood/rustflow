@@ -127,7 +127,9 @@ fn validate_bindings(
         "SELECT run, revision, task, inputs, predecessors,
                 NOT retry_safe AND NOT named_only AND named_returns IS NULL
                 AND (placement IS NOT NULL) = $2 AND deadline_at_ms IS NULL
-         FROM flow_native_v1.invocation LIMIT $1",
+         FROM flow_native_v1.invocation
+         -- A derived once replacement reuses its original's bound inputs.
+         WHERE run <> 'local-preview-repeat-v1' LIMIT $1",
         &[&i64::from(MAX_TASKS + 1), &placed],
     )?;
     validate(rows.len() == bindings.len())?;

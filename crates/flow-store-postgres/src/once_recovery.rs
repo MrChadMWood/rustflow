@@ -43,6 +43,11 @@ impl PostgresTasks {
                 || held_resolution::abandoned(tx, namespace, original, hold.generation)?
                 || hold::details(tx, namespace, original, false)?.as_ref() != Some(&decision.original)
             { return Ok(None); }
+            // A run-wide cancellation also fences the derived replacement of
+            // an ordinary once task; its lock order matches cancellation.
+            if id.run == preview_once::REPEAT_RUN && preview_once::run_cancelled(tx)? {
+                return Ok(None);
+            }
             let candidate = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
             if candidate.epoch != 0 || candidate.state != "ready"
                 || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
@@ -73,6 +78,9 @@ impl PostgresTasks {
             if self.deployment != request.authority {
                 return Err(Rejection::Stale.into());
             }
+            // The ordinary once route submits its derived replacement here,
+            // under the original's lock, before both invocations are locked.
+            preview_once::prepare_replacement(tx, request)?;
             // Serialize with cancellation, release, abandonment and competing
             // decisions naming either invocation. No guards are changed here.
             non_start::lock_pair(tx, id, replacement)?;
@@ -439,7 +447,7 @@ fn binding_digest(
     Ok(blob_digest(&bytes))
 }
 
-fn read_audit(
+pub(super) fn read_audit(
     tx: &mut Transaction<'_>,
     namespace: &str,
     id: &InvocationId,

@@ -85,4 +85,7 @@ LEFT JOIN flow_native_v1.attempt r
     ON (r.run, r.revision, r.task, r.epoch) = (i.run, i.revision, i.task, i.epoch - 1)
 LEFT JOIN flow_native_v1.acceptance a
     ON (a.run, a.revision, a.task) = (i.run, i.revision, i.task)
+-- A derived once replacement is checked against its original's recorded
+-- deliberate repeat by the once-recovery history, not as a plan task.
+WHERE i.run <> 'local-preview-repeat-v1'
 ORDER BY i.run, i.revision, i.task LIMIT $2

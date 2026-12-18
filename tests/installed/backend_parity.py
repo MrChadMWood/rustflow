@@ -328,6 +328,60 @@ def load():
     os._exit(23)
 """
 
+# Manual resolution of held once tasks: reconcile a confirmed result, run one
+# recorded deliberate replacement on resume, and release exclusion only.
+ONCE_RESOLUTION = PRELUDE + """
+
+@task
+def seed():
+    mark("seed")
+    return 1
+
+
+@task(inputs={"value": "seed"}, once={"asset": "warehouse:orders", "partition": "2026-12-01"})
+def confirmed(value):
+    mark("confirmed")
+    os._exit(23)
+
+
+@task(inputs={"value": "seed"}, once={"asset": "warehouse:orders", "partition": "2026-12-02"})
+def retried(value):
+    mark("retried")
+    if Path("lose").exists():
+        os._exit(23)
+    return value + 10
+
+
+@task(inputs={"value": "seed"}, once={"asset": "warehouse:orders", "partition": "2026-12-03"})
+def released(value):
+    mark("released")
+    os._exit(23)
+
+
+@task(inputs={"value": "confirmed"})
+def confirmed_child(value):
+    mark("confirmed_child")
+    return value * 2
+
+
+@task(inputs={"value": "retried"})
+def retried_child(value):
+    mark("retried_child")
+    return value * 3
+
+
+@task(inputs={"value": "released"})
+def released_child(value):
+    mark("released_child")
+    return value
+
+
+@task(inputs={"value": "seed"})
+def unrelated(value):
+    mark("unrelated")
+    return value + 100
+"""
+
 # Differences that are documented backend scope, keyed by scenario. Each
 # entry names the step labels whose recorded outcome may differ. Every
 # compared route currently records identical outcomes on both stores.
@@ -510,6 +564,16 @@ class Sqlite:
             )
         return [list(a) for a in attempts], [list(a) for a in accepted]
 
+    def recovery(self, store, read=False):
+        return [store.db]
+
+    def authority(self, store):
+        result = subprocess.run(
+            [self.flow, "recovery", "authority", store.db, "--json"], cwd=store.cwd,
+            env=self.journey.env, capture_output=True, timeout=60, check=True,
+        )
+        return json.loads(result.stdout)["data"]
+
 
 class Postgres:
     name = "postgres"
@@ -552,6 +616,19 @@ class Postgres:
             FROM flow_native_v1.acceptance c JOIN flow_native_v1.attempt t ON t.id = c.attempt""")
                               or "[]")
         return attempts, accepted
+
+    def recovery(self, store, read=False):
+        target = ["--postgres-socket", self.journey.socket, "5432", store.database, "postgres"]
+        if read:
+            authority = self.authority(store)
+            target += [authority["namespace"], authority["incarnation"]]
+        return target
+
+    def authority(self, store):
+        namespace, incarnation = self.journey.sql(
+            store.database, "SELECT namespace, incarnation FROM flow_native_v1.deployment",
+        ).strip().split("|")
+        return {"namespace": namespace, "incarnation": incarnation}
 
 
 def wait_file(path, process=None, seconds=30):
@@ -817,6 +894,193 @@ def scenario_once(store):
     require(store.effects() == {"load": 1}, "once scope repeated")
 
 
+class Recovery:
+    """`flow recovery` on either backend, with exact hold selectors."""
+
+    def __init__(self, store):
+        self.store = store
+        backend = store.backend
+        self.authority = backend.authority(store)
+        self.identity = [self.authority["namespace"], self.authority["incarnation"]]
+        self.revision = None
+
+    def __call__(self, label, verb, *rest, read=False, expect=0):
+        target = self.store.backend.recovery(self.store, read=read)
+        return self.store.invoke(
+            label, [self.store.flow, "recovery", verb, *target, *rest, "--json"], expect=expect)
+
+    def read(self, label, verb, task, run="local-preview-v1"):
+        return self(label, verb, run, self.revision, task, read=True)["data"]
+
+    def hold(self, task):
+        data = self.read(f"hold {task}", "hold", task)
+        require(data["found"], f"{task} is not held")
+        return data["record"]["summary"]
+
+    def reconcile(self, label, task, summary, value, *, attempt=None, expect=0):
+        return self(label, "reconcile-once", *self.identity, "local-preview-v1", self.revision,
+                    task, attempt or summary["attempt"], str(summary["generation"]), value,
+                    "operator:w18", "destination-confirmed", expect=expect)
+
+    def repeat(self, label, task, summary, replacement, *, expect=0):
+        return self(label, "repeat-once", *self.identity, "local-preview-v1", self.revision, task,
+                    summary["attempt"], str(summary["generation"]), *replacement,
+                    "operator:w18", "retry-accepted", "possible_overlap_and_duplicate_effects",
+                    expect=expect)
+
+    def release(self, label, task, summary, *, expect=0):
+        return self(label, "release-without-repeat", *self.identity, "local-preview-v1",
+                    self.revision, task, summary["attempt"], str(summary["generation"]),
+                    "operator:w18", "destination-released", expect=expect)
+
+
+def held_once_resolution(store):
+    """Run ONCE_RESOLUTION until its three once tasks are held."""
+    store.write(ONCE_RESOLUTION)
+    (store.cwd / "lose").touch()
+    run = store.invoke("run", store.args("run", "--workers", "1"), expect=2)
+    require(tasks(run) == {
+        "seed": "succeeded", "confirmed": "held", "retried": "held", "released": "held",
+        "confirmed_child": "blocked", "retried_child": "blocked", "released_child": "blocked",
+        "unrelated": "succeeded",
+    }, f"once resolution run: {tasks(run)}")
+    (store.cwd / "lose").unlink()
+    recovery = Recovery(store)
+    dry = store.invoke("rerun unrelated dry run",
+                       [*store.args("rerun", "--task", "unrelated", target="dry")[:-2],
+                        "--dry-run"], expect=0)
+    recovery.revision = dry["rerun"]["parent_revision"]
+    return recovery
+
+
+def scenario_once_resolution(store):
+    recovery = held_once_resolution(store)
+    confirmed, retried, released = map(recovery.hold, ("confirmed", "retried", "released"))
+    replacement = ["local-preview-repeat-v1", recovery.revision, "retried"]
+
+    # Reconcile: a stale selector and the wrong task are denied without a
+    # record; the exact request records the value once; a changed replay is
+    # denied and the exact replay returns the retained record.
+    for label, task, attempt in (("stale attempt", "confirmed", "not-the-attempt"),
+                                 ("wrong task", "confirmed_child", None),
+                                 ("failed value", "confirmed", None)):
+        value = "4.5" if label == "failed value" else "41"
+        recovery.reconcile(f"reconcile {label}", task, confirmed, value, attempt=attempt,
+                           expect=2)
+    require(not recovery.read("history before reconcile", "once-reconciliation",
+                              "confirmed")["found"], "a refused reconciliation left a record")
+    record = recovery.reconcile("reconcile", "confirmed", confirmed, "41")["data"]
+    require(record["action"] == "reconcile_completed" and record["value"] == 41,
+            f"reconciliation: {record}")
+    require(recovery.reconcile("reconcile replay", "confirmed", confirmed, "41")["data"] == record,
+            "exact reconciliation replay differs")
+    recovery.reconcile("reconcile changed", "confirmed", confirmed, "42", expect=2)
+    recovery.repeat("repeat reconciled", "confirmed", confirmed,
+                    ["local-preview-repeat-v1", recovery.revision, "confirmed"], expect=2)
+
+    # Deliberate repeat: only the derived replacement; the decision runs
+    # nothing and excludes a reconciliation.
+    recovery.repeat("repeat wrong replacement", "retried", retried,
+                    ["other-run", recovery.revision, "retried"], expect=2)
+    decision = recovery.repeat("repeat", "retried", retried, replacement)["data"]
+    require(decision["action"] == "deliberate_repeat", f"decision: {decision}")
+    recovery.repeat("repeat replay", "retried", retried, replacement)
+    recovery.reconcile("reconcile decided", "retried", retried, "7", expect=2)
+
+    # Release exclusion only; the once guard keeps the original from running.
+    recovery.release("release", "released", released)
+    recovery.release("release replay", "released", released)
+    require(store.effects() == {"seed": 1, "confirmed": 1, "retried": 1, "released": 1,
+                                "unrelated": 1}, f"resolution ran a body: {store.effects()}")
+    store.checkpoint("before resume")
+
+    report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=(1, 2))
+    require({name: status for name, status in tasks(report).items() if name != "released"
+             and name != "released_child"} == {
+        "seed": "succeeded", "confirmed": "succeeded", "retried": "succeeded",
+        "confirmed_child": "succeeded", "retried_child": "succeeded", "unrelated": "succeeded",
+    }, f"resume after resolution: {tasks(report)}")
+    require({k: v for k, v in values(report).items() if k in (
+        "confirmed", "retried", "confirmed_child", "retried_child")} == {
+        "confirmed": 41, "retried": 11, "confirmed_child": 82, "retried_child": 33,
+    }, f"resolved values: {values(report)}")
+    store.invoke("resume again", store.args("resume", "--workers", "1"), expect=(1, 2))
+    store.checkpoint("after resume")
+    require(store.effects() == {"seed": 1, "confirmed": 1, "retried": 2, "released": 1,
+                                "unrelated": 1, "confirmed_child": 1, "retried_child": 1},
+            f"resolution repeated or skipped a body: {store.effects()}")
+    adopted = recovery.read("history retried", "once-reconciliation", "retried")
+    require(adopted["found"] and adopted["record"]["action"] == "adopt_deliberate_repeat"
+            and adopted["record"]["value"] == 11, f"adoption: {adopted}")
+    recovery.read("history confirmed", "once-reconciliation", "confirmed")
+    recovery.read("repeat history", "once-recovery", "retried")
+    recovery.read("release history", "exclusion-release", "released")
+    recovery.read("hold released", "hold", "released")
+    recovery.read("hold retried after adoption", "hold", "retried")
+    recovery("list", "list", *(["--limit", "10"]), read=True)
+    recovery.repeat("repeat after adoption", "retried", retried, replacement)
+
+    # Rerun: once tasks are refused before any target; unrelated tasks rerun.
+    for task in ("confirmed", "retried", "seed"):
+        store.invoke(f"rerun {task}", [*store.args("rerun", "--task", task, "--include-downstream",
+                                                   target=f"once_{task}")[:-2], "--dry-run"],
+                     expect=2)
+    store.invoke("rerun unrelated", store.args("rerun", "--task", "unrelated", target="child"),
+                 expect=0)
+    attempts, accepted = store.backend.facts(store, "child")
+    store.steps.append({"label": "child facts", "attempts": attempts, "accepted": accepted,
+                        "effects": store.effects()})
+    require(store.effects()["unrelated"] == 2 and store.effects()["retried"] == 2,
+            f"rerun effects: {store.effects()}")
+
+
+def scenario_once_lost_replacement(store):
+    """A lost replacement is held; reconciling it resolves the original."""
+    recovery = held_once_resolution(store)
+    retried = recovery.hold("retried")
+    replacement = ["local-preview-repeat-v1", recovery.revision, "retried"]
+    recovery.repeat("repeat", "retried", retried, replacement)
+    (store.cwd / "lose").touch()
+    store.invoke("resume losing replacement", store.args("resume", "--workers", "1"),
+                 expect=(1, 2))
+    (store.cwd / "lose").unlink()
+    store.invoke("resume after loss", store.args("resume", "--workers", "1"), expect=(1, 2))
+    held = recovery.read("replacement hold", "hold", "retried", run="local-preview-repeat-v1")
+    require(held["found"], f"lost replacement is not held: {held}")
+    summary = held["record"]["summary"]
+    recovery.repeat("repeat replacement", "retried", summary,
+                    ["local-preview-repeat-v1", recovery.revision, "retried_child"], expect=2)
+    recovery.reconcile("reconcile original decided", "retried", retried, "5", expect=2)
+    record = recovery(
+        "reconcile replacement", "reconcile-once", *recovery.identity, "local-preview-repeat-v1",
+        recovery.revision, "retried", summary["attempt"], str(summary["generation"]), "true",
+        "operator:w18", "destination-confirmed")["data"]
+    require(record["value"] is True, f"replacement reconciliation: {record}")
+    report = store.invoke("resume after reconcile", store.args("resume", "--workers", "1"),
+                          expect=(1, 2))
+    require(tasks(report)["retried"] == "succeeded"
+            and values(report)["retried_child"] == 3, f"lost replacement: {tasks(report)}")
+    recovery.read("history original", "once-reconciliation", "retried")
+    store.checkpoint("after reconcile")
+    require(store.effects()["retried"] == 2, f"replacement repeated: {store.effects()}")
+
+
+def scenario_once_cancel(store):
+    """Run-wide cancellation and a deliberate repeat exclude each other."""
+    recovery = held_once_resolution(store)
+    retried, released = recovery.hold("retried"), recovery.hold("released")
+    replacement = ["local-preview-repeat-v1", recovery.revision, "retried"]
+    recovery.repeat("repeat", "retried", retried, replacement)
+    store.invoke("cancel run after repeat", store.args("cancel", "--run", source=False),
+                 expect=(0, 2))
+    store.checkpoint("after cancel attempt")
+    recovery.reconcile("reconcile cancelled", "released", recovery.hold("released"), "3")
+    store.invoke("resume", store.args("resume", "--workers", "1"), expect=(0, 1, 2))
+    store.checkpoint("after resume")
+    recovery.read("history released", "once-reconciliation", "released")
+    del released
+
+
 SCENARIOS = {
     "branching": scenario_branching,
     "retry": scenario_retry,
@@ -834,6 +1098,9 @@ SCENARIOS = {
     "placement": scenario_placement,
     "materialize": scenario_materialize,
     "once": scenario_once,
+    "once_resolution": scenario_once_resolution,
+    "once_lost_replacement": scenario_once_lost_replacement,
+    "once_cancel": scenario_once_cancel,
 }
 
 
@@ -1055,7 +1322,9 @@ def main():
                 journey.flow.with_name("python"), "-I", "-m", "pip", "--isolated",
                 "--disable-pip-version-check", "install", "--no-index", fixture])
             fixture.unlink()
-            with journey.server(args.image) as version:
+            # Owner-private: `flow recovery --postgres-socket` owner commands
+            # require the invoking user's 0700 socket directory and endpoint.
+            with journey.server(args.image, owner_private=True) as version:
                 if args.concurrent_kill:
                     check_concurrent_kill(journey)
                     print(f"PASS installed PostgreSQL concurrent kill ({version}): {wheel}")

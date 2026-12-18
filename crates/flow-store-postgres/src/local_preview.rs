@@ -255,6 +255,18 @@ impl PostgresTasks {
                 }
                 locked.push(lock_invocation(tx, &id)?.ok_or(Error::Invariant)?);
             }
+            // A deliberate once repeat recorded while this listing waited on
+            // a lock submitted a replacement outside the run: refuse rather
+            // than leave it runnable outside the run-wide intent.
+            if tx
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE run <> $1)",
+                    &[&RUN],
+                )?
+                .try_get::<_, bool>(0)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
             // Validate the preview pins after acquiring every invocation lock;
             // claims, retries and completions may have won first.
             let listed = read_tasks(tx, &self.deployment, None)?
@@ -423,22 +435,7 @@ pub(super) fn verify_plan_in(
     }
     for task in tasks {
         if let Some(writes) = once.and_then(|once| once.get(&task.invocation.id.task)) {
-            // The validated projection above admits only the ungated once
-            // route; compare every exact pin and the complete declaration.
-            let retained =
-                read_invocation(tx, &task.invocation.id, false)?.ok_or(Rejection::Stale)?;
-            if &retained.invocation != task.invocation
-                || retained.predecessors != task.predecessors
-                || !retained.once_only
-                || retained.gated_dispatch
-                || retained.retry.is_some()
-                || retained.placement.is_some()
-                || retained.deadline_at_ms.is_some()
-                || retained.checkpoint_v1
-                || !write_scope::matches_declaration(tx, &task.invocation.id, Some(writes))?
-            {
-                return Err(Rejection::Conflict.into());
-            }
+            verify_once_pins(tx, task, writes)?;
         } else if task.invocation.loss_policy == LossPolicy::RetrySafe {
             // The validated scalar projection above checked the route and
             // expiry history. Also require the exact source and loss-policy pins.
@@ -462,10 +459,34 @@ pub(super) fn verify_plan_in(
     Ok(())
 }
 
+/// The validated projection admits only the ungated once route for a
+/// declared once task; compare every exact pin and the complete declaration.
+pub(super) fn verify_once_pins(
+    tx: &mut impl TransactionSql,
+    task: &PreviewSubmission<'_>,
+    writes: &flow_model::protected_admission::WriteSet,
+) -> Result<(), Error> {
+    let retained = read_invocation(tx, &task.invocation.id, false)?.ok_or(Rejection::Stale)?;
+    if &retained.invocation != task.invocation
+        || retained.predecessors != task.predecessors
+        || !retained.once_only
+        || retained.gated_dispatch
+        || retained.retry.is_some()
+        || task.retry.is_some()
+        || retained.placement.is_some()
+        || retained.deadline_at_ms.is_some()
+        || retained.checkpoint_v1
+        || !write_scope::matches_declaration(tx, &task.invocation.id, Some(writes))?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
 /// Declared once-only scopes on the unconfigured scalar route, with the same
 /// rules as SQLite: complete asset scopes, Hold, no retry, no overlap, and no
 /// deadline, checkpoint or terminal-rule schedule in the same plan.
-fn validate_once_plan(
+pub(super) fn validate_once_plan(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     deadlines: &BTreeMap<String, i64>,

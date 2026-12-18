@@ -1312,7 +1312,6 @@ fn command() -> Result<u8> {
         } => {
             let mut plan = Plan::read_linked(io::stdin().lock())?;
             if plan.has_all_done()
-                || plan.has_once()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
                 || !supports_linked_objects(&plan, true)
@@ -1349,6 +1348,16 @@ fn command() -> Result<u8> {
             }
             let mut link = if let Some(named) = &original.named {
                 named.prepare_postgres_rerun(&source, &original, &selected[0])?
+            } else if let Some(once) = original.once_scopes()? {
+                // A selection touching a declared once task is refused before
+                // any target exists; unrelated tasks read its accepted value.
+                source.prepare_local_preview_once_selection(
+                    &original.submissions(),
+                    &selected,
+                    include_downstream,
+                    include_upstream,
+                    &once,
+                )?
             } else {
                 source.prepare_local_preview_selection(
                     &original.submissions(),
@@ -2658,6 +2667,13 @@ fn run_postgres_scalar(
     graph: &Graph<'_>,
 ) -> Result<u8> {
     let cohort = scalar_postgres::Cohort::open(endpoint, mode, graph, workers)?;
+    // After the exact plan comparison, run each recorded deliberate repeat
+    // of a declared once task once under its own fence and gate grant;
+    // downstream work then runs on the cohort with the adopted result.
+    if matches!(mode, Mode::Resume) && graph.once_scopes()?.is_some() && cohort.has_workers() {
+        let mut owner = endpoint.open_worker(cohort.deployment())?;
+        run_once_replacements(&mut owner, python, graph)?;
+    }
     run_postgres_workers(
         cohort,
         python,
@@ -3835,14 +3851,14 @@ where
 /// inputs and accept the result on the replacement fence. Native acceptance
 /// makes the original adopt that result. A lost or uncertain replacement
 /// stays held; nothing here retries or cancels it.
-fn run_once_replacements(
-    store: &mut SqliteTaskStore,
-    python: &Path,
-    graph: &Graph<'_>,
-) -> Result<()> {
-    let pending = store.pending_preview_once_repeats()?;
+fn run_once_replacements<S>(store: &mut S, python: &Path, graph: &Graph<'_>) -> Result<()>
+where
+    S: OnceReplacementStore,
+    Error: From<S::Error>,
+{
+    let pending = store.pending_once_repeats()?;
     // A cancelled run starts no work, including a recorded repeat.
-    if pending.is_empty() || store.local_preview_run_cancellation()?.is_some() {
+    if pending.is_empty() || store.once_run_cancelled()? {
         return Ok(());
     }
     let worker = store.register_worker("local-once-replacement")?;
@@ -3854,7 +3870,7 @@ fn run_once_replacements(
             .map(|&index| &graph.entries[index])
             .filter(|entry| entry.invocation.id == *original && entry.task.once.is_some())
             .ok_or(Error::Native)?;
-        let inputs = store.preview_once_replacement_inputs(original)?;
+        let inputs = store.once_replacement_inputs(original)?;
         let started = Instant::now();
         let lease_until_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3912,6 +3928,44 @@ fn run_once_replacements(
         )?;
     }
     Ok(())
+}
+
+/// The native reads that a deliberate ordinary once replacement run needs
+/// besides its fenced reservation, gate grant and acceptance.
+trait OnceReplacementStore: PreviewStore + flow_model::once_recovery::OnceReplacementCommands {
+    fn pending_once_repeats(&self) -> Result<Vec<flow_model::once_recovery::OnceRecoveryRequest>>;
+    fn once_replacement_inputs(&self, original: &InvocationId) -> Result<Vec<PredecessorEvidence>>;
+    fn once_run_cancelled(&self) -> Result<bool>;
+}
+
+impl OnceReplacementStore for SqliteTaskStore {
+    fn pending_once_repeats(&self) -> Result<Vec<flow_model::once_recovery::OnceRecoveryRequest>> {
+        Ok(self.pending_preview_once_repeats()?)
+    }
+
+    fn once_replacement_inputs(&self, original: &InvocationId) -> Result<Vec<PredecessorEvidence>> {
+        Ok(self.preview_once_replacement_inputs(original)?)
+    }
+
+    fn once_run_cancelled(&self) -> Result<bool> {
+        Ok(self.local_preview_run_cancellation()?.is_some())
+    }
+}
+
+impl OnceReplacementStore for PostgresTasks {
+    fn pending_once_repeats(&self) -> Result<Vec<flow_model::once_recovery::OnceRecoveryRequest>> {
+        Ok(self.pending_preview_once_repeats()?)
+    }
+
+    fn once_replacement_inputs(&self, original: &InvocationId) -> Result<Vec<PredecessorEvidence>> {
+        Ok(self.preview_once_replacement_inputs(original)?)
+    }
+
+    fn once_run_cancelled(&self) -> Result<bool> {
+        // The native reservation refuses a replacement under a run-wide
+        // cancellation in its own transaction.
+        Ok(false)
+    }
 }
 
 fn check_claim(entry: &Entry<'_>, claim: &Admission) -> Result<()> {
