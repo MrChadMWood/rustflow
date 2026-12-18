@@ -741,13 +741,9 @@ def wait_gate():
     refuse("unsuitable fresh reader", run, b"impossible configuration")
     require_fresh_placement(case, postgres)
     policy("reader")
-    if postgres is not None:
-        # Configured placement accepts trusted pickle on PostgreSQL
-        # (ordinary_object_capabilities.py --postgres); unconfigured stays JSON.
-        case.source.write_text(source.replace("output_codec='json'", "output_codec='pickle'"), encoding="utf-8")
-        refuse("unconfigured PostgreSQL pickle", run[:-2], b"built-in JSON v1")
-        require_fresh_placement(case, postgres)
-        case.source.write_text(source, encoding="utf-8")
+    # Configured and unconfigured PostgreSQL both accept trusted pickle and
+    # origin-pinned custom codecs (287a52ae; ordinary_object_capabilities.py
+    # --postgres); this placed fixture keeps built-in JSON.
 
     with subprocess.Popen(run, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as original:
         try:
