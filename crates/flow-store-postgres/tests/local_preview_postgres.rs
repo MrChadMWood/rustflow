@@ -505,7 +505,8 @@ fn owned_exchange_round_trips_and_format_reverification() {
     // Regression ceilings for one steady-state exchange (cached statements and
     // a format already verified on this connection).
     const POLL: u64 = 14;
-    const READY: u64 = 4;
+    // The final ordinary page also reads the declared once-only candidates.
+    const READY: u64 = 5;
     const CLAIM: u64 = 16;
     const RENEW: u64 = 6;
     const COMPLETE: u64 = 33;
@@ -587,6 +588,9 @@ fn owned_exchange_round_trips_and_format_reverification() {
     assert!(call(work));
     let (poll, work) = measure(&mut commands, |c| c.preview_has_work(until()));
     assert!(call(work));
+    // A poll that finds ordinary work skips the once-only candidates; prepare
+    // that statement first so the page below is measured in steady state.
+    call(commands.preview_ready(None, until()));
     let (ready, page) = measure(&mut commands, |c| c.preview_ready(None, until()));
     assert_eq!(call(page).ready.len(), names.len());
     let bundle = ResultBundle::new(

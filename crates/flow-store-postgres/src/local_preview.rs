@@ -643,12 +643,18 @@ pub(super) fn has_work_in(
             &[],
         )?
         .try_get(0)?;
-    Ok(active
+    if active
         || ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?
             .ready
             .iter()
-            .chain(&once_ready(tx)?)
-            .any(|id| !uncovered.contains(&id.task)))
+            .any(|id| !uncovered.contains(&id.task))
+    {
+        return Ok(true);
+    }
+    // Only a poll without ordinary work pays for the once-only candidates.
+    Ok(once_ready(tx)?
+        .iter()
+        .any(|id| !uncovered.contains(&id.task)))
 }
 
 /// Ready declared once-only preview tasks, outside the ordinary ready index.

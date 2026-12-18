@@ -19,9 +19,10 @@ from email.parser import BytesParser
 from pathlib import Path
 
 if __package__:
-    from . import build_local_preview
+    from . import build_local_preview, native_postgres_cases
 else:
     import build_local_preview
+    import native_postgres_cases
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
@@ -65,8 +66,17 @@ class Check:
     name: str
     args: tuple[str, ...]
     databases: tuple[tuple[str, str], ...] = ()
-    completion_fixture: bool = False
     allow_empty_harnesses: bool = False
+    # Native PostgreSQL fixture steps; see tools/native_postgres_cases.py.
+    restore_from: str = ""
+    restart: bool = False
+    loopback: str = ""
+    loopback_databases: tuple[str, ...] = ()
+    scratch: str = ""
+    extra_databases: tuple[str, ...] = ()
+    socket_dirs: tuple[str, ...] = ()
+    dsns: tuple[tuple[str, str], ...] = ()
+    fresh_server: bool = False
 
 
 def words(command):
@@ -75,14 +85,17 @@ def words(command):
 
 
 def cargo_test(
-    name, args, *, databases=(), completion_fixture=False, allow_empty_harnesses=False
+    name, args, *, databases=(), completion_fixture=False, allow_empty_harnesses=False, **steps
 ):
+    if completion_fixture:
+        # The relay uses a fresh default database on its own loopback server.
+        steps["loopback"] = "COMPLETION_ADDR"
     return Check(
         name,
         ("cargo", "test", "--offline", "--locked", *words(args)),
         databases=databases,
-        completion_fixture=completion_fixture,
         allow_empty_harnesses=allow_empty_harnesses,
+        **steps,
     )
 
 
@@ -146,6 +159,34 @@ def pg_test(name, selection, *, databases, test_args="", completion_fixture=Fals
         databases=databases,
         completion_fixture=completion_fixture,
     )
+
+
+def native_case(case):
+    # One fresh-database case per invocation.
+    harness = case.harness or f"--test {case.target}"
+    features = f"--features {case.features} " if case.features else ""
+    return cargo_test(
+        case.test.rsplit("::", 1)[-1],
+        f"-p {case.package} {features}{harness} {case.test} -- --ignored --exact",
+        databases=case.databases,
+        socket_dirs=case.socket_dirs,
+        dsns=case.dsns,
+        fresh_server=case.fresh_server,
+        restore_from=case.restore_from,
+        restart=case.restart,
+        loopback=case.loopback,
+        loopback_databases=case.loopback_databases,
+        scratch=case.scratch,
+        extra_databases=case.extra_databases,
+    )
+
+
+POSTGRES_PHASES = {
+    # phase: (persistent data directory, MinIO fixture)
+    "native-postgres": (False, False),
+    "native-postgres-restart": (True, False),
+    "native-minio": (False, True),
+}
 
 
 def preview_databases():
@@ -299,25 +340,12 @@ NATIVE = (
                 databases=(),
                 test_args="--test-threads=1",
             ),
+            *map(native_case, native_postgres_cases.SOCKET),
+            *map(native_case, native_postgres_cases.LIBRARY),
         ),
     ),
-    (
-        "native-minio",
-        (
-            pg_test(
-                "exact-s3-result",
-                "s3_bundle_postgres exact_s3_version_is_accepted_with_the_fenced_result",
-                databases=(("", "native_s3_result"),),
-                test_args="--exact",
-            ),
-            pg_test(
-                "restored-s3-materializations",
-                "s3_bundle_postgres s3_materializations_survive_inactive_restore",
-                databases=(("", "native_s3_restored"),),
-                test_args="--exact",
-            ),
-        ),
-    ),
+    ("native-postgres-restart", tuple(map(native_case, native_postgres_cases.RESTART))),
+    ("native-minio", tuple(map(native_case, native_postgres_cases.MINIO))),
     (
         "focused-native",
         (
@@ -782,8 +810,10 @@ class Gate:
             if is_cargo_test:
                 return cargo_test_reports(log.read_text(), spec)
 
-    def native_postgres(self, phase, checks):
-        # Reuse the installed preview's socket-only server lifecycle, without installing a wheel.
+    def native_postgres(self, phase, checks, *, persistent=False, minio=False):
+        # Reuse the installed preview's socket-only server lifecycle, without
+        # installing a wheel. The server runs as this Unix user behind a 0700
+        # socket directory, as the owned control tests require.
         sys.path.insert(0, str(INSTALLED))
         try:
             from postgres_preview import DSN, Journey
@@ -796,29 +826,102 @@ class Gate:
             ) as root,
             ExitStack() as stack,
         ):
-            fixture = Journey(Path(root), shutil.which("docker"))
+            root = Path(root)
+            fixture = Journey(root, shutil.which("docker"))
             with timed(f"{phase}/server-ready"):
-                stack.enter_context(fixture.server(self.args.pg_image, expected_major=self.args.pg_major))
+                stack.enter_context(fixture.server(
+                    self.args.pg_image, expected_major=self.args.pg_major,
+                    persistent=persistent, owner_private=True,
+                ))
+            # Preview completion refuses a server without durable commits.
+            for setting in ("fsync", "full_page_writes", "synchronous_commit"):
+                require(fixture.sql("postgres", f"SHOW {setting}").strip() == "on",
+                        f"PostgreSQL fixture must run with {setting}=on")
+            base = {"RUSTFLOW_TEST_POSTGRES_SOCKET": str(fixture.socket_file)}
+            # The S3 tests each create the same bucket: every case gets a fresh
+            # versioned MinIO, except that a restore reads its source's objects.
+            store = stack.enter_context(ExitStack())
+            restored = {spec.databases[0][1] for spec in checks if spec.restore_from}
+            databases = list(dict.fromkeys(
+                db
+                for spec in checks
+                for db in (
+                    *(db for _, db in (*spec.databases, *spec.dsns)), *spec.extra_databases
+                )
+                if db not in restored and db != "postgres" and not spec.fresh_server
+            ))
             with timed(f"{phase}/database-setup"):
-                for spec in checks:
-                    for _, db in spec.databases:
-                        fixture.sql("postgres", f"CREATE DATABASE {db}")
+                for start in range(0, len(databases), 16):
+                    fixture.command("create databases", [
+                        *fixture.docker, "exec", fixture.name, "psql", "-XAq", "-h", "/run/rustflow",
+                        "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", *(
+                            arg for db in databases[start:start + 16]
+                            for arg in ("-c", f"CREATE DATABASE {db}")
+                        ),
+                    ], timeout=120)
             for spec in checks:
-                with ExitStack() as check_stack:
-                    env = {
-                        f"RUSTFLOW_TEST_POSTGRES_{key}": fixture.flow_env(db)[DSN]
-                        for key, db in spec.databases
-                    }
-                    # Owned control connects directly to the socket file. The
-                    # PostgreSQL client DSN above takes its containing directory.
-                    env["RUSTFLOW_TEST_POSTGRES_SOCKET"] = str(fixture.socket_file)
-                    if spec.completion_fixture:
-                        # The relay uses a fresh default database and requires TCP.
-                        # Never point it at the socket fixture or an inherited address.
-                        env["RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR"] = check_stack.enter_context(
-                            self.completion_postgres(Path(root))
+                if spec.restart:
+                    with timed(f"{phase}/{spec.name}/server-restart"):
+                        fixture.crash_and_reopen()
+                if minio and not spec.restore_from:
+                    store.close()
+                    with timed(f"{phase}/{spec.name}/minio-ready"):
+                        base["RUSTFLOW_TEST_MINIO"] = store.enter_context(
+                            self.minio(root, label=f"minio-{spec.name}")
                         )
+                if spec.restore_from:
+                    with timed(f"{phase}/{spec.name}/inactive-restore-setup"):
+                        self.restore(fixture, spec.restore_from, spec.databases[0][1])
+                with ExitStack() as check_stack:
+                    server = fixture
+                    if spec.fresh_server:
+                        # The test initializes the `postgres` database itself.
+                        server = Journey(
+                            Path(tempfile.mkdtemp(prefix="rf-fresh-", dir=root)),
+                            shutil.which("docker"),
+                        )
+                        with timed(f"{phase}/{spec.name}/server-ready"):
+                            check_stack.enter_context(server.server(
+                                self.args.pg_image, expected_major=self.args.pg_major,
+                                owner_private=True,
+                            ))
+                    env = base | {
+                        # The PostgreSQL client DSN takes the socket's directory.
+                        "RUSTFLOW_TEST_POSTGRES" + (key and f"_{key}"): server.flow_env(db)[DSN]
+                        for key, db in spec.databases
+                    } | {
+                        name: server.flow_env(db)[DSN] for name, db in spec.dsns
+                    } | dict.fromkeys(spec.socket_dirs, str(server.socket))
+                    if spec.fresh_server:
+                        env["RUSTFLOW_TEST_POSTGRES_SOCKET"] = str(server.socket_file)
+                    if spec.loopback:
+                        # A relay needs TCP. Never point it at the socket fixture
+                        # or an inherited address.
+                        env[f"RUSTFLOW_TEST_POSTGRES_{spec.loopback}"] = check_stack.enter_context(
+                            self.completion_postgres(
+                                root, databases=spec.loopback_databases,
+                                label=f"loopback-{spec.name}",
+                            )
+                        )
+                    if spec.scratch:
+                        scratch = Path(tempfile.mkdtemp(prefix="scratch-", dir=root))
+                        env[spec.scratch] = str(scratch)
                     self.check(phase, spec, env)
+
+    def restore(self, fixture, source, target):
+        # Logical copy of a quiescent source: it must come up inactive.
+        dump = f"/tmp/{source}.dump"  # Inside the private PG container.
+        command = [*fixture.docker, "exec", fixture.name]
+        server = ("-h", "/run/rustflow", "-U", "postgres")
+        fixture.command(f"dump {source}", [
+            *command, "pg_dump", *server, "--format=custom", f"--file={dump}", source,
+        ], timeout=120)
+        fixture.sql("postgres", f"ALTER DATABASE {source} ALLOW_CONNECTIONS false")
+        fixture.sql("postgres", f"CREATE DATABASE {target}")
+        fixture.command(f"restore {target}", [
+            *command, "pg_restore", *server, "--single-transaction", "--exit-on-error",
+            "--no-owner", "--no-privileges", f"--dbname={target}", dump,
+        ], timeout=120)
 
     @contextmanager
     def container(self, root, label, log, *args):
@@ -847,14 +950,14 @@ class Gate:
                 )
 
     @contextmanager
-    def completion_postgres(self, root):
+    def completion_postgres(self, root, *, databases=(), label="postgres-completion"):
         log = self.out / "native-postgres-completion-fixture.log"
 
         def docker(*args, **options):
             return self.command((*self.docker, *args), log, timeout=10, **options)
 
         with self.container(
-            root, "postgres-completion", log,
+            root, label, log,
             "-e", "POSTGRES_PASSWORD=fixture-only", "-p", "127.0.0.1::5432",
             self.args.pg_image, "-c", "fsync=on", "-c", "synchronous_commit=on",
         ) as cid:
@@ -872,165 +975,35 @@ class Gate:
                 "-c", "SHOW server_version_num", capture=True,
             ).stdout.strip()
             check_postgres_version(version, self.args.pg_major)
+            for db in databases:
+                docker("exec", cid, "createdb", "-h", "127.0.0.1", "-U", "postgres", db)
             yield address
 
-    def native_minio(self, phase, checks):
-        first, restored = checks
-        source_db = first.databases[0][1]
-        restored_db = restored.databases[0][1]
+    @contextmanager
+    def minio(self, root, label="minio"):
         log = self.out / "native-minio-fixture.log"
-
-        def docker(*args, **options):
-            return self.command((*self.docker, *args), log, timeout=45, **options)
-
-        def port(cid, number):
-            address = docker("port", cid, f"{number}/tcp", capture=True).stdout.strip()
+        with self.container(
+            root, label, log,
+            "-p", "127.0.0.1::9000",
+            "-e", "MINIO_ROOT_USER=fixture-user",
+            "-e", "MINIO_ROOT_PASSWORD=fixture-password",
+            MINIO_IMAGE, "server", "/data",
+        ) as minio:
+            address = self.command(
+                (*self.docker, "port", minio, "9000/tcp"), log, timeout=45, capture=True,
+            ).stdout.strip()
             require(
                 re.fullmatch(r"127\.0\.0\.1:[0-9]+", address),
                 "fixture port is not loopback-only",
             )
-            return address
-
-        with (
-            tempfile.TemporaryDirectory(prefix="rf-s3-", dir=self.args.tmp_dir) as temp,
-            ExitStack() as stack,
-        ):
-            root = Path(temp)
-            with timed(f"{phase}/postgres-ready ({log})"):
-                pg = stack.enter_context(
-                    self.container(
-                        root,
-                        "postgres",
-                        log,
-                        "-e",
-                        "POSTGRES_PASSWORD=fixture-only",
-                        "-p",
-                        "127.0.0.1::5432",
-                        self.args.pg_image,
-                        "-c",
-                        "fsync=on",
-                        "-c",
-                        "full_page_writes=on",
-                        "-c",
-                        "synchronous_commit=on",
-                    )
-                )
-                for _ in range(60):
-                    if (
-                        docker(
-                            "exec",
-                            pg,
-                            "pg_isready",
-                            "-h",
-                            "127.0.0.1",
-                            "-U",
-                            "postgres",
-                            "-q",
-                            check=False,
-                        ).returncode
-                        == 0
-                    ):
-                        break
-                    time.sleep(0.5)
-                else:
-                    docker("logs", pg, check=False)
-                    raise ValueError(f"PostgreSQL not ready; see {log}")
-                address = port(pg, 5432)
-                version = docker(
-                    "exec", pg, "psql", "-XAt", "-U", "postgres", "-d", "postgres",
-                    "-c", "SHOW server_version_num", capture=True,
-                ).stdout.strip()
-                check_postgres_version(version, self.args.pg_major)
-                print(f"PostgreSQL fixture: image={self.args.pg_image} expected_major={self.args.pg_major} server_version_num={version}", flush=True)
-
-            with timed(f"{phase}/minio-ready ({log})"):
-                minio = stack.enter_context(
-                    self.container(
-                        root,
-                        "minio",
-                        log,
-                        "-p",
-                        "127.0.0.1::9000",
-                        "-e",
-                        "MINIO_ROOT_USER=fixture-user",
-                        "-e",
-                        "MINIO_ROOT_PASSWORD=fixture-password",
-                        MINIO_IMAGE,
-                        "server",
-                        "/data",
-                    )
-                )
-                endpoint = f"http://{port(minio, 9000)}"
-                curl = (
-                    "curl",
-                    "-fsS",
-                    "--noproxy",
-                    "*",
-                    f"{endpoint}/minio/health/ready",
-                )
-                for _ in range(60):
-                    if (
-                        self.command(
-                            (*curl, "--max-time", "1"), log, check=False
-                        ).returncode
-                        == 0
-                    ):
-                        break
-                    time.sleep(0.5)
-                self.command((*curl, "--max-time", "2"), log)
-
-            def run_case(spec, db):
-                self.check(
-                    phase,
-                    spec,
-                    {
-                        "RUSTFLOW_TEST_POSTGRES": f"postgresql://postgres:fixture-only@{address}/{db}",
-                        "RUSTFLOW_TEST_MINIO": endpoint,
-                    },
-                )
-
-            with timed(f"{phase}/database-setup ({log})"):
-                for db in (source_db, "native_fixture_destination"):
-                    docker("exec", pg, "createdb", "-U", "postgres", db)
-            run_case(first, source_db)
-            with timed(f"{phase}/inactive-restore-setup ({log})"):
-                dump = "/tmp/native-s3-result.dump"  # Inside the private PG container.
-                docker(
-                    "exec",
-                    pg,
-                    "pg_dump",
-                    "-U",
-                    "postgres",
-                    "--format=custom",
-                    f"--file={dump}",
-                    source_db,
-                )
-                docker(
-                    "exec",
-                    pg,
-                    "psql",
-                    "-U",
-                    "postgres",
-                    "-v",
-                    "ON_ERROR_STOP=1",
-                    "-c",
-                    f"ALTER DATABASE {source_db} ALLOW_CONNECTIONS false",
-                )
-                docker("exec", pg, "createdb", "-U", "postgres", restored_db)
-                docker(
-                    "exec",
-                    pg,
-                    "pg_restore",
-                    "-U",
-                    "postgres",
-                    "--single-transaction",
-                    "--exit-on-error",
-                    "--no-owner",
-                    "--no-privileges",
-                    f"--dbname={restored_db}",
-                    dump,
-                )
-            run_case(restored, restored_db)
+            endpoint = f"http://{address}"
+            curl = ("curl", "-fsS", "--noproxy", "*", f"{endpoint}/minio/health/ready")
+            for _ in range(60):
+                if self.command((*curl, "--max-time", "1"), log, check=False).returncode == 0:
+                    break
+                time.sleep(0.5)
+            self.command((*curl, "--max-time", "2"), log)
+            yield endpoint
 
     def installed_check(self, interpreter, lane, wheel, wheel_digest, spec):
         script, *args = spec.args
@@ -1568,10 +1541,9 @@ class Gate:
     def run(self, interpreters):
         for phase, checks in NATIVE:
             with timed(phase):
-                if phase == "native-postgres":
-                    self.native_postgres(phase, checks)
-                elif phase == "native-minio":
-                    self.native_minio(phase, checks)
+                if phase in POSTGRES_PHASES:
+                    persistent, minio = POSTGRES_PHASES[phase]
+                    self.native_postgres(phase, checks, persistent=persistent, minio=minio)
                 else:
                     for spec in checks:
                         self.check(phase, spec)
@@ -1671,9 +1643,17 @@ def inventory(installed_supplements=False):
                           ("installed-mapped-sensor", (INSTALLED_MAPPED_SENSOR,)),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:
-            bindings = " ".join(
-                f"{key or 'RUSTFLOW_TEST_POSTGRES'}={db}" for key, db in spec.databases
-            )
+            bindings = " ".join((
+                *(f"{key or 'RUSTFLOW_TEST_POSTGRES'}={db}" for key, db in spec.databases),
+                *(f"{name}={db}" for name, db in spec.dsns),
+                *(f"+{db}" for db in spec.extra_databases),
+                *(f"{name}=socket-dir" for name in spec.socket_dirs),
+                *(("fresh-server",) if spec.fresh_server else ()),
+                *((f"restore-from={spec.restore_from}",) if spec.restore_from else ()),
+                *(("after-server-restart",) if spec.restart else ()),
+                *((f"{spec.loopback}=loopback",) if spec.loopback else ()),
+                *((f"{spec.scratch}=private-dir",) if spec.scratch else ()),
+            ))
             print(
                 " ".join(filter(None, (f"{phase}/{spec.name}:", *spec.args, bindings)))
             )
@@ -1683,6 +1663,33 @@ def inventory(installed_supplements=False):
         print("installed-supplements/paired-exact-resume (3.14):", PAIRED_RESUME, *PAIRED_RESUME_ARGS)
     for spec in REHEARSAL_NATIVE:
         print(f"rehearsal/{spec.name}:", *spec.args)
+
+
+def postgres_rehearsal(selector):
+    """Return the native PostgreSQL phase and the checks a selector needs.
+
+    A phase name selects the whole phase. A restored case also runs the cases
+    that seed its source; a case after a server restart runs everything before it.
+    """
+    native = dict(NATIVE)
+    if selector in POSTGRES_PHASES:
+        return selector, native[selector]
+    for phase in POSTGRES_PHASES:
+        checks = native[phase]
+        for index, spec in enumerate(checks):
+            if spec.name != selector:
+                continue
+            if any(earlier.restart for earlier in checks[: index + 1]):
+                return phase, checks[: index + 1]
+            # A restored or continued database needs the cases that wrote it.
+            needed = [spec]
+            sources = {spec.restore_from, *(db for _, db in spec.databases)} - {""}
+            for earlier in reversed(checks[:index]):
+                if sources & {db for _, db in earlier.databases}:
+                    needed.insert(0, earlier)
+                    sources |= {earlier.restore_from} - {""}
+            return phase, tuple(needed)
+    return None
 
 
 def rehearse(args, env, spec):
@@ -1699,7 +1706,7 @@ def rehearse(args, env, spec):
     record = {
         "schema_version": 1,
         "scope": "focused-rehearsal",
-        "selector": spec.name,
+        "selector": args.rehearse,
         "source": args.commit,
         "wheel": wheel.name if wheel else None,
         "wheel_sha256": args.wheel_sha256,
@@ -1709,9 +1716,15 @@ def rehearse(args, env, spec):
     manifest = out / "rehearsal.json"
     manifest.write_text(json.dumps(record, indent=2) + "\n")
     try:
+        postgres = postgres_rehearsal(args.rehearse)
         if wheel:
             gate.installed_check(args.rehearsal_python, out, wheel, args.wheel_sha256, spec)
             require(sha256(wheel) == args.wheel_sha256, "wheel changed during rehearsal")
+        elif postgres:
+            phase, checks = postgres
+            record["checks"] = [check.name for check in checks]
+            persistent, minio = POSTGRES_PHASES[phase]
+            gate.native_postgres(phase, checks, persistent=persistent, minio=minio)
         else:
             gate.check("rehearsal", spec)
         clean_cut(args.commit)
@@ -1823,7 +1836,9 @@ def main(argv=None):
         help="SQLite pool limit per lane (default: 1 with parallel lanes, 2 with serial lanes)",
     )
     installed_selectors = {spec.name: spec for _, specs in JOURNEYS for spec in specs}
-    native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE}
+    native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE} | {
+        spec.name: spec for phase in POSTGRES_PHASES for spec in dict(NATIVE)[phase]
+    } | dict.fromkeys(POSTGRES_PHASES)
     selectors = installed_selectors | native_selectors
     parser.add_argument("--rehearse", choices=selectors, metavar="SELECTOR",
                         help="run one selector from --list; yields focused evidence only")
