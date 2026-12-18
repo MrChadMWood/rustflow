@@ -23,10 +23,11 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from local_preview import ROOT, command, require
+from minio_fixture import MINIO_IMAGE, Minio, store_config
 from ordinary_objects import CUSTOM, PIP, PROJECT, fixture_wheel
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects, install
@@ -135,6 +136,9 @@ LANES = {
     "placed_scalar": (SCALAR_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
     "placed_pickle": (PICKLE_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
     "placed_custom": (CUSTOM_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    # PostgreSQL with --s3: accepted objects live in a versioned bucket.
+    "s3_placed_json": (OBJECT_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "s3_placed_pickle": (PICKLE_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
     "placed_named": (NAMED_DAG, [], NAMED_ROUTES, ["right_sum"], ["left_sum"],
                      {"left_sum": 19, "right_sum": 46}),
     "named_pair": (NAMED_DAG, ["--workers", "1", "--max-attempts", "1"], None,
@@ -145,8 +149,8 @@ LANES = {
 class Backend:
     """SQLite files or databases on one private PostgreSQL server."""
 
-    def __init__(self, root, flow, env, pg):
-        self.root, self.flow, self.env, self.pg = root, flow, env, pg
+    def __init__(self, root, flow, env, pg, minio=None):
+        self.root, self.flow, self.env, self.pg, self.minio = root, flow, env, pg, minio
 
     def name(self, lane, role):
         return f"{lane}_{role}" if self.pg else self.root / lane / f"{role}.sqlite"
@@ -226,6 +230,23 @@ def objects(report):
     return {}  # A scalar producer retains only its inline receipt.
 
 
+BUCKET, EMPTY_BUCKET = "rf-restore", "rf-restore-empty"
+
+
+def s3_version(minio, ref):
+    """The exact bucket version a retained reference pins, checked by digest."""
+    require(ref["backend"] == "s3" and ref["bucket"] == BUCKET and ref["version_id"],
+            "reference does not pin an exact bucket version")
+    workspace = ref["workspace_id"].rsplit(":", 1)[1]
+    digest = ref["blob_digest"].removeprefix("sha256:")
+    _, headers, body = minio.get(BUCKET, f"rustflow/artifacts/{workspace}/blob-{digest}",
+                                 ref["version_id"])
+    require(headers.get("x-amz-version-id") == ref["version_id"]
+            and hashlib.sha256(body).hexdigest() == digest and str(len(body)) == ref["byte_count"],
+            "bucket version does not hold the exact referenced bytes")
+    return body
+
+
 def blob(cas, ref):
     path = cas / ref["workspace_id"] / f"blob-{ref['blob_digest'].removeprefix('sha256:')}"
     data = path.read_bytes()
@@ -258,6 +279,13 @@ def check_lane(backend, lane, probe):
     flow, storage = backend.flow, backend.storage
     # A configured scalar graph keeps inline receipts and takes no artifact root.
     artifact = [] if lane == "placed_scalar" else ["--artifact-root", cas]
+    s3 = lane.startswith("s3_")
+    if s3:
+        config = store_config(cwd / "object-store.json", backend.minio.endpoint, BUCKET,
+                              backend.minio.user, backend.minio.password)
+        empty = store_config(cwd / "empty-store.json", backend.minio.endpoint, EMPTY_BUCKET,
+                             backend.minio.user, backend.minio.password)
+        artifact = ["--object-store", config]
 
     def recovery(verb, db, expected=None, *extra, code=0):
         args = [flow, f"recovery-{verb}", *storage(db)]
@@ -288,8 +316,9 @@ def check_lane(backend, lane, probe):
     for task in accepted:
         require(report["tasks"][task]["value"] == values[task], f"{lane}: {task} not accepted")
     refs = objects(report)
-    blobs = {slot: blob(cas, ref) for slot, ref in refs.items()}
+    blobs = {} if s3 else {slot: blob(cas, ref) for slot, ref in refs.items()}
     payload = {slot: path.read_bytes() for slot, path in blobs.items()}
+    versions = {slot: s3_version(backend.minio, ref) for slot, ref in refs.items()} if s3 else {}
     effects = {"produce": 1, **{task: 1 for task in accepted}}
     check_effects(cwd, effects)
 
@@ -363,6 +392,21 @@ def check_lane(backend, lane, probe):
                     path.unlink()
         finally:
             aside.rename(path)
+    if s3:
+        # Each exact version is read from the configured bucket: a store
+        # without it, a local artifact root or no store at all refuses.
+        for wrong in (["--object-store", empty], ["--artifact-root", cas], []):
+            for verb in ("validate", "activate"):
+                recovery(verb, target, expected, *wrong, code=2)
+                unchanged("a store without the retained versions changed the copy")
+        require(not any(cas.rglob("blob-*")), f"{lane}: S3 objects were written locally")
+    elif backend.pg and blobs:
+        # A local-CAS cut never reads a bucket, even one that is configured.
+        bucket = store_config(cwd / "unrelated-store.json", "http://127.0.0.1:9", BUCKET,
+                              "rf-unused", "RF_UNUSED_" + "0" * 24)
+        for verb in ("validate", "activate"):
+            recovery(verb, target, expected, "--object-store", bucket, code=2)
+            unchanged("an object store for a local cut changed the copy")
     recovery("activate", target, different, *artifact, code=2)
     unchanged("a wrong expected incarnation changed the copy")
     for path in offline.iterdir():
@@ -411,7 +455,8 @@ def check_lane(backend, lane, probe):
                     and row[4] not in original_workers for row in new_attempts),
             f"{lane}: new work was not admitted to fresh workers under the fresh incarnation")
     require(recovery("status", target) == fresh, f"{lane}: status changed after new work")
-    require(all(path.read_bytes() == payload[slot] for slot, path in blobs.items()),
+    require(all(path.read_bytes() == payload[slot] for slot, path in blobs.items())
+            and all(s3_version(backend.minio, refs[slot]) == data for slot, data in versions.items()),
             f"{lane}: recovery or new work changed retained bytes")
     require(recovery("status", source) == inactive and backend.snapshot(source) == source_before,
             f"{lane}: the original source changed after cutover")
@@ -528,6 +573,9 @@ def main():
     parser.add_argument("--postgres", action="store_true")
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     parser.add_argument("--lane", action="append", choices=sorted(LANES))
+    parser.add_argument("--s3", action="store_true",
+                        help="with --postgres, run the versioned S3 object-store lanes")
+    parser.add_argument("--minio-image", default=MINIO_IMAGE)
     parser.add_argument("--stale-fence-probe", type=Path,
                         help="flow-store-postgres local_preview_postgres test executable, or "
                              "without --postgres the flow-store library test executable")
@@ -538,7 +586,13 @@ def main():
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing wheel outside the checkout")
     probe = args.stale_fence_probe and args.stale_fence_probe.resolve(strict=True)
-    lanes = args.lane or list(LANES)
+    if args.s3 and not args.postgres:
+        parser.error("--s3 requires --postgres")
+    s3_lanes = [lane for lane in LANES if lane.startswith("s3_")]
+    lanes = args.lane or (s3_lanes if args.s3 else [l for l in LANES if l not in s3_lanes])
+    if any(lane in s3_lanes for lane in lanes) != args.s3 or (
+            args.s3 and not all(lane in s3_lanes for lane in lanes)):
+        parser.error("S3 lanes run only, and only, with --postgres --s3")
     with tempfile.TemporaryDirectory(prefix="rf-restore-activation-") as scratch:
         root = Path(scratch).resolve()
         require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
@@ -548,8 +602,14 @@ def main():
             journey = Journey(root, Path(docker).resolve())
             journey.install(wheel)
             install_codec(root, journey.flow, journey.env)
-            with journey.server(args.image) as version:
-                backend = Backend(root, journey.flow, journey.env, journey)
+            with journey.server(args.image) as version, ExitStack() as stack:
+                minio = None
+                if args.s3:
+                    minio = stack.enter_context(Minio(root, docker, image=args.minio_image))
+                    journey.sentinels = (*journey.sentinels, minio.password)
+                    minio.make_bucket(BUCKET)
+                    minio.make_bucket(EMPTY_BUCKET)
+                backend = Backend(root, journey.flow, journey.env, journey, minio)
                 for lane in lanes:
                     check_lane(backend, lane, probe)
             label = f"PostgreSQL (server_version_num={version})"

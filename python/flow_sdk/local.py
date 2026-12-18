@@ -4617,6 +4617,7 @@ def _recovery(
     expected_incarnation=None,
     target_db=None,
     artifact_root=None,
+    object_store=None,
 ):
     provision = command == "provision-postgres"
     args = [command] if provision else [command, *_backend_args(db, postgres)]
@@ -4638,6 +4639,17 @@ def _recovery(
             require_absolute=True,
         )
         args.extend(("--artifact-root", root))
+    if object_store is not None:
+        if not postgres or artifact_root is not None or command not in (
+            "recovery-validate", "recovery-activate",
+        ):
+            raise ValueError(
+                "object_store requires PostgreSQL recovery_validate or recovery_activate "
+                "without artifact_root"
+            )
+        args.extend(("--object-store", _absolute_path(
+            object_store, "object_store requires an absolute path", require_absolute=True,
+        )))
 
     unknown = (
         "; outcome unknown, inspect recovery status before taking further action"
@@ -4730,21 +4742,33 @@ def recovery_copy(db=None, target_db=None, expected_incarnation=None, *, postgre
     )
 
 
-def recovery_validate(expected_incarnation, db=None, *, postgres=False, artifact_root=None):
-    """Validate the expected inactive deployment and its retained references."""
+def recovery_validate(
+    expected_incarnation, db=None, *, postgres=False, artifact_root=None, object_store=None,
+):
+    """Validate the expected inactive deployment and its retained references.
+
+    For a PostgreSQL cut whose objects live in a configured versioned bucket,
+    pass ``object_store=PATH`` (the run's store configuration) instead of
+    artifact_root; every exact retained version is read and checked.
+    """
     return _recovery(
         "recovery-validate",
         db,
         postgres=postgres,
         expected_incarnation=expected_incarnation,
         artifact_root=artifact_root,
+        object_store=object_store,
     )
 
 
-def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact_root=None):
+def recovery_activate(
+    expected_incarnation, db=None, *, postgres=False, artifact_root=None, object_store=None,
+):
     """Deliberately activate the expected inactive deployment under a fresh incarnation.
 
-    An unusable acknowledgement does not establish non-commit. Never retry blindly.
+    Pass ``object_store`` as for recovery_validate when the objects live in a
+    configured versioned bucket. An unusable acknowledgement does not
+    establish non-commit. Never retry blindly.
     """
     return _recovery(
         "recovery-activate",
@@ -4752,6 +4776,7 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
         postgres=postgres,
         expected_incarnation=expected_incarnation,
         artifact_root=artifact_root,
+        object_store=object_store,
     )
 
 

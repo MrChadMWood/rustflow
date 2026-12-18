@@ -51,6 +51,8 @@ mod coverage;
 mod held_resolution;
 mod hold;
 mod local_preview;
+#[cfg(target_os = "linux")]
+pub use local_preview::RetainedObjects;
 mod named_returns;
 mod retention_gap;
 pub use flow_store::native_task::{PendingCapturePage, RetentionDecision, RetentionGap};

@@ -13,7 +13,7 @@ pub(super) fn validate_settled(
 ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
     // A configured graph without managed objects keeps only scalar results.
     let plan = match ordinary_object::read(tx, deployment)? {
-        Some(plan) if plan.local_cas() => Some(plan),
+        Some(plan) if plan.local_cas() || plan.configured_s3() => Some(plan),
         None if head.is_some() && !ordinary_object::exists(tx)? => None,
         _ => return Err(Error::UnsupportedFormat),
     };
@@ -57,7 +57,13 @@ pub(super) fn validate_settled(
     for task in tasks {
         match task.state {
             TaskState::ObjectSucceeded { bundle, .. } => {
-                let reference = bundle::local_return(&bundle).ok_or(Error::Invariant)?;
+                // The retained plan fixes where every accepted object lives.
+                let reference = if plan.as_ref().is_some_and(|plan| plan.configured_s3()) {
+                    bundle::s3_return(&bundle)
+                } else {
+                    bundle::local_return(&bundle)
+                }
+                .ok_or(Error::Invariant)?;
                 remember(&mut references, reference.clone())?;
             }
             TaskState::Succeeded { bundle, .. } => {
