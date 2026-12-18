@@ -550,6 +550,13 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
             require(8 <= length <= 8192, "unexpected Unix-socket startup size")
             startup = _exact_bytes(client, length - 4)
             selected = f"application_name\0rustflow-{route}-{role}\0".encode() in startup
+            if not selected:
+                # Relay other sessions without an idle limit: the runner keeps
+                # its command, acceptance and readback sessions idle for a whole
+                # body, which can exceed the fault window. Cutting them would
+                # inject an unintended connection fault; they end at runner exit.
+                client.settimeout(None)
+                upstream.settimeout(None)
             upstream.sendall(header + startup)
 
             def requests():

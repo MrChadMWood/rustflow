@@ -1513,7 +1513,9 @@ lost body whose renewals were acknowledged, or after a definitive stale
 refusal of a late completion whose rollback was acknowledged. As on SQLite,
 it leaves that fence to lease expiry and finishes other ready work, and the
 run reports. Any unacknowledged exchange still retires the owner, and the
-run then exits `2` without a report.
+run then exits `2` without a report and with its precise diagnostic (for a
+renewal, `local worker authority could not be confirmed`) after at most the
+exchange budget (one seventh of the lease, 5 s for the stock 35 s lease).
 
 Accepted values, outcome digests, artifact digests, attempt epochs and states,
 and refusal codes must be equal. The only allowed differences are listed in
