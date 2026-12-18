@@ -177,7 +177,7 @@ def failing_source(task, body, declaration):
 
 def artifact_path(cas, artifact):
     digest = artifact["blob_digest"].removeprefix("sha256:")
-    matches = list(cas.rglob(digest))
+    matches = list(cas.rglob(f"blob-{digest}"))
     require(len(matches) == 1, f"artifact {digest} is not stored exactly once")
     return matches[0]
 
@@ -291,7 +291,7 @@ def check_story(backend):
     # Python and YAML declarations lower to one plan.
     _, _ = workspace(backend, "plan", {"dag.py": PYTHON, "tasks.py": TASKS, "dag.yaml": YAML})
     python_plan = json.loads(backend.invoke(
-        "python plan", [flow, "plan", "dag.py", "--json"], "plan"))
+        "python plan", [flow, "plan", "dag.py"], "plan"))
     yaml_plan = json.loads(backend.invoke(
         "yaml plan", [flow, "plan", "tasks.py", "--yaml", "dag.yaml", "--json"], "plan"))
     require(python_plan["tasks"] == yaml_plan["tasks"],
