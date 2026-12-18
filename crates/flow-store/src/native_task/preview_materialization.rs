@@ -24,12 +24,13 @@ use super::{
 use flow_model::{
     Limits,
     artifact_ref::ArtifactRef,
-    asset::{AssetKey, DeploymentScope},
+    asset::DeploymentScope,
     identity::{blob_digest, content_id},
     release::AssetCoordinate,
     result_bundle::{
-        Coverage, EmptyOutputContract, EmptyOutputSlot, MaterializedOutputContract,
-        MixedOutputContract, NativeMaterialization, OutputEvidence, ProposedOutcome, ResultBundle,
+        AssetOutputContract, CheckSeverity, Coverage, DeclaredAssetCheck, EmptyOutputContract,
+        EmptyOutputSlot, MaterializedOutputContract, MixedOutputContract, NativeMaterialization,
+        OutputEvidence, ProposedOutcome, ResultBundle, asset_key_id,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,8 @@ pub use staging::StoppedPreviewMaterialization;
 
 pub const RUN: &str = "local-materialization-v1";
 const MAX_OUTPUTS: usize = 4;
+/// Declared assets per ordinary `flow run` task (the plan's per-task bound).
+pub const MAX_ORDINARY_OUTPUTS: usize = 16;
 const ID_LIMITS: Limits = Limits {
     bytes: 4096,
     nodes: 256,
@@ -411,15 +414,13 @@ impl PreviewMaterialization {
     }
 
     fn slot(task: &str, revision: &str, asset: &str) -> Result<EmptyOutputSlot> {
-        let (namespace, path) = asset.split_once(':').ok_or(Rejection::Invalid)?;
-        let key = AssetKey::new(
-            namespace,
-            &path.split('/').map(str::to_owned).collect::<Vec<_>>(),
-            ID_LIMITS,
-        )
-        .map_err(|_| Rejection::Invalid)?;
-        let asset_id =
-            content_id("asset_key", &json!(key), ID_LIMITS).map_err(|_| Rejection::Invalid)?;
+        Self::route_slot(RUN, task, revision, asset)
+    }
+
+    /// The same unpartitioned asset coordinate, bound to a producer on `run`.
+    /// Asset and coordinate identities do not depend on the route.
+    fn route_slot(run: &str, task: &str, revision: &str, asset: &str) -> Result<EmptyOutputSlot> {
+        let asset_id = asset_key_id(asset).map_err(|_| Rejection::Invalid)?;
         let coordinate = AssetCoordinate {
             asset_key_id: asset_id.clone(),
             scope: DeploymentScope {
@@ -433,7 +434,7 @@ impl PreviewMaterialization {
         .map_err(|_| Rejection::Invalid)?;
         let binding = content_id(
             "asset_binding",
-            &json!({"preview":RUN,"coordinate":coordinate,"revision":revision,"task":task}),
+            &json!({"preview":run,"coordinate":coordinate,"revision":revision,"task":task}),
             ID_LIMITS,
         )
         .map_err(|_| Rejection::Invalid)?;
@@ -442,6 +443,53 @@ impl PreviewMaterialization {
             coordinate,
             binding,
         })
+    }
+
+    /// Pin the declared outputs of one ordinary `flow run` asset task: the
+    /// standalone route's slots, bound to the ordinary run, with explicit
+    /// completeness and named checks. `checks` holds (name, asset, severity).
+    pub fn ordinary_contract(
+        task: &str,
+        revision: &str,
+        assets: &[String],
+        subset: bool,
+        checks: &[(String, String, CheckSeverity)],
+    ) -> Result<AssetOutputContract> {
+        require(
+            valid_key(task)
+                && valid_digest(revision)
+                && (1..=MAX_ORDINARY_OUTPUTS).contains(&assets.len())
+                && assets.iter().all(|asset| valid_preview_asset_key(asset)),
+        )?;
+        let slots = assets
+            .iter()
+            .map(|asset| {
+                Self::route_slot(super::local_preview::RUN, task, revision, asset)
+                    .map(|slot| (asset.clone(), slot))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let checks = checks
+            .iter()
+            .map(|(name, asset, severity)| {
+                let (_, slot) = slots
+                    .iter()
+                    .find(|(key, _)| key == asset)
+                    .ok_or(Rejection::Invalid)?;
+                let contract = content_id(
+                    "contract",
+                    &json!({"ordinary_asset_check":name,"binding":slot.binding}),
+                    ID_LIMITS,
+                )
+                .map_err(|_| Rejection::Invalid)?;
+                Ok(DeclaredAssetCheck {
+                    coordinate: slot.coordinate.clone(),
+                    name: name.clone(),
+                    contract,
+                    severity: *severity,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        AssetOutputContract::new(slots, subset, checks).map_err(|_| Rejection::Invalid.into())
     }
 
     /// Make a proposal from exact local artifact metadata. Native completion

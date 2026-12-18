@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod asset_outputs;
 mod named;
+pub use asset_outputs::{
+    ASSET_ID_LIMITS, AssetOutputContract, CheckSeverity, DeclaredAssetCheck, asset_key_id,
+};
 pub use named::{NamedReturnBundle, NamedReturnContract, NamedReturns};
 
 /// Exact landing slot shared by the stock inbox writer and its passive readers.
@@ -114,24 +118,32 @@ impl NativeMaterialization {
                 let Coverage::Materialized(artifact) = &output.coverage else {
                     return None;
                 };
-                let digest = identity::blob_digest(
-                    format!(
-                        "rustflow/native-materialization/v1\0{}\0{}\0{}",
-                        bundle.workspace(),
-                        commit,
-                        output.coordinate
-                    )
-                    .as_bytes(),
-                );
-                Some(Self {
-                    id: format!("materialization:{digest}"),
-                    commit: commit.into(),
-                    binding: output.binding.clone(),
-                    coordinate: output.coordinate.clone(),
-                    artifact: artifact.clone(),
-                })
+                Some(Self::of(bundle.workspace(), commit, output, artifact))
             })
             .collect()
+    }
+
+    /// The identity one materialized output takes when accepted under `commit`.
+    pub(crate) fn of(
+        workspace: &str,
+        commit: &str,
+        output: &OutputEvidence,
+        artifact: &ArtifactRef,
+    ) -> Self {
+        let digest = identity::blob_digest(
+            format!(
+                "rustflow/native-materialization/v1\0{workspace}\0{commit}\0{}",
+                output.coordinate
+            )
+            .as_bytes(),
+        );
+        Self {
+            id: format!("materialization:{digest}"),
+            commit: commit.into(),
+            binding: output.binding.clone(),
+            coordinate: output.coordinate.clone(),
+            artifact: artifact.clone(),
+        }
     }
 
     /// Exact native result paired with this materialization. This is metadata,
