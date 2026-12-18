@@ -777,9 +777,7 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 if let Some(plan) = &objects
-                    && (plan.revision != id.revision
-                        || (plan.linked && retry.is_some())
-                        || !row.get::<_, bool>(20)?)
+                    && (plan.revision != id.revision || !row.get::<_, bool>(20)?)
                 {
                     return Err(CommandError::Format);
                 }

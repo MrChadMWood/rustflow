@@ -243,10 +243,24 @@ class ObjectTests(unittest.TestCase):
                 for storage in ({"artifact_root": self.root}, {"object_store": store}):
                     with self.subTest(storage=storage), self.assertRaises(AssertionError):
                         launch(self.source, postgres=True, **storage)
-            with self.assertRaisesRegex(ValueError, "linked output_codec"):
-                local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
-            with self.assertRaisesRegex(ValueError, "linked output_codec"):
-                local.resume_linked(self.source, self.db, artifact_root=self.root)
+            # Linked object reruns keep the exact policy, fixed or bounded,
+            # on both local stores; the bounded continuation also reaches native.
+            for retry in ('{"delay_ms": 1}', '{"delay_ms": 1, "max_retries": 3}'):
+                self.source.write_text(_SOURCE.replace(
+                    'output_codec="json"', f'output_codec="json", retry={retry}',
+                ))
+                for linked in (
+                    lambda: local.rerun(self.source, self.db, ["root"], dry_run=True,
+                                        artifact_root=self.root),
+                    lambda: local.rerun(self.source, tasks=["root"], postgres=True, dry_run=True,
+                                        artifact_root=self.root),
+                    lambda: local.resume_linked(self.source, self.db, artifact_root=self.root),
+                    lambda: local.resume_linked(self.source, self.db, artifact_root=self.root,
+                                                max_attempts=1),
+                    lambda: local.resume_linked(self.source, postgres=True, artifact_root=self.root),
+                ):
+                    with self.subTest(retry=retry), self.assertRaises(AssertionError):
+                        linked()
         self.source.write_text(_SOURCE)
         with patch.object(local, "environment", side_effect=AssertionError):
             for command in ("run", "resume"):

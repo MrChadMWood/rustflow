@@ -482,8 +482,9 @@ into one fixed-delay retry on an explicit `RetryTask` failure. A
 uses `retry: {delay_ms: 1000}`. The original
 fence can record the failure after replacement; early resume preserves the
 original eligibility time and accepted inputs. The next attempt uses current
-placement. Unknown loss stays held. Extended policies and retries on the
-unconfigured PostgreSQL JSON route are outside this contract.
+placement. Unknown loss stays held. Placed objects keep this one fixed retry;
+unconfigured PostgreSQL objects take the [bounded budget](ordinary-retry.md#use-a-bounded-retry-budget-on-ordinary-sqlite),
+including [inside a linked JSON rerun](ordinary-rerun.md#retry-tasks-inside-a-linked-object-rerun).
 Configured JSON uses the bounded renewal, acceptance, and readback owners
 described above. Replacement controls future claims; an admitted attempt keeps
 its original fence and can renew through replacement. The worker verifies

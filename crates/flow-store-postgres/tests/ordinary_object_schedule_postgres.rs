@@ -916,3 +916,176 @@ fn configured_s3_schedule_accepts_only_the_retried_attempts_exact_version() {
         ]
     );
 }
+
+#[test]
+#[ignore = "requires dedicated fresh disposable PostgreSQL 16+ source and target databases"]
+fn linked_object_rerun_pins_accepted_epoch_and_retries_atomically() {
+    let source_url = std::env::var("RUSTFLOW_TEST_POSTGRES_OBJECT_LINKED_RETRY_SOURCE")
+        .expect("fresh source fixture config");
+    let target_url = std::env::var("RUSTFLOW_TEST_POSTGRES_OBJECT_LINKED_RETRY_TARGET")
+        .expect("fresh target fixture config");
+    let json = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: 64,
+        module: None,
+    };
+    let objects = ObjectPlan {
+        outputs: BTreeMap::from([("a".into(), json.clone()), ("b".into(), json)]),
+    };
+    let [a, b] = tasks(["a", "b"], &objects);
+    let parents = ["a".to_owned()];
+    let budget = RetryPolicy {
+        max_retries: 2,
+        ..RetryPolicy::fixed(1)
+    };
+    let graph = [
+        PreviewSubmission {
+            invocation: &a,
+            predecessors: &[],
+            retry: Some(RetryPolicy::fixed(1)),
+        },
+        PreviewSubmission {
+            invocation: &b,
+            predecessors: &parents,
+            retry: Some(budget),
+        },
+    ];
+    let none = BTreeMap::new();
+    let mut source = call(PostgresTasks::initialize_local_object_schedule(
+        connect(&source_url),
+        ManagedObjectStorage::LocalCas,
+        &graph,
+        &objects,
+        None,
+        &TerminalRules::new(),
+        &none,
+    ));
+    let scratch = Scratch::new("linked-retry");
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let worker = call(source.register_worker("source-worker"));
+
+    // The source producer retries once; only its accepted second epoch is
+    // retainable, and the stale first fence cannot commit.
+    let first = call(source.claim(&a.id, &worker, 60_000)).unwrap();
+    assert!(call(source.record_preview_retry(&first.fence)));
+    thread::sleep(Duration::from_millis(20));
+    let second = call(source.claim(&a.id, &worker, 60_000)).unwrap();
+    assert_eq!(second.fence.epoch, 2);
+    assert!(accept_object(&mut source, &cas, first.fence, b"\"stale\"").is_err());
+    let retained = call(accept_object(&mut source, &cas, second.fence, b"\"a\""));
+    let consumer = call(source.claim(&b.id, &worker, 60_000)).unwrap();
+    call(accept_object(&mut source, &cas, consumer.fence, b"\"b1\""));
+    drop(source);
+
+    let read = reader(&source_url);
+    let link = call(read.prepare_local_preview_selection(
+        &graph,
+        &["b".into()],
+        false,
+        false,
+        Some(&objects),
+    ));
+    let [selected] = link.tasks.as_slice() else {
+        panic!("expected one selected task");
+    };
+    assert_eq!(selected.retry, Some(budget));
+    assert_eq!(selected.retained["a"].commit, retained.commit);
+    assert_eq!(selected.retained["a"].outcome, retained.outcome);
+    // Exact pins: a different retry policy on any source task conflicts.
+    let mut drifted = graph;
+    drifted[0].retry = None;
+    assert!(
+        read.prepare_local_preview_selection(&drifted, &["b".into()], false, false, Some(&objects))
+            .is_err()
+    );
+
+    let mut target = call(PostgresTasks::initialize_local_preview_rerun(
+        connect(&target_url),
+        &link,
+    ));
+    let target_b = link
+        .invocations_with_object_contract(PostgresTasks::local_json_output_contract)
+        .unwrap()
+        .remove(0);
+    let worker = call(target.register_worker("target-worker"));
+    let mut fences = Vec::new();
+    for epoch in 1..=3 {
+        let until = Instant::now() + Duration::from_secs(10);
+        let claim = loop {
+            if let Some(claim) = call(target.claim(&target_b.id, &worker, 60_000)) {
+                break claim;
+            }
+            assert!(Instant::now() < until, "retry never became eligible");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(claim.fence.epoch, epoch);
+        assert!(claim.predecessors.is_empty());
+        if epoch < 3 {
+            assert!(call(target.record_preview_retry(&claim.fence)));
+            // An exact acknowledgment replay schedules nothing more.
+            assert!(call(target.record_preview_retry(&claim.fence)));
+        }
+        fences.push(claim.fence);
+    }
+    // The bounded budget is spent: the third attempt has no further retry.
+    assert!(!call(target.record_preview_retry(&fences[2])));
+    for stale in &fences[..2] {
+        assert!(accept_object(&mut target, &cas, stale.clone(), b"\"old\"").is_err());
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reference = cas.install(b"\"b2\"".as_slice(), 64, deadline).unwrap();
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = Completion {
+        commit: "accepted-b".into(),
+        fence: fences[2].clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let receipt = call(target.complete_local_bundle(&completion, &bundle, &cas, 64, deadline));
+    // Exact replay neither stages nor reads bytes: a zero budget and an
+    // expired deadline still return the committed receipt.
+    assert_eq!(
+        call(target.complete_local_bundle(&completion, &bundle, &cas, 0, Instant::now())),
+        receipt
+    );
+    assert!(!call(target.local_preview_has_work()));
+    drop(target);
+    let accepted = connect(&target_url)
+        .query(
+            "SELECT t.epoch, a.commit_id FROM flow_native_v1.acceptance a
+             JOIN flow_native_v1.attempt t ON t.id = a.attempt",
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get::<_, i64>(0), row.get::<_, String>(1)))
+        .collect::<Vec<_>>();
+    assert_eq!(accepted, [(3, "accepted-b".to_owned())]);
+
+    // Passive inspection reads metadata only: the retained link and the
+    // accepted object, without decoding bytes or reading the source.
+    let passive = reader(&target_url);
+    assert_eq!(call(passive.local_preview_rerun_link()), Some(link.clone()));
+    call(passive.verify_local_preview_linked_resume(&link.parent_revision));
+    let snapshot = call(passive.local_preview_snapshot());
+    assert_eq!(snapshot.len(), 1);
+    assert!(
+        matches!(&snapshot[0].state, TaskState::ObjectSucceeded { codec, .. }
+            if codec == &objects.outputs["b"])
+    );
+    // The target cannot become another rerun's source.
+    assert!(
+        passive
+            .prepare_local_preview_selection(&graph, &["b".into()], false, false, Some(&objects))
+            .is_err()
+    );
+}

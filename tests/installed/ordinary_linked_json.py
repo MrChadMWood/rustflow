@@ -1,9 +1,10 @@
-"""Check exact managed rerun, JSON repair and parent-free linked resume."""
+"""Check exact managed rerun, JSON repair, parent-free linked resume and linked retries."""
 
 import argparse
 import hashlib
 import json
 import os
+import pickle
 import shutil
 import sqlite3
 import subprocess
@@ -1079,6 +1080,28 @@ class _SqliteLane:
         [(plan,)] = self.query(db, "SELECT plan FROM preview_rerun_link")
         return json.loads(plan)
 
+    def epochs(self, db, task):
+        return [epoch for (epoch,) in self.query(
+            db, "SELECT epoch FROM attempt WHERE task = ? ORDER BY epoch", task)]
+
+    def accepted_epochs(self, db):
+        return dict(self.query(db, "SELECT task, epoch FROM accepted"))
+
+    def history(self, db):
+        # Every attempt and acceptance; worker registration is not task I/O.
+        return (self.query(db, "SELECT task, epoch, id, state FROM attempt ORDER BY task, epoch"),
+                self.query(db, "SELECT task, epoch, commit_id, digest FROM accepted ORDER BY task"))
+
+    def snapshot(self, db):
+        return snapshot(db)
+
+    def detach(self, db):
+        offline = self.cwd / "parent-offline"
+        offline.mkdir()
+        for path in self.cwd.glob(f"{db.name}*"):
+            path.rename(offline / path.name)
+        return lambda: [path.rename(self.cwd / path.name) for path in offline.iterdir()]
+
     def unchanged_target(self, db):
         return lambda: not list(self.cwd.glob(f"{db.name}*"))
 
@@ -1088,12 +1111,12 @@ class _PostgresLane(_SqliteLane):
 
     name, live_state = "PostgreSQL", "active"
 
-    def __init__(self, cwd, pg):
+    def __init__(self, cwd, pg, prefix="recompute_overlap"):
         super().__init__(cwd, pg.env)
-        self.pg = pg
+        self.pg, self.prefix = pg, prefix
 
     def database(self, label):
-        db = f"recompute_overlap_{label}"
+        db = f"{self.prefix}_{label}"
         self.pg.sql("postgres", f"CREATE DATABASE {db}")
         return db
 
@@ -1135,6 +1158,29 @@ class _PostgresLane(_SqliteLane):
     def plan(self, db):
         return json.loads(self.pg.sql(
             db, "SELECT convert_from(plan, 'UTF8') FROM flow_native_v1.preview_rerun_link").strip())
+
+    def epochs(self, db, task):
+        return [epoch for [epoch] in self.rows(
+            db, "SELECT json_build_array(epoch) FROM flow_native_v1.attempt "
+                f"WHERE task = '{task}' ORDER BY epoch")]
+
+    def accepted_epochs(self, db):
+        return dict(self.rows(
+            db, "SELECT json_build_array(a.task, t.epoch) FROM flow_native_v1.acceptance a "
+                "JOIN flow_native_v1.attempt t ON t.id = a.attempt"))
+
+    def history(self, db):
+        return (self.rows(db, "SELECT json_build_array(task, epoch, id, state) "
+                              "FROM flow_native_v1.attempt ORDER BY task, epoch"),
+                self.rows(db, "SELECT json_build_array(task, attempt, commit_id, outcome) "
+                              "FROM flow_native_v1.acceptance ORDER BY task"))
+
+    def snapshot(self, db):
+        return self.pg.snapshot(db)
+
+    def detach(self, db):
+        self.pg.sql("postgres", f"ALTER DATABASE {db} WITH ALLOW_CONNECTIONS false")
+        return lambda: self.pg.sql("postgres", f"ALTER DATABASE {db} WITH ALLOW_CONNECTIONS true")
 
     def unchanged_target(self, db):
         empty = self.pg.snapshot(db)
@@ -1286,6 +1332,175 @@ def producer_rerun_during_consumption(lane, flow):
           "while the original consumer was live")
 
 
+RETRY_SOURCE = '''"Installed selected-rerun fixture: import probe 86d71120."
+from pathlib import Path
+from flow_sdk.local import RetryTask, task
+
+
+def record(name):
+    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+    return Path(name + ".effect").read_text(encoding="utf-8").count("\\n")
+
+
+@task(output_codec="json", retry={"delay_ms": 1})
+def a():
+    attempt = record("a")
+    if attempt == 1:
+        raise RetryTask()
+    return {"key": Path("live").read_text(), "attempt": attempt}
+
+
+@task(inputs={"upstream": "a"}, output_codec="json", retry={"delay_ms": 1, "max_retries": 2})
+def b(upstream):
+    attempt = record("b")
+    if Path("flaky-b").exists() and attempt < int(Path("flaky-b").read_text()):
+        raise RetryTask()
+    return {"key": upstream["key"], "a": upstream["attempt"], "b": attempt}
+
+
+@task(inputs={"upstream": "b"})
+def c(upstream):
+    record("c")
+    return upstream["b"]
+'''
+
+RETRY_SDK = """
+import json, sys
+from flow_sdk import local
+
+source, db, cas, *backend = sys.argv[1:]
+postgres = backend == ["--postgres"]
+try:
+    report = local.resume_linked(source, None if postgres else db, postgres=postgres,
+                                 artifact_root=cas, max_attempts=1)
+except local.LocalRunIncomplete as incomplete:
+    report = incomplete.report
+print(json.dumps(report))
+"""
+
+
+def retried_linked_rerun(lane, flow, python, *, codec="json"):
+    """R32-A: classified retries inside a linked rerun of retained objects."""
+    cwd = lane.cwd
+    cwd.mkdir()
+    source, cas = cwd / "dag.py", cwd / "cas"
+    parent, target = (lane.database(label) for label in ("parent", "target"))
+    cas.mkdir(mode=0o700)
+    text = RETRY_SOURCE.replace('output_codec="json"', f'output_codec="{codec}"')
+    # The fixture's own trusted objects; the product never decodes to inspect.
+    decode = pickle.loads if codec == "pickle" else json.loads
+    source.write_text(text)
+    live = cwd / "live"
+    live.write_text("original")
+    store = ["--artifact-root", cas]
+
+    def invoke(label, argv, db, *, code=0):
+        stdout = lane.invoke(label, argv, db, code=code)
+        require(code != 2 or not stdout, f"{label}: refusal returned a report")
+        return json.loads(stdout) if code != 2 else None
+
+    # The parent producer retries once; its accepted second epoch is the
+    # retained source the linked rerun must pin.
+    original = invoke("parent with a retried producer",
+                      [flow, "run", source, *lane.address(parent), *store], parent)
+    require(original["tasks"]["c"]["value"] == 1, f"wrong parent c: {original['tasks']['c']}")
+    require(lane.epochs(parent, "a") == [1, 2] and lane.accepted_epochs(parent)["a"] == 2,
+            "parent did not accept the retried producer's second epoch")
+    identity, run, revision, receipts = parent_facts = lane.facts(parent)
+    parent_cut = lane.snapshot(parent)
+    check_effects(cwd, dict(a=2, b=1, c=1))
+
+    # The rerun retries its consumer twice inside the target; a changed live
+    # input proves the retained producer is never recomputed.
+    live.write_text("changed")
+    (cwd / "flaky-b").write_text("4")
+    rerun = [flow, "rerun", source, "--task", "b", "--include-downstream", *store]
+    dry = invoke("preview retried linked rerun",
+                 [*rerun, *lane.rerun_args(parent, None), "--dry-run"], parent)["rerun"]
+    require(dry["parent"] == identity and dry["parent_revision"] == revision
+            and dry["selected"] == ["b", "c"]
+            and dry["reused"] == {"b": {"a": receipts["a"]}},
+            f"preview did not pin the producer's accepted epoch: {dry}")
+    bounded = invoke("bounded linked launch",
+                     [*rerun, *lane.rerun_args(parent, target), "--max-attempts", "1"],
+                     parent, code=1)
+    require(bounded["rerun"] == dry and bounded["tasks"]["b"]["status"] != "succeeded"
+            and bounded["tasks"]["c"]["status"] == "pending", f"wrong bounded launch: {bounded}")
+    check_effects(cwd, dict(a=2, b=2, c=1))
+    require(lane.epochs(target, "b") == [1] and not lane.accepted_epochs(target),
+            "bounded launch ran more than one attempt or accepted a failure")
+    plan = lane.plan(target)
+    require({task["name"]: (task["retry"], task["retained"]) for task in plan["tasks"]} == {
+        "b": ({"delay_ms": 1, "max_retries": 2}, {"a": {**receipts["a"], "value": plan["tasks"][0]
+                                                      ["retained"]["a"]["value"]}}),
+        "c": (None, {}),
+    }, f"link did not pin the exact policy and retained receipt: {plan['tasks']}")
+    require(lane.snapshot(parent) == parent_cut and lane.facts(parent) == parent_facts,
+            "linked launch changed the parent")
+
+    # Continue without the parent: a bounded SDK step, then completion.
+    reattach = lane.detach(parent)
+    try:
+        resume = [flow, "resume-linked", source, *lane.address(target), *store]
+        stepped = invoke("bounded SDK linked continuation",
+                         [python, "-I", "-c", RETRY_SDK, source, target, cas,
+                          *(["--postgres"] if lane.name == "PostgreSQL" else [])], target)
+        require(stepped["rerun"] == dry and stepped["tasks"]["c"]["status"] == "pending",
+                f"wrong bounded continuation: {stepped}")
+        check_effects(cwd, dict(a=2, b=3, c=1))
+        require(lane.epochs(target, "b") == [1, 2], "bounded continuation ran more than one attempt")
+        finished = invoke("finish retried linked rerun", resume, target)
+        tasks = finished["tasks"]
+        require(finished["rerun"] == dry and tasks["c"]["value"] == 4
+                and tasks["b"]["status"] == "succeeded", f"wrong linked completion: {finished}")
+        check_effects(cwd, dict(a=2, b=4, c=2))
+        b_ref = tasks["b"]["object"]["artifact"]
+        require(tasks["b"]["object"]["codec"]["id"] == codec
+                and decode(blob(cas, b_ref).read_bytes()) == {"key": "original", "a": 2, "b": 4},
+                "retried consumer did not read the pinned producer epoch")
+        require(lane.epochs(target, "b") == [1, 2, 3]
+                and lane.accepted_epochs(target) == {"b": 3, "c": 1},
+                "the retried attempt was not the only accepted b epoch")
+        history = lane.history(target)
+
+        # Exact replay repeats no task I/O, and the exhausted budget stays spent.
+        replay = invoke("exact linked replay", resume, target)
+        require(replay == finished, f"exact replay changed the report: {replay} != {finished}")
+        require(lane.history(target) == history, "exact replay changed attempts or acceptance")
+        check_effects(cwd, dict(a=2, b=4, c=2))
+        settled = lane.snapshot(target)
+        # Exact DATA ancestry is defined for first-attempt linked histories
+        # only; a retried target attempt is refused rather than projected.
+        c_attempt = lane.attempts(target)["c"][0]
+        invoke("refuse ancestry through a retried linked attempt",
+               [flow, *lane.catalog(target, "c", c_attempt)], target, code=2)
+        changed = cwd / "changed.py"
+        changed.write_text(text.replace('"max_retries": 2', '"max_retries": 3'))
+        invoke("refuse changed retry policy",
+               [flow, "resume-linked", changed, *lane.address(target), *store], target, code=2)
+        changed.unlink()
+        require(lane.snapshot(target) == settled, "refused drift changed the target")
+
+        # Passive inspection reads only metadata: no source, bytes or parent.
+        source.unlink()
+        cas.rename(cwd / "cas-offline")
+        imports = (cwd / "source-imports").read_bytes() if (cwd / "source-imports").exists() else b""
+        inspected = invoke("source-free linked inspection",
+                           [flow, "inspect", *lane.address(target)], target)
+        require(inspected == finished, "passive inspection differs from the completion report")
+        require(((cwd / "source-imports").read_bytes() if (cwd / "source-imports").exists() else b"")
+                == imports and lane.snapshot(target) == settled, "inspection imported or wrote")
+        (cwd / "cas-offline").rename(cas)
+        source.write_text(text)
+    finally:
+        reattach()
+    require(lane.snapshot(parent) == parent_cut and lane.facts(parent) == parent_facts,
+            "linked retries changed the parent")
+    print(f"PASS R32-A {lane.name} {codec}: classified retries inside a linked object rerun "
+          "(bounded steps, exact replay, source-free inspection)")
+
+
 def stage_source(root, native, env):
     # Same package-relative native seam as the installed SDK, with no wheel,
     # network, dependencies or PYTHONPATH inherited by any ordinary worker.
@@ -1333,6 +1548,8 @@ def main():
                 if not options.yaml:
                     postgres_journey(pg, flow, python, repair=True)
                     producer_rerun_during_consumption(_PostgresLane(pg.root / "recompute-overlap", pg), flow)
+                    retried_linked_rerun(_PostgresLane(pg.root / "linked-retry", pg, "linked_retry"),
+                                         flow, python)
         elif options.yaml:
             flow, python = setup(root, package, env)
             for name, failed in (("accepted_parent", False), ("failed_parent", True)):
@@ -1346,6 +1563,9 @@ def main():
             repaired_selection(root, flow, python, env)
             overlapping_consumers(root, flow, python, env)
             producer_rerun_during_consumption(_SqliteLane(root / "recompute-overlap", env), flow)
+            retried_linked_rerun(_SqliteLane(root / "linked-retry", env), flow, python)
+            retried_linked_rerun(_SqliteLane(root / "linked-retry-pickle", env), flow, python,
+                                 codec="pickle")
         if not options.postgres:
             case = root / "pickle"
             case.mkdir()

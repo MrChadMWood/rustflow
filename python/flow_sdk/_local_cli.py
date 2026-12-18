@@ -693,6 +693,10 @@ def main(argv=None):
     )
     resume_linked.add_argument("--workers", type=int, choices=(1, 2), default=1)
     _add_artifact_root(resume_linked)
+    resume_linked.add_argument(
+        "--max-attempts", type=int, choices=(1,),
+        help="stop after one attempt (linked object targets with one worker)",
+    )
     rerun = commands.add_parser(
         "rerun",
         help="select tasks by name or declared asset key",
@@ -1552,6 +1556,7 @@ def main(argv=None):
                 yaml=options.yaml,
                 repair_source=options.repair_source,
                 artifact_root=options.artifact_root,
+                max_attempts=options.max_attempts,
             )
         elif options.command == "rerun":
             repair_source = options.repair_source

@@ -36,8 +36,10 @@ impl SqliteTaskStore {
                     task.predecessors,
                     None,
                     None,
+                    // An object link pins each task's exact retry policy
+                    // (fixed or bounded budget) on its fresh target graph.
                     if plan.objects.is_some() {
-                        Some(placement::CompletionPin::FreshPreview(None))
+                        Some(placement::CompletionPin::FreshPreview(task.retry))
                     } else {
                         task.retry.map(placement::CompletionPin::PreviewRetry)
                     },

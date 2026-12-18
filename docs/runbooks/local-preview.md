@@ -238,8 +238,9 @@ combine a cutoff and a retry on the same task. Placement, linked rerun or
 resume and named outputs keep refusing joins and cutoffs on object plans. The [PostgreSQL preview](postgres-preview.md) runs the same
 built-in JSON, trusted pickle and packaged custom codecs with local artifact
 storage on `run` and `resume`.
-Unconfigured built-in JSON plans without retry can use
-[linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql).
+Unconfigured built-in JSON plans, with or without classified retries, can use
+[linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql);
+see [retries inside a linked object rerun](ordinary-rerun.md#retry-tasks-inside-a-linked-object-rerun).
 SQLite also supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pickle-on-local-sqlite)
 without body repair.
 Missing or corrupt object bytes do not cause automatic producer

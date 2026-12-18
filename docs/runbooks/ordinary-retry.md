@@ -98,8 +98,10 @@ budget is exhausted, another `RetryTask` is a definitive failure.
 Managed-object plans use the same scheduler. A retry can take already accepted
 objects as arguments or accept a new managed return using the retained codec.
 A failed input read, decode, encode, size check, or output write is a stage
-failure even if codec code raised `RetryTask`. Object plans with any retry
-declaration cannot use linked rerun. In an unconfigured object plan, retries
+failure even if codec code raised `RetryTask`. A
+[linked object rerun](ordinary-rerun.md#retry-tasks-inside-a-linked-object-rerun)
+keeps each selected task's exact policy and pins the accepted epoch of each
+retained producer. In an unconfigured object plan, retries
 also share the plan with `all_done` joins and `deadline_at_ms` cutoffs; the
 retried attempt that commits its object is the one a join or consumer reads.
 
@@ -109,7 +111,8 @@ versioned S3 `--object-store`; there each attempt uploads its own object
 version and only the accepted attempt's exact version is pinned. Placed
 PostgreSQL objects keep one fixed retry.
 Non-default policies are refused on legacy bytes-artifact, configured scalar
-placement, materialization, and linked rerun routes. There is no
+placement, materialization, and linked scalar rerun routes; a linked object
+rerun keeps its source's bounded budget. There is no
 jitter. Uncertain loss still does not authorize repetition.
 
 ### Set an absolute cutoff on a task

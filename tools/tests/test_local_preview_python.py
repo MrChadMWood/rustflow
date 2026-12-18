@@ -2056,6 +2056,7 @@ class LocalRerun(unittest.TestCase):
                 target + ["--include-upstream"],
                 target + ["--repair-sour", str(self.repair_source)],
                 target + ["--workers", sentinel],
+                target + ["--max-attempts", "2"],
             ):
                 with (
                     self.subTest(flags=flags),
@@ -2074,6 +2075,13 @@ class LocalRerun(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "postgres must be True or False"):
                 local.resume_linked(self.source, postgres=1)
             read_source.assert_not_called()
+            # A bounded continuation needs a linked object plan and one worker.
+            read_source.return_value = self.source.read_text(encoding="utf-8")
+            for options in ({"max_attempts": 2}, {"max_attempts": 1}):
+                with self.subTest(options=options), self.assertRaisesRegex(
+                    ValueError, "max_attempts must be 1"
+                ):
+                    local.resume_linked(self.source, self.target, **options)
             native.assert_not_called()
 
         with patch("flow_sdk.local.subprocess.run") as native:

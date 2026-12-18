@@ -113,7 +113,9 @@ impl SqliteTaskStore {
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
         if let Some(objects) = objects {
-            if !objects.uses_builtin_codecs() || source.iter().any(|task| task.retry.is_some()) {
+            // A retried source pins only the receipt of its accepted epoch;
+            // earlier failed epochs are never retained inputs.
+            if !objects.uses_builtin_codecs() {
                 return Err(PreviewRerunError::Mismatch);
             }
             super::ordinary_object::validate_request(&self.deployment, source, objects, None)
@@ -149,7 +151,9 @@ impl SqliteTaskStore {
             || placed
             || count as usize != source.len()
             || predecessors::deadline_graph(&tx).map_err(PreviewRerunError::from)?
-            || super::preview_retry::has_extended_retry(&tx).map_err(PreviewRerunError::from)?
+            || (objects.is_none()
+                && super::preview_retry::has_extended_retry(&tx)
+                    .map_err(PreviewRerunError::from)?)
         {
             return Err(PreviewRerunError::Mismatch);
         }
@@ -240,9 +244,10 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
                     task.state,
                     TaskState::ObjectSucceeded { .. } | TaskState::ObjectFailed { .. }
                 )
-    }) || source
-        .iter()
-        .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
+    }) || (objects.is_none()
+        && source
+            .iter()
+            .any(|task| task.retry.is_some_and(|policy| policy.is_extended())))
     {
         return Err(PreviewRerunError::Mismatch.into());
     }

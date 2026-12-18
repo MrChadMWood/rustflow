@@ -692,10 +692,10 @@ fn validate_ordinary_request(
     allow_loss_recovery: bool,
 ) -> Result<()> {
     let contract_matches = match objects {
+        // A linked object target pins the link revision and the source
+        // descriptor digest, like a fresh object graph.
         Some(plan) => {
-            !plan.linked
-                && plan.revision == invocation.id.revision
-                && plan.digest == invocation.output_contract
+            plan.revision == invocation.id.revision && plan.digest == invocation.output_contract
         }
         None => {
             invocation.output_contract == output_contract()
@@ -756,6 +756,11 @@ pub(super) fn supports_extended_retry(
         && super::preview_placement::mode(tx)?.is_some()
     {
         return Ok(true);
+    }
+    // A linked object target is unconfigured and keeps the bounded budget of
+    // its source object plan; a linked scalar target keeps one fixed retry.
+    if objects.is_some_and(|plan| plan.linked) {
+        return Ok(super::preview_placement::mode(tx)?.is_none());
     }
     unconfigured_route(tx)
 }

@@ -579,7 +579,8 @@ impl Args {
                     object_store = Some(absolute_path(value()?)?);
                 }
                 Some("--max-attempts")
-                    if matches!(mode, Some(Mode::Run | Mode::Resume)) && !stop_after_attempt =>
+                    if matches!(mode, Some(Mode::Run | Mode::Resume | Mode::LinkedResume))
+                        && !stop_after_attempt =>
                 {
                     if value()? != "1" {
                         return Err(Error::Usage);
@@ -1065,6 +1066,22 @@ mod selection_args_tests {
             args("resume-linked", &["--postgres", "--artifact-root", "/tmp"]),
             Ok(Args::Execute { artifact_root: Some(root), .. }) if root == Path::new("/tmp")
         ));
+        // A bounded continuation takes exactly one attempt per command.
+        assert!(matches!(
+            args(
+                "resume-linked",
+                &["--db", "target.sqlite", "--max-attempts", "1"]
+            ),
+            Ok(Args::Execute {
+                mode: Mode::LinkedResume,
+                stop_after_attempt: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            args("resume-linked", &["--postgres", "--max-attempts", "2"]),
+            Err(Error::Usage)
+        ));
         for extra in ["--from-db", "--task", "--repair-task", "--include-upstream"] {
             assert!(matches!(
                 args("resume-linked", &["--db", "target.sqlite", extra, "A"]),
@@ -1380,7 +1397,7 @@ fn command() -> Result<u8> {
         } => {
             let mut plan = Plan::read_linked(io::stdin().lock())?;
             if plan.has_all_done()
-                || plan.has_extended_retry()
+                || (plan.has_extended_retry() && !plan.has_objects())
                 || plan.has_deadlines()
                 || !supports_linked_objects(&plan, true)
                 || (plan.has_objects() && repair_tasks.len() > 1)
@@ -1476,7 +1493,7 @@ fn command() -> Result<u8> {
         } => {
             let mut plan = Plan::read_linked(io::stdin().lock())?;
             if plan.has_all_done()
-                || plan.has_extended_retry()
+                || (plan.has_extended_retry() && !plan.has_objects())
                 || plan.has_deadlines()
                 || !supports_linked_objects(&plan, false)
                 || (stop_after_attempt && (db.is_none() || workers != 1 || !plan.has_objects()))
@@ -1585,8 +1602,15 @@ fn command() -> Result<u8> {
             artifact_root,
             python,
             workers,
+            stop_after_attempt,
             ..
-        } => resume_linked(backend, &python, workers, artifact_root.as_deref()),
+        } => resume_linked(
+            backend,
+            &python,
+            workers,
+            artifact_root.as_deref(),
+            stop_after_attempt,
+        ),
         Args::Execute {
             mode,
             backend,
@@ -2342,12 +2366,17 @@ fn resume_linked(
     python: &Path,
     workers: usize,
     root: Option<&Path>,
+    stop_after_attempt: bool,
 ) -> Result<u8> {
     let mut plan = Plan::read_linked(io::stdin().lock())?;
+    // A bounded continuation runs at most one attempt with one worker, as a
+    // bounded linked launch does; it is per command and never authorizes
+    // another attempt of an uncertain one.
     if plan.has_all_done()
-        || plan.has_extended_retry()
+        || (plan.has_extended_retry() && !plan.has_objects())
         || plan.has_deadlines()
         || !supports_linked_objects(&plan, matches!(backend, Backend::Postgres))
+        || (stop_after_attempt && (workers != 1 || !plan.has_objects()))
     {
         return Err(Error::Contract);
     }
@@ -2365,6 +2394,7 @@ fn resume_linked(
             &Graph::new(&plan)?,
             repaired.as_deref(),
             cas.as_ref().map(OwnedObjectStore::view),
+            stop_after_attempt,
             |target, graph, link| {
                 run_workers(
                     &target,
@@ -2386,6 +2416,7 @@ fn resume_linked(
                 &Graph::new_postgres_local_json(&plan)?,
                 repaired.as_deref(),
                 cas.as_ref().map(OwnedObjectStore::view),
+                stop_after_attempt,
                 |target, graph, link| {
                     run_postgres_bound(
                         &endpoint,
@@ -2402,14 +2433,17 @@ fn resume_linked(
     }
 }
 
+/// Linked object revisions keep each task's exact classified retry policy
+/// (fixed or the bounded budget of the unconfigured object route); linked
+/// scalar revisions keep one fixed retry.
 fn supports_linked_objects(plan: &Plan, postgres: bool) -> bool {
     plan.object_plan().is_none_or(|objects| {
-        plan.tasks.iter().all(|task| task.retry.is_none())
-            && (objects.is_builtin_json()
-                || (!postgres && plan.repair_source.is_none() && objects.uses_builtin_codecs()))
+        objects.is_builtin_json()
+            || (!postgres && plan.repair_source.is_none() && objects.uses_builtin_codecs())
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn continue_linked<S: PreviewStore + Send>(
     target: S,
     python: &Path,
@@ -2417,6 +2451,7 @@ fn continue_linked<S: PreviewStore + Send>(
     original: &Graph<'_>,
     edited: Option<&str>,
     cas: Option<ObjectStore<'_>>,
+    stop_after_attempt: bool,
     execute: impl FnOnce(S, &Graph<'_>, &PreviewRerun) -> Result<u8>,
 ) -> Result<u8>
 where
@@ -2441,7 +2476,8 @@ where
         }
         _ => return Err(Error::LinkedResumeMismatch),
     };
-    let graph = original.selected(&link, repair, cas)?;
+    let mut graph = original.selected(&link, repair, cas)?;
+    graph.stop_after_attempt = stop_after_attempt;
     if graph.objects.is_some() {
         preflight_linked_objects(&graph, &target.snapshot()?, cas)?;
     } else if cas.is_some() {

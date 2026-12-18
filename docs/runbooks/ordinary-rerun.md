@@ -230,10 +230,41 @@ continuation does not require the parent database. `inspect` needs neither the
 source nor the artifact store and does not decode values.
 
 `--max-attempts 1` (SDK `max_attempts=1`) stops a one-worker linked managed object
-execution after its first attempt; continue pending work with `resume-linked`.
-This is not retry, checkpointing, or recovery of an interrupted body. The
-managed slice excludes custom codecs, shared storage and shared PostgreSQL,
-asset selection, configured placement, retries, deadlines, and `all_done`.
+execution after its first attempt, on the `rerun` launch and on
+`resume-linked`; continue pending work with `resume-linked`. The bound is per
+command. It is not checkpointing or recovery of an interrupted body and does
+not make an uncertain attempt retryable. The managed slice excludes custom
+codecs, shared storage and shared PostgreSQL, asset selection, configured
+placement, deadlines, and `all_done`.
+
+### Retry tasks inside a linked object rerun
+
+A linked object rerun keeps each selected task's exact
+[classified retry](ordinary-retry.md) policy from the original source, including
+the bounded budget (`max_retries` and `backoff`) of an unconfigured object
+plan, on SQLite and dedicated PostgreSQL. The policy is part of the linked
+revision; resuming with a different policy is refused.
+
+- **Retained sources.** An omitted producer is pinned by the exact receipt of
+  its accepted epoch. If it succeeded on a retry, the link names that
+  epoch's commit and object; earlier failed epochs are never retained inputs.
+  A producer still waiting for its retry has no accepted outcome and cannot be
+  retained or selected.
+- **Target attempts.** Each attempt of a selected task reads the same pinned
+  retained inputs. A classified `RetryTask` schedules the next epoch of the
+  same target invocation; only the attempt holding the current fence can
+  commit, and its object is staged and accepted in one transaction. A stale
+  or earlier attempt's late result is refused and never becomes the receipt.
+- **Replay.** An exact `resume-linked` of a settled target reports the same
+  receipts without registering new attempts or running a body; required
+  bytes are verified, not rewritten.
+- **Inspection.** `inspect` reads the link and receipts without the source,
+  the parent database, the artifact root, or any decoder.
+
+Linked object targets still have no `all_done` join or `deadline_at_ms` cutoff,
+because the linked manifest pins neither. Exact DATA ancestry
+(`catalog ordinary-upstream`) and passive recovery validation of a linked
+target cover first-attempt histories only and refuse a retried attempt.
 
 ### Reuse trusted pickle on local SQLite
 

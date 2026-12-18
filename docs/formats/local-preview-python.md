@@ -248,9 +248,11 @@ For unconfigured tasks with `output_codec="json"` (built-in v1), use
 dedicated database and existing private directory. To continue pending work,
 use `flow resume dag.py --postgres --artifact-root /absolute/private/cas` with
 the original database, exact source and CAS. The SDK accepts the same root as
-`artifact_root=`. This route does not repeat uncertain work or permit retries,
-deadlines, `--max-attempts`, configured placement, linked resume, rerun, restore,
-or shared storage. Missing or corrupt retained bytes needed by pending consumers
+`artifact_root=`. This route does not repeat uncertain work. Classified
+retries, cutoffs, `--max-attempts 1` and linked rerun (including retries
+inside the linked target) are described in the
+[PostgreSQL preview](../runbooks/postgres-preview.md) and
+[rerun](../runbooks/ordinary-rerun.md) runbooks. Missing or corrupt retained bytes needed by pending consumers
 prevent continuation. `flow inspect --postgres` still reads the retained
 report without source or CAS access.
 
