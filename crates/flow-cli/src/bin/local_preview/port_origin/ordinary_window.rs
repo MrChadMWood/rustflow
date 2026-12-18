@@ -178,6 +178,7 @@ impl Prepared {
             let request = MappedWindowTwoDaySink {
                 civil: request,
                 second_day_start_local_seconds: two_day.second_day_start_local_seconds,
+                further_day_start_local_seconds: two_day.further_day_start_local_seconds.clone(),
                 unpartitioned_asset: two_day.unpartitioned_asset.clone(),
             };
             let pin = request.requested_pin().map_err(command_error)?;
@@ -513,11 +514,12 @@ impl Profile {
                 "format": "rustflow/ordinary-publication-month/v1",
                 "month_start_local_seconds": month,
                 "calendar_contract_id": pin.calendar_contract_id,
-                "coordinates": [
-                    &pin.days[0].slot.coordinate,
-                    &pin.days[1].slot.coordinate,
-                    &pin.unpartitioned_slot.coordinate,
-                ],
+                "coordinates": pin
+                    .days
+                    .iter()
+                    .map(|day| &day.slot.coordinate)
+                    .chain([&pin.unpartitioned_slot.coordinate])
+                    .collect::<Vec<_>>(),
             }),
             LIMITS,
         )?)))

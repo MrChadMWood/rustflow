@@ -33,6 +33,7 @@ from pathlib import Path
 from time import monotonic, sleep, time_ns
 
 from local_preview import ROOT, require
+from ordinary_objects import PROJECT, fixture_wheel
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
 
@@ -249,6 +250,24 @@ def summary(value):
     return value["total"]
 """
 
+# A packaged custom codec, pinned by its installed origin on both stores.
+CUSTOM_OBJECTS = PRELUDE + """
+
+@task(output_codec={"id": "custom", "version": 1, "module": "%(project)s.codec", "max_bytes": 1024})
+def produce():
+    from %(project)s.model import Point
+    mark("produce")
+    return Point(-7, "exact")
+
+
+@task(inputs={"value": "produce"})
+def summary(value):
+    from %(project)s.model import Point
+    mark("summary")
+    assert type(value) is Point and value.y == "exact"
+    return value.x
+""" % {"project": PROJECT}
+
 NAMED = PRELUDE + """
 
 @task(outputs={"left": {"id": "json", "max_bytes": 64},
@@ -310,23 +329,9 @@ def load():
 """
 
 # Differences that are documented backend scope, keyed by scenario. Each
-# entry names the step labels whose recorded outcome may differ.
-INTENDED = {
-    # The PostgreSQL acceptance owner retires on an unknown exchange; the run
-    # exits without a report and the attempt stays active until its lease
-    # expires. Resume then records the same hold.
-    "hold": {"run", "inspect after loss"},
-    # SQLite replaces a retry-safe loss in the same run; PostgreSQL retires
-    # the owner and replaces it on resume after the lease expires.
-    "loss_safe": {"run"},
-    # A refused late completion retires the only PostgreSQL acceptance owner,
-    # so queued independent work waits for resume instead of this run.
-    "cancel": {"run", "inspect before resume"},
-    # Documented route scope: PostgreSQL refuses these before creating state.
-    "extended_retry": {"attempt 0", "attempt 1", "attempt 2", "final"},
-    "objects_pickle": {"run", "inspect", "after run"},
-    "once": {"run", "resume", "after resume"},
-}
+# entry names the step labels whose recorded outcome may differ. Every
+# compared route currently records identical outcomes on both stores.
+INTENDED = {}
 
 
 def now_ms():
@@ -603,21 +608,8 @@ def scenario_retry(store):
     require(store.effects() == {"flaky": 2, "seed": 1, "tail": 1}, "retry effects")
 
 
-def postgres_refuses(store, label, argv, fragment):
-    """Record a documented PostgreSQL route refusal that creates no state."""
-    store.invoke(label, argv, expect=2)
-    step = store.steps[-1]
-    require(fragment in step["refusal"], f"{label}: unexpected refusal {step['refusal']}")
-    require(store.backend.facts(store) == ([], []) and not store.effects(),
-            f"{label}: refusal left durable state or ran a body")
-
-
 def scenario_extended_retry(store):
     store.write(EXTENDED_RETRY)
-    if store.backend.name == "postgres":
-        postgres_refuses(store, "attempt 0", store.args("run", "--workers", "1"),
-                         "extended retry requires unconfigured scalar SQLite")
-        return
     for round in range(3):
         report = store.invoke(f"attempt {round}", store.args(
             "run" if round == 0 else "resume", "--workers", "1"), expect=1)
@@ -635,9 +627,8 @@ HELD = {"lost": "held", "dependent": "blocked", "independent": "succeeded"}
 
 def scenario_hold(store):
     store.write(HOLD)
-    # SQLite records the loss as a hold in the same run. The PostgreSQL owner
-    # retires on the unknown exchange (exit 2, no report) and the lease must
-    # expire before resume can record the hold (INTENDED).
+    # Both stores leave the lost fence to expiry, finish independent work and
+    # record the hold in the same run.
     store.invoke("run", store.args("run", "--workers", "1"), expect=2)
     store.invoke("inspect after loss", store.args("inspect", source=False), expect=0)
     report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=1)
@@ -711,8 +702,8 @@ def scenario_cancel(store):
 
     blocked_run(store, "run", cancel)
     wait_file(store.cwd / "b_late.effect")
-    # The refused late completion retires the only PostgreSQL acceptance
-    # owner, so d_free waits for resume there (INTENDED); SQLite continues.
+    # The refused late completion leaves the worker's owners usable on both
+    # stores, so d_free runs in the same run.
     store.invoke("inspect before resume", store.args("inspect", source=False), expect=0)
     store.invoke("repeat cancel", store.args("cancel", "b_block", source=False), expect=0)
     report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=1)
@@ -749,9 +740,6 @@ def objects(codec):
         store.write(OBJECTS % (codec, codec))
         cas = ["--artifact-root", store.cas]
         run = store.args("run", *cas, "--workers", "2")
-        if codec != "json" and store.backend.name == "postgres":
-            postgres_refuses(store, "run", run, "unconfigured route accepts built-in JSON v1")
-            return
         report = store.invoke("run", run, expect=0)
         require(values(report) == {"summary": 6}, f"objects: {values(report)}")
         require(all(report["tasks"][name]["object"]["codec"]["id"] == codec
@@ -771,6 +759,17 @@ def placed_objects(store):
     require(values(report) == {"summary": 6}, f"placed objects: {values(report)}")
     store.invoke("inspect", store.args("inspect", source=False), expect=0)
     store.checkpoint("after run")
+
+
+def objects_custom(store):
+    store.write(CUSTOM_OBJECTS)
+    report = store.invoke("run", store.args(
+        "run", "--artifact-root", store.cas, "--workers", "1"), expect=0)
+    require(values(report) == {"summary": -7}, f"custom objects: {values(report)}")
+    require(report["tasks"]["produce"]["object"]["codec"]["id"] == "custom", "custom codec")
+    store.invoke("inspect", store.args("inspect", source=False), expect=0)
+    store.checkpoint("after run")
+    require(store.effects() == {"produce": 1, "summary": 1}, "custom object effects")
 
 
 def scenario_named(store):
@@ -810,9 +809,6 @@ def scenario_materialize(store):
 def scenario_once(store):
     store.write(ONCE)
     run = store.args("run", "--workers", "1")
-    if store.backend.name == "postgres":
-        postgres_refuses(store, "run", run, "once requires an unconfigured scalar SQLite run")
-        return
     report = store.invoke("run", run, expect=2)
     require(tasks(report) == {"load": "held"}, f"once: {report}")
     report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=1)
@@ -832,6 +828,7 @@ SCENARIOS = {
     "cancel_run": scenario_cancel_run,
     "objects_json": objects("json"),
     "objects_pickle": objects("pickle"),
+    "objects_custom": objects_custom,
     "placed_pickle": placed_objects,
     "named": scenario_named,
     "placement": scenario_placement,
@@ -1053,6 +1050,11 @@ def main():
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             journey = Journey(root, Path(docker).resolve())
             journey.install(wheel)
+            fixture = fixture_wheel(root)
+            journey.command("install the custom codec fixture", [
+                journey.flow.with_name("python"), "-I", "-m", "pip", "--isolated",
+                "--disable-pip-version-check", "install", "--no-index", fixture])
+            fixture.unlink()
             with journey.server(args.image) as version:
                 if args.concurrent_kill:
                     check_concurrent_kill(journey)

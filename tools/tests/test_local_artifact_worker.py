@@ -533,5 +533,33 @@ class ArtifactWorkerTests(unittest.TestCase):
                     self.assertEqual(json.loads(result.stdout), reply)
 
 
+class MappedSlotTests(unittest.TestCase):
+    @staticmethod
+    def _slots(days, civil="daily:total", whole="summary:total"):
+        slots = {f"civil-day:{1730419200 + day * 86400}": civil for day in range(days)}
+        return slots | {"whole-asset": whole}
+
+    def test_two_or_more_days_of_one_asset_and_a_distinct_whole_asset(self):
+        for days in (2, 5, 31):
+            slots = self._slots(days)
+            self.assertEqual(_local_worker._mapped_slots(slots), slots)
+
+    def test_invalid_day_counts_assets_and_keys_are_refused(self):
+        mixed = self._slots(4)
+        mixed["civil-day:1730678400"] = "other:total"  # a later day, not the second
+        invalid = [
+            self._slots(1),
+            self._slots(32),
+            mixed,
+            self._slots(3, whole="daily:total"),
+            {k: v for k, v in self._slots(3).items() if k != "whole-asset"},
+            self._slots(2) | {"civil-day:01730419200": "daily:total"},
+            self._slots(2) | {"hour:1730419200": "daily:total"},
+        ]
+        for slots in invalid:
+            with self.assertRaises(ValueError):
+                _local_worker._mapped_slots(slots)
+
+
 if __name__ == "__main__":
     unittest.main()

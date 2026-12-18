@@ -650,3 +650,193 @@ fn supervises_native_ack_loss_and_stale() {
     );
     assert!(pool.try_control(CONTROL_FDS).is_err());
 }
+
+/// The unconfigured scalar worker keeps its owners after outcomes that leave
+/// no completion unconfirmed: a definitive stale refusal (the acceptance
+/// rollback is acknowledged) and a lost body (every renewal acknowledged).
+/// Default owners still retire on both. The refused fence stays refused.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL Unix-socket fixture"]
+fn opted_in_owners_survive_stale_refusal_and_lost_body() {
+    let directory = std::env::var("RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR").unwrap();
+    let database = std::env::var("RUSTFLOW_TEST_POSTGRES_SCALAR_DATABASE")
+        .unwrap_or_else(|_| "postgres".into());
+    let endpoint = SocketEndpoint::parse(&format!(
+        "host={directory} dbname={database} user=postgres sslmode=disable"
+    ))
+    .unwrap();
+    let (socket, config) = endpoint.owned_unix();
+    let mut work = endpoint.initialize().unwrap();
+    let deployment = work.deployment().clone();
+    let plan = Plan::read(
+        br#"{"version":1,"source":"...","tasks":[
+        {"name":"cancelled","inputs":{}},
+        {"name":"after","inputs":{}},
+        {"name":"lost","inputs":{}},
+        {"name":"next","inputs":{}},
+        {"name":"plain_cancelled","inputs":{}},
+        {"name":"plain_lost","inputs":{}}
+    ]}"#
+        .as_slice(),
+    )
+    .unwrap();
+    let graph = Graph::new(&plan).unwrap();
+    use crate::runner::store::PreviewStore;
+    PreviewStore::submit_local_preview_plan(
+        &mut work,
+        &graph.submissions(),
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
+    let worker = work.register_worker("owner-worker").unwrap();
+    let id = |name| graph.entries[graph.by_name[name]].invocation.id.clone();
+    let pool = LocalAdmission::new(Limits {
+        tasks: 1,
+        stage_bytes: 0,
+        fds: 5 * CONTROL_FDS + 1,
+        providers: 0,
+        control_slots: 5,
+        control_fds: 5 * CONTROL_FDS,
+        attempt_fds: 1,
+        provider_fds: 0,
+    })
+    .unwrap();
+    let mut claims = ReservedControl::attach_with(&pool, None, |until| {
+        Control::attach(&socket, &config, deployment.clone(), until)
+    })
+    .unwrap();
+    let mut renewal =
+        ReservedControl::attach_unix(&pool, &socket, &config, deployment.clone(), None)
+            .unwrap()
+            .retain_after_body_failure();
+    let mut plain_renewal =
+        ReservedControl::attach_unix(&pool, &socket, &config, deployment.clone(), None).unwrap();
+    let accept = |opted: bool| {
+        ReservedControl::attach_with(&pool, None, |until| {
+            Acceptance::attach(&socket, &config, deployment.clone(), until).map(|owner| {
+                if opted {
+                    owner.retain_after_stale_refusal()
+                } else {
+                    owner
+                }
+            })
+        })
+        .unwrap()
+    };
+    let mut acceptance = accept(true);
+    let mut plain = accept(false);
+    let until = || Instant::now() + EXCHANGE_BUDGET;
+    let mut claim = |name| {
+        let start = Instant::now();
+        let admitted = claims
+            .claim_ordinary(&id(name), &worker, LEASE_MS, start + EXCHANGE_BUDGET)
+            .unwrap()
+            .unwrap();
+        (start, admitted)
+    };
+    let null = ResultBundle::new(
+        &deployment.namespace,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = |claim: &Admission| Completion {
+        commit: format!("local:{}", claim.fence.attempt),
+        fence: claim.fence.clone(),
+        status: null.status(),
+        outcome: null.outcome_digest(),
+    };
+
+    // A late completion of a cancelled attempt is refused definitively.
+    for (name, owner, opted) in [
+        ("cancelled", &mut acceptance, true),
+        ("plain_cancelled", &mut plain, false),
+    ] {
+        let (_, cancelled) = claim(name);
+        assert_eq!(
+            work.cancel(&cancelled.invocation.id).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+        assert!(matches!(
+            owner.complete_preview_inline(&completion(&cancelled), Some(&null), until()),
+            Err(PgError::Rejected(Rejection::Stale))
+        ));
+        assert_eq!(owner.round_trips().is_some(), opted, "{name}");
+        // The refused fence stays refused on the surviving owner.
+        if opted {
+            assert!(matches!(
+                owner.complete_preview_inline(&completion(&cancelled), Some(&null), until()),
+                Err(PgError::Rejected(Rejection::Stale))
+            ));
+        }
+    }
+    // The surviving owner accepts this worker's next, separately fenced task.
+    let (start, after) = claim("after");
+    let ((), window) = renewal
+        .supervise_attempt(&after, start, LEASE_MS, None, |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        acceptance
+            .complete_preview_inline(
+                &completion(&after),
+                Some(&null),
+                until().min(window.io_deadline())
+            )
+            .unwrap()
+            .completion,
+        completion(&after)
+    );
+
+    // A lost body issues no completion; only the opted-in renewal survives.
+    for (name, owner, opted) in [
+        ("lost", &mut renewal, true),
+        ("plain_lost", &mut plain_renewal, false),
+    ] {
+        let (start, lost) = claim(name);
+        assert!(matches!(
+            owner.supervise_attempt(&lost, start, LEASE_MS, None, |_| Err::<(), _>(Error::Child)),
+            Err(Error::Child)
+        ));
+        assert_eq!(owner.is_live(), opted, "{name}");
+    }
+    let (start, next) = claim("next");
+    let ((), window) = renewal
+        .supervise_attempt(&next, start, LEASE_MS, None, |_| Ok(()))
+        .unwrap();
+    acceptance
+        .complete_preview_inline(
+            &completion(&next),
+            Some(&null),
+            until().min(window.io_deadline()),
+        )
+        .unwrap();
+    let mut admin = endpoint.connect(true).unwrap();
+    let states: Vec<(String, String)> = admin
+        .query(
+            "SELECT task, state FROM flow_native_v1.invocation ORDER BY task",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let expected = [
+        ("after", "complete"),
+        ("cancelled", "cancel_held"),
+        ("lost", "active"),
+        ("next", "complete"),
+        ("plain_cancelled", "cancel_held"),
+        ("plain_lost", "active"),
+    ];
+    assert_eq!(
+        states,
+        expected.map(|(task, state)| (task.to_owned(), state.to_owned()))
+    );
+}

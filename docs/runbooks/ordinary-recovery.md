@@ -68,9 +68,9 @@ commands refuse opted-in graphs, including activation of an inactive dump/load.
 
 ## Require manual recovery for a once-only scope
 
-On Linux with SQLite, declare the asset or partition a task's effect covers
-when RustFlow must never start it again automatically after it may have
-acted:
+On Linux with SQLite or a dedicated local PostgreSQL 16 database (`--postgres`),
+declare the asset or partition a task's effect covers when RustFlow must
+never start it again automatically after it may have acted:
 
 ```python
 from flow_sdk.local import task
@@ -158,7 +158,15 @@ The admission belongs to the database. A new `flow run` against the same
 database is refused, but a different database is a separate deployment and
 does not see the hold. Keep one authoritative database per protected target.
 The declaration requires an unconfigured scalar SQLite `run`, `resume` or
-`rerun`: PostgreSQL, configured placement, managed outputs, artifacts,
+`rerun`, or an unconfigured scalar PostgreSQL `run` or `resume`. On
+PostgreSQL the admission, hold on loss, refusal of an automatic repeat and
+exact resume comparison behave as on SQLite. The native PostgreSQL store
+releases such a hold's exclusion without repeat and keeps its once guards;
+the installed
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat)
+command is not separately verified for these holds. `reconcile-once`, running a recorded `repeat-once`
+replacement on `flow resume`, and `flow rerun` are SQLite-only; on
+PostgreSQL a held once task stays held. Configured placement, managed outputs, artifacts,
 named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.

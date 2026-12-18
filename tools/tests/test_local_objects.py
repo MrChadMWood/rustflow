@@ -185,7 +185,8 @@ class ObjectTests(unittest.TestCase):
                     local.run(self.source, self.db, artifact_root=self.root)
             self.source.write_text(_SOURCE.replace('output_codec="json"', 'output_codec="pickle"'))
             for launch in (local.run, local.resume):
-                with self.assertRaisesRegex(ValueError, "built-in JSON v1"):
+                # Unconfigured PostgreSQL passes the SDK scope gate for pickle, as SQLite does.
+                with self.assertRaises(AssertionError):
                     launch(self.source, postgres=True, artifact_root=self.root)
                 # Configured PostgreSQL placement passes the SDK scope gate for pickle.
                 with self.assertRaises(AssertionError):

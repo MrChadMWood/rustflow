@@ -27,12 +27,12 @@ WHERE a.run = $1 AND a.revision = $2 AND a.task = ANY($3)
   AND NOT a.reconciled AND NOT a.captured AND NOT a.named_bundle
   AND a.consumption IS NULL AND a.cutoff_accepted_at_ms IS NULL
   AND a.bundled = a.succeeded AND a.bundled = (a.bundle IS NOT NULL)
-  AND (t.epoch = 1 OR (t.epoch = 2 AND EXISTS (
+  AND (t.epoch = 1 OR (t.epoch BETWEEN 2 AND i.ordinary_retry_max + 1 AND EXISTS (
       SELECT 1 FROM flow_native_v1.attempt f
       JOIN flow_native_v1.worker fw ON fw.incarnation = f.worker AND fw.deployment = w.deployment
-      WHERE (f.run, f.revision, f.task, f.epoch) = (a.run, a.revision, a.task, 1)
+      WHERE (f.run, f.revision, f.task, f.epoch) = (a.run, a.revision, a.task, t.epoch - 1)
         AND f.state = 'retry_scheduled' AND f.placement_revision IS NULL AND f.dispatch_gate IS NULL
-        AND f.retry_eligible_ms - i.ordinary_retry_delay_ms = f.retry_recorded_ms
+        AND f.retry_eligible_ms - CASE WHEN i.ordinary_retry_exponential THEN least(i.ordinary_retry_delay_ms::bigint << (f.epoch - 1)::integer, 60000) ELSE i.ordinary_retry_delay_ms END = f.retry_recorded_ms
         AND f.retry_eligible_ms < t.deadline_ms
   )))
 ORDER BY a.task

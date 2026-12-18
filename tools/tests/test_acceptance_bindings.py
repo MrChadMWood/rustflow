@@ -189,7 +189,16 @@ class PublicScheduleBinding(unittest.TestCase):
                         '"$installed_flow_local" "$detached"'
                         f' && {mapped_ordered_load} --ordered-sensor-race '
                         '"$installed_flow_local" "$installed_python"'
+                        ' && TMPDIR=/tmp/opencode python3.14 -E -s -B '
+                        'tests/installed/automation_independent_hosts.py "$wheel" '
+                        '--image postgres:16.4 --out "$evidence_dir"'
+                        ' && TMPDIR=/tmp/opencode python3.14 -B '
+                        'tests/installed/daily_backfill_large_resume.py "$wheel"'
+                        ' && TMPDIR=/tmp/opencode python3.14 -B '
+                        'tests/installed/daily_backfill_campaign.py "$wheel" --stage-restart'
                     )
+                    for journey in ('automation_independent_hosts', 'daily_backfill_large_resume'):
+                        self.assertTrue((ROOT / 'tests/installed' / f'{journey}.py').is_file())
                 if acceptance_id == 'R32-S16':
                     catchup = 'wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds'
                     missed_policy = 'wheel_installed_missed_tick_policy_across_fall_fold'

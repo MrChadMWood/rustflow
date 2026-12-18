@@ -157,7 +157,35 @@ def run(args, **kwargs):
     return result
 
 
-def host_init(name, own, hide, relay):
+def private_root():
+    """Give this host its own root directory, owned by its (mapped) root.
+
+    In an unprivileged user namespace the real ``/`` belongs to the overflow
+    user, unlike the root-owned ``/`` of a real machine. Some installed commands
+    verify that every ancestor of a private directory is owned by root or by
+    themselves. Recursively bind the visible top-level entries (keeping the
+    hidden overlays above) into a fresh tmpfs and chroot into it. Commands
+    entered with ``nsenter --root`` use this root.
+    """
+    new = "/tmp/.root"
+    os.mkdir(new, 0o755)
+    run(["mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", new])
+    for entry in sorted(os.listdir("/")):
+        source, target = f"/{entry}", f"{new}/{entry}"
+        if entry in ("tmp", "lost+found") or entry.startswith("."):
+            continue
+        if os.path.islink(source):
+            os.symlink(os.readlink(source), target)
+        elif os.path.isdir(source):
+            os.mkdir(target)
+            run(["mount", "--rbind", source, target])
+    os.mkdir(f"{new}/tmp")
+    run(["mount", "-t", "tmpfs", "-o", "mode=1777,nosuid,nodev", "tmpfs", f"{new}/tmp"])
+    os.chroot(new)
+    os.chdir("/")
+
+
+def host_init(name, own, hide, relay, own_root=False):
     """PID 1 of one emulated host. Runs inside its fresh namespaces."""
     socket.sethostname(name)
     # Bind the host's own directory before /tmp (its lab-side parent) is hidden.
@@ -181,6 +209,8 @@ def host_init(name, own, hide, relay):
             run(["mount", "--options-source", "disable", "-o", "remount,ro", path])
     run(["umount", "/run/.image"])
     os.rmdir("/run/.image")
+    if own_root:
+        private_root()
     print("mounted", flush=True)
     # Wait until the lab has plugged the host into the switch.
     require(sys.stdin.readline().strip() == "net", "lab closed before networking")
@@ -215,7 +245,7 @@ def host_init(name, own, hide, relay):
 
 
 class Host:
-    def __init__(self, lab, name, address, relay):
+    def __init__(self, lab, name, address, relay, own_root=False):
         self.lab, self.name, self.address = lab, name, address
         if relay == "db":
             # The database host's only private file view is the socket directory.
@@ -228,7 +258,7 @@ class Host:
         hide = [str(lab.root), *HIDDEN]
         self.proc = subprocess.Popen(
             [*UNSHARE_HOST, sys.executable, "-I", "-B", Path(__file__).resolve(), "--host-init",
-             name, str(self.dir), relay, json.dumps(hide)],
+             name, str(self.dir), relay, json.dumps(hide), "own-root" if own_root else ""],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             env={"PATH": os.defpath, "LANG": "C.UTF-8"}, cwd="/",
         )
@@ -402,9 +432,10 @@ class Lab:
         self.hosts[host.name] = host
         return host
 
-    def worker_host(self, name, index):
+    def worker_host(self, name, index, own_root=False):
+        """Start a worker host; ``own_root`` gives it a root-owned ``/`` (see private_root)."""
         require(self.socket_dir is not None, "start the database host first")
-        host = Host(self, name, f"{SUBNET}.{20 + index}", "worker")
+        host = Host(self, name, f"{SUBNET}.{20 + index}", "worker", own_root)
         self.hosts[name] = host
         return host
 
@@ -507,4 +538,5 @@ def lab(root):
 
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--host-init":
-    host_init(sys.argv[2], sys.argv[3], json.loads(sys.argv[5]), sys.argv[4])
+    host_init(sys.argv[2], sys.argv[3], json.loads(sys.argv[5]), sys.argv[4],
+              len(sys.argv) > 6 and sys.argv[6] == "own-root")

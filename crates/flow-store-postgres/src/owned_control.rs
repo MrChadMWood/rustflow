@@ -134,6 +134,9 @@ pub struct Control {
     // A permanently empty slot after an unacknowledged exchange. Dropping the
     // transport never returns admission capacity or proves backend cleanup.
     session: Option<Session>,
+    // Acceptance owners only: a definitive stale-fence refusal whose
+    // rollback was acknowledged leaves the session idle and reusable.
+    retain_on_stale: bool,
 }
 
 fn within<T>(
@@ -187,6 +190,7 @@ impl Control {
         Ok(Self {
             deployment,
             session: Some(session),
+            retain_on_stale: false,
         })
     }
 
@@ -201,7 +205,17 @@ impl Control {
         Ok(Self {
             deployment,
             session: Some(session),
+            retain_on_stale: false,
         })
+    }
+
+    /// Opt in to keep this owner after a definitive stale-fence refusal whose
+    /// rollback was acknowledged. The session is idle; the refused fence
+    /// stays refused and every later decision is fenced in its own
+    /// transaction. Any other error still retires the owner.
+    pub fn retain_after_stale_refusal(mut self) -> Self {
+        self.retain_on_stale = true;
+        self
     }
 
     /// Request/response waits issued by this owner's connection so far, or
@@ -228,6 +242,28 @@ impl Control {
         until: Instant,
     ) -> Result<Option<Admission>, Error> {
         let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
+            return Ok(None);
+        };
+        self.claim_request(request, until)
+    }
+
+    /// Claim a declared once-only local-preview task: retain its once guards
+    /// and write reservation with the first and only admission.
+    pub fn claim_preview_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        validate(id.run == flow_store::native_task::local_preview::RUN)?;
+        let Some(request) = protected::ClaimRequest::new(
+            id,
+            worker,
+            lease_ms,
+            protected::ClaimRoute::Once { gated: false },
+        )?
+        else {
             return Ok(None);
         };
         self.claim_request(request, until)
@@ -307,8 +343,12 @@ impl Control {
             decide(tx, deployment)
         });
         // A definitive rejection is distinct from losing the command/rollback
-        // response, but neither permits continuing with this authority.
-        if result.is_ok() {
+        // response, but neither permits continuing with this authority. The
+        // one opt-in exception is a stale-fence refusal: the fence, not the
+        // worker's owner channel, lost its authority.
+        if result.is_ok()
+            || (self.retain_on_stale && matches!(result, Err(Error::Rejected(Rejection::Stale))))
+        {
             self.session = Some(session);
         }
         result
@@ -357,6 +397,7 @@ fn claim_once(
     let mut control = Control {
         deployment: deployment.clone(),
         session: Some(attach()?),
+        retain_on_stale: false,
     };
     control.claim_request(request, until)
 }
