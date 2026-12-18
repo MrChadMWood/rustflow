@@ -365,8 +365,10 @@ impl Retained {
     }
 }
 
+// The fence's incarnation is its worker's recorded registration. A receipt
+// accepted before a deliberate restore activation keeps that incarnation.
 fn exact_fence(completion: &Completion, deployment: &Deployment, id: &InvocationId) -> bool {
-    completion.fence.deployment == *deployment
+    completion.fence.deployment.namespace == deployment.namespace
         && completion.fence.invocation == *id
         && completion.fence.epoch == 1
         && completion.commit == format!("local:{}", completion.fence.attempt)

@@ -1,12 +1,12 @@
 //! SQLite implementation of the native task command contract. No workspace owner.
 
+use flow_model::native_lifecycle::WorkerHost;
 use flow_model::native_task::{
     Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
     Recovery, Rejection, RunCancellation, TaskCommands, canonical_predecessors, valid_digest,
     valid_key,
 };
-use flow_model::native_lifecycle::WorkerHost;
 use flow_model::ordinary_retry::{RetryBackoff, RetryPolicy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
@@ -61,6 +61,11 @@ pub use catalog_read::{
     CatalogSealedJsonInbox, CatalogSuppliedInputSelection, CatalogSuppliedInputs,
     CatalogVersionCheckEvidence, CatalogVersionCheckPoint, MAX_CATALOG_BATCHES,
     MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
+};
+#[cfg(target_os = "linux")]
+pub use catalog_read::{
+    CatalogWorkspaceEdge, CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceRun,
+    CatalogWorkspaceSource, MAX_WORKSPACE_RECEIPTS, MAX_WORKSPACE_RUNS,
 };
 #[cfg(target_os = "linux")]
 mod local_named_attempt;

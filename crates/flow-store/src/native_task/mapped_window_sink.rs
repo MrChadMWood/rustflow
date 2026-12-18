@@ -528,6 +528,44 @@ impl MappedWindowTwoDaySink {
 }
 
 /// Check the reserved envelope, not the general scalar/named plan encodings.
+/// Workspace catalog read of a retained v3 two-day sink in the caller's
+/// snapshot: `None` for any other mapped sink version or no mapped sink.
+/// Uses the same verified plan, claim and receipt checks as the stopped read.
+pub(super) fn catalog_two_day(
+    tx: &Connection,
+    deployment: &Deployment,
+) -> Result<Option<MappedWindowTwoDayEvidence>> {
+    if !present(tx)? {
+        return Ok(None);
+    }
+    let plan = retained(tx, deployment, None)?;
+    if plan.two_day.is_none() {
+        return Ok(None);
+    }
+    let pin = plan.two_day_pin()?;
+    let accepted_coverage = plan
+        .accepted(tx, deployment)?
+        .map(|mut accepted| {
+            let days = pin
+                .days
+                .iter()
+                .map(|day| accepted.take(&day.slot))
+                .collect::<Result<Vec<_>>>()?;
+            let unpartitioned = accepted.take(&pin.unpartitioned_slot)?;
+            Ok::<_, CommandError>(MappedWindowTwoDayAcceptance {
+                receipt: accepted.finish()?,
+                days,
+                unpartitioned,
+            })
+        })
+        .transpose()?;
+    Ok(Some(MappedWindowTwoDayEvidence {
+        requested_coverage: pin,
+        accepted_coverage,
+        inputs: plan.input_evidence(tx, deployment)?,
+    }))
+}
+
 pub(super) fn present(tx: &Connection) -> Result<bool> {
     if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?
         != ORDINARY_FORMAT_VERSION

@@ -16,7 +16,9 @@ use flow_model::{
         AttemptLifecycle, AttemptReport, AttemptStatus, LifecycleSnapshot, WorkerHost,
         redact_failure,
     },
-    native_task::{Completion, Fence, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands},
+    native_task::{
+        Completion, Fence, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+    },
     ordinary_retry::RetryPolicy,
     preview_submission::PreviewSubmission,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
@@ -144,7 +146,10 @@ fn transitions_record_instants_hosts_failures_and_restore_checks() {
     call(store.renew(&up_claim.fence, 60_000));
     let live = call(store.attempt_lifecycle(&up_claim.fence.attempt)).unwrap();
     assert_eq!(live.status, AttemptStatus::Running);
-    assert_eq!((live.renewals, live.ended_at_ms, live.report), (2, None, None));
+    assert_eq!(
+        (live.renewals, live.ended_at_ms, live.report),
+        (2, None, None)
+    );
     succeed(&mut store, &up_claim.fence);
 
     let first = call(store.claim(&mid.id, &worker, 60_000)).unwrap();
@@ -189,31 +194,61 @@ fn transitions_record_instants_hosts_failures_and_restore_checks() {
     let retried = record(&snapshot, "mid", 1);
     assert_eq!(retried.status, AttemptStatus::RetryScheduled);
     assert!(retried.ready_at_ms >= up_record.ended_at_ms.unwrap());
-    let text = retried.report.as_ref().unwrap().failure_message.as_deref().unwrap();
-    assert!(text.starts_with("ValueError: connect failed password=[REDACTED]"), "{text}");
+    let text = retried
+        .report
+        .as_ref()
+        .unwrap()
+        .failure_message
+        .as_deref()
+        .unwrap();
+    assert!(
+        text.starts_with("ValueError: connect failed password=[REDACTED]"),
+        "{text}"
+    );
     assert!(!text.contains("hunter2") && !text.contains("bob") && !text.contains("pw1"));
     let definitive = record(&snapshot, "mid", 2);
     assert_eq!(definitive.status, AttemptStatus::Failed);
     assert_eq!(definitive.ready_at_ms, eligible);
     assert!(definitive.claimed_at_ms - definitive.ready_at_ms >= 20);
     assert_eq!(
-        definitive.report.as_ref().unwrap().failure_message.as_deref(),
+        definitive
+            .report
+            .as_ref()
+            .unwrap()
+            .failure_message
+            .as_deref(),
         Some("ValueError: still broken")
     );
-    assert!(snapshot.attempts.iter().all(|a| a.invocation.task != "down"));
-    let slotted = snapshot.workers.iter().find(|w| w.incarnation == worker).unwrap();
+    assert!(
+        snapshot
+            .attempts
+            .iter()
+            .all(|a| a.invocation.task != "down")
+    );
+    let slotted = snapshot
+        .workers
+        .iter()
+        .find(|w| w.incarnation == worker)
+        .unwrap();
     assert_eq!(
         slotted.host.slot.map(|slot| (slot.index, slot.count)),
         Some((1, 2))
     );
     assert_eq!(slotted.host.node, WorkerHost::detect().node);
     assert!(slotted.registered_at_ms.unwrap() >= before);
-    let unslotted = snapshot.workers.iter().find(|w| w.incarnation == plain).unwrap();
+    let unslotted = snapshot
+        .workers
+        .iter()
+        .find(|w| w.incarnation == plain)
+        .unwrap();
     assert_eq!(unslotted.host.slot, None);
     let [run] = snapshot.runs.as_slice() else {
         panic!("one run")
     };
-    assert_eq!((run.invocations, run.attempts, run.running_attempts), (3, 3, 0));
+    assert_eq!(
+        (run.invocations, run.attempts, run.running_attempts),
+        (3, 3, 0)
+    );
     assert_eq!(run.started_at_ms, Some(up_record.claimed_at_ms));
     assert_eq!(run.last_ended_at_ms, definitive.ended_at_ms);
 
@@ -231,8 +266,12 @@ fn transitions_record_instants_hosts_failures_and_restore_checks() {
     // Restore checks: the deactivated copy validates; each mutation is refused
     // and its repair validates again.
     drop(store);
-    call(PostgresTasks::deactivate_local_preview(&mut admin, &expected));
-    call(PostgresTasks::validate_local_preview_restore(&mut admin, &expected, None));
+    call(PostgresTasks::deactivate_local_preview(
+        &mut admin, &expected,
+    ));
+    call(PostgresTasks::validate_local_preview_restore(
+        &mut admin, &expected, None,
+    ));
     let up_attempt = &up_claim.fence.attempt;
     let first_attempt = &first.fence.attempt;
     for (damage, repair) in [

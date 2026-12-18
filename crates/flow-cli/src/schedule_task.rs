@@ -16,8 +16,8 @@ use flow_model::{
 };
 use flow_store::{
     native_task::{
-        CatalogInvocationEvidence, CatalogRecoveryHold, RetainedOnceState, ScheduledOnceScope,
-        SqliteTaskStore, scheduled_replacement_id,
+        CatalogInvocationEvidence, CatalogRecoveryHold, CommandError, RetainedOnceState,
+        ScheduledOnceScope, SqliteTaskStore, scheduled_replacement_id,
     },
     schedule_wake::{OccurrenceCommand, RetainedWakeAdmission},
 };
@@ -34,6 +34,9 @@ const ONCE_HELD: Error = Error("DAILY_TASK_ONCE_SCOPE_HELD");
 /// An overlapping once-only scope was already admitted (accepted, reconciled
 /// or released without repeat); it is never executed again automatically.
 const ONCE_RETAINED: Error = Error("DAILY_TASK_ONCE_SCOPE_RETAINED");
+/// `cancel-task` applies only to a never-claimed root whose resolved once
+/// scope another invocation already retains.
+const NOT_CANCELLABLE: Error = Error("DAILY_TASK_NOT_CANCELLABLE");
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
@@ -61,17 +64,57 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         [mode, profile, evaluation, request, flag, python]
             if mode == "launch-task" && flag == "--python" =>
         {
-            operate(profile, evaluation, request, Some(Path::new(python)))
+            operate(
+                profile,
+                evaluation,
+                request,
+                RootAction::Launch(Path::new(python)),
+            )
         }
         [mode, profile, evaluation, request] if mode == "resolve-task" => {
-            operate(profile, evaluation, request, None)
+            operate(profile, evaluation, request, RootAction::Resolve)
         }
-        _ => schedule_operator::execute_with_cut(
-            args,
-            |config| Ok(read_root(config)?.map(|root| root.catalog_cut().clone())),
-            Some(verify_registered_landing),
-        ),
+        [mode, profile, evaluation, request] if mode == "cancel-task" => {
+            operate(profile, evaluation, request, RootAction::CancelOnceConflict)
+        }
+        _ => {
+            let prepared = std::cell::OnceCell::new();
+            // A wake checks the selected occurrence's resolved once scopes
+            // before admitting it, as backfill-launch does.
+            let guard = |store: &SqliteTaskStore, schedule: &DailyCivilSchedule<'_>, key: &str| {
+                let root = prepared.get().ok_or(CONFIG)?;
+                if store
+                    .lookup_trigger_run(schedule.trigger(), key)
+                    .map_err(|_| NATIVE)?
+                    .is_some()
+                {
+                    // Already bound: the admission replay decides.
+                    return Ok(());
+                }
+                refuse_retained_once(root, store, schedule, key)
+            };
+            schedule_operator::execute_with_cut(
+                args,
+                |config| {
+                    let root = read_root(config)?;
+                    let cut = root.as_ref().map(|root| root.catalog_cut().clone());
+                    if let Some(root) = root {
+                        let _ = prepared.set(root);
+                    }
+                    Ok(cut)
+                },
+                Some(verify_registered_landing),
+                Some(&guard),
+            )
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+enum RootAction<'a> {
+    Launch(&'a Path),
+    Resolve,
+    CancelOnceConflict,
 }
 
 fn verify_registered_landing(landing: &RegisteredLanding, day: i64) -> Result<(), Error> {
@@ -112,7 +155,7 @@ fn operate(
     profile: &OsString,
     evaluation: &OsString,
     request: &OsString,
-    python: Option<&Path>,
+    action: RootAction<'_>,
 ) -> Result<Value, Error> {
     let evaluation = evaluation
         .to_str()
@@ -129,7 +172,7 @@ fn operate(
         Some(root.catalog_cut().clone()),
         Box::new(|db, read, schedule, admitted| {
             let Some(admitted) = admitted else {
-                if python.is_some() {
+                if !matches!(action, RootAction::Resolve) {
                     return Err(NOT_CLAIMABLE);
                 }
                 return Ok(json!({"status":"inconclusive","invocation":null}));
@@ -137,7 +180,7 @@ fn operate(
             if admitted.evaluation_id != evaluation || admitted.request_key != request {
                 return Err(BINDING);
             }
-            run(&root, db, read, schedule, admitted, python)
+            run(&root, db, read, schedule, admitted, action)
         }),
     )
 }
@@ -148,7 +191,7 @@ fn run(
     read: &SqliteTaskStore,
     schedule: &DailyCivilSchedule<'_>,
     admitted: RetainedWakeAdmission,
-    python: Option<&Path>,
+    action: RootAction<'_>,
 ) -> Result<Value, Error> {
     let deployment = read.deployment();
     let trigger_run = read
@@ -169,11 +212,34 @@ fn run(
         .map_err(|_| BINDING)?
         .ok_or(BINDING)?;
     let evidence = read_evidence(read, id)?;
-    let Some(python) = python else {
-        return read_result(read, evidence, resolved.once_writes());
+    let cancelled = read.scheduled_root_cancelled(id).map_err(|_| NATIVE)?;
+    let python = match action {
+        RootAction::Launch(python) => python,
+        RootAction::Resolve if cancelled => {
+            return cancelled_result(read, id, resolved.once_writes());
+        }
+        RootAction::Resolve => return read_result(read, evidence, resolved.once_writes()),
+        RootAction::CancelOnceConflict => {
+            let once = resolved.once_writes().ok_or(NOT_CANCELLABLE)?;
+            if evidence.accepted.is_some() || evidence.recovery_hold.is_some() {
+                return Err(NOT_CANCELLABLE);
+            }
+            let mut writer = SqliteTaskStore::open(db).map_err(|_| NATIVE)?;
+            if writer.deployment() != deployment {
+                return Err(BINDING);
+            }
+            return match resolved.cancel_once_conflict(&mut writer) {
+                Ok(blocker) => Ok(cancelled_json(id, &blocker, once)),
+                Err(CommandError::Rejected(_)) => Err(NOT_CANCELLABLE),
+                Err(_) => Err(NATIVE),
+            };
+        }
     };
     let once = resolved.once_writes();
-    if evidence.accepted.is_some() || (once.is_none() && evidence.recovery_hold.is_some()) {
+    if cancelled
+        || evidence.accepted.is_some()
+        || (once.is_none() && evidence.recovery_hold.is_some())
+    {
         return Err(NOT_CLAIMABLE);
     }
     root.verify_declarations(python).map_err(|_| BINDING)?;
@@ -276,6 +342,43 @@ pub(crate) fn refuse_retained_once(
         // No invocation of this occurrence exists yet, so any retained
         // admission belongs to another invocation.
         retained => Err(once_refusal(&retained, None)),
+    }
+}
+
+/// The blocker reported for a root cancelled before dispatch because
+/// another invocation retains its once scope.
+fn cancelled_json(id: &InvocationId, blocker: &ScheduledOnceScope, once: &WriteSet) -> Value {
+    let retained_by = match blocker {
+        ScheduledOnceScope::Retained {
+            invocation,
+            attempt,
+            state,
+        } => json!({"invocation":invocation,"attempt":attempt,"state":match state {
+            RetainedOnceState::Running => "running",
+            RetainedOnceState::Held => "held",
+            RetainedOnceState::Released => "released_without_repeat",
+            RetainedOnceState::Accepted => "accepted",
+        }}),
+        ScheduledOnceScope::Open => Value::Null,
+    };
+    json!({"status":"cancelled_before_dispatch","invocation":id,"retained_by":retained_by,
+        "once":{"scopes":once_scopes(once)}})
+}
+
+fn cancelled_result(
+    store: &SqliteTaskStore,
+    id: &InvocationId,
+    once: Option<&WriteSet>,
+) -> Result<Value, Error> {
+    // Only once roots are cancelled on this route; the retained guard
+    // that refused them is never removed.
+    let once = once.ok_or(NATIVE)?;
+    let blocker = store.scheduled_once_scope(once).map_err(|_| NATIVE)?;
+    match &blocker {
+        ScheduledOnceScope::Retained { invocation, .. } if invocation != id => {
+            Ok(cancelled_json(id, &blocker, once))
+        }
+        _ => Err(NATIVE),
     }
 }
 

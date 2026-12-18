@@ -621,7 +621,10 @@ impl Backend {
     /// Recorded lifecycle instants and the task states, read-only.
     pub(super) fn lifecycle(
         &self,
-    ) -> Result<(flow_model::native_lifecycle::LifecycleSnapshot, Vec<TaskSnapshot>)> {
+    ) -> Result<(
+        flow_model::native_lifecycle::LifecycleSnapshot,
+        Vec<TaskSnapshot>,
+    )> {
         match self {
             Self::Sqlite(db) => {
                 let store = open_sqlite_read_only(db)?;

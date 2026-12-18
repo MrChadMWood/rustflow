@@ -35,41 +35,71 @@ pub(in crate::local_preview) fn read_tasks(
     deployment: &Deployment,
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let cut = match placement::read_head_state(tx)?.preview_revision()? {
-        Some(head) => read_placed(tx, deployment, head)?,
+        Some(head) => read_placed(tx, deployment, head, false)?,
         None => read(tx, deployment, false)?,
     };
     Ok(cut.tasks)
 }
 
+/// Read a closed or partly queued cut. A passive load or staged copy keeps
+/// every admission under its one original incarnation. After a deliberate
+/// activation, receipts are attributed to the recorded incarnation that
+/// admitted them, and `origin` is the current deployment.
 pub(super) fn read(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     active: bool,
 ) -> Result<Cut, Error> {
-    let origin = passive_origin(tx, deployment, active)?;
+    let (origin, single) = history_origin(tx, deployment, active)?;
     read_cut(
         tx,
         origin,
+        single,
         NamedHistory::Unconfigured {
             failed_consumer: None,
         },
     )
 }
 
-/// Configured history has one original incarnation; a passive load never rekeys it.
+/// A passive configured load keeps its original incarnation and is never rekeyed.
 pub(super) fn read_placed(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     head: i64,
+    active: bool,
 ) -> Result<Cut, Error> {
-    let origin = passive_origin(tx, deployment, false)?;
+    let (origin, single) = history_origin(tx, deployment, active)?;
     validate(origin == *deployment)?;
-    read_cut(tx, origin, NamedHistory::Placed { head })
+    read_cut(tx, origin, single, NamedHistory::Placed { head })
+}
+
+fn history_origin(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    active: bool,
+) -> Result<(Deployment, bool), Error> {
+    // A staged passive copy has a fresh inactive identity with no workers of
+    // its own. Any other multi-incarnation history must follow a deliberate
+    // activation, so it is read only while that activation is current.
+    let (recorded, staged): (i64, bool) = {
+        let row = tx.query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.deployment_incarnation),
+                    NOT EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE deployment = $1)",
+            &[&deployment.incarnation],
+        )?;
+        (row.try_get(0)?, row.try_get(1)?)
+    };
+    if recorded == 1 || (recorded == 2 && !active && staged) {
+        return Ok((passive_origin(tx, deployment, active)?, true));
+    }
+    validate(active)?;
+    Ok((deployment.clone(), false))
 }
 
 fn read_cut(
     tx: &mut Transaction<'_>,
     origin: Deployment,
+    single: bool,
     history: NamedHistory<'_>,
 ) -> Result<Cut, Error> {
     let (plan, head, failed_consumer) = match history {
@@ -95,12 +125,12 @@ fn read_cut(
                 .try_get(0)?
             && tx
                 .query_one(
-                    "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE deployment <> $1)
+                    "SELECT NOT ($2 AND EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE deployment <> $1))
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.worker_checkpoint)
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.daily_schedule_registration)
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.daily_schedule_admission)
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.history_batch)",
-                    &[&origin.incarnation],
+                    &[&origin.incarnation, &single],
                 )?
                 .try_get(0)?,
     )?;
@@ -110,20 +140,25 @@ fn read_cut(
     let tasks = read_tasks_with_objects(tx, &origin, None, None)?;
     let accepted_tasks: Vec<_> = tasks
         .iter()
-        .filter(|task| !matches!(task.state, TaskState::Cancelled))
+        .filter(|task| !matches!(task.state, TaskState::Cancelled | TaskState::Queued))
         .collect();
-    // The full history scan proves that a cancelled invocation is at epoch
-    // zero and has neither attempts nor acceptance. The sealed plan still
-    // accounts for its input binding and the placement history for its task.
+    let cancelled = tasks
+        .iter()
+        .filter(|task| matches!(task.state, TaskState::Cancelled))
+        .count();
+    let producer_accepted = tasks.iter().any(|task| {
+        task.name == plan.producer_name()
+            && matches!(task.state, TaskState::StockNamedSucceeded { .. })
+    });
+    // The full history scan proves that a cancelled or queued invocation is
+    // at epoch zero and has neither attempts nor acceptance. The sealed plan
+    // still accounts for its input binding and the placement history for its
+    // task. A queued consumer follows an accepted producer and has never
+    // been dispatched; only a deliberate activation can admit it.
     validate(
-        accepted_tasks.len() == tasks.len()
-            || (head.is_some()
-                && tasks.len() == 3
-                && accepted_tasks.len() == 2
-                && tasks.iter().any(|task| {
-                    task.name == plan.producer_name()
-                        && matches!(task.state, TaskState::StockNamedSucceeded { .. })
-                })),
+        producer_accepted
+            && (cancelled == 0 || (head.is_some() && tasks.len() == 3 && cancelled == 1))
+            && (failed_consumer.is_none() || accepted_tasks.len() == tasks.len()),
     )?;
     let rows = tx.query(
         "SELECT c.commit_id, a.deadline_ms, o.pending
@@ -163,9 +198,14 @@ fn read_cut(
             }
             _ => return Err(Rejection::Conflict.into()),
         };
+        let fence = &receipt.completion.fence.deployment;
         validate(
             receipt.completion.fence.invocation.task == task.name
-                && receipt.completion.fence.deployment == origin,
+                && if single {
+                    *fence == origin
+                } else {
+                    fence.namespace == origin.namespace
+                },
         )?;
         outcomes.push(Outcome {
             receipt,
@@ -175,7 +215,7 @@ fn read_cut(
     }
     if let Some(head) = head {
         let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_json::validate_admissions(tx, &origin, &names, plan.revision(), head)?;
+        placed_json::validate_admissions(tx, &names, plan.revision(), head)?;
     }
     Ok(Cut {
         origin,
@@ -209,6 +249,7 @@ impl PostgresTasks {
             let cut = read_cut(
                 tx,
                 origin,
+                true,
                 NamedHistory::Unconfigured {
                     failed_consumer: Some(selected),
                 },

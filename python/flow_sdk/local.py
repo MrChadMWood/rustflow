@@ -114,7 +114,7 @@ _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _ONCE_SCOPE_ERROR = (
-    "once requires an unconfigured scalar SQLite or PostgreSQL run or resume, or a SQLite "
+    "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or "
     "rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs"
 )
 _ONCE_VALUE_ERROR = (
@@ -2306,7 +2306,7 @@ def _execution_request(
     if not (
         unconfigured_scalar_sqlite
         or unconfigured_scalar_postgres
-        or (command == "rerun" and not postgres and artifact_root is None
+        or (command in ("rerun", "rerun-postgres") and artifact_root is None
             and repair_source is None and placement is None)
     ):
         _reject_once(plan["tasks"])

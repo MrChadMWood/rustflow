@@ -452,9 +452,14 @@ fn decode_release(
     let released: bool = row.try_get("released")?;
     let succeeded: bool = row.try_get("succeeded")?;
     let transferred: bool = row.try_get("transferred")?;
+    // An ordinary once original that adopted its deliberate replacement's
+    // result is both transferred and accepted, but not released.
+    let adopted: bool = row.try_get("adopted")?;
     let Some(release_generation) = row.try_get::<_, Option<i64>>("release_generation")? else {
         // Fenced success and exact non-start transfer are not releases.
-        return if released == (succeeded || transferred) && !(succeeded && transferred) {
+        return if released == (succeeded || transferred)
+            && (succeeded && transferred) == (adopted && succeeded)
+        {
             Ok(None)
         } else {
             Err(Error::Invariant)
@@ -522,10 +527,15 @@ fn summary(row: &Row) -> Result<Option<HoldSummary>, Error> {
     let reason = match row.try_get::<_, Option<&str>>("state")? {
         Some("held") => HoldReason::PriorDispatchUnresolved,
         Some("cancel_held") => HoldReason::CancelledAfterAdmission,
-        Some("complete") => match row.try_get::<_, Option<String>>("failed_commit")? {
-            Some(commit) if valid_key(&commit) => HoldReason::AcceptedFailure { commit },
-            Some(_) => return Err(Error::Invariant),
-            None => return Err(Error::Invariant),
+        Some("complete") => match (
+            row.try_get::<_, Option<String>>("failed_commit")?,
+            row.try_get::<_, Option<&str>>("adopted_reason")?,
+        ) {
+            (Some(commit), None) if valid_key(&commit) => HoldReason::AcceptedFailure { commit },
+            // The historical hold of an adopted ordinary once original.
+            (None, Some("unresolved")) => HoldReason::PriorDispatchUnresolved,
+            (None, Some("cancelled")) => HoldReason::CancelledAfterAdmission,
+            _ => return Err(Error::Invariant),
         },
         Some("active") => return Ok(None),
         _ => return Err(Error::Invariant),

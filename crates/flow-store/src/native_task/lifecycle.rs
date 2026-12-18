@@ -27,10 +27,17 @@ pub(super) struct StagedReport {
 impl SqliteTaskStore {
     /// Register a worker incarnation for one slot of a local process group,
     /// recording the detected node name, slot and registration instant.
-    pub fn register_worker_slot(&mut self, worker: &str, index: usize, count: usize) -> Result<String> {
+    pub fn register_worker_slot(
+        &mut self,
+        worker: &str,
+        index: usize,
+        count: usize,
+    ) -> Result<String> {
         let host = WorkerHost::detect_slot(index, count);
         require(host.slot.is_some())?;
-        self.write(|tx, deployment| register_worker_in_transaction(tx, deployment, worker, None, &host))
+        self.write(|tx, deployment| {
+            register_worker_in_transaction(tx, deployment, worker, None, &host)
+        })
     }
 
     /// Stage the worker's report for `attempt`. The next write transaction

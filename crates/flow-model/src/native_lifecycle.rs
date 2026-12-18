@@ -284,11 +284,18 @@ fn redact_word(word: &str) -> (String, bool) {
     if let Some(separator) = lower.find(['=', ':'])
         && !lower[separator..].starts_with("://")
     {
-        let key = lower[..separator].trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+        let key = lower[..separator]
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
         if secret_key(key) {
             let value = &word[separator + 1..];
             let quoted = value.trim_matches(|c| c == '"' || c == '\'');
-            if quoted.is_empty() || value.trim_matches(|c| c == '"' || c == '\'' || c == ',' || c == '}' || c == ')' || c == ']').is_empty() {
+            if quoted.is_empty()
+                || value
+                    .trim_matches(|c| {
+                        c == '"' || c == '\'' || c == ',' || c == '}' || c == ')' || c == ']'
+                    })
+                    .is_empty()
+            {
                 // `password:` or `"password":` — the value is the next word.
                 return (word, true);
             }
@@ -486,7 +493,10 @@ mod tests {
         assert!(text.starts_with("pkg.DbError: connect failed File \"x.py\", line 3 "));
         assert!(text.contains("db.example/x"));
         assert!(text.ends_with(" ok"));
-        assert_eq!(redact_failure("pkg.DbError", &text["pkg.DbError: ".len()..]), text);
+        assert_eq!(
+            redact_failure("pkg.DbError", &text["pkg.DbError: ".len()..]),
+            text
+        );
     }
 
     #[test]
@@ -501,7 +511,10 @@ mod tests {
             assert!(!text.contains(leak), "{input} -> {text}");
             assert!(text.contains(REDACTED), "{input} -> {text}");
         }
-        assert_eq!(redact_failure("ValueError", "bad value 3"), "ValueError: bad value 3");
+        assert_eq!(
+            redact_failure("ValueError", "bad value 3"),
+            "ValueError: bad value 3"
+        );
         assert_eq!(redact_failure("<lambda>", "x"), "Error: x");
     }
 

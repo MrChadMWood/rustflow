@@ -27,6 +27,151 @@ means no shard GET. Submit again to replace the search; neither pagination
 nor opening a result reloads the pinned root. Results describe only the
 published selection, with no live fallback.
 
+## Export a multi-run workspace catalog
+
+Stock local databases each hold one run, and every one reuses the same run ID
+(`local-preview-v1`, `local-materialization-v1`). To search runs and assets,
+inspect partitions and follow lineage across several of them, publish one
+workspace catalog from up to eight owner-private native SQLite databases of the
+same workspace:
+
+```sh
+mkdir snapshot
+flow catalog export-workspace snapshot week.sqlite chain.sqlite dag.sqlite
+python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
+```
+
+Each source is read in **one read-only snapshot** and pinned in **Snapshot
+details** by its deployment incarnation and SHA-256 read cut. The sources are
+independent databases: the export claims no ordering or join between them. The
+selected cut digests only the native evidence, so re-exporting unchanged
+databases seals the same cut in a new generation. The native reader bounds a
+source to 16 runs, 256 accepted invocations and 64 attempts per run; a larger
+source, a duplicate or crossed source, or a source from another workspace
+refuses the whole export before anything is staged. A killed or refused export
+leaves the previous `catalog-v1.json` in place; staged generations it did not
+switch to are never referenced.
+
+#### Export contract: `rustflow.read/1`
+
+The workspace export is the versioned read model `rustflow.read/1`. Every file
+is a body a future live `GET /v1/...` could return; the static file layout is
+known only to the browser's source layer.
+
+**Envelope.** Every file is a JSON object with `schema`
+(`"rustflow.read/1"`), `generation` and `kind`:
+
+- `kind: "resource"`: `data` is one resource.
+- `kind: "page"`: `data` is a list and `page` is
+  `{number, size, count, total, next}`. A collection page adds `collection`;
+  a relation page adds `subject` (a ref) and `relation`. `next` is an opaque
+  cursor (statically a sealed `{path, sha256, size}` reference) or null.
+- `kind: "derived"`: rebuildable data with `name` and `derived_from`.
+
+The head `catalog-v1.json` is the `export` resource: `format {name, version}`
+(`1.0`), `namespace`, `captured_at`, `cut {kind, digest, sources[]}`,
+`coverage` codes, `collections` (each `{first, total}`) and `derived`. Each cut
+source is `{deployment, backend, read_cut, captured_at, input_route, counts}`.
+
+**Canonical versus derived.** Canonical data is the paged collections
+(`deployments`, `runs`, `invocations`, `attempts`, `workers`, `assets`,
+`materializations`, `lineage_edges`, in stable order, 25 records per page),
+point-read resources (deployment, run, invocation, asset, worker) and paged
+relations. `derived.id_index.{runs,invocations,assets,workers}` lists range
+shards `{first, last, ref}` whose rows are `{key, ref, resource}`, sorted by
+key (run ID, task name, asset ID, worker incarnation), about eight per shard
+with equal keys kept together. The index only locates resource files; a
+server can replace it with a query. No graph layout is exported.
+
+**Identity and references.** IDs are the native public identities, unchanged
+and opaque. Relationships are typed refs:
+
+| Ref | Fields |
+| --- | --- |
+| deployment | `{type, id}` (incarnation) |
+| run, attempt, worker | `{type, id, deployment}` |
+| invocation | `{type, deployment, run, revision, task}` (the native invocation triple) |
+| asset | `{type, id}`: the asset key, or the `asset_binding:sha256:...` ID when no human key was retained |
+
+**Resources and records.**
+
+| Type | Fields |
+| --- | --- |
+| `deployment` | `id`, `namespace`, `backend`, `links.runs` |
+| `run` | `id`, `deployment`, `coverage` (`accepted_receipts_only`), `counts.invocations`, `links.invocations` |
+| `invocation` | `deployment`, `run`, `revision`, `task`, `status`, `epoch`, `accepted_attempt`, `commit`, `outcome_digest`, `input_route`, `links.{attempts, inputs, materializations}` |
+| `attempt` | `id`, `deployment`, `invocation`, `number` (1 = first), `status`, `accepted`, `worker` (ref, or null when not known) |
+| `worker` | `id` (worker incarnation), `deployment`, `links.attempts` |
+| `asset` | `id`, `key` (or null), `partitioning` (`{dimensions[]}`, or null when unknown), `links.materializations` |
+| `materialization` | `id`, `asset`, `partition_key` (native key, or null), `asset_binding`, `coordinate`, `commit`, `producer`, `attempt` |
+| `lineage_edge` | `id` (`lineage_edge:sha256:...`), `deployment`, `from`, `from_commit`, `to`, `to_commit`, `layer`, `evidence` |
+
+**Conventions.**
+
+- Enumerations are snake_case. Invocation `status` is `succeeded` or `failed`.
+  Attempt `status` uses the public lifecycle: `succeeded`, `failed` (including
+  a failed attempt whose retry was scheduled), `unknown_effects` (lease
+  expired before acceptance), `blocked` (held for recovery) or `running`.
+  Native table states never appear. `input_route` is `mapped_window_sink`,
+  `materialization_dag`, `ordinary_inputs`, `retained_predecessors` or
+  `not_retained`.
+- Lineage `layer` is `execution` for a DATA binding retained with an accepted
+  execution (`evidence {kind: "data_input", parameter}`) or `declared` for a
+  retained predecessor whose DATA-or-ordering kind was not kept
+  (`evidence {kind: "predecessor"}`). Neither proves a read.
+- `partition_key` is the key the native store uses (for example
+  `civil-day:1730592000`); the asset's `partitioning.dimensions[]` defines it
+  (`{name: "civil_day", kind: "civil_day", calendar_contract}`). An empty list
+  is an unpartitioned asset; null means the route kept no definition.
+- Instants are RFC 3339 UTC with millisecond precision and an `_at` suffix;
+  durations use `_ms`. Integers are JSON numbers.
+- `null` means not known in this export; `[]` or a zero total means known to be
+  none. `coverage` holds per-domain codes (`complete`, `not_evaluated`,
+  `not_claimed`, `not_proven`); the browser writes the prose.
+
+**Versioning.** `schema` carries the major version and the root `format.version`
+the minor. Minor versions are additive (new optional fields, types, relations,
+derived files); readers ignore unknown fields. Removing or renaming a field or
+changing an ID scheme, unit, enum or meaning is a new major version. Readers
+refuse an unknown major version ("republish with this RustFlow version"). The
+browser validates the known fields of every file strictly, as well as its
+generation, digest and size.
+
+In the browser, choose a collection (runs, tasks for invocations, assets or
+workers) and look up a key exactly or by prefix. **Inspect** on a ref moves
+one hop; **Back to previous entity** retraces the path. Relations load one page
+at a time. Looking up one old run reads one derived shard, its resource and
+the first page of its invocations, never the whole export.
+
+### From one PostgreSQL deployment
+
+A dedicated PostgreSQL database holds the stock run, the materialization chain
+or several operator-approved `approved:<name>` runs. Publish every accepted run
+of up to eight such databases of one workspace as one catalog, each through an
+owner-private SELECT-only Unix-socket reader profile like the one used by
+`export-postgres` (`version`, `socket_dir`, `socket_owner_uid`, `port`,
+`database`, `reader_role`, `namespace`, `deployment_incarnation`, nothing
+else):
+
+```sh
+flow catalog export-workspace-postgres snapshot /abs/approved.json /abs/stock.json
+```
+
+All runs of one database are read in one `REPEATABLE READ` read-only
+transaction that first checks the exact active deployment, so each source is
+one consistent cut across its runs; the same run and receipt bounds apply. A
+wrong incarnation, a role that cannot connect or a duplicate source refuses the
+whole export and keeps the head. PostgreSQL retains each
+task's predecessor list but not its parameter names, so its lineage edges are
+`declared` with `predecessor` evidence and the source's `input_route` is
+`retained_predecessors`. Accepted materializations use their native
+`asset_binding:sha256:...` ID with `key` and `partitioning` null, because
+this route keeps no human asset key.
+
+Unaccepted work, recovery holds, checks, schemas, archives and observations are
+not evaluated in this view; a held task has no receipt here. The view grants no
+scheduling, retry or release authority.
+
 ## Export accepted native SQLite metadata
 
 The stock Linux wheel accepts an owner-private native SQLite database and a

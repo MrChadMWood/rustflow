@@ -5,7 +5,8 @@ WITH candidates AS MATERIALIZED (
     WHERE NOT released AND generation > $1
     ORDER BY generation LIMIT $2
 )
-SELECT r.run, r.revision, r.task, r.generation, r.epoch, h.attempt, h.state, h.failed_commit
+SELECT r.run, r.revision, r.task, r.generation, r.epoch, h.attempt, h.state, h.failed_commit,
+       NULL::text AS adopted_reason
 FROM candidates r
 LEFT JOIN LATERAL (
     SELECT t.id AS attempt, i.state, a.commit_id AS failed_commit

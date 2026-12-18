@@ -136,6 +136,11 @@ fn main() -> std::process::ExitCode {
         // Three selectors, up to four assets, both optional sections, and
         // one extra operand so overlong requests cannot be truncated to valid ones.
         3 + 4 + (1 + flow_store::native_task::MAX_CATALOG_INVOCATIONS) + 4 + 2 + 1
+    } else if kind.as_deref().is_some_and(|verb| {
+        verb == "__catalog_export_workspace_sqlite" || verb == "__catalog_export_workspace_postgres"
+    }) {
+        // Destination, up to eight sources, and one operand to detect overflow.
+        1 + 8 + 1
     } else if kind.as_deref().is_some_and(|verb| verb == "mapped") {
         // inspect-window, profile, database, window/graph/incarnation/exact pins,
         // publication flag and pin, plus one operand to detect a trailing argument.
@@ -146,6 +151,14 @@ fn main() -> std::process::ExitCode {
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
         #[cfg(not(test))]
         Some("__catalog_export_sqlite") => catalog_publication::catalog::export_sqlite_installed,
+        #[cfg(not(test))]
+        Some("__catalog_export_workspace_sqlite") => {
+            catalog_publication::catalog::export_workspace_installed
+        }
+        #[cfg(not(test))]
+        Some("__catalog_export_workspace_postgres") => {
+            catalog_publication::postgres::export_workspace
+        }
         #[cfg(not(test))]
         Some("__catalog_export_postgres") => catalog_publication::postgres::execute,
         #[cfg(not(test))]

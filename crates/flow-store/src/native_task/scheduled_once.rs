@@ -142,53 +142,7 @@ impl SqliteTaskStore {
         )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let mut found = None;
-        for (kind, name, slice) in write_scope::keys(writes) {
-            if kind != "asset" {
-                return Err(Rejection::Invalid.into());
-            }
-            let row = tx
-                .query_row(
-                    "SELECT a.run, a.revision, a.task, g.attempt, a.state, i.state
-                     FROM once_guard g JOIN attempt a ON a.id = g.attempt
-                     JOIN invocation i ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)
-                     WHERE g.asset = ?1 AND (g.slice = ?2 OR g.slice = '' OR ?2 = '')
-                     ORDER BY g.asset, g.slice LIMIT 1",
-                    params![name, slice],
-                    |row| {
-                        Ok((
-                            read_id(row)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, String>(5)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            if let Some(row) = row {
-                found = Some(row);
-                break;
-            }
-        }
-        let scope = match found {
-            None => ScheduledOnceScope::Open,
-            Some((invocation, attempt, attempt_state, state)) => {
-                let state = match (state.as_str(), attempt_state.as_str()) {
-                    ("accepted", _) => RetainedOnceState::Accepted,
-                    ("claimed", "dispatch") => RetainedOnceState::Running,
-                    ("held" | "cancel_held", _) if released_without_repeat(&tx, &invocation)? => {
-                        RetainedOnceState::Released
-                    }
-                    ("held" | "cancel_held", _) => RetainedOnceState::Held,
-                    _ => return Err(CommandError::Format),
-                };
-                ScheduledOnceScope::Retained {
-                    invocation,
-                    attempt,
-                    state,
-                }
-            }
-        };
+        let scope = retained_scope(&tx, writes)?;
         tx.commit()?;
         Ok(scope)
     }
@@ -220,6 +174,140 @@ impl SqliteTaskStore {
             && derived.as_ref() == Some(&audit.replacement))
         .then_some(audit))
     }
+
+    /// Definitively cancel, before any dispatch, one schedule-admitted
+    /// ordinary root whose resolved once scope another invocation already
+    /// retains. Such a root can never claim: its occurrence would otherwise
+    /// keep its schedule's admission slot closed. The check and the
+    /// cancellation share one native write transaction; a root that was ever
+    /// claimed, is not bound to exactly `writes`, or whose scope is open or
+    /// retained only by itself, is refused.
+    /// An exact replay of a completed cancellation returns the same blocker.
+    pub fn cancel_scheduled_once_conflict(
+        &mut self,
+        invocation: &Invocation,
+        writes: &WriteSet,
+    ) -> Result<ScheduledOnceScope> {
+        let id = &invocation.id;
+        require(
+            invocation.is_valid()
+                && id.run.starts_with(TRIGGER_RUN_PREFIX)
+                && writes.namespace().as_str() == self.deployment.namespace
+                && OnceAdmission::for_writes(writes).is_ok(),
+        )?;
+        self.write(|tx, _| {
+            let stored = read_invocation(tx, id)?.ok_or(Rejection::Stale)?;
+            if stored.invocation != *invocation || !schedule_root(tx, id)? {
+                return Err(Rejection::Conflict.into());
+            }
+            // The root's own once declaration must already be bound, so the
+            // cancelled root durably records the scope that refused it.
+            let (once_only, gated): (bool, bool) = tx.query_row(
+                "SELECT once_only, gated_dispatch FROM invocation
+                 WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if !once_only || gated || !write_scope::matches_declaration(tx, id, Some(writes))? {
+                return Err(Rejection::Conflict.into());
+            }
+            let blocker = retained_scope(tx, writes)?;
+            match &blocker {
+                ScheduledOnceScope::Retained { invocation, .. } if invocation != id => (),
+                _ => return Err(Rejection::Conflict.into()),
+            }
+            let attempts: i64 = tx.query_row(
+                "SELECT count(*) FROM attempt WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task],
+                |row| row.get(0),
+            )?;
+            match (stored.state.as_str(), stored.epoch, attempts) {
+                ("cancelled", 0, 0) => Ok(blocker),
+                ("ready", 0, 0) => {
+                    if tx.execute(
+                        "UPDATE invocation SET state = 'cancelled'
+                         WHERE (run, revision, task) = (?1, ?2, ?3) AND state = 'ready' AND epoch = 0",
+                        params![id.run, id.revision, id.task],
+                    )? != 1
+                    {
+                        return Err(CommandError::Format);
+                    }
+                    Ok(blocker)
+                }
+                _ => Err(Rejection::Conflict.into()),
+            }
+        })
+    }
+
+    /// Whether this schedule-admitted root was cancelled before any dispatch.
+    pub fn scheduled_root_cancelled(&self, id: &InvocationId) -> Result<bool> {
+        require(id.is_valid() && id.run.starts_with(TRIGGER_RUN_PREFIX))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let cancelled = tx
+            .query_row(
+                "SELECT state = 'cancelled' AND epoch = 0
+                 FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        tx.commit()?;
+        Ok(cancelled)
+    }
+}
+
+/// The first retained once admission overlapping `writes`, in canonical order.
+fn retained_scope(tx: &Connection, writes: &WriteSet) -> Result<ScheduledOnceScope> {
+    let mut found = None;
+    for (kind, name, slice) in write_scope::keys(writes) {
+        if kind != "asset" {
+            return Err(Rejection::Invalid.into());
+        }
+        let row = tx
+            .query_row(
+                "SELECT a.run, a.revision, a.task, g.attempt, a.state, i.state
+                 FROM once_guard g JOIN attempt a ON a.id = g.attempt
+                 JOIN invocation i ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)
+                 WHERE g.asset = ?1 AND (g.slice = ?2 OR g.slice = '' OR ?2 = '')
+                 ORDER BY g.asset, g.slice LIMIT 1",
+                params![name, slice],
+                |row| {
+                    Ok((
+                        read_id(row)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some(row) = row {
+            found = Some(row);
+            break;
+        }
+    }
+    let scope = match found {
+        None => ScheduledOnceScope::Open,
+        Some((invocation, attempt, attempt_state, state)) => {
+            let state = match (state.as_str(), attempt_state.as_str()) {
+                ("accepted", _) => RetainedOnceState::Accepted,
+                ("claimed", "dispatch") => RetainedOnceState::Running,
+                ("held" | "cancel_held", _) if released_without_repeat(tx, &invocation)? => {
+                    RetainedOnceState::Released
+                }
+                ("held" | "cancel_held", _) => RetainedOnceState::Held,
+                _ => return Err(CommandError::Format),
+            };
+            ScheduledOnceScope::Retained {
+                invocation,
+                attempt,
+                state,
+            }
+        }
+    };
+    Ok(scope)
 }
 
 /// A trigger run admitted by a registered ordinary daily schedule.

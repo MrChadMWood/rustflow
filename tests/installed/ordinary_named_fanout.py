@@ -516,7 +516,10 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
     invoke("recovery-validate", target, "--expect-incarnation", "stale", *storage, code=2)
     require(invoke("recovery-validate", target, *expect, *storage) == inactive,
             "exact named bytes and history did not validate")
-    invoke("recovery-activate", target, *expect, *storage, code=2)
+    # This copy stays passive: deliberate activation under a fresh incarnation
+    # is exercised by ordinary_restore_activation.py. A stale pin never activates.
+    invoke("recovery-activate", target, "--expect-incarnation", "stale", *storage, code=2)
+    require(history(target) == original, "refused activation changed the copy")
     config_data = json.loads(config.read_bytes())
     config.write_text(json.dumps(config_data | {"expected_revision": report["placement_revision"]}))
     command("refuse inactive placed named resume",
@@ -560,7 +563,7 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
         if report["tasks"]["a_left"]["status"] == "cancelled":
             mutations.extend([
                 ("crossed-slot", cross_edge),
-                ("pending", "UPDATE invocation SET state = 'ready' WHERE task = 'a_left'"),
+                ("dispatched", "UPDATE invocation SET state = 'ready', epoch = 1 WHERE task = 'a_left'"),
                 ("nonzero-cancellation", "UPDATE invocation SET epoch = 1 WHERE task = 'a_left'"),
             ])
         else:
@@ -719,8 +722,12 @@ def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None, 
     before = history(db)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
         (incarnation,) = reader.execute("SELECT incarnation FROM deployment").fetchone()
-    invoke("refuse deactivation with offline pending consumer",
-           [flow, "recovery-deactivate", "--db", db, "--expect-incarnation", incarnation], 2)
+    # A never-dispatched consumer is a recoverable cut (see
+    # ordinary_restore_activation.py); reading its status changes nothing.
+    status = invoke("recovery status with offline pending consumer",
+                    [flow, "recovery-status", "--db", db], 0)
+    require(status["incarnation"] == incarnation and status["active"] and history(db) == before,
+            "status of the pending named cut changed authority or history")
     original_receipts = native(db)
     require([row[0] for row in original_receipts] == ["consumer", "producer"],
             "offline consumer obtained a receipt")
@@ -1197,8 +1204,10 @@ def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, p
     cancel(sdk=not yaml, expected=cancelled)
     require(cut() == retained, "epoch-zero cancellation changed a fence or receipt")
     if yaml:
-        require(not invoke("pending sibling blocks recovery", [flow, "recovery-status", *storage],
-                           code=2), "incomplete graph gained passive authority")
+        # A never-dispatched sibling beside an epoch-zero cancellation is a
+        # recoverable cut; reading its status changes nothing.
+        status = json.loads(invoke("recovery status with pending sibling", [flow, "recovery-status", *storage]))
+        require(status["active"] and cut() == retained, "status of the pending cut changed it")
     for path in files:
         path.with_name(path.name + ".offline").rename(path)
     replacement = {

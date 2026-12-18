@@ -1,6 +1,7 @@
 //! Bounded selections over the existing stock schedule queue.
 use super::{
-    BINDING, NATIVE, read_evidence, read_profile, read_result, read_root, refuse_retained_once, run,
+    BINDING, NATIVE, RootAction, read_evidence, read_profile, read_result, read_root,
+    refuse_retained_once, run,
 };
 use crate::{
     private_operator_config::read_private_config,
@@ -405,7 +406,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
             request_key: occurrence.request.key,
             invocation,
         },
-        Some(python),
+        RootAction::Launch(python),
     )
 }
 

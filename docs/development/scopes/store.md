@@ -1849,6 +1849,19 @@ whose exclusion was released without repeat (`hold_release`) as settled, so
 the next occurrence can be admitted; the guard remains. Restore validation
 accepts a bound root's asset-only scopes on an ordinary schedule.
 
+The CLI checks `scheduled_once_scope` before `wake-once` and `backfill-launch`
+admit a request (`refuse_retained_once`). Admission itself does not reserve
+once scopes; the guard appears at the first claim. So another schedule can
+still claim an overlapping scope between a wake's admission and this root's
+claim. `cancel_scheduled_once_conflict` settles that root. In one write
+transaction it requires an existing schedule-admitted root bound to exactly
+the given set (`once_only`, ungated, `write_scope::matches_declaration`), at
+epoch 0 with no attempt row, whose overlapping guard belongs to another
+invocation. It then sets the state to `cancelled`, which `settled` already
+accepts as cancelled before dispatch. A cancelled root with the same blocker
+is an exact replay. `scheduled_root_cancelled` is the passive read used by
+`resolve-task`. No format change.
+
 Resolution reuses the ordinary once records. `reconcile_preview_once`
 accepts a scheduled original or its replacement in a non-preview namespace. A
 deliberate repeat must name `scheduled_replacement_id` (`trigger-repeat-v1:`
@@ -1900,6 +1913,29 @@ naming the replacement commit (`adopt`), atomically. A held replacement can be
 reconciled; that also resolves the original. Restore and open validation
 check every record, adoption and derived replacement (`validate_history`), and
 the write-scope highwater counts resolution generations.
+
+PostgreSQL mirrors this route in `flow_native_v1.once_reconciliation`
+(`flow-store-postgres/src/preview_once.sql` and `preview_once.rs`; the format
+check now also requires that table). `PostgresTasks::reconcile_preview_once`,
+`lookup_once_reconciliation`, `pending_preview_once_repeats` and
+`preview_once_replacement_inputs` use the same requests, commit and audit
+digests and denials. `record_once_recovery` submits the derived replacement
+(`prepare_replacement`, through `placement::submit_bound_any`; ordinary
+submission refuses the replacement run) and refuses it under a run-wide
+cancellation; a replacement whose run is cancelled is never reserved. Run-wide
+cancellation refuses while a replacement exists, as on SQLite. The successful
+replacement's acceptance (`checkpoint::decide`) adopts it in the same
+transaction. The expired sweep may hold a lost replacement, and a reconciled
+replacement hold also adopts into the original. Hold inspection reports an
+adopted original as complete; release history counts an adopted acceptance
+once. The local preview snapshot and ordinary input reads ignore the
+replacement run. Restore validation (`preview_once::validate_history`) checks
+every record, adoption, derived replacement and resolution generation.
+`flow resume --postgres` runs pending replacements through a writable
+`PostgresTasks` session after the exact plan comparison, and `flow rerun
+--postgres` uses `prepare_local_preview_once_selection` to refuse selections
+that would execute a once task (`PreviewRerunError::OnceOnly`). Native
+coverage: `tests/preview_once_resolution_postgres.rs`.
 
 SQLite and PostgreSQL also provide trusted `submit_gated_once` and `reserve_gated_once`.
 The reservation persists guards and the reserved gate together; only a fresh,
@@ -3142,7 +3178,13 @@ unshare --user --map-root-user --map-auto --mount --propagation private --pid --
 This mapped control uses the installed package and its Python interpreter with
 the separately built sidecar. It covers a missed-day skip, a running then held
 Python producer, a settled Python failure, and a failed prior day repaired by
-its exact preapproved scheduled Python replacement. It uses one local SQLite
+its exact preapproved scheduled Python replacement. A fifth run makes the
+prior-day root a once-only loader (`once=` keyed by `occurrence.period`). Its
+lost acknowledgement holds the scope; its relaunch and another schedule's
+`wake-once` of the same day are refused with `DAILY_TASK_ONCE_SCOPE_HELD`, and
+the merge waits. After `flow recovery reconcile-once`, the reconciled success
+satisfies the policy and the merge applies, while the other schedule's wake is
+refused with `DAILY_TASK_ONCE_SCOPE_RETAINED`. It uses one local SQLite
 workspace and does not exercise two-node scheduling or general backfills.
 
 ### Native trigger acceptance

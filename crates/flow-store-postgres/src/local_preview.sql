@@ -51,7 +51,11 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
             JOIN flow_native_v1.worker w ON w.incarnation = h.worker
             WHERE (h.run, h.revision, h.task) = (i.run, i.revision, i.task)
             AND (h.epoch > i.epoch
-                 OR ((i.retry_safe OR h.state = 'active' OR $4::bigint IS NOT NULL)
+                 -- A configured attempt that completed, or scheduled its
+                 -- retry, under an earlier incarnation before a deliberate
+                 -- restore activation stays attributed to that incarnation.
+                 OR ((i.retry_safe OR h.state = 'active'
+                      OR ($4::bigint IS NOT NULL AND h.state NOT IN ('complete', 'retry_scheduled')))
                      AND w.deployment <> $3::text)
                  OR (i.retry_safe AND h.state = 'expired'
                      AND (h.deadline_ms > $9::bigint
@@ -85,4 +89,7 @@ LEFT JOIN flow_native_v1.attempt r
     ON (r.run, r.revision, r.task, r.epoch) = (i.run, i.revision, i.task, i.epoch - 1)
 LEFT JOIN flow_native_v1.acceptance a
     ON (a.run, a.revision, a.task) = (i.run, i.revision, i.task)
+-- A derived once replacement is checked against its original's recorded
+-- deliberate repeat by the once-recovery history, not as a plan task.
+WHERE i.run <> 'local-preview-repeat-v1'
 ORDER BY i.run, i.revision, i.task LIMIT $2

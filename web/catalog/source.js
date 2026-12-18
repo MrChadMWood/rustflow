@@ -2,6 +2,7 @@
 const FORMAT = "rustflow.static-catalog/1";
 const LIMIT = 65536;
 const KINDS = ["asset", "run", "observed"];
+const READ_SCHEMA_MAJOR = "rustflow.read/1";
 const generation = s => typeof s === "string" && s.length > 0 && s.length <= 48 && !/[^a-z0-9-]/.test(s);
 export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-zA-Z0-9_.:/-]/.test(s);
 const text = s => typeof s === "string" && s.trim().length > 0 && s.length <= 2048;
@@ -377,8 +378,8 @@ function rootSchema(v) {
         && nullable(text, c.archive_watermark) && nullable(text, c.observed_watermark));
     check(list(v.archives, 32, r => reference(r, gen, "manifests", Number.MAX_SAFE_INTEGER))
         && new Set(v.archives.map(r => r.path)).size === v.archives.length);
-    check(shape(i, ...KINDS));
-    for (const kind of KINDS) {
+    const kinds = KINDS;
+    for (const kind of kinds) {
         check(list(i[kind], 32, p => shape(p, "first", "last", "ref") && entityId(p.first) && entityId(p.last)
             && p.first <= p.last && reference(p.ref, gen, "pages", LIMIT)));
         check(i[kind].every((p, k, a) => k === 0 || a[k - 1].last < p.first), "Overlapping catalog ranges");
@@ -1063,14 +1064,21 @@ function receiptDirectory(run, root, isPage) {
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
-    return catalogAt(rootSchema(await readJson(new URL("catalog-v1.json", base))), base);
+    const root = await readJson(new URL("catalog-v1.json", base));
+    if (typeof root?.schema === "string" && root.schema.startsWith("rustflow.read/")) {
+        check(root.schema === READ_SCHEMA_MAJOR,
+            "Unsupported read-model major version; republish with this RustFlow version");
+        return readModelAt(root, base);
+    }
+    return catalogAt(rootSchema(root), base);
 }
 
 function catalogAt(root, base) {
     const gen = root.generation;
     const isPage = r => reference(r, gen, "pages", LIMIT);
     const page = async (ref, type, kind) => {
-        check(KINDS.includes(kind) && isPage(ref), "Invalid catalog page reference");
+        check(KINDS.includes(kind) && isPage(ref),
+            "Invalid catalog page reference");
         const envelope = await readJson(new URL(ref.path, base), ref);
         check(shape(envelope, "format", "generation", "type", "kind", "data") && envelope.format === FORMAT
             && envelope.generation === gen && envelope.type === type && envelope.kind === kind,
@@ -1165,7 +1173,8 @@ function catalogAt(root, base) {
             const hasAttestedCapture = runField("attested_capture");
             const hasSuppliedInputs = kind === "asset" && v !== null && typeof v === "object"
                 && Object.hasOwn(v, "supplied_inputs");
-            const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
+            const fields = ["id", "label", "source_url", kind === "run" || kind === "task" ? "attempts" : "partitions", "status", "lineage"];
+            if (kind === "task") fields.push("receipt");
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
             if (hasCaptureWindow) fields.push("capture_window");
@@ -1187,7 +1196,7 @@ function catalogAt(root, base) {
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
-            check(kind === "run" ? nullable(a => list(a, 64, attempt), v.attempts)
+            check(kind === "run" || kind === "task" ? nullable(a => list(a, 64, attempt), v.attempts)
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
             if (hasTransform) {
@@ -1266,4 +1275,135 @@ function freeze(v) {
         Object.freeze(v);
     }
     return v;
+}
+
+// ---------------------------------------------------------------------------
+// Versioned read model (rustflow.read/1). Every file is a body a live
+// GET /v1/... could return. Known fields are validated strictly; unknown
+// fields are ignored (minor versions are additive). Identity, generation,
+// digests and sizes stay strict. Static paths are resolved only here.
+
+const READ_TYPES = {run: "runs", task: "invocations", asset: "assets", worker: "workers"};
+const refKind = ref => ({run: "run", invocation: "task", asset: "asset", worker: "worker"})[ref?.type];
+export const refKey = ref => ref.type === "invocation" ? ref.task : ref.id;
+export const sameRef = (a, b) => canonical(a) === canonical(b);
+const snake = s => typeof s === "string" && /^[a-z]+(_[a-z]+)*$/.test(s) && s.length <= 48;
+const instant = s => typeof s === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)
+    && !Number.isNaN(Date.parse(s));
+const obj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+const has = (v, ...keys) => obj(v) && keys.every(k => Object.hasOwn(v, k));
+
+function readRef(v, deployments) {
+    if (!has(v, "type") || typeof v.type !== "string") return false;
+    const scoped = () => typeof v.deployment === "string" && deployments.has(v.deployment);
+    switch (v.type) {
+        case "deployment": return typeof v.id === "string" && deployments.has(v.id);
+        case "run": case "attempt": case "worker": return nativeKey(v.id) && scoped();
+        case "invocation": return [v.run, v.revision, v.task].every(nativeKey) && scoped();
+        case "asset": return typeof v.id === "string" && v.id.length > 0 && v.id.length <= 256;
+        default: return false;
+    }
+}
+
+function readModelAt(top, base) {
+    const gen = top.generation;
+    const isFile = r => reference(r, gen, "pages", LIMIT);
+    check(has(top, "kind", "data") && typeof gen === "string" && generation(gen) && top.kind === "resource",
+        "Invalid read-model root");
+    const e = top.data;
+    check(has(e, "type", "id", "format", "namespace", "captured_at", "cut", "coverage", "collections", "derived")
+        && e.type === "export" && e.id === gen && has(e.format, "version") && /^1\.\d+$/.test(e.format.version)
+        && nativeKey(e.namespace) && instant(e.captured_at) && obj(e.coverage)
+        && Object.values(e.coverage).every(snake) && has(e.cut, "kind", "digest", "sources")
+        && digest(e.cut.digest) && list(e.cut.sources, 8, () => true) && e.cut.sources.length > 0,
+    "Invalid read-model export");
+    const deployments = new Set();
+    for (const s of e.cut.sources) {
+        check(has(s, "deployment", "backend", "read_cut", "captured_at", "input_route", "counts")
+            && s.deployment?.type === "deployment" && nativeKey(s.deployment.id) && !deployments.has(s.deployment.id)
+            && snake(s.backend) && digest(s.read_cut) && instant(s.captured_at) && snake(s.input_route),
+        "Invalid read-model source");
+        deployments.add(s.deployment.id);
+    }
+    const isRef = v => readRef(v, deployments);
+    check(Object.values(e.collections).every(c => has(c, "first", "total") && isFile(c.first) && uint(c.total)));
+    const index = {observed: []};
+    for (const [kind, name] of Object.entries(READ_TYPES)) {
+        const ranges = e.derived?.id_index?.[name] ?? [];
+        check(list(ranges, 4096, r => has(r, "first", "last", "ref") && typeof r.first === "string"
+            && typeof r.last === "string" && r.first <= r.last && isFile(r.ref))
+            && ranges.every((r, k) => k === 0 || ranges[k - 1].last < r.first), "Invalid derived index");
+        index[kind] = ranges;
+    }
+    const file = async (ref, kind) => {
+        check(isFile(ref), "Invalid read-model reference");
+        const body = await readJson(new URL(ref.path, base), ref);
+        check(obj(body) && body.schema === READ_SCHEMA_MAJOR && body.generation === gen && body.kind === kind,
+            "Read-model file does not match this generation");
+        return body;
+    };
+    const resource = {
+        run: v => has(v, "type", "id", "deployment", "coverage", "counts", "links") && v.type === "run"
+            && isRef({type: "run", id: v.id, deployment: v.deployment?.id}) && snake(v.coverage)
+            && isFile(v.links?.invocations),
+        invocation: v => has(v, "type", "deployment", "run", "revision", "task", "status", "epoch",
+            "accepted_attempt", "commit", "outcome_digest", "input_route", "links") && v.type === "invocation"
+            && isRef({type: "invocation", deployment: v.deployment?.id, run: v.run?.id, revision: v.revision, task: v.task})
+            && isRef(v.run) && v.run.deployment === v.deployment.id && snake(v.status) && uint(v.epoch)
+            && isRef(v.accepted_attempt) && nativeKey(v.commit) && digest(v.outcome_digest) && snake(v.input_route)
+            && ["attempts", "inputs", "materializations"].every(k => isFile(v.links?.[k])),
+        asset: v => has(v, "type", "id", "key", "partitioning", "links") && v.type === "asset" && isRef(v)
+            && (v.key === null ? v.partitioning === null && v.id.startsWith("asset_binding:")
+                : typeof v.key === "string" && v.id === v.key && has(v.partitioning, "dimensions")
+                    && list(v.partitioning.dimensions, 8, d => has(d, "name", "kind") && snake(d.name) && snake(d.kind)))
+            && isFile(v.links?.materializations),
+        worker: v => has(v, "type", "id", "deployment", "links") && v.type === "worker"
+            && isRef({type: "worker", id: v.id, deployment: v.deployment?.id}) && isFile(v.links?.attempts),
+    };
+    const row = {
+        attempts: v => has(v, "type", "id", "deployment", "invocation", "number", "status", "accepted", "worker")
+            && v.type === "attempt" && isRef({type: "attempt", id: v.id, deployment: v.deployment?.id})
+            && isRef(v.invocation) && uint(v.number) && v.number > 0 && snake(v.status)
+            && typeof v.accepted === "boolean" && (v.worker === null || isRef(v.worker)),
+        inputs: v => has(v, "type", "id", "from", "to", "layer", "evidence") && v.type === "lineage_edge"
+            && /^lineage_edge:sha256:[0-9a-f]{64}$/.test(v.id) && isRef(v.from) && isRef(v.to)
+            && snake(v.layer) && has(v.evidence, "kind") && snake(v.evidence.kind)
+            && (v.evidence.kind !== "data_input" || nativeKey(v.evidence.parameter)),
+        materializations: v => has(v, "type", "id", "asset", "partition_key", "asset_binding", "coordinate",
+            "commit", "producer", "attempt") && v.type === "materialization" && typeof v.id === "string"
+            && isRef(v.asset) && (v.partition_key === null || typeof v.partition_key === "string")
+            && isRef(v.producer) && isRef(v.attempt),
+        invocations: isRef,
+        runs: isRef,
+    };
+    return Object.freeze({
+        root: freeze({generation: gen, indexes: index, readModel: e}),
+        readModel: true,
+        async discovery(kind, position) {
+            const range = index[kind]?.[position];
+            check(range, "Invalid catalog page reference");
+            const body = await file(range.ref, "derived");
+            check(body.name === "id_index" && body.collection === READ_TYPES[kind]
+                && list(body.data, 4096, r => has(r, "key", "ref", "resource") && typeof r.key === "string"
+                    && range.first <= r.key && r.key <= range.last && isRef(r.ref) && refKind(r.ref) === kind
+                    && refKey(r.ref) === r.key && isFile(r.resource)), "Invalid derived index shard");
+            return freeze(body.data.map(r => ({id: r.key, ref: r.ref, detail: r.resource})));
+        },
+        async detail(kind, id, ref) {
+            const body = await file(ref, "resource");
+            const type = kind === "task" ? "invocation" : kind;
+            check(resource[type]?.(body.data) && refKey({...body.data, task: body.data.task}) === id,
+                "Invalid read-model resource");
+            return freeze(body.data);
+        },
+        // One page of a relation; `next` is an opaque cursor.
+        async relation(ref, relation) {
+            const body = await file(ref, "page");
+            check(body.relation === relation && has(body.page, "number", "count", "total", "next")
+                && Array.isArray(body.data) && body.data.length === body.page.count
+                && body.data.every(row[relation] ?? (() => false))
+                && (body.page.next === null || isFile(body.page.next)), "Invalid read-model page");
+            return freeze({data: body.data, next: body.page.next, total: body.page.total});
+        },
+    });
 }

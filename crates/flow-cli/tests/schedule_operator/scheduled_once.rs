@@ -416,3 +416,145 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     }
     assert_eq!(owner.loads(), 6);
 }
+
+/// The evaluation a wake accepted, recovered from its own handoff.
+fn accepted_evaluation(owner: &Owner, step: &Path) -> String {
+    owner.call("resolve", step, &[])["acceptance"]["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with scheduled once scopes"]
+fn wheel_installed_wake_refuses_once_blocked_occurrence_and_cancels_lost_race() {
+    let owner = Owner::new();
+    let first = owner.step("provision", owner.base.clone());
+    owner.call("provision-task", &first, &[]);
+    let mut wake_b = owner.base.clone();
+    wake_b["trigger"] = json!("orders-loader-wake");
+    let second = owner.step("provision-b", wake_b.clone());
+    owner.call("provision-task", &second, &[]);
+    let unbound = |trigger: &str, key: &str| {
+        SqliteTaskStore::open_read_only(&owner.db)
+            .unwrap()
+            .lookup_trigger_run(trigger, key)
+            .unwrap()
+            .is_none()
+    };
+
+    // Schedule A loads day two once.
+    let (step, wake) = owner.wake("a-day-two", owner.base.clone());
+    let (eval_a, _) = admitted(&wake, DAY_TWO);
+    let two = owner.call("launch-task", &step, &[&eval_a, DAY_TWO]);
+    assert_eq!(two["status"], "accepted", "{two}");
+    assert_eq!(owner.loads(), 1);
+
+    // Schedule B's wake accepts its evaluation, selects day two and refuses
+    // it before admission; a repeated wake refuses it again.
+    let mut steps = vec![];
+    for name in ["b-day-two", "b-day-two-again"] {
+        let step = owner.step(name, wake_b.clone());
+        assert_eq!(
+            owner.refused("wake-once", &step, &[]),
+            "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+        );
+        assert!(unbound("orders-loader-wake", DAY_TWO), "{name} admitted");
+        steps.push(step);
+    }
+    // The owner settles the refused occurrence with an explicit skip; the
+    // schedule then admits and loads its next day.
+    let eval_b = accepted_evaluation(&owner, &steps[0]);
+    let step = &steps[1];
+    let reason = "Day two was loaded once by orders-loader";
+    let skipped = owner.call("skip-task", step, &[&eval_b, DAY_TWO, "--reason", reason]);
+    assert_eq!(skipped["status"], "skipped", "{skipped}");
+    let (step, wake) = owner.wake("b-day-three", wake_b.clone());
+    let (eval, _) = admitted(&wake, DAY_THREE);
+    let three = owner.call("launch-task", &step, &[&eval, DAY_THREE]);
+    assert_eq!(three["status"], "accepted", "{three}");
+    assert_eq!(owner.loads(), 2);
+
+    // Schedule A now refuses day three, which B retains.
+    let step = owner.step("a-day-three", owner.base.clone());
+    assert_eq!(
+        owner.refused("wake-once", &step, &[]),
+        "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+    );
+    assert!(unbound(TRIGGER, DAY_THREE));
+    owner.call(
+        "skip-task",
+        &step,
+        &[
+            &eval_a,
+            DAY_THREE,
+            "--reason",
+            "Loaded once by orders-loader-wake",
+        ],
+    );
+
+    // Lost race: A admits day four while its scope is open, then B admits
+    // and loads day four first. A's admitted root can never claim.
+    let (a_four, wake) = owner.wake("a-day-four", owner.base.clone());
+    let (eval_a4, id_a4) = admitted(&wake, DAY_FOUR);
+    let (step, wake) = owner.wake("b-day-four", wake_b.clone());
+    let (eval, id_b4) = admitted(&wake, DAY_FOUR);
+    let four = owner.call("launch-task", &step, &[&eval, DAY_FOUR]);
+    assert_eq!(four["status"], "accepted", "{four}");
+    assert_eq!(owner.loads(), 3);
+    assert_eq!(
+        owner.refused("launch-task", &a_four, &[&eval_a4, DAY_FOUR]),
+        "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+    );
+    let (_, waiting) = owner.wake("a-waiting", owner.base.clone());
+    assert_eq!(waiting["status"], "waiting", "{waiting}");
+    assert_eq!(waiting["selected"]["request_key"], DAY_FIVE);
+    assert_eq!(
+        owner.call("resolve-task", &a_four, &[&eval_a4, DAY_FOUR])["status"],
+        "inconclusive"
+    );
+
+    // The explicit cancellation settles it before dispatch and names the
+    // retaining invocation; replay and resolution report the same result.
+    let cancelled = owner.call("cancel-task", &a_four, &[&eval_a4, DAY_FOUR]);
+    assert_eq!(
+        cancelled["status"], "cancelled_before_dispatch",
+        "{cancelled}"
+    );
+    assert_eq!(cancelled["invocation"], json!(id_a4));
+    assert_eq!(cancelled["retained_by"]["invocation"], json!(id_b4));
+    assert_eq!(cancelled["retained_by"]["state"], "accepted");
+    assert_eq!(
+        cancelled["once"]["scopes"],
+        json!([{"asset":"warehouse:orders","partition":"day-4"}])
+    );
+    assert_eq!(
+        owner.call("cancel-task", &a_four, &[&eval_a4, DAY_FOUR]),
+        cancelled
+    );
+    assert_eq!(
+        owner.call("resolve-task", &a_four, &[&eval_a4, DAY_FOUR]),
+        cancelled
+    );
+    assert_eq!(
+        owner.refused("launch-task", &a_four, &[&eval_a4, DAY_FOUR]),
+        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+    );
+    assert_eq!(owner.loads(), 3);
+
+    // The schedule moves on. A root with an open scope, or one already
+    // accepted, is not cancellable.
+    let (step, wake) = owner.wake("a-day-five", owner.base.clone());
+    let (eval, _) = admitted(&wake, DAY_FIVE);
+    assert_eq!(
+        owner.refused("cancel-task", &step, &[&eval, DAY_FIVE]),
+        "flow-local: DAILY_TASK_NOT_CANCELLABLE"
+    );
+    let five = owner.call("launch-task", &step, &[&eval, DAY_FIVE]);
+    assert_eq!(five["status"], "accepted", "{five}");
+    assert_eq!(
+        owner.refused("cancel-task", &step, &[&eval, DAY_FIVE]),
+        "flow-local: DAILY_TASK_NOT_CANCELLABLE"
+    );
+    assert_eq!(owner.loads(), 4);
+}

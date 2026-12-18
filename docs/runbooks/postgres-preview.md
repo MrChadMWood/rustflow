@@ -476,8 +476,10 @@ placement file. It does not change SQL history or overwrite occupied corrupt
 bytes. Restore and passive copy support configured built-in JSON only; they
 refuse pickle and custom objects. Settled configured JSON also supports
 [passive validation of an offline database load](ordinary-recovery.md#passive-validation-of-configured-postgresql-json).
-This configured route excludes activation of a loaded database, linked
-execution, and shared storage other than the versioned S3 store below.
+A validated load can be
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut)
+to run its never-dispatched tasks. This configured route excludes linked
+execution and shared storage other than the versioned S3 store below.
 
 ## Share managed objects through a versioned S3 bucket
 
@@ -1497,7 +1499,9 @@ python3 -B tests/installed/backend_parity.py "$wheel" --concurrent-kill
 
 The first command runs the same ordinary scenarios through the public CLI on a
 fresh SQLite database and on a fresh database of one disposable PostgreSQL 16
-server. It compares each step's exit code, report or acknowledgement,
+server. The server runs as the invoking user behind an owner-private (0700)
+socket directory, as `flow recovery --postgres-socket` owner commands
+require. It compares each step's exit code, report or acknowledgement,
 refusal diagnostic, body effects and durable attempts and acceptances. It
 replaces worker, commit, incarnation and wall-clock identities with
 placeholders. The scenarios cover:
@@ -1514,7 +1518,14 @@ placeholders. The scenarios cover:
 - built-in JSON, trusted pickle and packaged custom codec objects without
   placement, trusted pickle under configured placement, named JSON outputs,
   placement routes and an asset materialization;
-- a declared once-only scope that is held after loss and never repeated.
+- a declared once-only scope that is held after loss and never repeated;
+- manual resolution of held once tasks through `flow recovery
+  --postgres-socket` on an owner-private socket: a reconciled result,
+  a recorded deliberate repeat whose replacement `flow resume` runs once and
+  the original adopts, a lost replacement that is reconciled, an exclusion
+  release that keeps the once admission, a run-wide cancellation refused
+  after a recorded repeat, and a rerun that refuses once selections while an
+  unrelated task reruns.
 
 An unconfigured scalar worker keeps its renewal and acceptance owners after a
 lost body whose renewals were acknowledged, or after a definitive stale
@@ -1561,6 +1572,20 @@ server. That route is verified in isolated-host emulation
 profiles see [local placement](ordinary-placement.md). This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems. It covers only a slice of R32-M2-02.
+
+## Publish every run of several databases as one catalog
+
+`flow catalog export-workspace-postgres DIRECTORY PROFILE [PROFILE ...]`
+reads every accepted run of up to eight dedicated databases of one workspace
+(for example a database of operator-approved runs, a stock run and a
+materialization chain), each through its SELECT-only Unix-socket reader in one
+`REPEATABLE READ` read-only snapshot, and seals one static generation. Each
+profile has exactly `version`, `socket_dir`, `socket_owner_uid`, `port`,
+`database`, `reader_role`, `namespace` and `deployment_incarnation`. Lineage
+edges are the retained predecessor lists (`declared`, not proof of reads);
+accepted materializations are identified by native asset binding. The export
+is the versioned `rustflow.read/1` read model. See
+the repository's `web/catalog/README.md` (section `from-one-postgresql-deployment`).
 
 ## Publish exact local ordered merge evidence
 

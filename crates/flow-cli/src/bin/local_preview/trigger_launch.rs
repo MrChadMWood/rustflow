@@ -247,6 +247,26 @@ impl ResolvedRoot<'_> {
         self.once.as_ref()
     }
 
+    /// Cancel this never-claimed root before dispatch when another
+    /// invocation already retains its resolved once scope. Only the native
+    /// transaction decides; a root without once scopes cannot use this.
+    pub(crate) fn cancel_once_conflict(
+        &self,
+        store: &mut SqliteTaskStore,
+    ) -> std::result::Result<
+        flow_store::native_task::ScheduledOnceScope,
+        flow_store::native_task::CommandError,
+    > {
+        use flow_model::native_task::Rejection;
+        let writes = self.once.as_ref().ok_or(Rejection::Invalid)?;
+        if store.deployment() != &self.deployment {
+            return Err(Rejection::Conflict.into());
+        }
+        // Binding grants nothing and is an exact replay when already bound.
+        store.bind_scheduled_once(&self.invocation, writes)?;
+        store.cancel_scheduled_once_conflict(&self.invocation, writes)
+    }
+
     pub(crate) fn prepare_attempt(
         &self,
         store: &mut SqliteTaskStore,

@@ -291,6 +291,22 @@ def main(argv=None):
     export_capture.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_capture.add_argument("run", metavar="RUN", help="exact retained consumer run")
     export_capture.add_argument("--pins", metavar="PROFILE", required=True)
+    export_workspace = catalog_commands.add_parser(
+        "export-workspace",
+        help="publish every accepted run of up to eight native SQLite databases as one catalog",
+        allow_abbrev=False,
+    )
+    export_workspace.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
+    export_workspace.add_argument("dbs", metavar="DB", nargs="+", help="owner-private native SQLite database")
+    export_workspace_postgres = catalog_commands.add_parser(
+        "export-workspace-postgres",
+        help="publish every accepted run of up to eight dedicated PostgreSQL deployments as one catalog",
+        allow_abbrev=False,
+    )
+    export_workspace_postgres.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
+    export_workspace_postgres.add_argument(
+        "profiles", metavar="PROFILE", nargs="+", help="owner-private reader profile"
+    )
     check_sqlite = catalog_commands.add_parser(
         "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
     )
@@ -1132,6 +1148,7 @@ def main(argv=None):
         ("resolve", "read exact results from the original handoff"),
         ("launch-task", "claim and execute the exact admitted ordinary root once"),
         ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
+        ("cancel-task", "cancel an admitted, never-claimed root whose once scope another run retains"),
         ("backfill-select", "seal exact retained ordinary or stock orders capture occurrences"),
         ("backfill-inspect", "read a sealed selection and its original occurrence results"),
         ("backfill-launch", "admit and launch one selected occurrence"),
@@ -1142,7 +1159,7 @@ def main(argv=None):
         operation.add_argument(
             "profile", metavar="PROFILE", help="absolute owner-private profile path"
         )
-        if verb in ("inspect", "launch-task", "resolve-task", "skip-task"):
+        if verb in ("inspect", "launch-task", "resolve-task", "cancel-task", "skip-task"):
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("request_key", metavar="REQUEST_KEY")
         elif verb in ("inspect-day", "inspect-hour"):
@@ -1607,7 +1624,9 @@ def main(argv=None):
             request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
-            if options.operation in ("inspect", "launch-task", "resolve-task", "skip-task"):
+            if options.operation in (
+                "inspect", "launch-task", "resolve-task", "cancel-task", "skip-task",
+            ):
                 args.extend((options.evaluation_id, options.request_key))
             elif options.operation in ("inspect-day", "inspect-hour"):
                 args.extend((options.evaluation_id, str(options.period)))
@@ -1635,6 +1654,20 @@ def main(argv=None):
             if options.attested_capture_pins is not None:
                 args.extend(("--attested-capture-pins", options.attested_capture_pins))
             request = args, None
+        elif options.command == "catalog" and options.operation == "export-workspace":
+            if len(options.dbs) > 8:
+                export_workspace.error("select at most eight native SQLite databases")
+            request = [
+                "__catalog_export_workspace_sqlite", os.path.abspath(options.directory),
+                *(os.path.abspath(db) for db in options.dbs),
+            ], None
+        elif options.command == "catalog" and options.operation == "export-workspace-postgres":
+            if len(options.profiles) > 8:
+                export_workspace_postgres.error("select at most eight PostgreSQL reader profiles")
+            request = [
+                "__catalog_export_workspace_postgres", os.path.abspath(options.directory),
+                *(os.path.abspath(profile) for profile in options.profiles),
+            ], None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [
                 "__catalog_check_sqlite",

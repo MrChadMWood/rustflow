@@ -493,6 +493,7 @@ JOURNEYS = (
                     "ordinary_multi_repair",
                     "ordinary_recovery",
                     "ordinary_placed_json_recovery",
+                    "ordinary_restore_activation",
                     "ordinary_placed_upstream",
                     "ordinary_artifact_recompute",
                     "ordinary_artifact_restore",
@@ -546,6 +547,7 @@ JOURNEYS = (
                     "ordinary_asset_selection",
                     "ordinary_multi_repair",
                     "ordinary_recovery",
+                    "ordinary_restore_activation",
                     "ordinary_placement",
                     "ordinary_worker_registration",
                     "ordinary_yaml_json",
@@ -1300,6 +1302,10 @@ class Gate:
                         log,
                     )
                     self.command(
+                        (browser, "-B", catalog / "workspace_browser_test.py", flow),
+                        log,
+                    )
+                    self.command(
                         (browser, "-B", catalog / "installed_observed_transform_browser_test.py", flow),
                         log,
                     )
@@ -1416,6 +1422,10 @@ class Gate:
                         )
                         self.command(
                             (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel, "--worked-case"),
+                            log,
+                        )
+                        self.command(
+                            (browser, "-B", catalog / "workspace_postgres_browser_test.py", wheel),
                             log,
                         )
                         self.command(

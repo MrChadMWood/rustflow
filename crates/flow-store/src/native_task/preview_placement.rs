@@ -316,7 +316,10 @@ impl SqliteTaskStore {
                     deployment,
                     slot,
                     snapshot.registration_runtimes.get(slot),
-                    &flow_model::native_lifecycle::WorkerHost::detect_slot(index, snapshot.workers.len()),
+                    &flow_model::native_lifecycle::WorkerHost::detect_slot(
+                        index,
+                        snapshot.workers.len(),
+                    ),
                 )?;
                 policy.workers.insert(incarnation.clone(), facts.clone());
                 incarnations.insert(slot.clone(), incarnation);

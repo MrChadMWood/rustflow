@@ -1618,17 +1618,18 @@ struct WireError {
 impl WireReport {
     /// The stored report. Failure text is kept only for an attempt that did
     /// not finish, and always passes the redaction rule first.
-    pub(super) fn attempt_report(&self, failed: bool) -> flow_model::native_lifecycle::AttemptReport {
+    pub(super) fn attempt_report(
+        &self,
+        failed: bool,
+    ) -> flow_model::native_lifecycle::AttemptReport {
         flow_model::native_lifecycle::AttemptReport {
             started_at_ms: Some(self.started_at_ms),
             finished_at_ms: Some(self.finished_at_ms),
             cpu_ms: self.cpu_ms,
             peak_rss_bytes: self.peak_rss_bytes,
-            failure_message: self
-                .error
-                .as_ref()
-                .filter(|_| failed)
-                .map(|error| flow_model::native_lifecycle::redact_failure(&error.class, &error.message)),
+            failure_message: self.error.as_ref().filter(|_| failed).map(|error| {
+                flow_model::native_lifecycle::redact_failure(&error.class, &error.message)
+            }),
         }
     }
 }

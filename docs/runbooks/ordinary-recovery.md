@@ -2,17 +2,20 @@
 
 Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
-targets and bounded local artifacts. Settled configured JSON and trusted
-pickle graphs and settled ordinary named-output graphs support passive copy and
-validation on SQLite, as does the bounded typed manual orders capture below.
-Configured JSON, including settled configured named JSON, also supports
-passive validation of an offline dump/load on local PostgreSQL.
-Settled unconfigured linked JSON also supports passive PostgreSQL validation,
-and a settled [selected named-slot consumer](#passive-copy-of-a-settled-sqlite-linked-named-consumer)
-supports passive SQLite copy and validation. Settled scalar checkpoints support inactive
-copies under fresh incarnations on both stores, as do unconfigured stock
-named JSON pairs and fanout on dedicated PostgreSQL. Remote workers, S3, high availability
-and protected-operation reconciliation are outside this runbook.
+targets and bounded local artifacts. It also covers local JSON object cuts:
+unconfigured managed JSON, configured JSON (and explicitly trusted pickle on
+SQLite) and stock named-output graphs. On both stores such a cut can be
+restored inactive, verified and then
+[deliberately activated under a fresh incarnation](#activate-a-restored-json-object-cut)
+to run its queued work. Settled scalar checkpoints support inactive copies
+under fresh incarnations on both stores. Settled unconfigured linked JSON
+supports passive PostgreSQL validation, a settled
+[selected named-slot consumer](#passive-copy-of-a-settled-sqlite-linked-named-consumer)
+supports passive SQLite copy and validation, and so does the bounded typed
+manual orders capture below. These, scalar cutoff graphs, ordered sensor
+copies and owner-attested capture remain passive-only. Remote workers, S3,
+high availability and protected-operation reconciliation are outside this
+runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
 and isolate any old workers. Deactivation fences database writes; it does not
@@ -135,7 +138,13 @@ stale attempt or generation, a failed task or a hold with a recorded
 deliberate repeat is `ONCE_RECONCILE_DENIED` without a record. After
 `ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY` read `once-reconciliation` before
 acting. The SDK equivalents are `reconcile_once` (raising
-`OnceReconcileUnknown`) and `once_reconciliation_history`.
+`OnceReconcileUnknown`) and `once_reconciliation_history`. On PostgreSQL
+replace `"$DB"` with `--postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE"`
+(an owner-private socket, as for
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat));
+the `once-reconciliation` read then also takes `"$NAMESPACE" "$INCARNATION"`
+before the invocation, and `flow resume dag.py --postgres` continues the run.
+The SDK functions take a `PostgresRecoverySocket` in place of the path.
 
 **Deliberately retry it.** Record one deliberate repeat with
 `flow recovery repeat-once` (next sections), naming the derived replacement
@@ -157,16 +166,14 @@ cannot be reconciled or repeated: accepted outcomes are immutable.
 The admission belongs to the database. A new `flow run` against the same
 database is refused, but a different database is a separate deployment and
 does not see the hold. Keep one authoritative database per protected target.
-The declaration requires an unconfigured scalar SQLite `run`, `resume` or
-`rerun`, or an unconfigured scalar PostgreSQL `run` or `resume`. On
-PostgreSQL the admission, hold on loss, refusal of an automatic repeat and
-exact resume comparison behave as on SQLite. The native PostgreSQL store
-releases such a hold's exclusion without repeat and keeps its once guards;
-the installed
-[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat)
-command is not separately verified for these holds. `reconcile-once`, running a recorded `repeat-once`
-replacement on `flow resume`, and `flow rerun` are SQLite-only; on
-PostgreSQL a held once task stays held. Configured placement, managed outputs, artifacts,
+The declaration requires an unconfigured scalar `run`, `resume` or `rerun`
+on SQLite or dedicated Unix-socket PostgreSQL. On PostgreSQL the admission,
+hold on loss, refusal of an automatic repeat, exact resume comparison,
+`reconcile-once`, a recorded `repeat-once` replacement run by `flow resume
+--postgres` and adopted on success, a lost replacement's reconciliation,
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat),
+run-wide cancellation and `flow rerun --postgres` of unaffected tasks behave
+as on SQLite, with the same denial codes and records. Configured placement, managed outputs, artifacts,
 named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.
@@ -204,12 +211,30 @@ the scopes and records the once admission, as on the unconfigured route.
   automatically, including by a new schedule or an edited plan. A
   `backfill-launch` checks this before admitting the selected day, so the
   selection can `backfill-skip` that day and continue with the other days.
-- `wake-once` admits an occurrence without reading the plan, so it cannot
-  check the scope first. If that occurrence's scope is already retained by
-  another root, `launch-task` refuses it, it stays admitted, and later
-  occurrences of that schedule wait behind it. No command settles such an
-  occurrence. When a schedule's days may overlap scopes that are already
-  retained, use a backfill selection instead; it checks before admitting.
+- `wake-once` makes the same check before it admits the selected occurrence
+  and refuses with `DAILY_TASK_ONCE_SCOPE_HELD` or
+  `DAILY_TASK_ONCE_SCOPE_RETAINED`. The wake's evaluation is still accepted;
+  nothing is admitted. The occurrence stays queued and later days of that
+  schedule wait behind it. Settle a retained scope with
+  `flow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`.
+  For a held scope, wait for its resolution first; every resolution leaves
+  the scope retained, so the occurrence is then skipped the same way.
+- Another root can still claim the scope after a wake admitted this
+  occurrence but before its `launch-task` claimed it. `launch-task` then
+  refuses with `DAILY_TASK_ONCE_SCOPE_RETAINED` (or `_HELD`), and the admitted
+  root keeps its schedule's later days waiting.
+  `flow schedule cancel-task PROFILE EVALUATION_ID REQUEST_KEY` settles it.
+  In one native transaction it checks that the root is bound to its resolved
+  scopes, was never claimed, and that another invocation retains an
+  overlapping scope, then cancels it before dispatch. It reports
+  `cancelled_before_dispatch` with `retained_by` (that invocation, its attempt
+  and `running`, `held`, `released_without_repeat` or `accepted`) and the
+  resolved `once.scopes`. A replay, and `resolve-task` afterwards, report the
+  same result; `launch-task` refuses with `DAILY_TASK_NOT_CLAIMABLE`. The
+  schedule then admits its next occurrence. Any other root, including one
+  with an open scope, one already claimed or held, and an accepted one, is
+  refused with `DAILY_TASK_NOT_CANCELLABLE` and is unchanged. `backfill-launch`
+  admits and claims in one command; `cancel-task` reads only wake handoffs.
 - `resolve-task` reports `held` with the hold's `attempt`, `epoch` and
   `generation`, the resolved `once.scopes`, and the derived
   `once.repeat_replacement` selector.
@@ -373,12 +398,13 @@ flow recovery-status --db recovered.sqlite
 
 ### Passive copy of configured SQLite objects
 
-For an ordinary Python or YAML graph with configured placement and built-in
+For an ordinary Python or YAML graph, configured or not, with built-in
 JSON v1 or explicitly trusted pickle v1,
-each invocation must have a terminal accepted receipt or a native
-cancellation before dispatch (epoch zero, with no attempt or receipt).
-Stop the runner before fencing the source. A live or uncertain attempt,
-waiting retry, or queued task makes this recovery route refuse. Completed
+each invocation must have a terminal accepted receipt, a native
+cancellation before dispatch (epoch zero, with no attempt or receipt), or
+be queued and never dispatched (epoch zero, with no attempt or receipt).
+Stop the runner before fencing the source. A live or uncertain attempt
+or a waiting retry makes this recovery route refuse. Completed
 retry history is retained, including its original eligibility and attempt
 identities. Inspection continues to show the cancelled member without
 granting it a dispatch.
@@ -399,14 +425,16 @@ and exact artifact references. Authoring files and Python decoder packages are
 not needed: recovery does not import task code or decode objects. A missing,
 corrupt, or substituted object prevents publication or validation. The copied
 database retains the original incarnation, receipts, and placement history and
-stays inactive. It grants no activation or resume authority. Keep the original
-CAS separately; the copy contains only SQLite metadata.
+stays inactive, and neither it nor the fenced source can resume. Continue
+only by [activating the copy](#activate-a-restored-json-object-cut). Keep the
+original CAS separately; the copy contains only SQLite metadata.
 
 ### Passive copy of a settled SQLite named pair
 
 An [ordinary named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
 authored in Python or [YAML](ordinary-yaml.md#pass-one-slot-from-two-required-outputs),
-can be retained after the producer and its one or two scalar consumers have all succeeded.
+can be retained after the producer has succeeded and each of its one or two
+scalar consumers has succeeded or is still queued and never dispatched.
 Stop the runner, then use the same `recovery-status`, `recovery-deactivate`,
 `recovery-copy`, and `recovery-validate` commands as above. Supply the
 original `--artifact-root` to copy and validation. The destination must be
@@ -416,8 +444,8 @@ The copy keeps the original inactive incarnation, immutable plan, and exact
 producer and each consumer's receipt. Copy and validation verify **both** required
 objects against their retained codec bounds and artifact references, including
 any slot the consumers did not select. Missing, corrupt, or crossed evidence
-prevents a copy from being published. Queued, held, cancelled, or failed
-named tasks make the graph ineligible.
+prevents a copy from being published. Dispatched-but-unsettled, held,
+cancelled, or failed named tasks make the graph ineligible.
 
 If you have an exact backup for a missing slot, use
 [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
@@ -426,20 +454,22 @@ before retrying an unconfigured copy.
 Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
-separately. Activation and resume on either inactive database are refused.
+separately. Resume on either inactive database is refused; to continue the
+copy, [activate it](#activate-a-restored-json-object-cut).
 
 ### Passive recovery of configured named JSON
 
 On stock SQLite and dedicated Unix-socket PostgreSQL, one configured stock
 producer with two required JSON slots and one or two scalar consumers is
-eligible after all tasks succeed. A fanout is also eligible if exactly one
+eligible after the producer succeeds and each consumer has succeeded or is
+still queued and never dispatched. A fanout is also eligible if exactly one
 consumer was [cancelled before dispatch](ordinary-cancel.md#configured-stock-named-json-consumers)
 at epoch zero with no attempt or receipt, and the producer and independent
 sibling both succeeded. This includes a sibling that completed under an exact
 replacement policy. Status, deactivation and validation match each original
 attempt to its admission policy and worker registration, and check each
-consumer's binding to its selected producer slot. Pending, held, failed,
-crossed, damaged, or any other cancellation history is refused.
+consumer's binding to its selected producer slot. Dispatched-but-unsettled,
+held, failed, crossed, damaged, or any other cancellation history is refused.
 
 On SQLite, use the named copy commands above. On PostgreSQL, follow the
 [configured offline dump and load](#passive-validation-of-configured-postgresql-json)
@@ -452,7 +482,9 @@ After verification, `flow inspect` can read either backend's inactive copy
 with source, placement file and CAS offline. The copy retains the original
 inactive incarnation, producer bundle, successful consumer receipts, and the
 policy and admission history. A cancelled consumer remains cancelled with no
-attempt or receipt. Activation, ordinary resume, and linked resume are refused.
+attempt or receipt. Ordinary and linked resume of the inactive copy are
+refused; [activation](#activate-a-restored-json-object-cut) is the only way
+to continue it.
 
 ### Passive copy of a settled SQLite linked named consumer
 
@@ -599,7 +631,8 @@ preserving the original hold and receipts.
 
 This route takes one unconfigured stock producer with two required JSON v1
 outputs and one or two scalar consumers, each bound to one exact producer
-slot. The producer and every consumer must have succeeded. Stop and
+slot. The producer must have succeeded, and each consumer must have
+succeeded or still be queued without a dispatch. Stop and
 isolate the runner and old workers, then get the source identity with
 `recovery-status` and deactivate it with `recovery-deactivate --postgres
 --expect-incarnation "$old"`. Keep the original fenced. Dump and load the
@@ -624,7 +657,9 @@ work with the original database, authoring files, and CAS offline. Missing,
 corrupt, or invalid CAS entries, pending, failed, or held work, crossed
 history, and a second rekey are refused. After an ambiguous copy
 acknowledgement, inspect the loaded database's status before taking further
-action. The copy admits no resume, activation, or external replay.
+action. The staged copy admits no resume or external replay until it is
+[activated](#activate-a-restored-json-object-cut) under its expected
+incarnation.
 
 ### Passive validation of settled scalar cutoffs
 
@@ -657,9 +692,10 @@ and a different server clock must not make expired work runnable again.
 
 This option is for stock built-in JSON v1 on a dedicated Unix-socket
 PostgreSQL database with its exact same-host CAS. Stop the runner first.
-Each invocation must have a terminal accepted receipt or a native
-cancellation before dispatch (epoch zero, with no attempt or receipt).
-Live or unresolved attempts, queued work and waiting retries refuse.
+Each invocation must have a terminal accepted receipt, a native
+cancellation before dispatch (epoch zero, with no attempt or receipt), or
+be queued and never dispatched. The same applies to an unconfigured managed
+JSON graph. Live or unresolved attempts and waiting retries refuse.
 A completed retry retains its schedule and both admitted fences.
 
 On the **source**, use `flow recovery-status --postgres` to get the original
@@ -680,9 +716,9 @@ checks the retained graph, retry history and receipts, and verifies exact
 referenced JSON bytes. It requires neither the Python source nor the placement
 file. Keep the CAS immutable and retained through validation. The dump does
 not include CAS bytes, and a missing or corrupt object refuses validation.
-The load keeps the original incarnation and remains inactive;
-`recovery-activate` refuses it. Neither the source nor the loaded copy can run
-more tasks through this passive workflow.
+The load keeps the original incarnation and remains inactive. Neither the
+source nor the loaded copy can run more tasks until the copy is
+[deliberately activated](#activate-a-restored-json-object-cut).
 
 For SELECT-only validation of configured, linked, or named PostgreSQL JSON
 copies, grant the reviewed login `CONNECT` to the copy, `USAGE` on
@@ -779,6 +815,59 @@ to the original deployment. `recovery-activate` and `resume` refuse the copy.
 An accepted continuation establishes a native outcome; it does not attest
 that an external operation finished or that a prior process stopped.
 
+## Activate a restored JSON object cut
+
+A restored local JSON object cut can be activated deliberately to run its
+queued work. This covers unconfigured managed JSON (and trusted pickle on
+SQLite), configured JSON, and stock named-output graphs, configured or not,
+on SQLite and dedicated Unix-socket PostgreSQL. Every task must be accepted,
+cancelled before dispatch, or queued and never dispatched, as described in
+the passive sections above. First fence the source, copy or load it, and
+validate the inactive copy with the original CAS:
+
+```sh
+# SQLite: the copy keeps the original inactive incarnation.
+flow recovery-activate --db retained.sqlite --expect-incarnation "$old" \
+  --artifact-root /absolute/private/cas
+# PostgreSQL configured or managed JSON: the DSN selects the loaded database.
+flow recovery-activate --postgres --expect-incarnation "$old" \
+  --artifact-root /absolute/private/cas
+# PostgreSQL unconfigured named JSON: activate the staged recovery-copy.
+flow recovery-activate --postgres --expect-incarnation "$fresh" \
+  --artifact-root /absolute/private/cas
+flow recovery-status --db retained.sqlite   # or --postgres
+```
+
+Under the deployment lock, activation rechecks the retained history and
+verifies every accepted object reference by its digest, including unselected
+named slots. It then records a new, never-used incarnation in the deployment
+history and returns it. A missing or corrupt object, an active database, or a
+wrong expected incarnation refuses and changes nothing. Repeating activation
+refuses because the expected incarnation is no longer current.
+
+Activation keeps the namespace, plan, receipts, object references, placement
+and retry history. Each historical attempt and worker registration stays
+attributed to the incarnation that admitted it. Old workers do not regain
+authority: their registrations are history only, and a claim or completion
+under an earlier incarnation is refused as stale. Keep old runners stopped and
+isolated anyway; activation does not prove that a previous process has exited.
+
+Continue with `flow resume` and the exact source, `--yaml` manifest when
+applicable, and the same `--artifact-root`. For a configured graph, supply a
+replacement placement with `expected_revision` set to the retained revision.
+Only the queued tasks run. They read the retained accepted objects and
+register new workers under the fresh incarnation. Accepted producers do not
+run again, and the source database stays fenced.
+
+An activated PostgreSQL named JSON copy spans several incarnations. Its
+recovery commands read it only while it is active; a further restore of that
+copy is refused.
+
+Linked targets, scalar cutoff graphs, ordered sensor copies, owner-attested
+capture, manual orders polls and campaign copies remain passive-only.
+Trusted pickle and custom codecs have no PostgreSQL recovery route, and
+managed S3 objects are outside this runbook.
+
 ## Artifacts and continuation
 
 When the run opted in to local bytes, add `--artifact-root /absolute/private/cas`
@@ -812,6 +901,8 @@ python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_linked_json_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_postgres_named_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
+python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
 python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4 --yaml --placed

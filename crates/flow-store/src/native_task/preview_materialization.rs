@@ -557,13 +557,13 @@ pub struct PreviewMaterializationReport {
 /// Exact named input and retained scalar receipt on the closed materialization chain.
 #[derive(Debug, Serialize)]
 pub struct PreviewSuppliedInput {
-    consumer: String,
+    pub(in crate::native_task) consumer: String,
     consumer_attempt: String,
-    consumer_commit: String,
-    input: String,
-    upstream: String,
+    pub(in crate::native_task) consumer_commit: String,
+    pub(in crate::native_task) input: String,
+    pub(in crate::native_task) upstream: String,
     upstream_attempt: String,
-    upstream_commit: String,
+    pub(in crate::native_task) upstream_commit: String,
     upstream_outcome: String,
 }
 
@@ -923,7 +923,10 @@ impl SqliteTaskStore {
                     deployment,
                     slot,
                     snapshot.registration_runtimes.get(slot),
-                    &flow_model::native_lifecycle::WorkerHost::detect_slot(index, snapshot.workers.len()),
+                    &flow_model::native_lifecycle::WorkerHost::detect_slot(
+                        index,
+                        snapshot.workers.len(),
+                    ),
                 )?;
                 policy.workers.insert(incarnation.clone(), facts.clone());
                 incarnations.insert(slot.clone(), incarnation);
@@ -1173,6 +1176,12 @@ pub(super) fn mixed_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
             params![id.run, id.revision, id.task, mixed_inputs()],
             |r| r.get(0),
         )?)
+}
+
+/// Asset keys of the retained materialization DAG producer, for a workspace
+/// catalog read in the caller's snapshot. `None` without a retained DAG.
+pub(super) fn catalog_dag_assets(tx: &Connection) -> Result<Option<Vec<String>>> {
+    Ok(dag::Graph::read(tx)?.map(|graph| graph.producer.assets.clone()))
 }
 
 pub(super) fn inspect(

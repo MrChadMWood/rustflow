@@ -209,7 +209,9 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR num_nonnulls(CASE WHEN a.succeeded THEN true END, x.hold_generation, u.original_attempt, du.attempt, ou.hold_generation) > 1
+               -- An ordinary once original that adopted its deliberate
+               -- replacement's result counts once, through the transfer.
+               OR num_nonnulls(CASE WHEN a.succeeded AND ou.hold_generation IS NULL THEN true END, x.hold_generation, u.original_attempt, du.attempt, ou.hold_generation) > 1
                OR r.released != (coalesce(a.succeeded, false) OR x.hold_generation IS NOT NULL OR u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)))
         UNION ALL SELECT 1 FROM flow_native_v1.write_reservation r
         JOIN flow_native_v1.declared_write d USING (run,revision,task)
@@ -232,6 +234,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
             UNION ALL SELECT release_generation FROM flow_native_v1.write_exclusion_release
             UNION ALL SELECT resolution_generation FROM flow_native_v1.consumption_reconciliation
             UNION ALL SELECT audit_generation FROM flow_native_v1.held_resolution
+            UNION ALL SELECT resolution_generation FROM flow_native_v1.once_reconciliation
         ) generations
         WHERE generation > (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
             FROM flow_native_v1.write_reservation_generation_seq)

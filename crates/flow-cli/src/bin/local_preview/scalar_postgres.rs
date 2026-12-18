@@ -330,6 +330,16 @@ impl Cohort {
         })
     }
 
+    /// Whether the cohort still runs workers; a completed or idle resume
+    /// only reports.
+    pub(super) fn has_workers(&self) -> bool {
+        !self.workers.is_empty()
+    }
+
+    pub(super) fn deployment(&self) -> &Deployment {
+        self.launcher.deployment()
+    }
+
     /// The unconfigured scalar route (not placement, objects or approvals).
     pub(super) fn unconfigured_scalar(&self) -> bool {
         self.route == Route::Scalar

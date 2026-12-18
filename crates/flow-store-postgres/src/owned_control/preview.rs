@@ -195,7 +195,11 @@ impl Control {
         worker: &str,
         until: Instant,
     ) -> Result<String, Error> {
-        self.register_preview_worker_on(worker, &flow_model::native_lifecycle::WorkerHost::detect(), until)
+        self.register_preview_worker_on(
+            worker,
+            &flow_model::native_lifecycle::WorkerHost::detect(),
+            until,
+        )
     }
 
     /// Register one slot of a local process group with its detected host.
@@ -281,7 +285,8 @@ impl Control {
         id: &InvocationId,
         until: Instant,
     ) -> Result<Recovery, Error> {
-        validate(id.run == RUN && id.is_valid())?;
+        // A lost deliberate once replacement is held like its original.
+        validate((id.run == RUN || id.run == preview_once::REPEAT_RUN) && id.is_valid())?;
         self.command(until, |tx, deployment| {
             recover_expired_in(tx, deployment, id)
         })

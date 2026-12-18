@@ -170,7 +170,10 @@ pub(super) fn snapshot(tx: &mut impl TransactionSql) -> Result<LifecycleSnapshot
         )?
         .iter()
         .map(|row| {
-            let slot = match (row.try_get::<_, Option<i32>>(4)?, row.try_get::<_, Option<i32>>(5)?) {
+            let slot = match (
+                row.try_get::<_, Option<i32>>(4)?,
+                row.try_get::<_, Option<i32>>(5)?,
+            ) {
                 (None, None) => None,
                 (Some(index), Some(count)) => Some(
                     u32::try_from(index)

@@ -432,7 +432,9 @@ or a decoder that fails during execution
 records a `decode` failure before the consumer body runs. The accepted
 producer receipt and bytes remain authoritative.
 Settled configured SQLite built-in objects, including pickle, support
-[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
+[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects),
+and a copy whose remaining tasks were never dispatched can be
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 
 Configured managed object runs do not include `--max-attempts`, legacy byte
 artifacts, prospective object `explain`, linked execution, or shared storage.
@@ -542,8 +544,10 @@ Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
 explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-outputs)
 uses the same format and requires both exact original authoring files on resume.
-For built-in pairs, after the producer and all consumers succeed, SQLite supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
+For built-in pairs, after the producer succeeds and each consumer has succeeded
+or was never dispatched, SQLite supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 A pair containing a custom codec supports unconfigured SQLite run, exact
@@ -555,8 +559,10 @@ database for `run` and the same trusted local artifact root. Use one or two
 scalar consumers and set both slots to JSON v1; the example above can keep
 both consumers with `values` set to `[19, 23]`. PostgreSQL supports the same
 producer-only stop, selected-byte resume checks, exact named-slot repair, and
-metadata-only `inspect`. After every task succeeds, a pair or fanout supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json).
+metadata-only `inspect`. After the producer succeeds and each consumer has
+succeeded or was never dispatched, a pair or fanout supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json)
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 Placement, linked selection, and shared workers or storage are outside this
 PostgreSQL route.
 
@@ -2705,7 +2711,9 @@ inconclusive lookup without authorizing another execution.
 The root task can declare `once=` scopes whose partition references the
 occurrence period. A lost launch then holds that occurrence's scope across
 relaunches, new schedules and backfills until an explicit `flow recovery`
-resolution. See
+resolution. `wake-once` does not admit an occurrence whose scope another root
+already holds or retains. `flow schedule cancel-task` settles an admitted
+occurrence that lost its scope to another root before it was claimed. See
 [once scopes on a scheduled ordinary root](ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
 
 For catch-up, provision the full range once using inclusive `first_day` and
@@ -3431,6 +3439,29 @@ turn of the failing source repeats the exact GET; the same failure again is
 `POISON_UNCHANGED`, and a verified read is applied. Each read is bounded to
 30 seconds. Inspection, lineage snapshots and exact replay need neither the
 bucket nor the configuration.
+
+### Browse several runs, partitions and lineage in one catalog
+
+Every stock local database holds one run under a reused run ID. To search runs,
+tasks and assets, inspect partitions and follow lineage across several of them,
+publish one workspace catalog from up to eight owner-private native SQLite
+databases of the same workspace into a dedicated directory:
+
+```sh
+flow catalog export-workspace "$SNAPSHOT" week.sqlite chain.sqlite dag.sqlite
+```
+
+The export is the versioned `rustflow.read/1` read model: canonical paged
+collections, resources and relations (deployments, runs, invocations,
+attempts, workers, assets, materializations, lineage edges) plus a derived ID
+index. Each database is read in one read-only snapshot; refs carry the
+deployment incarnation where a native ID such as a stock run ID is only unique
+within one deployment, and looking up one old run reads one index shard, its
+resource and its first relation page. The contract, bounds and limitations are
+in
+the repository's `web/catalog/README.md` (section `export-a-multi-run-workspace-catalog`).
+Dedicated PostgreSQL databases use
+`flow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`.
 
 ### Browse native metadata and observed lineage with the engine stopped
 

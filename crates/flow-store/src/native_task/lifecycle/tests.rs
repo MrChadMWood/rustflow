@@ -96,7 +96,11 @@ fn transitions_record_instants_hosts_and_bounded_failures() {
     let before = now(&store.conn).unwrap();
     store.submit_preview_retry(&up, &[], None).unwrap();
     store
-        .submit_preview_retry(&mid, std::slice::from_ref(&up.id.task), Some(RetryPolicy::fixed(150)))
+        .submit_preview_retry(
+            &mid,
+            std::slice::from_ref(&up.id.task),
+            Some(RetryPolicy::fixed(150)),
+        )
         .unwrap();
     store
         .submit_preview_retry(&down, std::slice::from_ref(&mid.id.task), None)
@@ -114,9 +118,15 @@ fn transitions_record_instants_hosts_and_bounded_failures() {
         .stage_attempt_report(&up_claim.fence.attempt, report(None))
         .unwrap();
     store.renew(&up_claim.fence, 60_000).unwrap();
-    let live = store.attempt_lifecycle(&up_claim.fence.attempt).unwrap().unwrap();
+    let live = store
+        .attempt_lifecycle(&up_claim.fence.attempt)
+        .unwrap()
+        .unwrap();
     assert_eq!(live.status, AttemptStatus::Running);
-    assert_eq!((live.renewals, live.ended_at_ms, live.report), (2, None, None));
+    assert_eq!(
+        (live.renewals, live.ended_at_ms, live.report),
+        (2, None, None)
+    );
     succeed(&mut store, &up_claim.fence);
 
     let first = claim(&mut store, &mid, &worker);
@@ -168,8 +178,17 @@ fn transitions_record_instants_hosts_and_bounded_failures() {
     assert_eq!(retried.status, AttemptStatus::RetryScheduled);
     // Ready no earlier than the predecessor's end.
     assert!(retried.ready_at_ms >= up_record.ended_at_ms.unwrap());
-    let text = retried.report.as_ref().unwrap().failure_message.as_deref().unwrap();
-    assert!(text.starts_with("ValueError: connect failed password=[REDACTED]"), "{text}");
+    let text = retried
+        .report
+        .as_ref()
+        .unwrap()
+        .failure_message
+        .as_deref()
+        .unwrap();
+    assert!(
+        text.starts_with("ValueError: connect failed password=[REDACTED]"),
+        "{text}"
+    );
     assert!(!text.contains("hunter2") && !text.contains("bob") && !text.contains("pw1"));
 
     let definitive = record(&snapshot, "mid", 2);
@@ -179,14 +198,28 @@ fn transitions_record_instants_hosts_and_bounded_failures() {
     assert_eq!(definitive.ready_at_ms, eligible_at);
     assert!(definitive.claimed_at_ms - definitive.ready_at_ms >= 20);
     assert_eq!(
-        definitive.report.as_ref().unwrap().failure_message.as_deref(),
+        definitive
+            .report
+            .as_ref()
+            .unwrap()
+            .failure_message
+            .as_deref(),
         Some("ValueError: still broken")
     );
     assert_eq!(definitive.report.as_ref().unwrap().cpu_ms, Some(17));
     assert_eq!(definitive.worker, worker);
-    assert!(snapshot.attempts.iter().all(|a| a.invocation.task != "down"));
+    assert!(
+        snapshot
+            .attempts
+            .iter()
+            .all(|a| a.invocation.task != "down")
+    );
 
-    let slotted = snapshot.workers.iter().find(|w| w.incarnation == worker).unwrap();
+    let slotted = snapshot
+        .workers
+        .iter()
+        .find(|w| w.incarnation == worker)
+        .unwrap();
     assert_eq!(slotted.logical_id, "local-worker-1");
     assert_eq!(
         slotted.host.slot.map(|slot| (slot.index, slot.count)),
@@ -194,13 +227,20 @@ fn transitions_record_instants_hosts_and_bounded_failures() {
     );
     assert_eq!(slotted.host.node, WorkerHost::detect().node);
     assert!(slotted.registered_at_ms.unwrap() >= before);
-    let unslotted = snapshot.workers.iter().find(|w| w.incarnation == plain).unwrap();
+    let unslotted = snapshot
+        .workers
+        .iter()
+        .find(|w| w.incarnation == plain)
+        .unwrap();
     assert_eq!(unslotted.host.slot, None);
 
     let [run] = snapshot.runs.as_slice() else {
         panic!("one run")
     };
-    assert_eq!((run.invocations, run.attempts, run.running_attempts), (3, 3, 0));
+    assert_eq!(
+        (run.invocations, run.attempts, run.running_attempts),
+        (3, 3, 0)
+    );
     assert!(run.created_at_ms >= before && run.created_at_ms <= up_record.ready_at_ms);
     assert_eq!(run.started_at_ms, Some(up_record.claimed_at_ms));
     assert_eq!(run.last_ended_at_ms, definitive.ended_at_ms);

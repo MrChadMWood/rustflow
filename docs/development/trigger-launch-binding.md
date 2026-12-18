@@ -72,6 +72,13 @@ the refused wake may still have retained its evaluation and selection.
 | `DAILY_OPERATOR_ADMISSION_SCHEDULE_MISMATCH` | The retained evaluation does not verify against the supplied schedule. |
 | `DAILY_OPERATOR_ADMISSION_UNCONFIRMED` | A storage, filesystem or store-integrity failure. The admission may have committed. |
 
+An ordinary root whose plan declares once scopes is also checked before
+admission. `DAILY_TASK_ONCE_SCOPE_HELD` or `DAILY_TASK_ONCE_SCOPE_RETAINED`
+means another invocation holds or retains an overlapping once scope. Nothing
+was admitted and the request stays queued; see
+[once scopes on a scheduled ordinary root](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root)
+for `skip-task` and `cancel-task`.
+
 A definitive refusal does not authorize a different request, window or
 retry under a new identity; correct the profile or let the owner decide.
 `CONFLICT` can follow an earlier admission whose reply was lost, so use
