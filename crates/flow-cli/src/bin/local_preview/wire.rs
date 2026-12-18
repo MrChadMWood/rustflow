@@ -1589,6 +1589,9 @@ pub(super) fn parse_checkpoint_reply(bytes: &[u8]) -> Result<AttemptReply> {
     parse_reply(bytes)
 }
 
+/// Set only for a directly launched plain worker; it then appends its report.
+pub(super) const WORKER_REPORT_ENV: &str = "FLOW_LOCAL_WORKER_REPORT";
+
 /// Optional worker report on a second line after the reply object. The
 /// instants are the worker's own wall clock, not the coordinator clock.
 #[derive(Debug, Deserialize, PartialEq)]

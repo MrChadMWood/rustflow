@@ -75,6 +75,55 @@ fails the task without accepting a value or exposing the raw exception text or
 task output in the report. Its dependents are blocked; unrelated tasks can
 succeed. Failure does not roll back effects already made by user code.
 
+## Inspect attempt instants and failure messages
+
+`flow inspect --attempts` (with `--db PATH` or `--postgres`) reads the
+recorded lifecycle of every attempt from a fresh SQLite format 102 store or a
+dedicated PostgreSQL database. It does not change the default report:
+
+```sh
+flow inspect --attempts --db run.sqlite
+```
+
+The JSON report has `version: 1`, `read_at_ms`, and `runs`, `workers` and
+`attempts` arrays. Instants are integer milliseconds since the Unix epoch.
+
+- Each attempt has its task, `epoch` (1 for the first attempt), worker
+  incarnation, `status` (`running`, `succeeded`, `failed`, `retry_scheduled`,
+  `expired`, `held` or `deferred`) and the coordinator instants
+  `ready_at_ms`, `claimed_at_ms` and `ended_at_ms`. It also has the lease
+  `renewals` count and `last_renewed_at_ms`. The database clock records these
+  in the same transaction as the claim, renewal or end.
+- `ready_at_ms` is derived when the attempt is claimed. It is the latest of
+  submission, the end of the previous attempt or its retry eligibility, and
+  the ends of the attempts that produced the task's accepted inputs.
+- `report` holds values reported by the worker: its own clock's body start and
+  finish (`started_at_ms`, `finished_at_ms`), `cpu_ms` and `peak_rss_bytes`.
+  For a failed or retried attempt it also has `failure_message`. A missing or
+  invalid worker report leaves `report` empty and never changes the outcome.
+- Each worker has its node name and slot (`index` from 0 and `count`), and
+  `registered_at_ms`. The node name is `RUSTFLOW_NODE_NAME` if it is set,
+  otherwise the host name. Use 1 to 253 letters, digits, `_`, `.`, `:` or `-`.
+- Each run has `created_at_ms`, `started_at_ms` and `finished_at_ms`.
+  `finished_at_ms` is the last attempt end once no attempt is live and every
+  task is terminal.
+
+A failure message is `Type: message`, at most 1,024 bytes, and contains no
+traceback. Before storage, control, line-break and invisible characters
+become spaces and runs of spaces collapse. The following parts are replaced
+with `[REDACTED]`:
+
+- URL user information
+- values whose key contains `password`, `passwd`, `pwd`, `secret`, `token`,
+  `apikey`, `api_key`, `api-key`, `access_key`, `accesskey`, `private_key`,
+  `credential`, `authorization` or `cookie`
+- the word after `Bearer`, `Basic` or `Token`
+- runs of 32 or more key-like characters that mix letters and digits
+- AWS access key IDs
+
+Longer text ends with ` [truncated]`. Redaction is a safeguard, not a
+guarantee: avoid putting secrets in exception messages.
+
 For a flat graph declared separately from its Python implementation,
 see [ordinary YAML authoring](ordinary-yaml.md).
 
