@@ -45,6 +45,7 @@ const PACKAGE_FILES: &[(&str, &[u8])] = &[
     sdk_source!("_local_object.py"),
     sdk_source!("_local_repair.py"),
     sdk_source!("_protected_recovery.py"),
+    sdk_source!("_inbox_resolution.py"),
 ];
 
 /// Installed checkpoint execution verifies the SDK next to the stock engine
