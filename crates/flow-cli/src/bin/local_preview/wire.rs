@@ -975,7 +975,12 @@ impl Plan {
     /// Refuse a plan over the configured task limit, or a specialized-route
     /// plan over its route bound, before any state is written.
     fn check_size(&self, materialization: bool) -> Result<()> {
-        let limit = configured_task_limit()?;
+        self.check_size_with(configured_task_limit()?, materialization)
+    }
+
+    /// Refuse, never truncate: the configured task limit, the specialized
+    /// route bound and the plan budgets, before anything is written.
+    fn check_size_with(&self, limit: usize, materialization: bool) -> Result<()> {
         if self.tasks.len() > limit {
             return Err(Error::PlanTooLarge(limit));
         }
@@ -2222,6 +2227,90 @@ mod tests {
         assert_eq!(join.name, "a_join");
         assert_eq!(join.predecessors(), ["b_gate", "z_data"]);
         assert_eq!(join.inputs.len(), 2);
+    }
+
+    fn chain_plan(count: usize, extra: &str) -> Plan {
+        Plan::read(chain_raw(count, extra).as_bytes()).unwrap()
+    }
+
+    fn chain_raw(count: usize, extra: &str) -> String {
+        let tasks = (0..count)
+            .map(|i| {
+                let after = if i == 0 {
+                    String::new()
+                } else {
+                    format!(r#""t{}""#, i - 1)
+                };
+                format!(r#"{{"name":"t{i}","inputs":{{}},"after":[{after}]}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]{extra}}}"#)
+    }
+
+    #[test]
+    fn plan_size_is_refused_above_the_limit_never_truncated() {
+        let plan = chain_plan(300, "");
+        assert!(plan.check_size_with(300, false).is_ok());
+        assert!(matches!(
+            plan.check_size_with(299, false),
+            Err(Error::PlanTooLarge(299))
+        ));
+        // A specialized route keeps the 64-task bound.
+        assert!(matches!(
+            plan.check_size_with(300, true),
+            Err(Error::RouteTooLarge)
+        ));
+        assert!(chain_plan(64, "").check_size_with(300, true).is_ok());
+        let message = Error::PlanTooLarge(299).message();
+        assert!(message.starts_with("PLAN_TOO_LARGE: the plan has more than 299 tasks"));
+        assert_eq!(plan.topological().unwrap().len(), 300);
+    }
+
+    #[test]
+    fn plan_budgets_are_validated_pinned_and_route_limited() {
+        let budgets = r#","budgets":{"task_ms":2000,"exchange_ms":1000,"staging_ms":6000}"#;
+        let plan = chain_plan(3, budgets);
+        assert_eq!(
+            plan.budgets,
+            Some(PreviewBudgets {
+                task_ms: 2_000,
+                exchange_ms: 1_000,
+                staging_ms: 6_000
+            })
+        );
+        assert!(plan.check_size_with(10, false).is_ok());
+        assert_ne!(plan.digest().unwrap(), chain_plan(3, "").digest().unwrap());
+        // Omitted budgets keep the v1 bytes and digest.
+        assert!(
+            !serde_json::to_string(&chain_plan(3, ""))
+                .unwrap()
+                .contains("budgets")
+        );
+        for invalid in [
+            r#","budgets":{"task_ms":2000,"exchange_ms":1000,"staging_ms":6001}"#,
+            r#","budgets":{"task_ms":999,"exchange_ms":1000,"staging_ms":10}"#,
+            r#","budgets":{"task_ms":2000,"exchange_ms":60001,"staging_ms":10}"#,
+        ] {
+            assert!(matches!(
+                Plan::read(chain_raw(3, invalid).as_bytes()),
+                Err(Error::BudgetsInvalid)
+            ));
+        }
+        for malformed in [
+            r#","budgets":{"task_ms":2000,"exchange_ms":1000}"#,
+            r#","budgets":{"task_ms":2000,"exchange_ms":1000,"staging_ms":10,"x":1}"#,
+            r#","budgets":[2000,1000,10]"#,
+            r#","budgets":null"#,
+        ] {
+            let tasks = r#"{"name":"t0","inputs":{}}"#;
+            let raw = format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]{malformed}}}"#);
+            assert!(Plan::read(raw.as_bytes()).is_err(), "{malformed}");
+        }
+        assert!(matches!(
+            plan.check_size_with(10, true),
+            Err(Error::BudgetsUnsupported)
+        ));
     }
 
     /// The former fixed-point passes, kept as the order oracle.

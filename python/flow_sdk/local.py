@@ -1365,8 +1365,8 @@ def _read_regular_file(path, limit, description):
     return data
 
 
-def _read_source(path):
-    data = _read_regular_file(path, _PLAN_SOURCE_LIMIT, "local source")
+def _read_source(path, limit=_PLAN_SOURCE_LIMIT):
+    data = _read_regular_file(path, limit, "local source")
     try:
         return data.decode("utf-8")
     except UnicodeError:
@@ -2414,7 +2414,8 @@ def _execution_request(
         plan["artifacts"] = True
     if repair_source is not None:
         # Keep the original plan intact; native preflight checks the proposed edit.
-        plan["repair_source"] = _read_source(repair_source)
+        # Repair is a specialized route and keeps the 64 KiB source bound.
+        plan["repair_source"] = _read_source(repair_source, _SOURCE_LIMIT)
     frame = _encode(plan)
     args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
     if (command == "run" and not postgres and placement is None and keyed_child is None

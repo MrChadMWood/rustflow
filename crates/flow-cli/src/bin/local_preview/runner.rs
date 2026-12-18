@@ -226,7 +226,7 @@ impl Error {
             Self::PlanTooLarge(limit) => return format!("PLAN_TOO_LARGE: the plan has more than {limit} tasks, the configured limit; set RUSTFLOW_MAX_PLAN_TASKS (at most {}) or split the plan; nothing was written", flow_model::preview_submission::MAX_PLAN_TASKS).into(),
             Self::PlanLimitConfig => return format!("PLAN_LIMIT_INVALID: RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer from 1 to {}; nothing was written", flow_model::preview_submission::MAX_PLAN_TASKS).into(),
             Self::RouteTooLarge => return format!("PLAN_TOO_LARGE_FOR_ROUTE: placement, named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most {ROUTE_TASKS} tasks; nothing was written").into(),
-            Self::BudgetsInvalid => "BUDGETS_INVALID: task_ms must be 1000 to 86400000, exchange_ms 1000 to 60000, and staging_ms at least 1000 and at most six exchanges; nothing was written",
+            Self::BudgetsInvalid => "BUDGETS_INVALID: task_ms must be 1000 to 86400000, exchange_ms 1000 to 60000, and staging_ms 10 to six exchanges (milliseconds); nothing was written",
             Self::BudgetsUnsupported => "BUDGETS_UNSUPPORTED: configured budgets apply to unconfigured ordinary run and resume on SQLite or dedicated PostgreSQL without placement, deferral, named returns or materialization; nothing was written",
             Self::KeyedExpansion(error) => return format!("keyed child expansion refused: {error}").into(),
             #[cfg(any(test, feature = "operator-shared-worker"))]

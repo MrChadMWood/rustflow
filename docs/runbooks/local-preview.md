@@ -4616,8 +4616,8 @@ All three keys are required integers in milliseconds:
 
 | Budget | Bounds | Default | Bounds what | When exceeded |
 | --- | --- | --- | --- | --- |
-| `task_ms` | 1,000–86,400,000 | 600,000 | Waiting for one attempt's task process (import, codec hooks and body) | The process group is killed, the attempt stays **held**, and the run exits 1 with `TASK_BUDGET_EXCEEDED` |
-| `exchange_ms` | 1,000–60,000 | 5,000 | One control-store exchange: claim, renewal or one completion transaction | Authority cannot be confirmed: the process is stopped, the attempt stays **held**, and the run exits 1 with `EXCHANGE_BUDGET_EXCEEDED` |
+| `task_ms` | 1,000–86,400,000 | 600,000 | Waiting for one attempt's task process (import, codec hooks and body) | The process group is killed, the attempt stays **held**, and the command exits 2 naming `TASK_BUDGET_EXCEEDED` |
+| `exchange_ms` | 1,000–60,000 | 5,000 | One control-store exchange: claim, renewal or one completion transaction | Authority cannot be confirmed: the process is stopped, the attempt stays **held**, and the command exits 2 naming `EXCHANGE_BUDGET_EXCEEDED` |
 | `staging_ms` | 10 to six exchanges | 30,000 | Each runner-side staging step: input staging, output installation and final artifact verification | The attempt is accepted as **failed** at its object stage (for example `output_write`), and other work continues |
 
 The claim lease is seven exchanges and renewal is scheduled every two
