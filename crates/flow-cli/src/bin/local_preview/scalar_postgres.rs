@@ -544,6 +544,32 @@ impl Worker {
             .register_preview_worker(worker, deadline())?)
     }
 
+    pub(super) fn register_worker_slot(
+        &mut self,
+        worker: &str,
+        index: usize,
+        count: usize,
+    ) -> Result<String> {
+        Ok(self.commands.get_mut().register_preview_worker_slot(
+            worker,
+            (index, count),
+            deadline(),
+        )?)
+    }
+
+    /// Recorded by the acceptance owner's command that ends the attempt.
+    pub(super) fn stage_attempt_report(
+        &mut self,
+        attempt: &str,
+        report: flow_model::native_lifecycle::AttemptReport,
+    ) -> Result<()> {
+        Ok(self.acceptance.stage_attempt_report(attempt, report)?)
+    }
+
+    pub(super) fn clear_attempt_report(&mut self) {
+        self.acceptance.clear_attempt_report();
+    }
+
     pub(super) fn ready(&mut self, after: Option<&InvocationId>) -> Result<ReadyPage> {
         Ok(self.commands.get_mut().preview_ready(after, deadline())?)
     }

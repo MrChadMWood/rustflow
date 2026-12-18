@@ -291,7 +291,7 @@ impl<'a> ClaimRequest<'a> {
         if !owned_domain::admits(tx, &policy, id, worker_incarnation, domain)? {
             return Ok(None);
         }
-        let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
+        let (slot, runtime) = placement::registered_worker(tx, deployment, worker_incarnation)?;
         let Some(invocation) = lock_invocation(tx, id)? else {
             return Ok(None);
         };
@@ -386,7 +386,14 @@ impl<'a> ClaimRequest<'a> {
             named_output.as_ref().map(|(expected, _)| *expected),
             &predecessors,
         )?;
-        placement::check_claim(tx, policy.revision, &invocation, worker_incarnation, &slot)?;
+        placement::check_claim_observed(
+            tx,
+            policy.revision,
+            &invocation,
+            worker_incarnation,
+            &slot,
+            runtime,
+        )?;
         // A retried standalone materialization batch keeps its reservation.
         let transfer = if materialization {
             preview_materialization::retained_generation(tx, &invocation, invocation.epoch + 1)?

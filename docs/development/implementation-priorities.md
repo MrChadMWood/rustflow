@@ -7,17 +7,18 @@ complete. The [current entrypoint map](../reference/current-implementation.md)
 describes installed support. The explicitly supplied live ledger owns
 assignments and the current integration outcome.
 
-## Current integration: R32-M4-03 / R32-J
+## Current integration: remaining beta cases
 
-Build the [incremental extract/load journey](../architecture/r3.2/WORKFLOW-CASE-STUDY.md)
-on the installed ordinary task lifecycle, using native exact capture, ordered
-consumption and protected recovery. The existing [task](../../contracts/work-items.json)
-and [acceptance](../../contracts/acceptance.json) catalogs define the full exits.
+R32-J (the [incremental extract/load journey](../architecture/r3.2/WORKFLOW-CASE-STUDY.md))
+passes on the installed product. The remaining work is the open adjustments of
+R32-A, the restore routes of R32-I, and the static web application on the
+`rustflow.read/1` export. The [task](../../contracts/work-items.json) and
+[acceptance](../../contracts/acceptance.json) catalogs define the full exits.
 
-Inspect the full task before work:
+Inspect a task before work, for example:
 
 ```sh
-python3 -B tools/project.py task R32-M4-03 --tests
+python3 -B tools/project.py task R32-M2-01 --tests
 ```
 
 This reports specifications and current route bindings; it does not run tests.

@@ -2605,6 +2605,10 @@ def _inspect_request(db, *, postgres=False):
     return ["inspect", *_backend_args(db, postgres)], None
 
 
+def _inspect_attempts_request(db, *, postgres=False):
+    return ["inspect-attempts", *_backend_args(db, postgres)], None
+
+
 def _discover_placement_request(task, db, *, postgres=False):
     if not _native_key(task):
         raise ValueError("expected an exact retained task key")

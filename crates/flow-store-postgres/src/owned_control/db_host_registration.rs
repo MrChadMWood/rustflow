@@ -219,7 +219,13 @@ fn select_worker(
     pins: &RegistrationPins<'_>,
     logical_worker: &str,
 ) -> Result<RegistrationSelection, Error> {
-    let worker = register_worker_in(tx, pins.deployment, logical_worker, None)?;
+    let worker = register_worker_in(
+        tx,
+        pins.deployment,
+        logical_worker,
+        None,
+        &flow_model::native_lifecycle::WorkerHost::detect(),
+    )?;
     if !valid_key(&worker) {
         return Err(Error::Invariant);
     }

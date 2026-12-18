@@ -17,7 +17,17 @@ CREATE TABLE worker (
     deployment TEXT NOT NULL,
     logical_id TEXT NOT NULL,
     -- Launcher-measured runtime bound once at registration; NULL when unobserved.
-    runtime TEXT CHECK (runtime IS NULL OR length(CAST(runtime AS BLOB)) BETWEEN 2 AND 1024)
+    runtime TEXT CHECK (runtime IS NULL OR length(CAST(runtime AS BLOB)) BETWEEN 2 AND 1024),
+    -- Host identity bound once at registration: configured node name or
+    -- hostname, and the slot of the process group. NULL when unrecorded.
+    host TEXT CHECK (host IS NULL OR (length(CAST(host AS BLOB)) BETWEEN 1 AND 253
+        AND host NOT GLOB '*[^A-Za-z0-9_.:-]*')),
+    slot INTEGER,
+    slots INTEGER,
+    -- Database clock of the registration transaction.
+    registered_at_ms INTEGER CHECK (registered_at_ms IS NULL OR registered_at_ms > 0),
+    CHECK ((slot IS NULL) = (slots IS NULL)
+        AND (slots IS NULL OR (slots BETWEEN 1 AND 4096 AND slot >= 0 AND slot < slots)))
 ) STRICT;
 
 -- Immutable accepted snapshots. No rows means explicitly unconfigured.
@@ -651,3 +661,80 @@ CREATE TABLE daily_schedule_admission (
     FOREIGN KEY (trigger_key, request_key) REFERENCES trigger_logical_run (trigger_key, request_key),
     FOREIGN KEY (trigger_key, evaluation_id, request_key) REFERENCES trigger_evaluation_request (trigger_key, evaluation_id, request_key)
 ) STRICT, WITHOUT ROWID;
+
+-- Lifecycle instants for the read model. Every value except the worker
+-- report is written by these triggers inside the transaction of the
+-- transition it records, from the database clock in integer milliseconds.
+CREATE TABLE invocation_lifecycle (
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    submitted_at_ms INTEGER NOT NULL CHECK (submitted_at_ms > 0),
+    PRIMARY KEY (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE attempt_lifecycle (
+    attempt TEXT PRIMARY KEY,
+    -- Latest recorded condition for this claim: submission, the end of the
+    -- previous attempt or its retry eligibility, and the end of each
+    -- predecessor's accepted attempt; never later than the claim.
+    ready_at_ms INTEGER NOT NULL CHECK (ready_at_ms > 0),
+    claimed_at_ms INTEGER NOT NULL CHECK (claimed_at_ms >= ready_at_ms),
+    renewals INTEGER NOT NULL DEFAULT 0 CHECK (renewals >= 0),
+    last_renewed_at_ms INTEGER,
+    -- First transition out of live dispatch and the attempt state it entered.
+    ended_at_ms INTEGER,
+    ended_as TEXT CHECK (ended_as IS NULL OR ended_as IN ('expired', 'held', 'accepted', 'retry_failed', 'deferred')),
+    -- Worker-reported facts (worker clock), applied once after the end.
+    reported INTEGER NOT NULL DEFAULT 0 CHECK (reported IN (0, 1)),
+    worker_started_at_ms INTEGER CHECK (worker_started_at_ms IS NULL OR worker_started_at_ms > 0),
+    worker_finished_at_ms INTEGER CHECK (worker_finished_at_ms IS NULL OR worker_finished_at_ms >= worker_started_at_ms),
+    cpu_ms INTEGER CHECK (cpu_ms IS NULL OR cpu_ms >= 0),
+    peak_rss_bytes INTEGER CHECK (peak_rss_bytes IS NULL OR peak_rss_bytes >= 0),
+    failure_message TEXT CHECK (failure_message IS NULL OR length(CAST(failure_message AS BLOB)) BETWEEN 1 AND 1024),
+    CHECK ((last_renewed_at_ms IS NULL) = (renewals = 0)),
+    CHECK ((ended_at_ms IS NULL) = (ended_as IS NULL)),
+    CHECK (reported = 0 OR ended_at_ms IS NOT NULL),
+    CHECK (reported = 1 OR (worker_started_at_ms IS NULL AND worker_finished_at_ms IS NULL
+        AND cpu_ms IS NULL AND peak_rss_bytes IS NULL AND failure_message IS NULL))
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER invocation_lifecycle_submitted AFTER INSERT ON invocation
+BEGIN
+    INSERT INTO invocation_lifecycle (run, revision, task, submitted_at_ms)
+    VALUES (NEW.run, NEW.revision, NEW.task, CAST(round(unixepoch('subsec') * 1000) AS INTEGER));
+END;
+
+CREATE TRIGGER attempt_lifecycle_claimed AFTER INSERT ON attempt
+BEGIN
+    INSERT INTO attempt_lifecycle (attempt, ready_at_ms, claimed_at_ms)
+    SELECT NEW.id, min(clock.at, max(
+        coalesce((SELECT l.submitted_at_ms FROM invocation_lifecycle l
+            WHERE (l.run, l.revision, l.task) = (NEW.run, NEW.revision, NEW.task)), 1),
+        coalesce((SELECT l.ended_at_ms FROM attempt p JOIN attempt_lifecycle l ON l.attempt = p.id
+            WHERE (p.run, p.revision, p.task, p.epoch) = (NEW.run, NEW.revision, NEW.task, NEW.epoch - 1)), 1),
+        coalesce((SELECT f.eligible_at_ms FROM preview_retry_failure f
+            WHERE (f.run, f.revision, f.task, f.epoch) = (NEW.run, NEW.revision, NEW.task, NEW.epoch - 1)), 1),
+        coalesce((SELECT max(l.ended_at_ms) FROM invocation i, json_each(i.predecessors) p
+            JOIN accepted a ON (a.run, a.revision, a.task) = (i.run, i.revision, p.value)
+            JOIN attempt t ON (t.run, t.revision, t.task, t.epoch) = (a.run, a.revision, a.task, a.epoch)
+            JOIN attempt_lifecycle l ON l.attempt = t.id
+            WHERE (i.run, i.revision, i.task) = (NEW.run, NEW.revision, NEW.task)), 1))), clock.at
+    FROM (SELECT CAST(round(unixepoch('subsec') * 1000) AS INTEGER) AS at) clock;
+END;
+
+CREATE TRIGGER attempt_lifecycle_renewed AFTER UPDATE OF deadline ON attempt
+WHEN OLD.state = 'dispatch' AND NEW.state = 'dispatch' AND NEW.deadline > OLD.deadline
+BEGIN
+    UPDATE attempt_lifecycle SET renewals = renewals + 1,
+        last_renewed_at_ms = CAST(round(unixepoch('subsec') * 1000) AS INTEGER)
+    WHERE attempt = NEW.id;
+END;
+
+CREATE TRIGGER attempt_lifecycle_ended AFTER UPDATE OF state ON attempt
+WHEN OLD.state = 'dispatch' AND NEW.state <> 'dispatch'
+BEGIN
+    UPDATE attempt_lifecycle SET ended_at_ms = CAST(round(unixepoch('subsec') * 1000) AS INTEGER),
+        ended_as = NEW.state
+    WHERE attempt = NEW.id AND ended_at_ms IS NULL;
+END;

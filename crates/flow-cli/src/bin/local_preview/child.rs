@@ -28,6 +28,7 @@ use std::{
 pub const LEASE_MS: u32 = 35_000;
 pub(super) const LEASE_MARGIN_MS: u32 = 5_000;
 const TICK: Duration = Duration::from_millis(5);
+const WORKER_MODULE: &str = "flow_sdk._local_worker";
 const PIPE_LIMIT: Duration = Duration::from_secs(5);
 const CHILD_LIMIT: Duration = Duration::from_secs(10 * 60);
 const REAP_GRACE: Duration = Duration::from_millis(100);
@@ -584,7 +585,13 @@ pub(super) fn exchange(
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
 ) -> Result<Vec<u8>> {
-    exchange_inner(launch, module, frame, stages, live, pipe_limit, None)
+    let reply = exchange_inner(launch, module, frame, stages, live, pipe_limit, None)?;
+    // Only the plain worker module appends its optional report line.
+    Ok(if module == WORKER_MODULE {
+        super::wire::split_report(reply)
+    } else {
+        reply
+    })
 }
 
 #[cfg(test)]
@@ -638,6 +645,10 @@ fn exchange_inner(
                 .args(fixture_arg)
                 .env_clear()
                 .stderr(Stdio::null());
+            if module == WORKER_MODULE {
+                // Ask the plain worker for its optional report line.
+                command.env(super::wire::WORKER_REPORT_ENV, "1");
+            }
             (command, Ownership::Direct)
         }
         #[cfg(test)]

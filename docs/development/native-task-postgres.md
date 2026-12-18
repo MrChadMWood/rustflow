@@ -229,11 +229,15 @@ asserts them as ceilings:
 | fresh plan creation (launcher, after connection startup) | 31 |
 | resume plan verification (launcher) | 34 |
 | owner attachment with full format verification | 14 |
-| `has_work` idle poll, steady (first on a connection: 19) | 14 |
-| `ready` page | 4 |
+| `has_work` poll with ordinary work ready, steady (first on a connection: 19) | 14 |
+| final `ready` page, including the declared once-only candidates | 5 |
 | ordinary claim | 16 |
 | renewal | 6 |
 | installed inline completion (two transactions) | 33 |
+
+A poll that finds no ordinary ready task also reads the declared once-only
+candidates, one more round trip. A claim reads the claimant's slot and its
+retained runtime observation in one statement.
 
 Before this change an idle poll re-ran the full format check and each query
 paid a separate prepare round trip: more than 50 round trips per poll. The

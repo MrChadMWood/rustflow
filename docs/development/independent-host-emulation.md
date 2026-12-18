@@ -115,7 +115,7 @@ round trip. They verify the format in full once per connection and again only
 when the fingerprint changes. The exchange budget is one seventh of the lease
 (5 s for the 35 s lease). [Round trips per
 exchange](native-task-postgres.md#round-trips-per-exchange) gives the design
-and the measured counts. A steady idle poll is 14 round trips, a claim 16, and plan creation or
+and the measured counts. A steady poll that finds ready work is 14 round trips, a claim 16, and plan creation or
 verification at launch 31 to 34.
 Fences and lease windows are unchanged. A completion outside its fence is
 refused, and renewal and completion exchanges stay capped by the acknowledged

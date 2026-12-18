@@ -1589,6 +1589,75 @@ pub(super) fn parse_checkpoint_reply(bytes: &[u8]) -> Result<AttemptReply> {
     parse_reply(bytes)
 }
 
+/// Set only for a directly launched plain worker; it then appends its report.
+pub(super) const WORKER_REPORT_ENV: &str = "FLOW_LOCAL_WORKER_REPORT";
+
+/// Optional worker report on a second line after the reply object. The
+/// instants are the worker's own wall clock, not the coordinator clock.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WireReport {
+    started_at_ms: i64,
+    finished_at_ms: i64,
+    #[serde(default)]
+    cpu_ms: Option<i64>,
+    #[serde(default)]
+    peak_rss_bytes: Option<i64>,
+    #[serde(default)]
+    error: Option<WireError>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct WireError {
+    #[serde(rename = "type")]
+    class: String,
+    message: String,
+}
+
+impl WireReport {
+    /// The stored report. Failure text is kept only for an attempt that did
+    /// not finish, and always passes the redaction rule first.
+    pub(super) fn attempt_report(
+        &self,
+        failed: bool,
+    ) -> flow_model::native_lifecycle::AttemptReport {
+        flow_model::native_lifecycle::AttemptReport {
+            started_at_ms: Some(self.started_at_ms),
+            finished_at_ms: Some(self.finished_at_ms),
+            cpu_ms: self.cpu_ms,
+            peak_rss_bytes: self.peak_rss_bytes,
+            failure_message: self.error.as_ref().filter(|_| failed).map(|error| {
+                flow_model::native_lifecycle::redact_failure(&error.class, &error.message)
+            }),
+        }
+    }
+}
+
+thread_local! {
+    // The child exchange runs on its worker's thread; the runner takes the
+    // report after the attempt body returns.
+    static REPORT: std::cell::RefCell<Option<WireReport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Take the report of the last exchange on this thread, if any.
+pub(super) fn take_report() -> Option<WireReport> {
+    REPORT.with(|report| report.borrow_mut().take())
+}
+
+/// Split an optional report line from a reply. Compact reply JSON has no raw
+/// newline. A malformed report is dropped: telemetry never decides an outcome.
+pub(super) fn split_report(mut reply: Vec<u8>) -> Vec<u8> {
+    let report = reply.iter().position(|&byte| byte == b'\n').map(|at| {
+        let line = reply.split_off(at);
+        serde_json::from_slice::<Object<WireReport>>(&line[1..])
+            .ok()
+            .map(|Object(report)| report)
+    });
+    REPORT.with(|slot| *slot.borrow_mut() = report.flatten());
+    reply
+}
+
 /// A well-formed known failure is distinct from an uncertain exchange.
 pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
     if bytes.len() > MAX_REPLY_BYTES {
@@ -1703,6 +1772,38 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_line_is_split_redacted_and_never_decides_the_outcome() {
+        let reply = br#"{"version":1,"status":"failed"}"#;
+        let mut framed = reply.to_vec();
+        framed.extend_from_slice(
+            br#"
+{"started_at_ms":10,"finished_at_ms":12,"cpu_ms":1,"peak_rss_bytes":4096,"error":{"type":"ValueError","message":"bad\npassword=hunter2"}}"#,
+        );
+        assert_eq!(split_report(framed), reply);
+        assert!(matches!(parse_reply(reply).unwrap(), AttemptReply::Failed));
+        let report = take_report().unwrap();
+        assert!(take_report().is_none());
+        let failed = report.attempt_report(true);
+        assert!(failed.is_valid());
+        assert_eq!(
+            failed.failure_message.as_deref(),
+            Some("ValueError: bad password=[REDACTED]")
+        );
+        assert_eq!(report.attempt_report(false).failure_message, None);
+        // No line, a malformed line, or unknown fields leave no report.
+        for tail in [
+            &b""[..],
+            b"\n{",
+            b"\n{\"started_at_ms\":1,\"finished_at_ms\":2,\"extra\":0}",
+        ] {
+            let mut framed = reply.to_vec();
+            framed.extend_from_slice(tail);
+            assert_eq!(split_report(framed), reply);
+            assert!(take_report().is_none());
+        }
+    }
 
     fn read_tasks(tasks: &str) -> Result<Plan> {
         Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())

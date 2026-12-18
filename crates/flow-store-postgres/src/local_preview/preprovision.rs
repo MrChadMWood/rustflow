@@ -74,6 +74,7 @@ impl PostgresTasks {
             client: RefCell::new(client),
             deployment: expected,
             object_storage: Default::default(),
+            report: Default::default(),
         })
     }
 }
