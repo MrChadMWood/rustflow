@@ -379,6 +379,12 @@ impl ObservedExit {
     pub(crate) fn successful(&self) -> bool {
         self.exit_code == Some(0) && self.signal.is_none()
     }
+    pub(crate) fn exit_code(&self) -> Option<i32> {
+        self.exit_code
+    }
+    pub(crate) fn logs(&self) -> &[u8] {
+        &self.logs
+    }
     pub fn commit(self, store: &mut Store<'_>, launch: &LaunchIntent) -> Result<Value, Error> {
         self.commit_inner(store, launch, None)
     }

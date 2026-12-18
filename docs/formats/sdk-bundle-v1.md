@@ -69,6 +69,30 @@ paths, executes no code and grants no worker/task permission. Physical handles,
 inode/content guards, EOF and cleanup must be verified by the runtime adapter;
 the model tests do not establish those observations.
 
+## Shipped inventory closure
+
+The shipped inventory is `SOURCES` in `crates/flow-runtime/src/sdk_bundle.rs`.
+The sealed loader serves only those modules. Any other `flow_sdk` import
+refuses with `UNDECLARED_SDK_MODULE`, including one from the shipped
+`flow_sdk/__init__.py`. Add each new module imported by a shipped module to
+`SOURCES`. Also add it to the installed `PACKAGE_FILES` list when the
+installed package's `__init__.py` imports it.
+`shipped_package_is_closed_under_its_own_sdk_imports`
+(`crates/flow-runtime/tests/sdk_bundle.rs`) checks this without an
+interpreter.
+
+Before this check existed, `flow_sdk/_inbox_resolution.py` was imported but
+not shipped. Every prepared Python/YAML builder failed before evaluating
+project code. The builder exited 125 and wrote only `BUILDER_FAILED`. The
+native parent then reported `IPC_TRUNCATED`. The builder now reports one of a
+fixed set of loader codes on its last stderr line:
+`BUILDER_FAILED UNDECLARED_SDK_MODULE`, `UNDECLARED_SDK_IMPORT` or
+`AMBIENT_SDK_IMPORT`. If the channel closes, the parent briefly waits for the
+builder to exit. It reports one of these codes instead of `IPC_TRUNCATED`
+only when the builder exits 125 and its last stderr line is exactly that
+line. All other failures keep their existing transport code. No other builder
+stderr bytes are surfaced.
+
 ## Existing trust/permission order to preserve
 
 - Builder: verified isolated bootstrap handshake; native environment and retained
