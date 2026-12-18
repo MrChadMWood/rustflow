@@ -911,3 +911,89 @@ fn workspace_schema_fixture() {
     let output = PathBuf::from(std::env::var_os("WORKSPACE_EXPORT_DIR").unwrap());
     publish(&output, sources()).unwrap();
 }
+
+/// Beta-scale measurement (design §10): `$SCALE_RUNS` runs of ten
+/// invocations with one attempt each, one materialization per run over
+/// 5,000 assets and 200 workers, published to `$WORKSPACE_EXPORT_DIR`.
+#[test]
+#[ignore = "explicit scale measurement; run in release with a private scratch"]
+fn workspace_scale_measurement() {
+    let runs: usize = std::env::var("SCALE_RUNS").unwrap().parse().unwrap();
+    let output = PathBuf::from(std::env::var_os("WORKSPACE_EXPORT_DIR").unwrap());
+    let started = std::time::Instant::now();
+    let mut items = Vec::with_capacity(runs * 10);
+    for r in 0..runs {
+        let run = format!("run-{r:07}");
+        for t in 0..10 {
+            let mut w = work(&run, &format!("task_{t:02}"), Some(t != 9 || r % 50 != 0));
+            let at = CUT - (r as i64 * 12_000) % (13 * DAY);
+            w.submitted = Some(at);
+            w.attempts = vec![(
+                WorkspaceAttemptState::Accepted,
+                timed(at + t as i64 * 60_000),
+            )];
+            if t > 0 {
+                w.predecessors = vec![format!("task_{:02}", t - 1)];
+            }
+            items.push(w);
+        }
+    }
+    let mut s = source("aaaa", items);
+    s.workers = (0..200)
+        .map(|n| CatalogWorkspaceWorker {
+            incarnation: format!("worker-{n:03}"),
+            logical_id: format!("worker-{n:03}"),
+            runtime: None,
+            host: Some(format!("host-{}", n / 8)),
+            slot: Some(n % 8),
+            slots: Some(8),
+            registered_at_ms: Some(CUT - 20 * DAY),
+        })
+        .collect();
+    for (k, a) in s.attempts.iter_mut().enumerate() {
+        a.worker = format!("worker-{:03}", k % 200);
+    }
+    for (k, r) in s.receipts.iter_mut().enumerate() {
+        r.worker = format!("worker-{:03}", (k) % 200);
+    }
+    for r in 0..runs {
+        let run = format!("run-{r:07}");
+        let asset = format!("asset_{:04}.table", r % 5000);
+        let day = format!("civil-day:{}", 1_700_000_000 + (r / 5000) * 86_400);
+        let mut p = output_named(&run, "task_08", &asset, &day, r);
+        p.calendar_contract = Some("contract:sha256:cal".into());
+        s.partitions.push(p);
+    }
+    assert!(s.validate());
+    let built = started.elapsed();
+    let reply = publish(&output, vec![s]).unwrap();
+    eprintln!(
+        "SCALE runs={runs} build_source={built:?} publish={:?} files={} bytes={}",
+        started.elapsed() - built,
+        reply["files"],
+        reply["bytes"]
+    );
+}
+
+fn output_named(
+    run: &str,
+    task: &str,
+    asset: &str,
+    key: &str,
+    n: usize,
+) -> CatalogWorkspacePartition {
+    let digest = identity::blob_digest(format!("{run}/{n}").as_bytes());
+    CatalogWorkspacePartition {
+        asset: Some(asset.into()),
+        partition: Some(key.into()),
+        kind: WorkspaceOutputKind::Materialized,
+        materialization: format!("materialization:{digest}"),
+        commit: format!("commit-{run}-{task}"),
+        binding: format!("asset_binding:{digest}"),
+        coordinate: format!("asset_coordinate:{digest}"),
+        producer: id(run, task),
+        version: Some(digest.clone()),
+        bytes: Some(n as u64),
+        calendar_contract: None,
+    }
+}

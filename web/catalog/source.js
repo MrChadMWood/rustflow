@@ -1360,7 +1360,9 @@ function readModelAt(top, base) {
             && (v.accepted_attempt === null ? v.commit === null && v.outcome_digest === null
                 : isRef(v.accepted_attempt) && nativeKey(v.commit) && digest(v.outcome_digest))
             && snake(v.input_route)
-            && ["attempts", "inputs", "materializations"].every(k => isFile(v.links?.[k])),
+            // An empty relation has no file: counts record zero and links omit it.
+            && ["attempts", "inputs", "materializations"].every(k => isFile(v.links?.[k])
+                || (!Object.hasOwn(v.links ?? {}, k) && v.counts?.[k] === 0)),
         asset: v => has(v, "type", "id", "key", "partitioning", "links") && v.type === "asset" && isRef(v)
             && (v.key === null ? v.partitioning === null && v.id.startsWith("asset_binding:")
                 : typeof v.key === "string" && v.id === v.key && has(v.partitioning, "dimensions")
@@ -1382,7 +1384,8 @@ function readModelAt(top, base) {
             "commit", "producer", "attempt") && v.type === "materialization" && typeof v.id === "string"
             && isRef(v.asset) && (v.partition_key === null || typeof v.partition_key === "string")
             && isRef(v.producer) && isRef(v.attempt),
-        invocations: isRef,
+        // A run lists its members as refs or (1.1) as full invocation resources.
+        invocations: v => isRef(v) || resource.invocation(v),
         runs: isRef,
     };
     return Object.freeze({
@@ -1412,7 +1415,9 @@ function readModelAt(top, base) {
                 && Array.isArray(body.data) && body.data.length === body.page.count
                 && body.data.every(row[relation] ?? (() => false))
                 && (body.page.next === null || isFile(body.page.next)), "Invalid read-model page");
-            return freeze({data: body.data, next: body.page.next, total: body.page.total});
+            const data = relation !== "invocations" ? body.data : body.data.map(v => isRef(v) ? v
+                : {type: "invocation", deployment: v.deployment.id, run: v.run.id, revision: v.revision, task: v.task});
+            return freeze({data, next: body.page.next, total: body.page.total});
         },
     });
 }

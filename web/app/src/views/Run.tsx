@@ -17,9 +17,11 @@ async function loadRun(app: App, id: string, deployment: string | null) {
   let invocations: Invocation[] | null = null;
   const direct = await app.src.relatedAll<Attempt>(run, "attempts", MAX);
   if (direct) attempts = direct.rows;
-  const invRefs = await app.src.relatedAll<InvocationRef>(run, "invocations", 500);
-  if (invRefs) {
-    invocations = (await Promise.all(invRefs.rows.map(r => app.src.get<Invocation>(r)))).filter((x): x is Invocation => !!x);
+  const members = await app.src.relatedAll<InvocationRef | Invocation>(run, "invocations", 500);
+  if (members) {
+    // 1.1 exports list full invocation resources; older ones list refs.
+    const isResource = (r: InvocationRef | Invocation): r is Invocation => typeof r.deployment === "object";
+    invocations = (await Promise.all(members.rows.map(r => isResource(r) ? r : app.src.get<Invocation>(r)))).filter((x): x is Invocation => !!x);
     if (!attempts) {
       attempts = [];
       for (const inv of invocations) attempts.push(...((await app.src.relatedAll<Attempt>(inv, "attempts", 500))?.rows ?? []));

@@ -81,8 +81,27 @@ def collection(catalog, root, name):
     return rows
 
 
+def index_key(ref):
+    """Unique derived-index key: native ID (an invocation's task), then qualifiers."""
+    if ref["type"] == "invocation":
+        return "/".join((ref["task"], ref["run"], ref["deployment"], ref["revision"]))
+    return ref["id"] if ref["type"] in ("asset", "deployment") else f"{ref['id']}/{ref['deployment']}"
+
+
+def links(node, relation):
+    """Rows of a relation; an omitted relation is one the resource counts as empty."""
+    if relation not in node["links"]:
+        assert node["counts"][relation] == 0, node
+        return []
+    return listing(CATALOG[0], node["links"][relation])
+
+
+CATALOG = [None]
+
+
 def resource(catalog, root, name, key, ref):
     """Exact lookup through the derived ID index: one shard, one resource."""
+    key = index_key(ref)
     [rng] = [r for r in root["data"]["derived"]["id_index"][name] if r["first"] <= key <= r["last"]]
     shard = member(catalog, rng["ref"])
     assert shard["kind"] == "derived" and shard["collection"] == name
@@ -144,12 +163,13 @@ def export(call, catalog, dbs, *, error=None):
 
 
 def check_export(catalog, sources, reply):
+    CATALOG[0] = catalog
     raw = (catalog / HEAD).read_bytes()
     root = json.loads(raw)
     data = root["data"]
     assert root["schema"] == "rustflow.read/1" and root["kind"] == "resource" and data["type"] == "export"
     assert root["generation"] == reply["generation"] == data["id"] and data["cut"]["digest"] == reply["cut"]
-    assert data["format"]["version"] == "1.0" and data["captured_at"].endswith("Z")
+    assert data["format"]["version"] == "1.1" and data["captured_at"].endswith("Z")
     assert (catalog / "generations" / root["generation"] / "root.json").read_bytes() == raw
     inc = {name: incarnation(db) for name, db in sources.items()}
     cuts = data["cut"]["sources"]
@@ -198,7 +218,7 @@ def check_export(catalog, sources, reply):
     while True:
         hops.append(target)
         node = resource(catalog, root, "invocations", target["task"], target)
-        edges = listing(catalog, node["links"]["inputs"])
+        edges = links(node, "inputs")
         if not edges:
             break
         [edge] = edges

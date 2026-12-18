@@ -388,7 +388,6 @@
         "outputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
         "placement_selector": {"type": ["object", "null"]},
         "definitions": {"description": "1.1: native definition digests of the retained invocations of this task.", "type": ["array", "null"], "items": {"type": "string"}},
-        "produced": {"description": "1.1: assets this task's accepted invocations materialized (execution evidence, not declarations).", "type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
         "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
         "links": {"$ref": "#/$defs/links"}
       }

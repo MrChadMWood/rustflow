@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const SUMMARY_BYTES: usize = 320 * 1024;
 const SUMMARY_MIN_ROWS: usize = 25;
 const SEARCH_SHARD_DOCS: usize = 1500;
-const LINEAGE_NODES: usize = 1500;
-const LINEAGE_EDGES: usize = 800;
+const LINEAGE_NODES: usize = 1000;
+const LINEAGE_EDGES: usize = 300;
 /// Run rollups group by job; the native store records no job name, so runs
 /// group by their automation, or this name when none started them.
 const AD_HOC_JOB: &str = "ad_hoc";

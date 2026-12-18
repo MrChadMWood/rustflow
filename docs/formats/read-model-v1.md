@@ -59,30 +59,83 @@ milliseconds named `*_ms` (decision D7).
 
 ## Resources
 
-Emitted by `flow catalog export-workspace` and
-`export-workspace-postgres` today: `export`, `deployment`, `run`,
-`invocation`, `attempt`, `worker`, `asset`, `materialization`,
-`lineage_edge`, and the derived `id_index`.
+`flow catalog export-workspace` (SQLite) and `export-workspace-postgres`
+emit, for up to eight native sources of one workspace, each read in one
+read-only snapshot:
 
-Defined in the schema as optional, for exporters that record them (the app
-renders their absence explicitly): `task`, `partition`, `coverage` records
-(completed-empty), `check_result`, `schema_observation`, `recovery_hold`,
-`automation`, `automation_evaluation`, `backfill`, `observed_dataset_event`,
-attempt lifecycle instants, queue wait, error class and message, placement
-explanations, run job, trigger, status and instants, worker admission,
-heartbeat, capacity and labels, and the derived `search`, `facets`,
-`lineage` and rollups (`asset_status`, `task_daily`, `run_daily`,
-`worker_hourly`, `open_work`).
+| Collection | Resource and relations |
+| --- | --- |
+| `deployments` | `deployment`; relation `runs` (refs) |
+| `runs` | `run` (status, trigger, revisions, `created_at`/`started_at`/`finished_at`, counts, `by_status`); relations `invocations` (full invocation resources) and `attempts` |
+| `invocations` | `invocation` (status, predecessors, accepted attempt, commit, outcome, instants, counts); relations `attempts`, `inputs`, `materializations` |
+| `attempts` | `attempt` rows (every attempt, with its worker, lifecycle instants, queue wait, duration, error and resources when recorded) |
+| `tasks` | `task` (one per deployment and task name: definition digests, retry budget, counts); relation `attempts` |
+| `workers` | `worker` (logical ID, runtime, host, capacity, registration, last activity); relation `attempts` |
+| `assets` | `asset` (partitioning, producer, checks, `summary`); relations `materializations`, `coverage_records`, `partitions`, `check_results` |
+| `materializations`, `coverage_records` | accepted outputs, with `version`, bytes and `accepted_at` |
+| `check_results` | accepted check proposals against an exported materialization |
+| `recovery_holds` | `recovery_hold` (open or resolved, every declared write in `scopes`, the release in `history`) |
+| `automations`, `automation_evaluations` | registered schedules and fenced sensors with their evaluations; relation `evaluations` |
+| `lineage_edges` | execution DATA-input edges, retained predecessors, and task-to-asset materialization edges |
 
-Derived files are rebuildable views of canonical collections and never add
-facts. When one is absent the app derives it in the browser from canonical
-collections up to 5,000 rows, marked "derived in browser", or states that it is
-unavailable.
+An empty relation is not a file: the resource's `counts` record zero and its
+`links` omit the relation, which means known none.
+
+Derived files: the `id_index` per collection, `search` (two-character prefix
+shards over assets, tasks, workers and automations), `facets` over assets,
+`lineage` adjacency at task and asset grain, the rollups `asset_status`,
+`task_daily`, `run_daily`, `worker_hourly` and `open_work`, and one
+`asset_summary` per asset (1.1): the newest rows of each asset relation and
+its status, so an asset page reads the index leaf, the asset and the summary.
+
+### Statuses
+
+Native states are mapped once by the exporter. An accepted invocation is
+`succeeded` or `failed`; claimed is `running`; held is `blocked`; cancelled
+is `cancelled`; a ready invocation whose last attempt failed with a retry is
+`retry_waiting`, after a deferral `deferred`, and otherwise `upstream_failed`
+when a predecessor can no longer succeed, `ready` when every predecessor
+succeeded, or `waiting`. An expired attempt is `unknown_effects`. A run is
+`running` while any invocation runs, `blocked` while any is held, `running`
+or `queued` while work remains, then `failed`, `cancelled` or `succeeded`.
+
+### Index keys
+
+Index keys are unique. A key is the native ID (the task of an invocation)
+followed by `/`-joined qualifiers: `run/deployment`, `worker/deployment`,
+`task/run/deployment/revision` for an invocation; assets and deployments use
+their ID. Native keys never contain `/`, so every resource with one native ID
+lies between `id` and `id + "/\uffff"`. When a collection has more than 64
+leaves, the root lists `id_index_ranges` files (1.1) whose rows are the leaf
+ranges, so a 100,000-run root stays small.
+
+### Window and publication
+
+Runs, invocations and attempts cover the window on the root (14 days before
+the cut); a run whose creation is not recorded is always included. Assets,
+materializations, holds, checks and automations are always complete.
+`published_at` and `previous_generation` describe the publication. Files are
+written into the staged generation, verified and synced before the head is
+switched; a refused or interrupted export removes its unreferenced generation
+and keeps the previous head.
+
+### Not recorded
+
+The exporter writes `null` rather than inventing: run `job` and
+`partition_key`, task groups, owners, code, declared inputs and outputs,
+worker pools, labels and admission, attempt placement explanations, check
+severity, automation specs, enabled state and due times, and evaluation
+instants. Lifecycle instants, attempt errors and resources come from the
+native lifecycle records when the store has them; the root's
+`lifecycle_instants`, `worker_identity` and `resources` coverage codes say
+whether it did. Backfills, schema observations, observed lineage, archives
+and placement are not exported yet and carry their own coverage codes.
 
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`1.0`). Minor versions are additive: new optional fields, resource types,
+(`1.1` adds asset summaries, two-level ID indexes and the fields marked
+1.1 in the schema). Minor versions are additive: new optional fields, resource types,
 relations and derived files. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning or the meaning of
 null, is a new major version. Readers refuse an unknown major version and ask

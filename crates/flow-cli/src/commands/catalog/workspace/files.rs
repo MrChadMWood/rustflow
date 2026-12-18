@@ -10,7 +10,7 @@
 use super::super::{IO, PUBLICATION_UNKNOWN, Pages, catalog, create_file, sync_dir};
 use super::INVALID;
 use flow_inspect::catalog::{MAX_READ_FILE_BYTES, MemberKind, PageKind};
-use flow_model::Error;
+use flow_model::{Error, identity};
 use flow_store::native_task::history_scope::UnregisteredGuard;
 use serde_json::{Map, Value, json};
 use std::{
@@ -334,7 +334,8 @@ pub(in super::super) struct ReadStage {
     generation_dir: PathBuf,
     page_dir: PathBuf,
     guard: UnregisteredGuard,
-    written: Vec<Value>,
+    /// SHA-256 and size of every file this stage wrote.
+    written: Vec<([u8; 32], u64)>,
     switched: bool,
 }
 
@@ -379,7 +380,8 @@ impl ReadStage {
             Ok(mut file) => {
                 use std::io::Write;
                 file.write_all(bytes).map_err(|_| IO)?;
-                self.written.push(reference.clone());
+                self.written
+                    .push((identity::sha256_bytes(bytes), bytes.len() as u64));
                 Ok(true)
             }
             // Identical content: already written by this stage.
@@ -392,22 +394,23 @@ impl ReadStage {
     /// files and sealed root, then switch the head by rename.
     pub(in super::super) fn finish(
         mut self,
-        generation: &str,
         root: &Value,
         app: &[(&str, &[u8])],
     ) -> Result<(), Error> {
-        for reference in &self.written {
-            let path = self.destination.join(catalog::member_path(
-                generation,
-                MemberKind::ReadFile,
-                reference,
-            )?);
-            catalog::read_page(
+        // Every file was encoded and bounded when sealed; read each back and
+        // require the exact bytes (size and SHA-256) before the switch.
+        for (digest, size) in &self.written {
+            let path = self
+                .page_dir
+                .join(format!("{}.json", identity::hex(digest)));
+            let bytes = flow_inspect::header::read_bounded(
                 File::open(path).map_err(|_| IO)?,
-                generation,
-                PageKind::Read,
-                reference,
-            )?;
+                MAX_READ_FILE_BYTES,
+            )
+            .map_err(|_| IO)?;
+            if bytes.len() as u64 != *size || identity::sha256_bytes(&bytes) != *digest {
+                return Err(IO);
+            }
         }
         {
             let dir = File::open(&self.page_dir).map_err(|_| IO)?;

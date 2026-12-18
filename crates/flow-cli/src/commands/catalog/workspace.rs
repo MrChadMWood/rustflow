@@ -664,13 +664,19 @@ fn project_into(
             }
             let iref = invocation_ref(inc, &inv.id);
             let tries = src.attempts[n].clone();
-            let attempts_first = files.chain(
-                "page",
-                &[("subject", iref.clone()), ("relation", json!("attempts"))],
-                tries.len(),
-                RELATION_ROWS,
-                |i| src.attempt_json(tries.start + i),
-            )?;
+            // An empty relation is not a file: the invocation's `counts`
+            // record zero and its `links` omit it (known none, not unknown).
+            let mut link = serde_json::Map::new();
+            if !tries.is_empty() {
+                let first = files.chain(
+                    "page",
+                    &[("subject", iref.clone()), ("relation", json!("attempts"))],
+                    tries.len(),
+                    RELATION_ROWS,
+                    |i| src.attempt_json(tries.start + i),
+                )?;
+                link.insert("attempts".into(), first);
+            }
             let edges = src
                 .inputs
                 .get(&n)
@@ -681,7 +687,9 @@ fn project_into(
                 })
                 .transpose()?
                 .unwrap_or_default();
-            let inputs_first = files.relation(&iref, "inputs", &edges)?;
+            if !edges.is_empty() {
+                link.insert("inputs".into(), files.relation(&iref, "inputs", &edges)?);
+            }
             let produced = src
                 .outputs
                 .get(&n)
@@ -693,9 +701,13 @@ fn project_into(
                 })
                 .transpose()?
                 .unwrap_or_default();
-            let outputs_first = files.relation(&iref, "materializations", &produced)?;
-            let link = json!({"attempts":attempts_first,"inputs":inputs_first,
-                "materializations":outputs_first});
+            if !produced.is_empty() {
+                link.insert(
+                    "materializations".into(),
+                    files.relation(&iref, "materializations", &produced)?,
+                );
+            }
+            let link = Value::Object(link);
             let data = invocation_json(src, n, Some(&link))?;
             let file = files.resource(&data)?;
             add_index("invocations", iref, file);
@@ -708,11 +720,13 @@ fn project_into(
                 continue;
             }
             let rref = run_ref(inc, run.name);
+            // Members as full invocation resources, so a run page needs no
+            // point read per invocation.
             let members: Vec<Value> = run
                 .invocations
                 .clone()
-                .map(|i| invocation_ref(inc, &s.invocations[i].id))
-                .collect();
+                .map(|i| invocation_json(src, i, links[i].as_ref()))
+                .collect::<Result<_, _>>()?;
             let tries: Vec<usize> = run
                 .invocations
                 .clone()
@@ -777,9 +791,10 @@ fn project_into(
                 "definitions":definitions,
                 "retry_policy":if retry.len() == 1 {json!({"max_retries":retry.first()})} else {Value::Null},
                 "recovery":null,"inputs":null,"outputs":null,
-                "produced":outputs.iter().map(|a| asset_ref(a)).collect::<Vec<_>>(),
                 "placement_selector":null,
-                "counts":{"invocations":members.len(),"attempts":tries.len()},
+                // Which assets: the lineage adjacency's task-to-asset edges.
+                "counts":{"invocations":members.len(),"attempts":tries.len(),
+                    "produced_assets":outputs.len()},
                 "links":{"attempts":attempts_first}});
             let file = files.resource(&data)?;
             add_index("tasks", tref, file);
@@ -1330,7 +1345,10 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
         "started_at":at(first.and_then(|l| l.claimed_at_ms))?,
         "finished_at":at(if receipt.is_some() { last.and_then(|l| l.ended_at_ms) } else { None })?,
         "accepted_at":at(src.accepted_at(n))?,
-        "counts":{"attempts":tries.len()}});
+        "counts":{"attempts":tries.len(),
+            "inputs":src.inputs.get(&n).map_or(0, Vec::len),
+            "materializations":src.outputs.get(&n).map_or(0, |ks| ks.iter()
+                .filter(|k| s.partitions[**k].kind == WorkspaceOutputKind::Materialized).count())}});
     if let Some(links) = links {
         data["links"] = links.clone();
     }
@@ -1519,7 +1537,7 @@ pub(super) fn publish(
         .into_iter()
         .chain(READ_APP.iter().copied())
         .collect();
-    stage.finish(&generation, &root, &app)?;
+    stage.finish(&root, &app)?;
     Ok(reply)
 }
 
