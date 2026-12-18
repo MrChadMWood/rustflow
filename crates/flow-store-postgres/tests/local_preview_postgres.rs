@@ -1659,6 +1659,8 @@ fn local_preview_exact_reopen_and_retained_evidence() {
     // truncating. One submitted row is copied in bulk past the ceiling.
     let mut writer = call(PostgresTasks::open_local_preview(connect(url)));
     call(writer.submit(&task("extra_0")));
+    // The bulk copy runs every row trigger; lift the fixture's timeout.
+    admin.batch_execute("SET statement_timeout = 0").unwrap();
     admin
         .execute(
             "INSERT INTO flow_native_v1.invocation
@@ -3797,4 +3799,48 @@ fn reentered_checkpoint_cuts_restore_and_activate() {
         store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000),
         Err(Error::Rejected(Rejection::Inactive))
     ));
+}
+
+/// The format check compares the preview marker's constraint deparses
+/// exactly, and a restored dump re-parses each deparse. Each such CHECK must
+/// therefore deparse to a fixed point, or a restored copy no longer verifies.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn local_preview_check_constraints_deparse_to_a_fixed_point() {
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_DEPARSE").expect("fresh fixture");
+    drop(call(PostgresTasks::initialize_local_preview(connect(url))));
+    let mut client = connect(url);
+    let checks = client
+        .query(
+            "SELECT c.conrelid::regclass::text, c.conname, pg_get_expr(c.conbin, c.conrelid)
+               FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+              WHERE n.nspname = 'flow_native_v1' AND c.contype = 'c'
+                AND c.conrelid = 'flow_native_v1.local_preview_v1'::regclass ORDER BY 1, 2",
+            &[],
+        )
+        .unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|row| row.get::<_, String>(1) == "plan_budgets")
+    );
+    for row in checks {
+        let (table, name, expr): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+        let mut tx = client.transaction().unwrap();
+        tx.batch_execute(&format!(
+            "CREATE TEMP TABLE probe (LIKE {table}) ON COMMIT DROP;
+             ALTER TABLE probe ADD CONSTRAINT probe_check CHECK ({expr})"
+        ))
+        .unwrap();
+        let again: String = tx
+            .query_one(
+                "SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint
+                  WHERE conrelid = 'probe'::regclass AND conname = 'probe_check'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(again, expr, "{table}.{name} deparse is not a fixed point");
+        tx.rollback().unwrap();
+    }
 }

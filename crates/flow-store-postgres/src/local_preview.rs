@@ -718,9 +718,10 @@ pub(super) fn has_work_in(
     deployment: &Deployment,
     uncovered: &BTreeSet<String>,
 ) -> Result<bool, Error> {
-    // Route-level integrity only: the per-task rows are verified by the
-    // ready query, claim and acceptance that use them, and by the whole-plan
-    // read of the final report. A poll holds one candidate page at a time.
+    // A poll that finds work checks the route and stops at the first covered
+    // page; the rows it offers are verified again by the claim and acceptance
+    // that use them. A poll that would end the drain validates every retained
+    // row first, so a damaged plan is never reported idle.
     let objects = ordinary_object::read(tx, deployment)?;
     check_route(tx, deployment, objects.as_ref())?;
     // Keep another sweep available if a dispatch expires after the expiry scan.
@@ -745,9 +746,14 @@ pub(super) fn has_work_in(
         }
     }
     // Only a poll without ordinary work pays for the once-only candidates.
-    Ok(once_ready(tx)?
+    if once_ready(tx)?
         .iter()
-        .any(|id| !uncovered.contains(&id.task)))
+        .any(|id| !uncovered.contains(&id.task))
+    {
+        return Ok(true);
+    }
+    read_tasks(tx, deployment, None)?;
+    Ok(false)
 }
 
 /// Ready declared once-only preview tasks, outside the ordinary ready index.
