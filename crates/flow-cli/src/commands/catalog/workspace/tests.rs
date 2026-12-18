@@ -855,6 +855,32 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
     }
     assert!(!output.join("generations").join(&generation).exists());
     assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
+    // A staged file damaged before the switch (same size, other bytes)
+    // refuses the publication; the staged generation is removed.
+    {
+        let stage = ReadStage::open(&output, &generation).unwrap();
+        let mut files = Files::staged(&generation, stage);
+        let damaged = files
+            .resource(&json!({"type":"run","id":"damaged"}))
+            .unwrap();
+        let path = output.join(damaged["path"].as_str().unwrap());
+        let bytes = fs::read(&path).unwrap();
+        fs::write(
+            &path,
+            String::from_utf8(bytes)
+                .unwrap()
+                .replace("damaged", "dAmaged"),
+        )
+        .unwrap();
+        let stage = files.into_stage().unwrap();
+        assert!(
+            stage
+                .finish(&json!({"generation":generation}), &[])
+                .is_err()
+        );
+    }
+    assert!(!output.join("generations").join(&generation).exists());
+    assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
     // A projection refused after staging began leaves no generation either.
     let refused = {
         let mut sources = read_sources(&dbs, false).unwrap();
