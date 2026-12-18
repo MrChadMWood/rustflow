@@ -472,6 +472,7 @@ fn validate_history_at(
     if bad {
         return Err(CommandError::Format);
     }
+    super::lifecycle::validate_history(conn)?;
     #[cfg(target_os = "linux")]
     if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == FORMAT_VERSION
     {

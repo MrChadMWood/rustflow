@@ -392,12 +392,16 @@ impl PostgresTasks {
             let mut accepted = snapshot.clone();
             accepted.workers.clear();
             let mut incarnations = BTreeMap::new();
-            for (slot, facts) in &snapshot.workers {
+            for (index, (slot, facts)) in snapshot.workers.iter().enumerate() {
                 let incarnation = register_worker_in(
                     tx,
                     &self.deployment,
                     slot,
                     snapshot.registration_runtimes.get(slot),
+                    &flow_model::native_lifecycle::WorkerHost::detect_slot(
+                        index,
+                        snapshot.workers.len(),
+                    ),
                 )?;
                 accepted.workers.insert(incarnation.clone(), facts.clone());
                 incarnations.insert(slot.clone(), incarnation);

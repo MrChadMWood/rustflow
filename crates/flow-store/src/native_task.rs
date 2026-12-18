@@ -1,5 +1,6 @@
 //! SQLite implementation of the native task command contract. No workspace owner.
 
+use flow_model::native_lifecycle::WorkerHost;
 use flow_model::native_task::{
     Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
@@ -97,6 +98,7 @@ mod coverage;
 mod held_resolution;
 mod hold;
 mod late_report;
+pub mod lifecycle;
 #[cfg(target_os = "linux")]
 pub mod local_preview;
 #[cfg(target_os = "linux")]
@@ -212,7 +214,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 72;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 101;
+const ORDINARY_FORMAT_VERSION: i32 = 102;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -381,6 +383,8 @@ type Result<T> = std::result::Result<T, CommandError>;
 pub struct SqliteTaskStore {
     conn: Connection,
     deployment: Deployment,
+    // A worker report waiting for the transaction that ends its attempt.
+    report: Option<Box<lifecycle::StagedReport>>,
     #[cfg(target_os = "linux")]
     schema: NativeSchema,
 }
@@ -479,6 +483,7 @@ impl SqliteTaskStore {
         Ok(Self {
             conn,
             deployment,
+            report: None,
             #[cfg(target_os = "linux")]
             schema: _schema,
         })
@@ -499,7 +504,15 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         let value = command(&tx, &self.deployment)?;
+        // Same transaction as the transition that ended the attempt, if any.
+        let applied = match &self.report {
+            Some(staged) => lifecycle::apply_report(&tx, staged)?,
+            None => false,
+        };
         tx.commit()?;
+        if applied {
+            self.report = None;
+        }
         Ok(value)
     }
 }
@@ -839,7 +852,10 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn register_worker(&mut self, worker: &str) -> Result<String> {
-        self.write(|tx, deployment| register_worker_in_transaction(tx, deployment, worker, None))
+        let host = WorkerHost::detect();
+        self.write(|tx, deployment| {
+            register_worker_in_transaction(tx, deployment, worker, None, &host)
+        })
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
@@ -944,20 +960,30 @@ impl TaskCommands for SqliteTaskStore {
     }
 }
 
-/// Allocate a fresh incarnation. A launcher-measured runtime observation is
-/// bound to it in the same insert and can never be added or replaced later.
+/// Allocate a fresh incarnation. A launcher-measured runtime observation and
+/// the host identity are bound to it in the same insert and can never be
+/// added or replaced later.
 fn register_worker_in_transaction(
     tx: &Connection,
     deployment: &Deployment,
     worker: &str,
     runtime: Option<&flow_core::worker_policy::RuntimeObservation>,
+    host: &WorkerHost,
 ) -> Result<String> {
-    require(valid_key(worker))?;
+    require(valid_key(worker) && host.is_valid())?;
     let runtime = runtime.map(|observed| observed.encode()).transpose()?;
     Ok(tx.query_row(
-        "INSERT INTO worker (incarnation, deployment, logical_id, runtime)
-         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3) RETURNING incarnation",
-        params![deployment.incarnation, worker, runtime],
+        "INSERT INTO worker (incarnation, deployment, logical_id, runtime, host, slot, slots, registered_at_ms)
+         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6,
+                 CAST(round(unixepoch('subsec') * 1000) AS INTEGER)) RETURNING incarnation",
+        params![
+            deployment.incarnation,
+            worker,
+            runtime,
+            host.node,
+            host.slot.map(|slot| slot.index),
+            host.slot.map(|slot| slot.count)
+        ],
         |r| r.get(0),
     )?)
 }

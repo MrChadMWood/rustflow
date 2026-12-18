@@ -1871,6 +1871,20 @@ followed by the original run digest, same revision and task).
 placement refuses both reserved replacement runs. The catalog read counts an
 adopted original's resolution once (`once_recovery_use`).
 
+##### Attempt lifecycle records (format 102)
+
+Format 102 adds `invocation_lifecycle`, `attempt_lifecycle` and four
+recording triggers. It also adds the `worker` columns `host`, `slot`, `slots`
+and `registered_at_ms`. PostgreSQL adds the same data in
+`attempt_lifecycle.sql`, and `check_format` requires it. Coordinator instants
+use the database clock in the transaction of the claim, renewal or end that
+they record. A worker report (body times, CPU, peak RSS and a redacted
+failure message) is staged on the store handle and recorded by the command
+transaction that ends the attempt (`native_task/lifecycle.rs`,
+`flow-store-postgres/src/lifecycle.rs`). Restore validation and the
+`lifecycle_snapshot` reads cover it. The contract is in
+`docs/formats/attempt-lifecycle.md`.
+
 ##### Manual resolution of a held ordinary once task
 
 Format 101 adds `once_reconciliation` (`preview_once.sql`,

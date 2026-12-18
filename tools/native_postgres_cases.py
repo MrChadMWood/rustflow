@@ -112,6 +112,7 @@ SOCKET = (
     keyed("schedule_occurrences_postgres", "schedule_restarts_replays_and_finishes_without_runnable_work",
           continues=True, SCHEDULE="schedule_wakes"),
     case("catalog_workspace_postgres", "workspace_source_reads_every_run_and_retained_predecessors_once"),
+    keyed("lifecycle_postgres", "transitions_record_instants_hosts_failures_and_restore_checks", LIFECYCLE="lifecycle"),
     case("outbox_postgres", "outbox_commit_order_and_rollback"),
     keyed("outbox_postgres", "history_ack::history_ack_replays_after_commit_reply_loss",
           HISTORY_ACK="history_ack"),

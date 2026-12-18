@@ -348,12 +348,16 @@ impl PostgresTasks {
                 let mut policy = snapshot.clone();
                 policy.workers.clear();
                 let mut incarnations = BTreeMap::new();
-                for (slot, facts) in &snapshot.workers {
+                for (index, (slot, facts)) in snapshot.workers.iter().enumerate() {
                     let incarnation = register_worker_in(
                         &mut tx,
                         &deployment,
                         slot,
                         snapshot.registration_runtimes.get(slot),
+                        &flow_model::native_lifecycle::WorkerHost::detect_slot(
+                            index,
+                            snapshot.workers.len(),
+                        ),
                     )?;
                     policy.workers.insert(incarnation.clone(), facts.clone());
                     incarnations.insert(slot.clone(), incarnation);
@@ -370,6 +374,7 @@ impl PostgresTasks {
                 client: RefCell::new(client),
                 deployment,
                 object_storage: Default::default(),
+                report: Default::default(),
             },
             placed,
         ))
