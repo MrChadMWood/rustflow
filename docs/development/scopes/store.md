@@ -1725,8 +1725,42 @@ ordinary run is never resubmitted. Configured placement, managed objects,
 artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
 deferral, `loss_policy`, assets and extended retry budgets are refused with
 `once`. PostgreSQL, inactive recovery copy (`preview_recovery.sql` refuses
-once rows) and backfill campaigns are not part of this route; schedule and
-backfill plan reads refuse `once` declarations.
+once rows) and backfill campaigns are not part of this route. Sensor and
+stock capture plan reads refuse `once` declarations; scheduled ordinary roots
+use the binding below.
+
+##### Once scopes on a schedule-admitted ordinary root
+
+A schedule admits its ordinary root as a `trigger-run-v1:` invocation before
+any owner resolves the plan, so the once declaration is bound afterwards
+(`scheduled_once.rs`). `bind_scheduled_once` checks that the invocation is
+a daily-schedule admission (`trigger_logical_run` joined to
+`daily_schedule_admission`) that is still ready at epoch 0, ungated, unscoped
+and without predecessors. In one transaction it sets `once_only` and
+`scope_count` and declares the occurrence's complete asset write set. An exact
+replay is accepted; any other set, or any binding after a claim, conflicts.
+The trusted CLI owner derives the set from the plan's `once` scopes and the
+occurrence period (`occurrence.period` in a partition key). The catalog cut
+pins the plan digest, so the set is deterministic. The regular claim treats a
+bound root like a preview once task: the claim transaction checks
+`once_guard` and reservations, and `once::retain` records the guards. Guards
+are keyed by asset and slice, not by run, so another schedule, edited cut or
+backfill resolving an overlapping scope cannot claim.
+`scheduled_once_scope` reports the first overlapping guard and its
+invocation's state (running, held, released without repeat, accepted) for the
+CLI's precise refusal codes. Schedule order (`settled`) also treats a hold
+whose exclusion was released without repeat (`hold_release`) as settled, so
+the next occurrence can be admitted; the guard remains. Restore validation
+accepts a bound root's asset-only scopes on an ordinary schedule.
+
+Resolution reuses the ordinary once records. `reconcile_preview_once`
+accepts a scheduled original or its replacement in a non-preview namespace. A
+deliberate repeat must name `scheduled_replacement_id` (`trigger-repeat-v1:`
+followed by the original run digest, same revision and task).
+`prepare_replacement` submits it, and `adopt` and
+`validate_history` derive the original run from the replacement. Ordinary
+placement refuses both reserved replacement runs. The catalog read counts an
+adopted original's resolution once (`once_recovery_use`).
 
 ##### Manual resolution of a held ordinary once task
 

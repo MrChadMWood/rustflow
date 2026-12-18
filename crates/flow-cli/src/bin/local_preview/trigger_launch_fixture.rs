@@ -18,7 +18,9 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let dir = env::temp_dir().join(format!("rf-daily-root-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("rf-daily-root-{}-{n}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
     }
@@ -346,4 +348,179 @@ def work(value):
         initial_run
     );
     assert_eq!(read.pending_outcomes(8).unwrap().len(), 1);
+}
+
+fn named_schedule<'a>(
+    trigger: &'a str,
+    calendar: &'a PinnedCalendar,
+    cut: &'a CatalogTaskCut,
+) -> DailyCivilSchedule<'a> {
+    DailyCivilSchedule::new(
+        trigger,
+        DailyCivilSpec {
+            first_day: 0,
+            last_day: 0,
+            second_of_day: 1800,
+            max_lateness_seconds: 0,
+        },
+        calendar,
+        cut,
+        LIMITS,
+        &mut |_| Ok(()),
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "offline private fixture: fixed /usr/bin/python3.14 and source SDK"]
+fn once_scoped_daily_root_holds_a_lost_acknowledgement_until_one_deliberate_repeat() {
+    use flow_model::{
+        native_repeat::RepeatRisk,
+        native_task::Recovery,
+        once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
+        protected_admission::StableKey,
+    };
+    use flow_store::native_task::{
+        RetainedOnceState, ScheduledOnceScope, scheduled_replacement_id,
+    };
+    let scratch = Scratch::new();
+    let python = stage_venv(&scratch.0);
+    let marker = scratch.0.join("loaded");
+    let source = format!(
+        r#"from flow_sdk.local import task
+
+@task(once={{"asset": "wh:orders", "partition": "day-occurrence.period"}})
+def work():
+    from pathlib import Path
+    with Path({}).open("a") as log:
+        log.write("load\n")
+    return 5
+"#,
+        serde_json::to_string(marker.to_str().unwrap()).unwrap(),
+    );
+    let plan = serde_json::to_vec(&json!({
+        "version": 1, "source": source, "tasks": [{"name":"work", "inputs":{},
+            "once":[{"asset":"wh:orders","partition":"day-occurrence.period"}]}]
+    }))
+    .unwrap();
+    // The occurrence token is refused outside a scheduled root.
+    assert!(Plan::read_ordinary_sqlite(plan.as_slice()).is_err());
+    let undeclared = serde_json::to_vec(&json!({
+        "version": 1, "source": source, "tasks": [{"name":"work", "inputs":{}}]
+    }))
+    .unwrap();
+    assert!(PreparedRoot::prepare(&python, &undeclared, "work", b"{}").is_err());
+    let db = scratch.0.join("native.sqlite");
+    let namespace = "workspace:r128:921aff948744423cb1710b8034272dee";
+    let mut store = SqliteTaskStore::initialize(&db, namespace).unwrap();
+    let deployment = store.deployment().clone();
+    let calendar = calendar();
+    let prepared = PreparedRoot::prepare(&python, &plan, "work", b"{}").unwrap();
+    assert!(prepared.has_once());
+    let writes = prepared.once_writes(namespace, 0).unwrap().unwrap();
+    assert_eq!(
+        writes.scopes(),
+        [flow_model::protected_admission::WriteScope::Asset {
+            asset: StableKey::new("wh:orders").unwrap(),
+            partition: Some(StableKey::new("day-0").unwrap()),
+        }]
+    );
+    let mut charge = |_| Ok(());
+    let mut admit = |store: &mut SqliteTaskStore, trigger: &'static str| {
+        let registered = named_schedule(trigger, &calendar, prepared.catalog_cut());
+        let command = stage_occurrence(store, &registered);
+        let ScheduleAdmission::Admitted(id) =
+            command.admit(store, &registered, &mut charge).unwrap()
+        else {
+            panic!("expected admission");
+        };
+        (registered, command, id)
+    };
+    let (registered, command, id) = admit(&mut store, "daily");
+    let bound = prepared
+        .resolve(&store, &deployment, &registered, &command, &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bound.once_writes(), Some(&writes));
+    let worker = store.register_worker("fixture-worker").unwrap();
+    // The body runs, but its acknowledgement is lost before acceptance.
+    let lost = bound
+        .prepare_attempt(&mut store, &worker, &python)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "load\n");
+    drop(lost);
+    // The store-level suite covers lease expiry; here the owner's
+    // cancellation after dispatch leaves the same durable hold.
+    assert_eq!(store.recover_expired(&id).unwrap(), Recovery::NotExpired);
+    assert_eq!(
+        store.cancel(&id).unwrap(),
+        flow_model::native_task::Cancellation::HeldForRecovery
+    );
+    assert!(
+        bound
+            .prepare_attempt(&mut store, &worker, &python)
+            .unwrap()
+            .is_none()
+    );
+    // Another schedule over the same occurrence resolves the same scope.
+    let (rerun, rerun_command, rerun_id) = admit(&mut store, "daily-rerun");
+    let rerun_bound = prepared
+        .resolve(&store, &deployment, &rerun, &rerun_command, &rerun_id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        rerun_bound
+            .prepare_attempt(&mut store, &worker, &python)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.scheduled_once_scope(&writes).unwrap(),
+        ScheduledOnceScope::Retained { invocation, state: RetainedOnceState::Held, .. }
+            if invocation == id
+    ));
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "load\n");
+    let decision = OnceRecoveryRequest {
+        authority: deployment.clone(),
+        original: store.inspect_hold(&id).unwrap().unwrap(),
+        replacement: scheduled_replacement_id(&id).unwrap(),
+        actor: StableKey::new("operator").unwrap(),
+        reason: StableKey::new("destination-has-no-load").unwrap(),
+        action: OnceRecoveryAction::DeliberateRepeat {
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        },
+    };
+    // The rerun schedule's root is not the recorded original.
+    assert!(
+        rerun_bound
+            .prepare_repeat(&mut store, &worker, &python, &decision)
+            .is_err()
+    );
+    assert!(store.record_once_recovery(&decision).unwrap());
+    let repeat = bound
+        .prepare_repeat(&mut store, &worker, &python, &decision)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "load\nload\n");
+    repeat.accept(&mut store).unwrap();
+    assert!(
+        bound
+            .prepare_repeat(&mut store, &worker, &python, &decision)
+            .unwrap()
+            .is_none()
+    );
+    let record = store.lookup_once_reconciliation(&id).unwrap().unwrap();
+    let bundle = store
+        .lookup_bundle(&record.receipt.completion.commit)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Scalar::from_bundle(&bundle).unwrap(), Scalar::Integer(5));
+    assert!(
+        rerun_bound
+            .prepare_attempt(&mut store, &worker, &python)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "load\nload\n");
 }

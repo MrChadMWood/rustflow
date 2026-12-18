@@ -3,6 +3,7 @@
 //! replacement recorded for its hold and adopt that replacement's accepted
 //! result. Neither stops an old process or proves what it did.
 use super::*;
+use crate::native_task::scheduled_once;
 use flow_model::{
     identity::blob_digest,
     native_hold::{HoldDetails, HoldReason, HoldSummary},
@@ -58,13 +59,28 @@ impl OnceReconciliationRecord {
     }
 }
 
-/// The derived replacement identity for an ordinary once original.
+/// The derived replacement identity for an ordinary once original: the
+/// preview replacement run, or the scheduled replacement of a trigger run.
 pub fn replacement_id(original: &InvocationId) -> InvocationId {
-    InvocationId {
+    scheduled_once::scheduled_replacement_id(original).unwrap_or_else(|| InvocationId {
         run: REPEAT_RUN.into(),
         revision: original.revision.clone(),
         task: original.task.clone(),
+    })
+}
+
+/// The original run of an ordinary once replacement identity.
+fn original_run(replacement: &InvocationId) -> Option<String> {
+    if replacement.run == REPEAT_RUN {
+        return Some(RUN.into());
     }
+    scheduled_once::scheduled_original_id(replacement).map(|original| original.run)
+}
+
+/// An original on either ordinary once route: the preview scalar route or a
+/// bound schedule-admitted root.
+pub(in crate::native_task) fn is_ordinary_once(tx: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(is_preview_once(tx, id)? || scheduled_once::is_scheduled_once(tx, id)?)
 }
 
 impl SqliteTaskStore {
@@ -82,7 +98,6 @@ impl SqliteTaskStore {
             id.is_valid()
                 && valid_key(&request.attempt)
                 && request.hold_generation > 0
-                && self.deployment.namespace == NAMESPACE
                 && matches!(
                     request.value,
                     ReturnValue::Null | ReturnValue::Bool(_) | ReturnValue::Integer(_)
@@ -100,9 +115,16 @@ impl SqliteTaskStore {
                     Err(Rejection::Conflict.into())
                 };
             }
+            let preview = namespace == NAMESPACE;
             let replacement_of = match id.run.as_str() {
-                RUN if is_preview_once(tx, id)? => None,
-                REPEAT_RUN => Some(replaced_original(tx, id)?.ok_or(Rejection::Conflict)?),
+                RUN if preview && is_preview_once(tx, id)? => None,
+                REPEAT_RUN if preview => {
+                    Some(replaced_original(tx, id)?.ok_or(Rejection::Conflict)?)
+                }
+                _ if !preview && scheduled_once::is_scheduled_once(tx, id)? => None,
+                run if !preview && run.starts_with(scheduled_once::SCHEDULED_REPEAT_PREFIX) => {
+                    Some(replaced_original(tx, id)?.ok_or(Rejection::Conflict)?)
+                }
                 _ => return Err(Rejection::Conflict.into()),
             };
             let hold = hold::read_details(tx, id, namespace, false)?.ok_or(Rejection::Stale)?;
@@ -251,8 +273,8 @@ pub(in crate::native_task) fn prepare_replacement(
     request: &OnceRecoveryRequest,
 ) -> Result<()> {
     let original = &request.original.summary.invocation;
-    if !is_preview_once(tx, original)? {
-        return if request.replacement.run == REPEAT_RUN {
+    if !is_ordinary_once(tx, original)? {
+        return if original_run(&request.replacement).is_some() {
             Err(Rejection::Conflict.into())
         } else {
             Ok(())
@@ -315,6 +337,18 @@ pub(in crate::native_task) fn adopt(
     replacement_attempt: &str,
     replacement_commit: &str,
 ) -> Result<bool> {
+    let replacement = tx
+        .query_row(
+            "SELECT run, revision, task FROM attempt WHERE id = ?1",
+            [replacement_attempt],
+            read_id,
+        )
+        .optional()?;
+    let Some((replacement, original_run)) =
+        replacement.and_then(|id| original_run(&id).map(|run| (id, run)))
+    else {
+        return Ok(false);
+    };
     let row = tx
         .query_row(
             "SELECT r.run, r.revision, r.task, u.hold_generation, a.id, r.epoch, o.actor, o.reason, i.state
@@ -323,7 +357,7 @@ pub(in crate::native_task) fn adopt(
              JOIN attempt a ON (a.run, a.revision, a.task, a.epoch) = (r.run, r.revision, r.task, r.epoch)
              JOIN invocation i ON (i.run, i.revision, i.task) = (r.run, r.revision, r.task)
              WHERE u.replacement_attempt = ?1 AND r.run = ?2 AND o.run = ?3",
-            params![replacement_attempt, RUN, REPEAT_RUN],
+            params![replacement_attempt, original_run, replacement.run],
             |row| {
                 Ok((
                     row.get::<_, i64>(3)?,
@@ -350,7 +384,7 @@ pub(in crate::native_task) fn adopt(
             AND bundle IS NOT NULL AND (run, revision, task) = (?2, ?3, ?4)",
         params![
             replacement_commit,
-            REPEAT_RUN,
+            replacement.run,
             original.revision,
             original.task
         ],
@@ -430,13 +464,16 @@ fn accept(
 /// The original of a replacement hold and the replacement attempt that used
 /// the recorded decision.
 fn replaced_original(tx: &Connection, id: &InvocationId) -> Result<Option<(InvocationId, String)>> {
+    let Some(run) = original_run(id) else {
+        return Ok(None);
+    };
     Ok(tx
         .query_row(
             "SELECT r.run, r.revision, r.task, u.replacement_attempt FROM once_recovery o
              JOIN once_recovery_use u USING (hold_generation)
              JOIN write_reservation r ON r.generation = o.hold_generation
              WHERE (o.run, o.revision, o.task) = (?1, ?2, ?3) AND r.run = ?4",
-            params![id.run, id.revision, id.task, RUN],
+            params![id.run, id.revision, id.task, run],
             |row| Ok((read_id(row)?, row.get(3)?)),
         )
         .optional()?)
@@ -620,7 +657,9 @@ pub(in crate::native_task) fn read_record(
         || receipt.completion.fence.attempt != hold.summary.attempt
         || receipt.completion.status != OutcomeStatus::Succeeded
         || resolution <= generation
-        || (replacement.is_some() && id.run != RUN)
+        || (replacement.is_some()
+            && id.run != RUN
+            && !id.run.starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX))
     {
         return Err(CommandError::Format);
     }
@@ -664,7 +703,8 @@ pub(in crate::native_task) fn validate_history(conn: &Connection, namespace: &st
             UNION ALL SELECT 1 FROM once_reconciliation x
             LEFT JOIN once_recovery_use u ON u.hold_generation = x.hold_generation
             WHERE (x.replacement_commit IS NULL) != (u.hold_generation IS NULL)
-            UNION ALL SELECT 1 FROM invocation i WHERE i.run = ?1 AND NOT EXISTS (
+            UNION ALL SELECT 1 FROM invocation i
+            WHERE (i.run = ?1 OR i.run GLOB 'trigger-repeat-v1:*') AND NOT EXISTS (
                 SELECT 1 FROM once_recovery o WHERE (o.run, o.revision, o.task) = (i.run, i.revision, i.task))
         )",
         [REPEAT_RUN],

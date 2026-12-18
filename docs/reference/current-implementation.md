@@ -45,7 +45,7 @@ logical outcomes. The following differences are intended backend scope.
 | Refused late completion | The run continues queued independent work. | The refused worker's acceptance owner retires. With one worker, queued work waits for `resume`, which produces the same outcome. |
 | Retry budget | `max_retries` 1–3 and exponential backoff | One fixed-delay retry. Other values are refused before any state is created. |
 | Unconfigured objects | JSON, trusted pickle and custom codecs | Built-in JSON only. Trusted pickle and custom codecs require configured placement. |
-| Once-only scopes (`once=`) | Unconfigured scalar runs | Refused before any state is created. |
+| Once-only scopes (`once=`) | Unconfigured scalar runs and [scheduled ordinary roots](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root) | Refused before any state is created. |
 | Inbox delivery | `capture append-inbox-*` | `capture ordered-*`. These are separate journeys with no shared comparison. |
 
 Rerun revisions and materialization IDs digest each store's own commit

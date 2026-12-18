@@ -4,7 +4,8 @@
 SELECT i.state AS invocation_state, i.epoch, i.retry_safe, i.retry_delay_ms, i.scope_count,
        t.id AS attempt, t.state AS attempt_state, t.epoch AS attempt_epoch, a.commit_id,
        r.generation, r.epoch AS reservation_epoch, r.released,
-       ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) +
+       -- An original that adopted its once replacement's result resolved by that use.
+       ((coalesce(a.succeeded, 0) = 1 AND ou.hold_generation IS NULL) + (h.hold_generation IS NOT NULL) +
         (u.attempt IS NOT NULL) + (du.attempt IS NOT NULL) +
         (ou.hold_generation IS NOT NULL)) AS resolutions
 FROM invocation i

@@ -245,6 +245,16 @@ the same logical run and receipt by looking up the prepared commit on
 read-only reopen. This is a bounded slice of R32-E, not timer or installed
 qualification.
 
+`runner::trigger_launch::tests::once_scoped_daily_root_holds_a_lost_acknowledgement_until_one_deliberate_repeat`
+runs a root that declares `once` with the `occurrence.period` token. It
+resolves the day's scope, loses the first acknowledgement and holds the root.
+It refuses the same root and a second schedule's root for that day, then runs
+exactly one recorded deliberate repeat that the original adopts. The store
+suite `cargo test -p flow-store --test scheduled_once` covers binding, lease
+expiry, cross-schedule guards, reconciliation, release without repeat and
+restore validation. See
+[once scopes on a scheduled ordinary root](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
+
 ## Installed timer and ordinary root
 
 `wheel_installed_timer_launches_original_daily_root_once` uses the existing
