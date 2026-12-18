@@ -548,6 +548,8 @@ fn validate_history_at(
     super::once::validate_history(conn, &namespace)?;
     super::once_provenance::validate_history(conn, &namespace)?;
     super::once_recovery::validate_history(conn, &namespace)?;
+    #[cfg(target_os = "linux")]
+    super::preview_once::validate_history(conn, &namespace)?;
     super::non_start::validate_history(conn, &namespace)?;
     super::repeat::validate_history(conn, &namespace)?;
     super::coverage::validate_history(conn, &namespace, campaign_preview)?;

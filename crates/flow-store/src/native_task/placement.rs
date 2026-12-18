@@ -612,6 +612,9 @@ impl SqliteTaskStore {
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
                     == sensor_root,
         )?;
+        // Only a recorded deliberate repeat submits an ordinary once replacement.
+        #[cfg(target_os = "linux")]
+        require(invocation.id.run != super::preview_once::REPEAT_RUN)?;
         #[cfg(target_os = "linux")]
         let keyed_child = matches!(pin, Some(CompletionPin::KeyedChild));
         #[cfg(not(target_os = "linux"))]

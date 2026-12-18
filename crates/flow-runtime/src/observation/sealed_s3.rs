@@ -5,7 +5,7 @@ use crate::provider_read::ProviderReadEndpoint;
 use flow_model::{
     Error,
     artifact_ref::ArtifactRef,
-    observation::indexed::{Registration, SealedS3},
+    observation::indexed::{Registration, SealedS3, WIRE},
 };
 use flow_store::{
     IndexedTurnInput, Store,
@@ -75,6 +75,14 @@ pub fn step(
     })
 }
 
+/// A retained turn produced by this adapter: an applied capture carries the
+/// sealed witness; a refusal of its verified content carries it in the retry key.
+pub(super) fn sealed_turn(data: &Value) -> bool {
+    SealedS3::matches_wire(&data["file_witness"])
+        || (data["file_witness"].is_null()
+            && SealedS3::matches_wire(&data["retry_key"]["object"]["sealed"]))
+}
+
 fn step_with_reader(
     store: &mut Store<'_>,
     intent: &str,
@@ -86,7 +94,7 @@ fn step_with_reader(
         let context = store.indexed_context(intent, catalog, b)?;
         if let Some(original) = context.get("original") {
             let data = &original["record"]["payload"]["data"];
-            if !SealedS3::matches_wire(&data["file_witness"])
+            if !sealed_turn(data)
                 || selected_source.is_some_and(|source| data["source_intent"] != source)
             {
                 return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
@@ -106,44 +114,91 @@ fn step_with_reader(
         if !context["closed_generation"].is_null() {
             return Err(Error("OBSERVATION_GENERATION_CLOSED"));
         }
+        // The seal fixes the only eligible bytes. Once their exact content has
+        // been refused, the same registration cannot change: record the
+        // retained refusal without another GET so the fair cursor advances.
+        let retry = json!({"scope":r.id(b.limits)?,"sealed":source.witness(),
+            "schema":r.value()["event_schema_bundle_digest"],
+            "facet_schema":r.value()["facet_schema_bundle_digest"],"policy":WIRE});
+        let source_intent =
+            flow_model::observation::text(&context["source"]["receipt"]["intent_id"])?;
+        if let Some(blocked) = store.indexed_poison(source_intent, &retry, b)? {
+            let turn = store.indexed_turn(
+                intent,
+                &context,
+                IndexedTurnInput {
+                    discovery: None,
+                    selection: None,
+                    raw: &[],
+                    file: Value::Null,
+                    status: "POISON_UNCHANGED",
+                    retry: blocked["record"]["payload"]["data"]["retry_key"].clone(),
+                },
+                b,
+                || Ok(()),
+            )?;
+            return Ok(json!({"turn":turn,"source_access":"NOT_REQUIRED"}));
+        }
         let (head, manifest) = source.publication(&r, b.limits, b.object_bytes)?;
         let reference = source.reference();
         let size = usize::try_from(reference.byte_count()).map_err(|_| Error("RESOURCE_LIMIT"))?;
         b.bytes(size, 4)?;
         b.memory(size.checked_add(65536).ok_or(Error("RESOURCE_LIMIT"))?)?;
+        // Transport, version and digest failures do not identify the sealed
+        // bytes and remain uncommitted errors; only verified content is judged.
         let raw = capture(reference)?;
-        let discovery = if context["pending_discovery"].is_null() {
-            let child = flow_store::observation_intent("indexed-discovery", intent, b.limits)?;
-            store.indexed_discovery(
-                &child,
+        let applied = (|| {
+            let discovery = if context["pending_discovery"].is_null() {
+                let child = flow_store::observation_intent("indexed-discovery", intent, b.limits)?;
+                store.indexed_discovery(
+                    &child,
+                    &context,
+                    head,
+                    source.witness(),
+                    json!([manifest]),
+                    b,
+                )?
+            } else {
+                let pending = &context["pending_discovery"];
+                let bytes = flow_model::identity::canonical_size(pending, b.limits)?;
+                b.bytes(bytes, 2)?;
+                b.memory(bytes.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)?;
+                pending.clone()
+            };
+            let selection = store.indexed_selection(&context, &discovery)?;
+            store.indexed_turn(
+                intent,
                 &context,
-                head,
-                source.witness(),
-                json!([manifest]),
+                IndexedTurnInput {
+                    discovery: Some(&discovery),
+                    selection: Some(&selection),
+                    raw: &raw,
+                    file: source.witness(),
+                    status: "APPLIED",
+                    retry: Value::Null,
+                },
                 b,
-            )?
-        } else {
-            let pending = &context["pending_discovery"];
-            let bytes = flow_model::identity::canonical_size(pending, b.limits)?;
-            b.bytes(bytes, 2)?;
-            b.memory(bytes.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)?;
-            pending.clone()
+                || Ok(()),
+            )
+        })();
+        let turn = match applied {
+            Ok(turn) => turn,
+            Err(e) if super::indexed::poisoned(e.0) => store.indexed_turn(
+                intent,
+                &context,
+                IndexedTurnInput {
+                    discovery: None,
+                    selection: None,
+                    raw: &[],
+                    file: Value::Null,
+                    status: "POISON",
+                    retry: json!({"object":retry,"outcome":e.0}),
+                },
+                b,
+                || Ok(()),
+            )?,
+            Err(e) => return Err(e),
         };
-        let selection = store.indexed_selection(&context, &discovery)?;
-        let turn = store.indexed_turn(
-            intent,
-            &context,
-            IndexedTurnInput {
-                discovery: Some(&discovery),
-                selection: Some(&selection),
-                raw: &raw,
-                file: source.witness(),
-                status: "APPLIED",
-                retry: Value::Null,
-            },
-            b,
-            || Ok(()),
-        )?;
         Ok(json!({"turn":turn,"source_access":"EXACT_VERSION"}))
     })
 }

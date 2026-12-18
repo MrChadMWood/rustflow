@@ -4,7 +4,8 @@ use super::materialization::local_text_check::capture;
 use super::*;
 use capture_order::{CompletedEmptyOrder, DenseCalendarOrder, EmptyPredecessorCondition};
 use flow_core::capture_order::{
-    AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
+    AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, OrderRefusal, Requirement,
+    UnsatisfiedAction,
 };
 use flow_model::{
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
@@ -78,6 +79,20 @@ pub enum OrderedCaptureBoundary<'a> {
         calendar: &'a DenseCalendarOrder,
         edge: Option<capture_order::CaptureOrderSuffix<'a>>,
     },
+}
+
+impl OrderedCaptureBoundary<'_> {
+    /// A declared edge whose named prior does not precede its first batch.
+    /// Request-only, so callers classify it before reading or writing.
+    pub fn order_refusal(&self) -> Option<OrderRefusal> {
+        match self {
+            Self::After(edge)
+            | Self::Dense {
+                edge: Some(edge), ..
+            } => OrderRefusal::for_edge(edge.prior, edge.first),
+            _ => None,
+        }
+    }
 }
 
 struct OrderedSubmission {
@@ -879,6 +894,9 @@ impl SqliteTaskStore {
         acceptance: AcceptancePolicy,
     ) -> Result<ProtectedConsumptionIntent> {
         let (scope, exact, writes) = (load.scope, load.exact, load.writes);
+        if let Some(refusal) = load.boundary.order_refusal() {
+            return Err(CommandError::OrderRefused(refusal));
+        }
         let prepared = prepare_ordered(
             &self.conn,
             &self.deployment.namespace,
@@ -940,6 +958,9 @@ impl SqliteTaskStore {
             || writes.scopes().is_empty()
         {
             return Err(Rejection::Conflict.into());
+        }
+        if let Some(refusal) = boundary.order_refusal() {
+            return Err(CommandError::OrderRefused(refusal));
         }
         let expected = Recipe::new(exact, boundary);
         let tx = self.conn.unchecked_transaction()?;
@@ -1024,6 +1045,8 @@ pub(super) fn allowed(
     }
     #[cfg(not(target_os = "linux"))]
     require(recipe.pass.is_none())?;
+    // A retained recipe was classified at declaration; a claim-time order
+    // failure keeps its generic conflict.
     check(
         conn,
         &deployment.namespace,
@@ -1032,6 +1055,10 @@ pub(super) fn allowed(
         &exact,
         &recipe,
     )
+    .map_err(|error| match error {
+        CommandError::OrderRefused(_) => Rejection::Conflict.into(),
+        other => other,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1120,6 +1147,12 @@ fn check(
         return Err(Rejection::Conflict.into());
     };
     let acceptance = recipe.acceptance();
+    // A scope never switches contracts. Classified first, before any write.
+    if active.policy.starts_with(GROUP_POLICY_PREFIX)
+        != (acceptance == AcceptancePolicy::AtomicGroupInSourceOrder)
+    {
+        return Err(CommandError::OrderRefused(OrderRefusal::ContractMismatch));
+    }
     if intent.inputs() != inputs
         || ordered_operation(intent.scope(), inputs, acceptance)? != intent.operation()
         || request.source != active.source
@@ -1167,13 +1200,30 @@ fn check(
             prior: prior.borrowed(),
             first: first.borrowed(),
         });
+    if let Some(refusal) = suffix.and_then(|edge| OrderRefusal::for_edge(edge.prior, edge.first)) {
+        return Err(CommandError::OrderRefused(refusal));
+    }
     let after =
         capture_order::coverage_after(order.cut, suffix).map_err(CommandError::Selection)?;
-    let read = capture_order::read_window(conn, &order, suffix, after)?;
-    let plan = read.plan(&order, exact).map_err(CommandError::Selection)?;
+    let classify = |error: CommandError| match error {
+        CommandError::Selection(reason) => OrderRefusal::for_plan_error(reason, suffix.is_some())
+            .map_or(CommandError::Selection(reason), CommandError::OrderRefused),
+        other => other,
+    };
+    let read = capture_order::read_window(conn, &order, suffix, after).map_err(classify)?;
+    let plan = read.plan(&order, exact).map_err(|error| {
+        OrderRefusal::for_plan_error(error, suffix.is_some())
+            .map_or(CommandError::Selection(error), CommandError::OrderRefused)
+    })?;
     let [unit] = plan.units.as_slice() else {
         return Err(Rejection::Conflict.into());
     };
+    if plan.proposed_selection == intent.selection_digest()
+        && let Some(refusal) =
+            OrderRefusal::for_requirement(&unit.requirement, suffix.map(|edge| edge.prior.commit))
+    {
+        return Err(CommandError::OrderRefused(refusal));
+    }
     if plan.proposed_selection != intent.selection_digest()
         || !match (&unit.requirement, suffix) {
             (Requirement::DeclaredSourceOrigin(_), None) => true,

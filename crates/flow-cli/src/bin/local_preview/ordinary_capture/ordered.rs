@@ -1,7 +1,7 @@
 //! Dedicated PostgreSQL ordering joined to a separately provisioned local inbox.
 
 use super::*;
-use flow_core::capture_order::InitialBoundary;
+use flow_core::capture_order::{InitialBoundary, OrderRefusal};
 use flow_model::{
     native_consumption::ConsumptionScope,
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
@@ -647,15 +647,7 @@ pub(super) fn execute(
             }
         },
     )
-    .map_err(|error| match error {
-        // The native declaration or reservation refused before any dispatch
-        // grant: its transaction rolled back and the destination is untouched.
-        DispatchError::Preflight(flow_store_postgres::Error::Rejected(_))
-        | DispatchError::Claim(flow_store_postgres::Error::Rejected(_)) => {
-            Error::OrderedDeclarationRefused
-        }
-        _ => Error::InboxUnconfirmed,
-    })?;
+    .map_err(definite_refusal)?;
     if let Some(reason) = denial {
         write_response(&json!({
             "version": 1, "status": "not_admitted", "capture_receipt": landing.receipt,
@@ -674,9 +666,45 @@ pub(super) fn execute(
     }
 }
 
-fn refused(error: flow_store_postgres::Error) -> Error {
+/// A native refusal from the read-only preflight, or a domain rejection from
+/// the declaration or reservation transaction (rolled back before any
+/// dispatch grant), is definite. Every later failure, and any storage or
+/// transport failure including a lost reply, stays unconfirmed.
+fn definite_refusal(error: DispatchError<flow_store_postgres::Error>) -> Error {
+    use flow_model::native_task::Rejection;
     match error {
-        flow_store_postgres::Error::Rejected(_) => Error::OrderedDeclarationRefused,
+        DispatchError::Preflight(flow_store_postgres::Error::OrderRefused(refusal))
+        | DispatchError::Claim(flow_store_postgres::Error::OrderRefused(refusal)) => {
+            Error::OrderRefused(refusal)
+        }
+        // The read-only preflight selection found the named landings are not
+        // the exact adjacent nonempty landings at this cut.
+        DispatchError::Preflight(flow_store_postgres::Error::Selection(_)) => {
+            Error::OrderRefused(OrderRefusal::SelectionMismatch)
+        }
+        // A stale or absent worker registration or deployment refuses the
+        // claim transaction; it is definite and not an ordering decision.
+        DispatchError::Claim(flow_store_postgres::Error::Rejected(
+            Rejection::Stale | Rejection::Inactive,
+        )) => Error::PlacementRegistrationStale,
+        // Another declaration or claim rejection before any dispatch grant.
+        DispatchError::Preflight(flow_store_postgres::Error::Rejected(rejection))
+        | DispatchError::Claim(flow_store_postgres::Error::Rejected(rejection)) => {
+            refused(flow_store_postgres::Error::Rejected(rejection))
+        }
+        _ => Error::InboxUnconfirmed,
+    }
+}
+
+/// A conflicting or invalid declaration or claim is a definite ordered
+/// refusal. An inactive or stale deployment is an authority failure of the
+/// selected database, not an ordering decision; it keeps the store error.
+fn refused(error: flow_store_postgres::Error) -> Error {
+    use flow_model::native_task::Rejection;
+    match error {
+        flow_store_postgres::Error::Rejected(Rejection::Conflict | Rejection::Invalid) => {
+            Error::OrderedDeclarationRefused
+        }
         other => other.into(),
     }
 }
@@ -778,4 +806,67 @@ fn report(
     }
     write_response(&report)?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn only_definite_ordered_refusals_get_precise_codes() {
+        use flow_store_postgres::Error as Store;
+        let refused = OrderRefusal::PredecessorMissing;
+        for error in [
+            DispatchError::Preflight(Store::OrderRefused(refused)),
+            DispatchError::Claim(Store::OrderRefused(refused)),
+        ] {
+            assert!(matches!(
+                definite_refusal(error),
+                Error::OrderRefused(found) if found == refused
+            ));
+        }
+        assert!(matches!(
+            definite_refusal(DispatchError::Preflight(Store::Selection(
+                flow_model::Error("INVALID_CAPTURE_SELECTION")
+            ))),
+            Error::OrderRefused(OrderRefusal::SelectionMismatch)
+        ));
+        let rejected = || Store::Rejected(flow_model::native_task::Rejection::Conflict);
+        for error in [
+            DispatchError::Preflight(rejected()),
+            DispatchError::Claim(rejected()),
+        ] {
+            assert!(matches!(
+                definite_refusal(error),
+                Error::OrderedDeclarationRefused
+            ));
+        }
+        // A stale registration or inactive deployment is a definite claim
+        // refusal, not an ordering decision.
+        for rejection in [
+            flow_model::native_task::Rejection::Stale,
+            flow_model::native_task::Rejection::Inactive,
+        ] {
+            assert!(matches!(
+                definite_refusal(DispatchError::Claim(Store::Rejected(rejection))),
+                Error::PlacementRegistrationStale
+            ));
+        }
+        // After a grant, or without a domain refusal, the outcome stays
+        // unconfirmed, even if the store reports an order refusal.
+        for error in [
+            DispatchError::Claim(Store::Invariant),
+            DispatchError::Claim(Store::Selection(flow_model::Error("X"))),
+            DispatchError::Authorization(Store::OrderRefused(refused)),
+            DispatchError::Provenance(Store::OrderRefused(refused)),
+            DispatchError::Authorization(rejected()),
+            DispatchError::Acceptance {
+                commit: "commit".into(),
+                source: Store::OrderRefused(refused),
+            },
+            DispatchError::InputsUnavailable,
+        ] {
+            assert!(matches!(definite_refusal(error), Error::InboxUnconfirmed));
+        }
+    }
 }

@@ -44,7 +44,7 @@ fn step_admitted(
 ) -> Result<Value, Error> {
     let context = store.indexed_context(intent, catalog, b)?;
     if let Some(original) = context.get("original") {
-        if wire::SealedS3::matches_wire(&original["record"]["payload"]["data"]["file_witness"]) {
+        if super::sealed_s3::sealed_turn(&original["record"]["payload"]["data"]) {
             return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
         }
         return Ok(json!({"turn":original,"source_access":"NOT_REQUIRED"}));
@@ -259,47 +259,50 @@ fn step_admitted(
             b,
             || Ok(()),
         )?,
-        Err(e)
-            if [
-                "INVALID_OBSERVATION_SEAL",
-                "INVALID_OBSERVATION",
-                "INVALID_FIELDS",
-                "INVALID_JSON",
-                "INVALID_COUNTER",
-                "OBSERVATION_OBJECT_LIMIT",
-                "DUPLICATE_JSON_KEY",
-                "OBSERVATION_GAP",
-                "OBSERVATION_CONFLICT",
-                "OBSERVATION_IMMUTABILITY_CONFLICT",
-                "OBSERVATION_SOURCE_CORRUPT",
-                "OBSERVATION_SOURCE_UNAVAILABLE",
-                "OBSERVATION_TRUNCATED_FRAME",
-                "OBSERVATION_FRAME_COUNT_MISMATCH",
-                "INVALID_OBSERVATION_EVENT",
-                "UNSUPPORTED_OBSERVATION_EVENT",
-                "UNSUPPORTED_REQUIRED_OBSERVATION",
-                "OBSERVATION_REGISTRATION_MISMATCH",
-            ]
-            .contains(&e.0) =>
-        {
-            store.indexed_turn(
-                intent,
-                &context,
-                IndexedTurnInput {
-                    discovery: None,
-                    selection: None,
-                    raw: &[],
-                    file: Value::Null,
-                    status: "POISON",
-                    retry: json!({"object":retry,"outcome":e.0}),
-                },
-                b,
-                || Ok(()),
-            )?
-        }
+        Err(e) if poisoned(e.0) => store.indexed_turn(
+            intent,
+            &context,
+            IndexedTurnInput {
+                discovery: None,
+                selection: None,
+                raw: &[],
+                file: Value::Null,
+                status: "POISON",
+                retry: json!({"object":retry,"outcome":e.0}),
+            },
+            b,
+            || Ok(()),
+        )?,
         Err(e) => return Err(e),
     };
     Ok(json!({"turn":turn,"source_access":"READ_ONLY","reads":reads.to_string(),"lists":"0"}))
+}
+
+/// Deterministic refusals of the selected immutable bytes or registered
+/// publication chain. They record a non-applying disposition that advances
+/// the fair turn cursor and blocks the same retry identity without reparsing.
+pub(super) fn poisoned(code: &str) -> bool {
+    [
+        "INVALID_OBSERVATION_SEAL",
+        "INVALID_OBSERVATION",
+        "INVALID_FIELDS",
+        "INVALID_JSON",
+        "INVALID_COUNTER",
+        "OBSERVATION_OBJECT_LIMIT",
+        "DUPLICATE_JSON_KEY",
+        "OBSERVATION_GAP",
+        "OBSERVATION_CONFLICT",
+        "OBSERVATION_IMMUTABILITY_CONFLICT",
+        "OBSERVATION_SOURCE_CORRUPT",
+        "OBSERVATION_SOURCE_UNAVAILABLE",
+        "OBSERVATION_TRUNCATED_FRAME",
+        "OBSERVATION_FRAME_COUNT_MISMATCH",
+        "INVALID_OBSERVATION_EVENT",
+        "UNSUPPORTED_OBSERVATION_EVENT",
+        "UNSUPPORTED_REQUIRED_OBSERVATION",
+        "OBSERVATION_REGISTRATION_MISMATCH",
+    ]
+    .contains(&code)
 }
 
 fn unavailable(code: &str) -> bool {

@@ -222,11 +222,18 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(
             [call.args[1].name for call in check.call_args_list],
             [f"{lane.name}-{spec.name}" for spec in (
-                *qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, qualify.INSTALLED_MAPPED_SENSOR,
+                *qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, *qualify.INSTALLED_HISTORY,
+                qualify.INSTALLED_MAPPED_SENSOR,
             )],
         )
         for call in check.call_args_list[:-1]:
             _, spec, env = call.args
+            if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_HISTORY):
+                self.assertEqual(spec.args[-3:], ("--", "--ignored", "--test-threads=1"))
+                flow = Path(env.pop("RF_M503_INSTALLED_FLOW"))
+                self.assertEqual(env, {})
+                self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
+                continue
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
             if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_CAPTURE):
                 flow = Path(env["RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW"])

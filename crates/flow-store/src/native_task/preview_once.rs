@@ -9,6 +9,10 @@ use flow_model::{
 };
 use std::collections::BTreeMap;
 
+mod resolution;
+pub use resolution::{OnceReconcileRequest, OnceReconciliationRecord, REPEAT_RUN, replacement_id};
+pub(super) use resolution::{adopt, prepare_replacement, validate_history};
+
 /// Complete once-only write declarations by ordinary task name.
 pub type PreviewOnceScopes = BTreeMap<String, WriteSet>;
 

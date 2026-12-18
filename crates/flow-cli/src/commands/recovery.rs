@@ -114,6 +114,20 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
         #[cfg(not(target_os = "linux"))]
         return Err(Error("UNSUPPORTED_EXCLUSION_RELEASE"));
     }
+    if action == "reconcile-once" {
+        #[cfg(target_os = "linux")]
+        return protected_resolution::reconcile_once(rest).map(output);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("UNSUPPORTED_ONCE_RECONCILE"));
+    }
+    #[cfg(target_os = "linux")]
+    if action == "once-reconciliation" {
+        let [db, run, revision, task] = rest else {
+            return Err(INVALID);
+        };
+        let id = protected_resolution::invocation(run, revision, task)?;
+        return protected_resolution::once_reconciliation_history(Path::new(db), &id).map(output);
+    }
     if action == "repeat-once" {
         #[cfg(target_os = "linux")]
         return protected_resolution::repeat_once(rest).map(output);

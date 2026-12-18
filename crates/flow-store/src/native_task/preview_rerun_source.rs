@@ -137,9 +137,9 @@ impl SqliteTaskStore {
         }
         let (count, placed): (u32, bool) = tx
             .query_row(
-                "SELECT (SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT ?1)),
+                "SELECT (SELECT count(*) FROM (SELECT 1 FROM invocation WHERE run <> ?2 LIMIT ?1)),
                         EXISTS (SELECT 1 FROM placement_policy)",
-                [MAX_TASKS + 1],
+                params![MAX_TASKS + 1, super::preview_once::REPEAT_RUN],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(CommandError::from)?;

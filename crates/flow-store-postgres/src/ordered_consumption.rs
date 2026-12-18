@@ -2,7 +2,8 @@
 //! shared native claim transaction.
 use super::*;
 use flow_core::capture_order::{
-    AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
+    AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, OrderRefusal, Requirement,
+    UnsatisfiedAction,
 };
 use flow_model::{
     native_consumption::{
@@ -658,6 +659,11 @@ impl PostgresTasks {
         let Some(inputs) = request.exact_inputs else {
             return Err(Rejection::Invalid.into());
         };
+        // Definite refusals are classified before any write in this
+        // transaction, so it rolls back and nothing is declared.
+        if let Some(refusal) = boundary.order_refusal() {
+            return Err(Error::OrderRefused(refusal));
+        }
         if let OrderedCaptureBoundary::After(edge) = &boundary {
             flow_store::native_task::capture_order::coverage_after(request.cut, Some(*edge))
                 .map_err(Error::Selection)?;
@@ -687,7 +693,7 @@ impl PostgresTasks {
         // A scope never switches contracts: a strict scope refuses a group as
         // one invocation, and a grouped scope refuses a strict declaration.
         if active.acceptance != acceptance {
-            return Err(Rejection::Conflict.into());
+            return Err(Error::OrderRefused(OrderRefusal::ContractMismatch));
         }
         let page = Self::read_capture_batches_for(
             tx,
@@ -971,6 +977,9 @@ impl PostgresTasks {
         let Some(inputs) = request.exact_inputs else {
             return Err(Rejection::Invalid.into());
         };
+        if let Some(refusal) = boundary.order_refusal() {
+            return Err(Error::OrderRefused(refusal));
+        }
         let kind = local_orders_kind(scope.target(), scope.consumer(), Some(&id.run))?;
         validate(kind == local_orders_kind(request.target, request.consumer, Some(&id.run))?)?;
         if let Some(kind) = kind {
@@ -1128,7 +1137,14 @@ impl PostgresTasks {
             ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| Error::Invariant)?;
         let request = exact.as_request();
         validate(kind == local_orders_kind(request.target, request.consumer, Some(&id.run))?)?;
-        Self::check_order(tx, namespace, &active, intent, &exact, &recipe)
+        // A retained recipe was classified at declaration; a claim-time
+        // order failure keeps its generic conflict.
+        Self::check_order(tx, namespace, &active, intent, &exact, &recipe).map_err(|error| {
+            match error {
+                Error::OrderRefused(_) => Rejection::Conflict.into(),
+                other => other,
+            }
+        })
     }
 
     fn check_order(
@@ -1144,8 +1160,10 @@ impl PostgresTasks {
             return Err(Rejection::Conflict.into());
         };
         let acceptance = recipe.acceptance();
-        if acceptance != active.acceptance
-            || intent.inputs() != inputs
+        if acceptance != active.acceptance {
+            return Err(Error::OrderRefused(OrderRefusal::ContractMismatch));
+        }
+        if intent.inputs() != inputs
             || ordered_operation(intent.scope(), inputs, acceptance)
                 .ok()
                 .as_deref()
@@ -1194,11 +1212,30 @@ impl PostgresTasks {
                 prior: prior.get(),
                 first: first.get(),
             });
-        let read = Self::read_order_window(tx, &order, suffix)?;
-        let plan = read.plan(&order, exact).map_err(Error::Selection)?;
+        // Validate the edge shape first, so a suffix mismatch in the
+        // verified read can only mean the named prior is not adjacent.
+        flow_store::native_task::capture_order::coverage_after(request.cut, suffix)
+            .map_err(Error::Selection)?;
+        let read = Self::read_order_window(tx, &order, suffix).map_err(|error| match error {
+            Error::Selection(reason) => OrderRefusal::for_plan_error(reason, suffix.is_some())
+                .map_or(Error::Selection(reason), Error::OrderRefused),
+            other => other,
+        })?;
+        let plan = read.plan(&order, exact).map_err(|error| {
+            OrderRefusal::for_plan_error(error, suffix.is_some())
+                .map_or(Error::Selection(error), Error::OrderRefused)
+        })?;
         let [unit] = plan.units.as_slice() else {
             return Err(Rejection::Conflict.into());
         };
+        if plan.proposed_selection == intent.selection_digest()
+            && let Some(refusal) = OrderRefusal::for_requirement(
+                &unit.requirement,
+                suffix.map(|edge| edge.prior.commit),
+            )
+        {
+            return Err(Error::OrderRefused(refusal));
+        }
         if plan.proposed_selection != intent.selection_digest()
             || !match (&unit.requirement, suffix) {
                 (Requirement::DeclaredSourceOrigin(_), None) => true,

@@ -1451,6 +1451,13 @@ another target incarnation does not reset that. Repeating the exact group
 command returns its original receipt. This route has no public lease-expiry
 recovery or reconciliation for a lost group delivery.
 
+Two group refusals are definite because they are decided before anything is
+written: members that are not adjacent nonempty landings in source order
+(`ORDERED_SELECTION_MISMATCH`), and a member that another group already
+consumed in this target (`INBOX_MEMBER_ALREADY_CONSUMED`). Each prints no
+report and exits with the CONFLICT status 7. Only `inbox delivery not
+confirmed` leaves a group delivery uncertain.
+
 #### Schedule one sealed JSON capture
 
 In a fresh stock Linux SQLite workspace, add `scheduled_day` to the
