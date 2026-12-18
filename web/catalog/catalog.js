@@ -1,4 +1,4 @@
-import {entityId, openCatalog, workspaceKind} from "./source.js";
+import {entityId, openCatalog} from "./source.js";
 
 const el = id => document.getElementById(id);
 const add = (parent, tag, text) => {
@@ -762,7 +762,7 @@ async function start() {
     if (root.workspace_sources) {
         for (const s of root.workspace_sources) {
             field(summary, "Native source (independent read cut)",
-                `${s.incarnation} / ${s.read_cut} — ${s.runs} runs, ${s.receipts} accepted receipts, ${s.materializations} materializations; DATA bindings: ${s.data_bindings}`);
+                `${s.incarnation} / ${s.read_cut} — ${s.runs} runs, ${s.receipts} accepted receipts, ${s.materializations} materializations; inputs retained by: ${s.data_bindings}`);
         }
         el("task-option").hidden = el("task-option").disabled = false;
     }
@@ -813,12 +813,79 @@ async function start() {
         }
         return {kind, mode, query, pages};
     }
+    // One hop to a linked workspace resource, resolved through the index.
+    const inspect = (li, targetKind, target, path) => {
+        if (rangeFor(targetKind, target) < 0) add(li, "p", "Target not in snapshot index.");
+        else if (path.some(entry => entry.kind === targetKind && entry.id === target)) add(li, "p", "Already on this lineage path.");
+        else if (path.length >= 16) add(li, "p", "View depth limit reached.");
+        else button(li, `Inspect ${target}`, () => action(async () => {
+            const rows = await catalog.discovery(targetKind, rangeFor(targetKind, target));
+            const row = rows.find(r => r.id === target);
+            if (row) await show(targetKind, row.id, row.detail, path);
+            else status("Target not in snapshot index.");
+        }));
+    };
+    const partitionText = p => p.kind === "civil-day" ? `civil-day:${p.day_start_local_seconds}` : p.kind;
+    const showWorkspace = (detail, kind, v, path) => {
+        add(detail, "p", v.id);
+        const dl = add(detail, "dl", "");
+        field(dl, "Resource schema", v.schema);
+        if (kind === "run") {
+            field(dl, "Native run", `${v.run} @ ${v.deployment.incarnation}`);
+            field(dl, "Coverage", v.coverage);
+            list(detail, "Accepted task receipts in this run", v.links.tasks, (li, task) => {
+                add(li, "span", task);
+                inspect(li, "task", task, path);
+            });
+        } else if (kind === "task") {
+            add(detail, "h3", "Accepted task receipt");
+            const pins = add(detail, "dl", "");
+            field(pins, "Run", `${v.run} @ ${v.deployment.incarnation}`);
+            field(pins, "Revision", v.revision);
+            field(pins, "Attempt", `${v.receipt.attempt} (epoch ${v.receipt.epoch})`);
+            field(pins, "Commit", v.receipt.commit);
+            field(pins, "Outcome", v.receipt.outcome);
+            field(pins, "Outcome digest", v.receipt.outcome_digest);
+            field(pins, "Inputs retained by", v.inputs_retained_by);
+            list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.attempt}: ${a.status}`));
+            add(detail, "p", "Retained bindings only. An input does not prove a read; lineage is not scheduling authority.");
+            list(detail, "Inputs", v.inputs, (li, e) => {
+                const fields = add(li, "dl", "");
+                field(fields, "Upstream task", e.upstream);
+                field(fields, "Kind", e.kind);
+                field(fields, "DATA input", e.name);
+                field(fields, "Upstream commit", e.upstream_commit);
+                inspect(li, "task", e.upstream, path);
+            });
+            const run = add(detail, "p", "");
+            inspect(run, "run", v.links.run, path);
+        } else {
+            field(dl, "Asset key", v.asset_key);
+            field(dl, "Native asset binding", v.asset_binding);
+            list(detail, "Accepted materializations by partition", v.materializations, (li, m) => {
+                add(li, "strong", partitionText(m.partition));
+                const fields = add(li, "dl", "");
+                field(fields, "Materialization", m.materialization);
+                field(fields, "Asset binding", m.asset_binding);
+                field(fields, "Coordinate", m.coordinate);
+                field(fields, "Commit", m.commit);
+                field(fields, "Producer task", m.producer);
+                inspect(li, "task", m.producer, path);
+            });
+        }
+    };
     const show = async (kind, id, ref, path) => {
         const v = await catalog.detail(kind, id, ref);
         trail = [...path, {kind, id, ref}];
         el("back").disabled = trail.length < 2;
         const detail = el("detail");
         detail.replaceChildren();
+        if (root.workspace_sources) {
+            showWorkspace(detail, kind, v, trail);
+            status(`Showing ${kind} ${id} in generation ${root.generation}.`);
+            presentDetail(trail.at(-1));
+            return;
+        }
         add(detail, "p", v.label === v.id ? v.id : `${v.label} — ${v.id}`);
         const dl = add(detail, "dl", "");
         field(dl, "Status", v.status);
@@ -902,8 +969,7 @@ async function start() {
             });
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
-        list(detail, root.workspace_sources && kind === "run" ? "Accepted task receipts in this run"
-            : "Upstream lineage evidence", v.lineage, (li, e) => {
+        list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
             const fields = add(li, "dl", "");
             field(fields, "Target", e.target);
             field(fields, "Evidence kind", e.kind);
@@ -913,7 +979,7 @@ async function start() {
             field(fields, "Confidence", e.confidence);
             field(fields, "Partition mapping", e.mapping);
             const upstreamKind = kind === "observed" ? "observed"
-                : root.workspace_sources && e.target !== null ? workspaceKind(e.target) : "asset";
+                : "asset";
             if (e.target === null) add(li, "p", "Target identity is unknown.");
             else if (rangeFor(upstreamKind, e.target) < 0) add(li, "p", "Target not in snapshot index.");
             else if (trail.some(entry => entry.kind === upstreamKind && entry.id === e.target)) add(li, "p", "Already on this lineage path.");

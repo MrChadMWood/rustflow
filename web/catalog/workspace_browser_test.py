@@ -136,20 +136,27 @@ def check_export(catalog, sources, reply):
     assets = entities(catalog, root, "asset")
     assert sorted(assets) == sorted([f"asset/{ASSET}", "asset/daily:total", "asset/summary:total"])
     daily = assets["asset/daily:total"]
-    assert [p["key"] for p in daily["partitions"]] == list(DAYS)
-    assert {e["target"] for e in daily["lineage"]} == {f"task/{inc['week']}/local-preview-v1/total"}
+    assert root["read_model"] == "rustflow.workspace-catalog/1"
+    assert daily["schema"] == "rustflow.workspace.asset/1" and daily["asset_key"] == "daily:total"
+    assert [f"civil-day:{m['partition']['day_start_local_seconds']}" for m in daily["materializations"]
+            if m["partition"]["kind"] == "civil-day"] == list(DAYS)
+    assert {m["producer"] for m in daily["materializations"]} == {f"task/{inc['week']}/local-preview-v1/total"}
     total = tasks[f"task/{inc['week']}/local-preview-v1/total"]
-    assert sorted(e["source"] for e in total["lineage"]) == [
-        "DATA input early", "DATA input late", "DATA input opening", "DATA input reference"]
+    assert total["schema"] == "rustflow.workspace.task/1" and total["receipt"]["outcome"] == "succeeded"
+    assert isinstance(total["receipt"]["epoch"], int)
+    assert sorted(e["name"] for e in total["inputs"]) == ["early", "late", "opening", "reference"]
     held = tasks[f"task/{inc['held']}/local-preview-v1/b_fold_early"]
-    assert held["lineage"] == [] and f"task/{inc['held']}/local-preview-v1/total" not in tasks
+    assert held["inputs"] == [] and f"task/{inc['held']}/local-preview-v1/total" not in tasks
     hops = [f"task/{inc['chain']}/local-materialization-v1/{t}" for t in ("totals", "prepare", "raw")]
-    assert assets[f"asset/{ASSET}"]["lineage"][0]["target"] == hops[0]
+    [materialization] = assets[f"asset/{ASSET}"]["materializations"]
+    assert materialization["producer"] == hops[0] and materialization["partition"] == {"kind": "whole-asset"}
     for here, there in zip(hops, hops[1:]):
-        [edge] = tasks[here]["lineage"]
-        assert edge["target"] == there and edge["kind"] == "supplied" and edge["confidence"] == "reported"
+        [edge] = tasks[here]["inputs"]
+        assert edge["upstream"] == there and edge["kind"] == "data-input"
     report = tasks[f"task/{inc['dag']}/local-preview-v1/report"]
-    assert sorted(e["target"].rsplit("/", 1)[1] for e in report["lineage"]) == ["enrich", "extract"]
+    assert sorted(e["upstream"].rsplit("/", 1)[1] for e in report["inputs"]) == ["enrich", "extract"]
+    for run_id, run in runs.items():
+        assert run["links"]["self"] == run_id and all(t in tasks for t in run["links"]["tasks"])
     return raw, root, inc, hops
 
 
@@ -227,7 +234,7 @@ def browse(flow, work):
             page.locator("#results button", has_text="asset/daily:total").click()
             for day in DAYS:
                 expect(detail).to_contain_text(day)
-            expect(detail).to_contain_text("partition civil-day:1730592000 <- producer task output")
+            expect(detail.get_by_role("button", name=f"Inspect task/{inc['week']}/local-preview-v1/total")).to_have_count(2)
 
             # Traverse three hops from the materialized asset.
             find("asset", f"asset/{ASSET}")

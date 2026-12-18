@@ -3,8 +3,7 @@ const FORMAT = "rustflow.static-catalog/1";
 const LIMIT = 65536;
 const KINDS = ["asset", "run", "observed"];
 const WORKSPACE_KINDS = [...KINDS, "task"];
-// Workspace lineage targets name their collection by ID prefix.
-export const workspaceKind = id => id.startsWith("task/") ? "task" : id.startsWith("run/") ? "run" : "asset";
+const WORKSPACE_READ_MODEL = "rustflow.workspace-catalog/1";
 const generation = s => typeof s === "string" && s.length > 0 && s.length <= 48 && !/[^a-z0-9-]/.test(s);
 export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-zA-Z0-9_.:/-]/.test(s);
 const text = s => typeof s === "string" && s.trim().length > 0 && s.length <= 2048;
@@ -367,7 +366,7 @@ function rootSchema(v) {
     if (v != null && Object.hasOwn(v, "packed_layout")) fields.push("packed_layout");
     if (v != null && Object.hasOwn(v, "postgres_archive_retention")) fields.push("postgres_archive_retention");
     const workspace = v != null && Object.hasOwn(v, "workspace_sources");
-    if (workspace) fields.push("workspace_sources");
+    if (workspace) fields.push("read_model", "workspace_sources");
     check(shape(v, ...fields)
         && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
     const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
@@ -392,7 +391,9 @@ function rootSchema(v) {
             && uint(s.captured_at) && [s.runs, s.receipts, s.materializations].every(uint)
             && ["mapped-window-sink", "materialization-dag", "ordinary-inputs", "retained-predecessors", "not-retained"].includes(s.data_bindings);
         const sources = v.workspace_sources;
-        check(v.mode === "export" && n.cut_kind === "selected-native-sha256" && n.incarnation === "multi-source"
+        // Fail closed on any other read-model version.
+        check(v.read_model === WORKSPACE_READ_MODEL && v.mode === "export"
+            && n.cut_kind === "selected-native-sha256" && n.incarnation === "multi-source"
             && list(sources, 8, source) && sources.length > 0
             && sources.every((s, k) => k === 0 || sources[k - 1].incarnation < s.incarnation)
             && v.observation === null && v.archives.length === 0 && i.observed.length === 0
@@ -1083,36 +1084,61 @@ function receiptDirectory(run, root, isPage) {
             && run.attempts[i].status === `accepted success (task ${pin.task})`);
 }
 
-// Workspace details: attributed edges only between namespaced entities of
-// the same source. Supplied DATA edges stay "reported"; receipts "verified".
-function workspaceDetail(kind, v, root) {
-    const incarnation = id => id.split("/")[1];
-    const edge = (e, kinds, confidence) => e !== null && typeof e === "object"
-        && kinds.includes(e.kind) && e.confidence === confidence
-        && typeof e.target === "string" && e.target.startsWith("task/") && nativeKey(e.evidence_id ?? "")
-        && e.at === null;
-    const lineage = Array.isArray(v?.lineage) ? v.lineage : [];
-    if (kind === "task") {
-        const r = v?.receipt;
-        return shape(r, "workspace", "incarnation", "run", "revision", "task", "attempt", "epoch", "commit",
-            "outcome", "accepted", "run_entity", "data_bindings")
-            && r.workspace === root.native.workspace && v.id === `task/${r.incarnation}/${r.run}/${r.task}`
-            && r.run_entity === `run/${r.incarnation}/${r.run}` && v.label === r.task
-            && root.workspace_sources.some(s => s.incarnation === r.incarnation && s.data_bindings === r.data_bindings)
-            && [r.run, r.revision, r.task, r.attempt, r.commit].every(nativeKey) && digest(r.outcome)
-            && nonnegativeI64(r.epoch) && ["accepted success", "accepted failure"].includes(r.accepted)
-            && lineage.every(e => (r.data_bindings === "retained-predecessors"
-                    ? edge(e, ["declared"], "reported") && e.source === "Retained predecessor (DATA input or ordering)"
-                    : edge(e, ["supplied"], "reported") && /^DATA input [a-zA-Z0-9_.:-]+$/.test(e.source))
-                && e.target.startsWith(`task/${r.incarnation}/${r.run}/`) && e.target !== v.id && e.mapping === null);
+// Workspace read model v1: canonical resources with closed field sets.
+// Links are entity IDs within the same native source; they are resolved
+// through the (derived) index shards, never through storage paths.
+function workspaceResource(kind, v, root) {
+    const safe = n => Number.isSafeInteger(n);
+    const enumValue = s => typeof s === "string" && /^[a-z]+(-[a-z]+)*$/.test(s) && s.length <= 32;
+    const source = root.workspace_sources.find(s => s.incarnation === v?.deployment?.incarnation);
+    const common = shape(v.deployment, "namespace", "incarnation") && source !== undefined
+        && v.deployment.namespace === root.native.workspace && v.type === kind
+        && v.schema === `rustflow.workspace.${kind}/1`;
+    if (kind === "run") {
+        const id = `run/${v.deployment?.incarnation}/${v.run}`;
+        return shape(v, "schema", "type", "id", "deployment", "run", "coverage", "links") && common
+            && nativeKey(v.run) && v.id === id && v.coverage === "accepted-receipts-only"
+            && shape(v.links, "self", "tasks") && v.links.self === id
+            && list(v.links.tasks, 64, t => typeof t === "string" && t.startsWith(`task/${id.slice(4)}/`))
+            && new Set(v.links.tasks).size === v.links.tasks.length;
     }
-    if (kind === "run") return typeof v?.id === "string" && v.id.startsWith("run/")
-        && lineage.every(e => edge(e, ["execution"], "verified") && e.mapping === null
-            && e.target.startsWith(`task/${v.id.slice(4)}/`));
-    if (kind === "asset") return typeof v?.id === "string" && /^(asset|binding)\//.test(v.id)
-        && Array.isArray(v.partitions) && v.partitions.length === lineage.length
-        && lineage.every((e, k) => edge(e, ["execution"], "verified")
-            && e.mapping === `partition ${v.partitions[k]?.key} <- producer task output`);
+    if (kind === "task") {
+        const run = `run/${v.deployment?.incarnation}/${v.run}`;
+        const id = `task/${v.deployment?.incarnation}/${v.run}/${v.task}`;
+        const r = v.receipt;
+        const predecessors = source?.data_bindings === "retained-predecessors";
+        return shape(v, "schema", "type", "id", "deployment", "run", "revision", "task", "receipt", "attempts",
+            "inputs", "inputs_retained_by", "links") && common && v.id === id
+            && [v.run, v.revision, v.task].every(nativeKey) && v.inputs_retained_by === source.data_bindings
+            && shape(r, "attempt", "epoch", "commit", "outcome", "outcome_digest")
+            && nativeKey(r.attempt) && nativeKey(r.commit) && safe(r.epoch) && r.epoch >= 0
+            && ["succeeded", "failed"].includes(r.outcome) && digest(r.outcome_digest)
+            && list(v.attempts, 64, a => shape(a, "attempt", "status") && nativeKey(a.attempt) && enumValue(a.status))
+            && v.attempts.at(-1)?.attempt === r.attempt
+            && list(v.inputs, 64, e => shape(e, "kind", "name", "upstream", "upstream_commit")
+                && (predecessors ? e.kind === "predecessor" && e.name === null
+                    : e.kind === "data-input" && nativeKey(e.name))
+                && typeof e.upstream === "string" && e.upstream.startsWith(`task/${run.slice(4)}/`)
+                && e.upstream !== id && nativeKey(e.upstream_commit))
+            && shape(v.links, "self", "run") && v.links.self === id && v.links.run === run;
+    }
+    if (kind === "asset") {
+        const partition = (p, keyed) => keyed
+            ? shape(p, "kind") && p.kind === "whole-asset"
+                || shape(p, "kind", "day_start_local_seconds") && p.kind === "civil-day" && safe(p.day_start_local_seconds)
+            : shape(p, "kind") && p.kind === "not-retained";
+        const keyed = v?.asset_key !== null;
+        return shape(v, "schema", "type", "id", "asset_key", "asset_binding", "materializations", "links")
+            && v.type === "asset" && v.schema === "rustflow.workspace.asset/1"
+            && (keyed ? text(v.asset_key) && v.asset_binding === null && v.id === `asset/${v.asset_key}`
+                : typeof v.asset_binding === "string" && v.id === `binding/${v.asset_binding}`)
+            && list(v.materializations, 64, m => shape(m, "materialization", "partition", "asset_binding",
+                "coordinate", "commit", "producer") && partition(m.partition, keyed)
+                && [m.materialization, m.asset_binding, m.coordinate, m.commit].every(x => typeof x === "string" && x.length > 0)
+                && typeof m.producer === "string" && m.producer.startsWith("task/")
+                && root.workspace_sources.some(s => m.producer.startsWith(`task/${s.incarnation}/`)))
+            && v.materializations.length > 0 && shape(v.links, "self") && v.links.self === v.id;
+    }
     return false;
 }
 
@@ -1206,6 +1232,11 @@ function catalogAt(root, base) {
         },
         async detail(kind, id, ref) {
             const v = await page(ref, "detail", kind);
+            if (root.workspace_sources) {
+                check(v !== null && typeof v === "object" && v.id === id && workspaceResource(kind, v, root),
+                    "Invalid workspace catalog detail");
+                return freeze(v);
+            }
             const runField = key => kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, key);
             const hasInvocationEvidence = runField("invocation_evidence");
             const hasConsumptionEvidence = runField("consumption_evidence");
@@ -1245,7 +1276,6 @@ function catalogAt(root, base) {
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
-            if (root.workspace_sources) check(workspaceDetail(kind, v, root), "Invalid workspace catalog detail");
             check(kind === "run" || kind === "task" ? nullable(a => list(a, 64, attempt), v.attempts)
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));

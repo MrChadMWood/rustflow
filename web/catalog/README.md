@@ -53,25 +53,62 @@ before anything is staged. As with every export, a killed or refused export
 leaves the previous `catalog-v1.json` in place; staged generations it did not
 switch to are never referenced.
 
-Identities are namespaced so equal stock run IDs cannot collide:
+#### Read model contract (`rustflow.workspace-catalog/1`)
 
-| Collection | ID | Detail |
-| --- | --- | --- |
-| Runs | `run/<incarnation>/<run>` | Every attempt of its accepted receipts; one `execution` edge per accepted task. |
-| Tasks | `task/<incarnation>/<run>/<task>` | The exact accepted receipt (attempt, epoch, commit, outcome digest, success or failure) and its upstream DATA bindings. |
-| Assets | `asset/<key>` or `binding/<asset_binding>` | One partition row per accepted materialization, each with an `execution` edge to its producer task. |
+The workspace export is a versioned read model laid out as pre-rendered API
+responses, so a future live service can serve the same resources from the
+native stores. The root names it in `read_model`. It has two layers:
 
-Partition keys are the keys the route retained: `civil-day:<local start
-seconds>` for a selected two-day window publication, `whole-asset` for an
-unpartitioned asset. An accepted materialization whose route kept no human key
-is listed under its exact native binding with its coordinate as the key, never
-dropped. Upstream DATA edges come only from bindings the route retained, named
-in each source as `mapped-window-sink`, `materialization-dag`, `ordinary-inputs`,
-`retained-predecessors` (PostgreSQL, below) or `not-retained`. They are `supplied` with confidence `reported`: they bind
-two exact accepted receipts of one run and do not prove an actual read.
-Choose **Inspect** on an edge to move one hop; **Back to previous entity**
-retraces the path. Looking up one exact run, task or asset reads one index
-shard (eight rows) and one detail page, never the whole export.
+- **Canonical resources** (detail pages): one JSON object per run, task or
+  asset with a closed field set, a `schema` (`rustflow.workspace.<type>/1`), a
+  `type`, a stable `id` and `links` to related resources by ID. They contain
+  no storage paths, page layout or display text.
+- **Derived indexes** (index shards): rows `{id, label, detail}` sorted by
+  `id`, eight per shard, listed in the root as `{first, last, ref}` ranges.
+  They only map IDs to sealed pages and can be rebuilt or replaced by server
+  queries. A range is a page of an ID-ordered listing: the next page starts
+  after its `last` ID, the cursor a live API would accept as `after=<id>`.
+
+IDs are built from native public identities and are stable across exports of
+the same evidence: `run/<incarnation>/<run>`,
+`task/<incarnation>/<run>/<task>`, `asset/<asset key>` or, where the route kept
+no human key, `binding/<native asset binding>`. The incarnation namespaces
+stock run IDs that every local database reuses.
+
+| Resource | Fields |
+| --- | --- |
+| `run` | `deployment {namespace, incarnation}`, `run`, `coverage` (`accepted-receipts-only`), `links {self, tasks[]}` |
+| `task` | `deployment`, `run`, `revision`, `task`, `receipt {attempt, epoch, commit, outcome, outcome_digest}`, `attempts[] {attempt, status}` in epoch order, `inputs[] {kind, name, upstream, upstream_commit}`, `inputs_retained_by`, `links {self, run}` |
+| `asset` | `asset_key` (or null), `asset_binding` (when keyed by binding, else null), `materializations[] {materialization, partition, asset_binding, coordinate, commit, producer}`, `links {self}` |
+
+Conventions: enumerations are kebab-case strings (`outcome` is `succeeded` or
+`failed`; attempt `status` is the native attempt state, with the accepted
+attempt `accepted-succeeded` or `accepted-failed`; input `kind` is
+`data-input` or `predecessor`). Integers are JSON numbers within ±(2^53−1);
+the exporter refuses larger values. Times are Unix epoch seconds (UTC):
+`freshness.captured_at` and each source's `captured_at`. `partition` is
+`{"kind":"civil-day","day_start_local_seconds":N}` (local civil-day start,
+seconds), `{"kind":"whole-asset"}` or `{"kind":"not-retained"}`; no key is
+fabricated where the route kept none. Digests are `sha256:<hex>`. Every
+relationship (`links.*`, `inputs[].upstream`, `materializations[].producer`)
+is an entity ID resolved through the indexes.
+
+Compatibility: within one version the field set and meaning of every resource
+are closed, and readers (including this browser) refuse unknown fields. Any
+change to fields, enumerations or meaning publishes a new version (`/2`);
+readers refuse a `read_model` or `schema` version they do not know rather
+than guessing. The static container (`rustflow.static-catalog/1`, sealed
+pages, atomic head switch) is versioned separately.
+
+Partition keys are the keys the route retained: civil days for a selected
+two-day window publication, `whole-asset` for an unpartitioned asset. Task
+inputs come only from bindings the route retained, named in each source's
+`data_bindings` as `mapped-window-sink`, `materialization-dag`,
+`ordinary-inputs`, `retained-predecessors` (PostgreSQL, below) or
+`not-retained`. They bind two exact accepted receipts of one run and do not
+prove an actual read. In the browser, **Inspect** on a link moves one hop;
+**Back to previous entity** retraces the path. Looking up one exact run, task
+or asset reads one index shard and one detail page, never the whole export.
 
 ### From one PostgreSQL deployment
 
@@ -92,10 +129,10 @@ transaction that first checks the exact active deployment, so each source is
 one consistent cut across its runs; the same run and receipt bounds apply. A
 wrong incarnation, a role that cannot connect or a duplicate source refuses the
 whole export and keeps the head. PostgreSQL retains each
-task's predecessor list but not its parameter names, so edges between tasks are
-`declared` (source `Retained predecessor (DATA input or ordering)`, confidence
-`reported`) and the source reads `retained-predecessors`. Accepted
-materializations are listed under their exact native binding, because this
+task's predecessor list but not its parameter names, so task inputs have
+`kind` `predecessor` and `name` null (a DATA input or ordering only), and the
+source reads `retained-predecessors`. Accepted materializations are listed
+under their exact native binding with partition `not-retained`, because this
 route keeps no human asset key.
 
 Unaccepted work, recovery holds, checks, schemas, archives and observations are

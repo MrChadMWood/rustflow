@@ -19,6 +19,47 @@ const SHARD_ROWS: usize = 8;
 const MAX_SHARDS: usize = 32;
 const MAX_DETAIL_ROWS: usize = 64;
 const SELECTION: &str = "rustflow.sqlite-workspace-catalog/1";
+/// Versioned read model of the canonical resources (detail pages). Any
+/// change to a resource's fields or meaning takes a new version.
+pub(super) const READ_MODEL: &str = "rustflow.workspace-catalog/1";
+const RUN_SCHEMA: &str = "rustflow.workspace.run/1";
+const TASK_SCHEMA: &str = "rustflow.workspace.task/1";
+const ASSET_SCHEMA: &str = "rustflow.workspace.asset/1";
+/// Integers are JSON numbers within the interoperable (IEEE double) range.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+/// Native attempt states as kebab-case enum values; the accepted attempt is
+/// `accepted-succeeded` or `accepted-failed`.
+fn attempt_status(status: &str) -> Result<String, Error> {
+    let value = match status {
+        "accepted success" => "accepted-succeeded".to_owned(),
+        "accepted failure" => "accepted-failed".to_owned(),
+        other => other.replace('_', "-"),
+    };
+    if value.is_empty()
+        || value.len() > 32
+        || !value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(value)
+}
+
+/// A retained partition key as a structured value with explicit units.
+fn partition(key: Option<&str>, keyed: bool) -> Result<Value, Error> {
+    Ok(match key {
+        None if keyed => json!({"kind":"whole-asset"}),
+        None => json!({"kind":"not-retained"}),
+        Some(key) => {
+            let day = key
+                .strip_prefix("civil-day:")
+                .and_then(|n| n.parse::<i64>().ok())
+                .filter(|n| n.abs() <= MAX_SAFE_INTEGER)
+                .ok_or(UNAVAILABLE)?;
+            json!({"kind":"civil-day","day_start_local_seconds":day})
+        }
+    })
+}
 const INVALID: Error = Error("INVALID_CATALOG_PAGE");
 const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
 
@@ -91,9 +132,9 @@ pub(super) fn publish(
 
 #[derive(Default)]
 struct Asset {
-    label: String,
-    partitions: Vec<Value>,
-    lineage: Vec<Value>,
+    key: Option<String>,
+    binding: Option<String>,
+    materializations: Vec<Value>,
 }
 
 /// Pure projection of already-read sources. No store, filesystem or clock.
@@ -143,106 +184,93 @@ pub(super) fn project(
             .remove("captured_at");
         let bytes = serde_json::to_vec(&evidence).map_err(|_| INVALID)?;
         let cut = identity::blob_digest(&bytes);
+        let deployment = json!({"namespace":source.deployment.namespace,"incarnation":incarnation});
         // Keyed by run and task: runs of one source reuse task names.
-        let mut lineage_by_task = BTreeMap::<(&str, &str), Vec<Value>>::new();
+        let mut inputs_by_task = BTreeMap::<(&str, &str), Vec<Value>>::new();
         for edge in &source.edges {
-            // A named binding is supplied DATA; a bare retained predecessor
-            // is only a declared dependency (DATA input or ordering).
-            let (kind, source_text) = match &edge.input {
-                Some(input) => ("supplied", format!("DATA input {input}")),
-                None => (
-                    "declared",
-                    "Retained predecessor (DATA input or ordering)".into(),
-                ),
+            // A named binding is a DATA input; a bare retained predecessor
+            // does not say whether it was a DATA input or ordering only.
+            let kind = if edge.input.is_some() {
+                "data-input"
+            } else {
+                "predecessor"
             };
-            lineage_by_task.entry((edge.consumer.run.as_str(), edge.consumer.task.as_str())).or_default().push(json!({
-                "kind":kind,"source":source_text,
-                "evidence_id":edge.upstream_commit,"at":null,"confidence":"reported",
-                "mapping":null,"target":task_id(incarnation, &edge.upstream.run, &edge.upstream.task)?,
-            }));
+            inputs_by_task
+                .entry((edge.consumer.run.as_str(), edge.consumer.task.as_str()))
+                .or_default()
+                .push(json!({
+                    "kind":kind,"name":edge.input,
+                    "upstream":task_id(incarnation, &edge.upstream.run, &edge.upstream.task)?,
+                    "upstream_commit":edge.upstream_commit,
+                }));
         }
         for run in &source.runs {
             let id = run_id(incarnation, &run.run)?;
-            let mut attempts = Vec::new();
-            let mut lineage = Vec::new();
+            let mut members = Vec::new();
             for receipt in &run.receipts {
                 let invocation = &receipt.invocation;
                 let task = task_id(incarnation, &run.run, &invocation.task)?;
-                for (attempt, status) in &receipt.attempts {
-                    attempts.push(json!({"id":attempt,"status":format!("{status} (task {})", invocation.task)}));
-                }
-                lineage.push(json!({"kind":"execution","source":"native accepted task receipt",
-                    "evidence_id":receipt.commit,"at":null,"confidence":"verified","mapping":null,"target":task}));
-                let accepted = if receipt.succeeded {
-                    "accepted success"
-                } else {
-                    "accepted failure"
-                };
-                let upstream = lineage_by_task
+                members.push(task.clone());
+                let inputs = inputs_by_task
                     .remove(&(run.run.as_str(), invocation.task.as_str()))
                     .unwrap_or_default();
-                if attempts.len() > MAX_DETAIL_ROWS || upstream.len() > MAX_DETAIL_ROWS {
+                let epoch = Some(receipt.epoch)
+                    .filter(|e| (0..=MAX_SAFE_INTEGER).contains(e))
+                    .ok_or(UNAVAILABLE)?;
+                if receipt.attempts.len() > MAX_DETAIL_ROWS || inputs.len() > MAX_DETAIL_ROWS {
                     return Err(UNAVAILABLE);
                 }
+                let attempts = receipt
+                    .attempts
+                    .iter()
+                    .map(|(attempt, status)| {
+                        Ok(json!({"attempt":attempt,"status":attempt_status(status)?}))
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
                 let detail = json!({
-                    "id":task,"label":invocation.task,"source_url":null,
-                    "attempts":receipt.attempts.iter().map(|(a, s)| json!({"id":a,"status":s})).collect::<Vec<_>>(),
-                    "status":format!("{accepted}; upstream DATA bindings: {}",
-                        if upstream.is_empty() { if source.data_bindings == "not-retained" {"not retained by this route"} else {"none"} } else {"retained (not proof of reads)"}),
-                    "lineage":upstream,
-                    "receipt":{"workspace":source.deployment.namespace,"incarnation":incarnation,
-                        "run":invocation.run,"revision":invocation.revision,"task":invocation.task,
-                        "attempt":receipt.attempt,"epoch":receipt.epoch.to_string(),
-                        "commit":receipt.commit,"outcome":receipt.outcome,"accepted":accepted,
-                        "run_entity":id,"data_bindings":source.data_bindings},
+                    "schema":TASK_SCHEMA,"type":"task","id":task,"deployment":deployment,
+                    "run":invocation.run,"revision":invocation.revision,"task":invocation.task,
+                    "receipt":{"attempt":receipt.attempt,"epoch":epoch,"commit":receipt.commit,
+                        "outcome":if receipt.succeeded {"succeeded"} else {"failed"},
+                        "outcome_digest":receipt.outcome},
+                    "attempts":attempts,
+                    "inputs":inputs,"inputs_retained_by":source.data_bindings,
+                    "links":{"self":task,"run":id},
                 });
                 let reference = seal(&mut pages, generation, PageKind::TaskDetail, detail)?;
                 tasks.insert(task, json!({"label":invocation.task,"detail":reference}));
             }
-            // Edges whose consumer is not an accepted receipt cannot exist.
-            if attempts.len() > MAX_DETAIL_ROWS || lineage.len() > MAX_DETAIL_ROWS {
+            if members.len() > MAX_DETAIL_ROWS {
                 return Err(UNAVAILABLE);
             }
-            let detail = json!({"id":id,"label":format!("{} @ {incarnation}", run.run),"source_url":null,
-                "attempts":attempts,"lineage":lineage,
-                "status":"Retained accepted tasks only; overall run state not evaluated"});
+            let detail = json!({
+                "schema":RUN_SCHEMA,"type":"run","id":id,"deployment":deployment,"run":run.run,
+                "coverage":"accepted-receipts-only",
+                "links":{"self":id,"tasks":members},
+            });
             let reference = seal(&mut pages, generation, PageKind::RunDetail, detail)?;
-            runs.insert(
-                id,
-                json!({"label":format!("{} @ {incarnation}", run.run),"detail":reference}),
-            );
+            runs.insert(id, json!({"label":run.run,"detail":reference}));
         }
-        if !lineage_by_task.is_empty() {
+        // Edges whose consumer is not a selected receipt are not dropped.
+        if !inputs_by_task.is_empty() {
             return Err(UNAVAILABLE);
         }
         for row in &source.partitions {
-            let (id, label, key) = match &row.asset {
-                Some(asset) => (
-                    entity(format!("asset/{asset}"))?,
-                    asset.clone(),
-                    row.partition
-                        .clone()
-                        .unwrap_or_else(|| "whole-asset".into()),
-                ),
-                None => (
-                    entity(format!("binding/{}", row.binding))?,
-                    "Unnamed native binding".into(),
-                    row.coordinate.clone(),
-                ),
+            let id = match &row.asset {
+                Some(asset) => entity(format!("asset/{asset}"))?,
+                None => entity(format!("binding/{}", row.binding))?,
             };
-            let producer = task_id(incarnation, &row.producer.run, &row.producer.task)?;
             let asset = assets.entry(id).or_insert_with(|| Asset {
-                label,
+                key: row.asset.clone(),
+                binding: row.asset.is_none().then(|| row.binding.clone()),
                 ..Asset::default()
             });
-            asset
-                .partitions
-                .push(json!({"key":key,"version":row.materialization,"schema":null,"checks":null}));
-            asset.lineage.push(
-                json!({"kind":"execution","source":"native accepted materialization",
-                "evidence_id":row.commit,"at":null,"confidence":"verified",
-                "mapping":format!("partition {key} <- producer task output"),"target":producer}),
-            );
+            asset.materializations.push(json!({
+                "materialization":row.materialization,
+                "partition":partition(row.partition.as_deref(), row.asset.is_some())?,
+                "asset_binding":row.binding,"coordinate":row.coordinate,"commit":row.commit,
+                "producer":task_id(incarnation, &row.producer.run, &row.producer.task)?,
+            }));
         }
         cuts.push(
             json!({"incarnation":incarnation,"read_cut":&cut["sha256:".len()..],
@@ -253,14 +281,17 @@ pub(super) fn project(
     }
     let mut asset_rows = BTreeMap::new();
     for (id, asset) in assets {
-        if asset.partitions.len() > MAX_DETAIL_ROWS {
+        if asset.materializations.len() > MAX_DETAIL_ROWS {
             return Err(UNAVAILABLE);
         }
-        let detail = json!({"id":id,"label":asset.label,"source_url":null,
-            "status":"Accepted native materializations (metadata only); schema and checks not evaluated",
-            "partitions":asset.partitions,"lineage":asset.lineage});
+        let label = asset.key.clone().unwrap_or_else(|| id.clone());
+        let detail = json!({
+            "schema":ASSET_SCHEMA,"type":"asset","id":id,"asset_key":asset.key,
+            "asset_binding":asset.binding,"materializations":asset.materializations,
+            "links":{"self":id},
+        });
         let reference = seal(&mut pages, generation, PageKind::AssetDetail, detail)?;
-        asset_rows.insert(id, json!({"label":asset.label,"detail":reference}));
+        asset_rows.insert(id, json!({"label":label,"detail":reference}));
     }
     let pinned = cuts
         .iter()
@@ -283,10 +314,10 @@ pub(super) fn project(
         "freshness":{"captured_at":captured_at,"stale_after_seconds":null},
         "coverage":{"native":"partial","archive":"unknown","observed":"unknown",
             "archive_watermark":null,"observed_watermark":null,
-            "note":format!("Every accepted run of {} native source(s), each read in one read-only snapshot and pinned below. No ordering or join across sources is claimed. Partitions are accepted materializations; DATA edges are supplied bindings retained by the route and declared edges are retained predecessors (DATA input or ordering); neither is proof of reads. Unaccepted work, holds, checks, schemas and archives are not evaluated.", sources.len())},
+            "note":format!("Every accepted run of {} native source(s), each read in one read-only snapshot and pinned below. No ordering or join across sources is claimed. Asset materializations are accepted native materializations; task inputs are DATA bindings or predecessors retained by the route, not proof of reads. Unaccepted work, holds, checks, schemas and archives are not evaluated.", sources.len())},
         "observation":null,"archives":[],
         "indexes":{"asset":asset_ranges,"run":run_ranges,"observed":[],"task":task_ranges},
-        "workspace_sources":cuts});
+        "read_model":READ_MODEL,"workspace_sources":cuts});
     Ok(Projection {
         pages,
         manifests: Vec::new(),

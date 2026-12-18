@@ -3380,7 +3380,9 @@ databases of the same workspace into a dedicated directory:
 flow catalog export-workspace "$SNAPSHOT" week.sqlite chain.sqlite dag.sqlite
 ```
 
-Each database is read in one read-only snapshot; run, task and asset IDs are
+The export is the versioned `rustflow.workspace-catalog/1` read model:
+canonical run, task and asset resources plus derived index shards. Each
+database is read in one read-only snapshot; run, task and asset IDs are
 namespaced by deployment incarnation, and looking up one old run reads one
 index shard and one detail page. Bounds, identity, partition keys, edge kinds
 and limitations are in

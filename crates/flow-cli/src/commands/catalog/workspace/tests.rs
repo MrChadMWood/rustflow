@@ -217,42 +217,55 @@ fn one_generation_indexes_runs_tasks_assets_partitions_and_hops_across_sources()
         ["aaaa", "bbbb"]
     );
     assert_eq!(root["freshness"]["captured_at"], 10);
+    assert_eq!(root["read_model"], "rustflow.workspace-catalog/1");
 
     // Partitions of one asset, each attributed to its producing receipt.
     let daily = lookup(&projection, "asset", "asset/daily:total");
+    assert_eq!(daily["schema"], "rustflow.workspace.asset/1");
+    assert_eq!(daily["asset_key"], "daily:total");
+    let rows = daily["materializations"].as_array().unwrap();
     assert_eq!(
-        daily["partitions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["key"].as_str().unwrap())
+        rows.iter()
+            .map(|m| m["partition"].clone())
             .collect::<Vec<_>>(),
-        ["civil-day:1", "civil-day:2"]
+        [
+            json!({"kind":"civil-day","day_start_local_seconds":1}),
+            json!({"kind":"civil-day","day_start_local_seconds":2})
+        ]
     );
     assert!(
-        daily["lineage"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|e| e["target"] == "task/bbbb/local-preview-v1/total" && e["kind"] == "execution")
+        rows.iter()
+            .all(|m| m["producer"] == "task/bbbb/local-preview-v1/total")
+    );
+    // An unnamed binding is not given a fabricated key or partition.
+    let unnamed = ids("asset")[3].clone();
+    let unnamed = lookup(&projection, "asset", &unnamed);
+    assert_eq!(unnamed["asset_key"], Value::Null);
+    assert_eq!(
+        unnamed["materializations"][0]["partition"],
+        json!({"kind":"not-retained"})
     );
 
     // Three hops: asset -> producer task -> prepare -> raw, via exact commits.
     let asset = lookup(&projection, "asset", "asset/sales:totals");
-    assert_eq!(asset["partitions"][0]["key"], "whole-asset");
-    let mut target = asset["lineage"][0]["target"].as_str().unwrap().to_owned();
+    assert_eq!(
+        asset["materializations"][0]["partition"],
+        json!({"kind":"whole-asset"})
+    );
+    let mut target = asset["materializations"][0]["producer"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut path = vec![target.clone()];
     loop {
         let task = lookup(&projection, "task", &target);
-        assert_eq!(task["receipt"]["incarnation"], "aaaa");
-        let Some(edge) = task["lineage"].as_array().unwrap().first() else {
+        assert_eq!(task["deployment"]["incarnation"], "aaaa");
+        assert_eq!(task["links"]["run"], "run/aaaa/local-materialization-v1");
+        let Some(input) = task["inputs"].as_array().unwrap().first() else {
             break;
         };
-        assert_eq!(
-            (edge["kind"].as_str(), edge["confidence"].as_str()),
-            (Some("supplied"), Some("reported"))
-        );
-        target = edge["target"].as_str().unwrap().to_owned();
+        assert_eq!(input["kind"], "data-input");
+        target = input["upstream"].as_str().unwrap().to_owned();
         path.push(target.clone());
     }
     assert_eq!(
@@ -265,10 +278,19 @@ fn one_generation_indexes_runs_tasks_assets_partitions_and_hops_across_sources()
     );
     // A failed acceptance in the other run of that source is listed, not hidden.
     let failed = lookup(&projection, "task", "task/aaaa/local-preview-v1/early");
-    assert_eq!(failed["receipt"]["accepted"], "accepted failure");
-    // A run's lineage names exactly its own accepted receipts.
+    assert_eq!(failed["receipt"]["outcome"], "failed");
+    assert_eq!(failed["attempts"][0]["status"], "accepted");
+    assert_eq!(failed["receipt"]["epoch"], 1);
+    // A run links exactly its own accepted receipts.
     let run = lookup(&projection, "run", "run/bbbb/local-preview-v1");
-    assert_eq!(run["lineage"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        run["links"]["tasks"],
+        json!([
+            "task/bbbb/local-preview-v1/early",
+            "task/bbbb/local-preview-v1/late",
+            "task/bbbb/local-preview-v1/total"
+        ])
+    );
 
     // The selected cut is the same for the same evidence in either input order.
     let mut reversed = sources();
@@ -289,18 +311,13 @@ fn retained_predecessors_project_as_declared_edges_not_data_inputs() {
         "task",
         "task/aaaa/local-materialization-v1/totals",
     );
-    let lineage = detail["lineage"].as_array().unwrap();
-    assert_eq!(lineage.len(), 1);
-    assert_eq!(lineage[0]["kind"], "declared");
     assert_eq!(
-        lineage[0]["source"],
-        "Retained predecessor (DATA input or ordering)"
+        detail["inputs"],
+        json!([{"kind":"predecessor","name":null,
+            "upstream":"task/aaaa/local-materialization-v1/prepare",
+            "upstream_commit":"commit-local-materialization-v1-prepare"}])
     );
-    assert_eq!(
-        lineage[0]["target"],
-        "task/aaaa/local-materialization-v1/prepare"
-    );
-    assert_eq!(detail["receipt"]["data_bindings"], "retained-predecessors");
+    assert_eq!(detail["inputs_retained_by"], "retained-predecessors");
 }
 
 #[test]
@@ -324,11 +341,11 @@ fn runs_of_one_source_that_reuse_task_names_keep_their_own_edges() {
     let projection = project("g1", vec![source]).unwrap();
     for run in ["approved:adhoc", "approved:nightly"] {
         let detail = lookup(&projection, "task", &format!("task/aaaa/{run}/report"));
-        let targets: Vec<_> = detail["lineage"]
+        let targets: Vec<_> = detail["inputs"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| e["target"].as_str().unwrap().to_owned())
+            .map(|e| e["upstream"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(targets, [format!("task/aaaa/{run}/extract")]);
     }

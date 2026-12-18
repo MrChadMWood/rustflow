@@ -100,14 +100,16 @@ def check_export(catalog, deployments):
     assert rows["asset"], "the accepted materialization is not listed"
     asset = rows["asset"][0]
     detail = member(catalog, asset["detail"])
-    key = detail["partitions"][0]["key"]
-    producers = {e["target"] for e in detail["lineage"]}
+    assert detail["asset_key"] is None and asset["id"] == f"binding/{detail['asset_binding']}"
+    assert all(m["partition"] == {"kind": "not-retained"} for m in detail["materializations"])
+    key = detail["materializations"][0]["coordinate"]
+    producers = {m["producer"] for m in detail["materializations"]}
     assert all(p.startswith(f"task/{inc['ws_chain']}/local-materialization-v1/") for p in producers), producers
     tasks = {r["id"]: r for r in rows["task"]}
     run = f"task/{inc['ws_approved']}/approved:nightly"
     report = member(catalog, tasks[f"{run}/report"]["detail"])
-    assert sorted(e["target"] for e in report["lineage"]) == [f"{run}/enrich", f"{run}/extract"], report
-    assert all(e["kind"] == "declared" and e["confidence"] == "reported" for e in report["lineage"])
+    assert sorted(e["upstream"] for e in report["inputs"]) == [f"{run}/enrich", f"{run}/extract"], report
+    assert all(e["kind"] == "predecessor" and e["name"] is None for e in report["inputs"])
     hops = [f"{run}/{t}" for t in ("enrich", "clean", "extract")]
     return root, asset["id"], key, hops
 
