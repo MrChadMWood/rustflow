@@ -4,7 +4,8 @@ An unconfigured `flow run` graph that passes managed objects can pin
 control-only `all_done` joins and absolute task cutoffs, in one plan and beside
 classified retries. The join settles on an object success and a definitive
 failure, a past cutoff fails only its own task (and leaves a join after it
-unsettled), a retried producer commits one object, and bounded runs, exact
+unsettled), a join also settles after a managed-object stage failure, a
+retried producer commits one object, and bounded runs, exact
 resume and source-free inspection repeat no work. Asset declarations on object
 plans stay refused before any state.
 """
@@ -139,8 +140,15 @@ def broken():
     raise ValueError("{SENTINEL}")
 
 
-@task(after=["broken", "flaky", "total"], trigger_rule="all_done", output_codec="json",
-      deadline_at_ms=FUTURE)
+# A managed-object stage failure: the encoded value exceeds its pinned limit.
+@task(output_codec={{"id": "json", "max_bytes": 8}})
+def oversized():
+    record("oversized")
+    return {{"rows": list(range(100))}}
+
+
+@task(after=["broken", "flaky", "oversized", "total"], trigger_rule="all_done",
+      output_codec="json", deadline_at_ms=FUTURE)
 def summarize():
     record("summarize")
     return {{"joined": True}}
@@ -318,17 +326,20 @@ def check_combined(journey, backend):
         f"{name}: resume", [journey.flow, "resume", *argv], cwd=cwd, env=env, code=1))
     require(statuses(report) == {
         "after_join": "succeeded", "blocked": "blocked", "broken": "failed",
-        "flaky": "succeeded", "late": "deadline_expired", "produce": "succeeded",
-        "summarize": "succeeded", "total": "succeeded",
+        "flaky": "succeeded", "late": "deadline_expired", "oversized": "failed",
+        "produce": "succeeded", "summarize": "succeeded", "total": "succeeded",
     }, f"unexpected combined statuses: {statuses(report)}")
     tasks = report["tasks"]
+    require(tasks["oversized"].get("stage") == "size_limit" and "object" not in tasks["oversized"],
+            f"{name}: oversized object was not a stage failure: {tasks['oversized']}")
     require(tasks["after_join"]["value"] is True, f"combined consumer value: {tasks['after_join']}")
     require(tasks["produce"]["object"]["codec"]["id"] == "pickle", "produce is not a pickle object")
     for task in ("flaky", "total", "summarize"):
         require(tasks[task]["object"]["codec"]["id"] == "json", f"{task} is not a JSON object")
     seen = effects(cwd)
     require(seen == {
-        "after_join": 1, "broken": 1, "flaky": 3, "produce": 1, "summarize": 1, "total": 1,
+        "after_join": 1, "broken": 1, "flaky": 3, "oversized": 1, "produce": 1, "summarize": 1,
+        "total": 1,
     }, f"unexpected combined body runs: {seen}")
     retained = backend.native(cwd)
     pins, accepted, rules = retained
@@ -345,8 +356,8 @@ def check_combined(journey, backend):
         require([row[2] for row in pins if row[0] == "flaky"] == [3], f"{name}: flaky epochs: {pins}")
         cutoff = {row[0]: bool(row[3]) for row in accepted}
     require(cutoff == {
-        "after_join": False, "broken": False, "flaky": False, "produce": True,
-        "summarize": True, "total": False,
+        "after_join": False, "broken": False, "flaky": False, "oversized": False,
+        "produce": True, "summarize": True, "total": False,
     }, f"{name}: unexpected cutoff evidence: {accepted}")
     resumed = json.loads(journey.command(
         f"{name}: exact resume", [journey.flow, "resume", *argv], cwd=cwd, env=env, code=1))

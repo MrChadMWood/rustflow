@@ -53,8 +53,8 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         inputs: &OrdinaryInputBindings,
     ) -> Result<Self, Error> {
-        // The pre-provisioned first run keeps the no-retry JSON route.
-        validate(tasks.iter().all(|task| task.retry.is_none()))?;
+        // The first run pins the unconfigured route's bounded retries; it has
+        // no terminal rules or cutoffs.
         let plan = ordinary_object::ObjectPlanPins::local_json(
             &expected,
             tasks,

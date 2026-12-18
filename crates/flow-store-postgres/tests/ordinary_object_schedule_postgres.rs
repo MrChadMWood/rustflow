@@ -13,6 +13,7 @@ use std::{
 };
 
 use flow_model::{
+    artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_task::{
         Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection, TaskCommands,
@@ -28,6 +29,10 @@ use flow_store::{
 };
 use flow_store_postgres::{Error, ManagedObjectStorage, PostgresTasks};
 use postgres::{Client, Config, NoTls};
+
+#[path = "support/versioned_bucket.rs"]
+mod versioned_bucket;
+use versioned_bucket::VersionedBucket;
 
 fn connect(url: &str) -> Client {
     let mut config: Config = url.parse().expect("local fixture config");
@@ -593,6 +598,316 @@ fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
         .collect::<Vec<_>>();
     assert_eq!(
         accepted,
+        [
+            ("capped".into(), 1, true),
+            ("failing".into(), 1, false),
+            ("join".into(), 1, true),
+            ("producer".into(), 3, false),
+        ]
+    );
+}
+
+/// Upload one attempt's bytes as a new bucket version and return its exact
+/// reference and the bundle that names it.
+fn upload(bucket: &VersionedBucket, bytes: &[u8]) -> (ArtifactRef, ResultBundle) {
+    let digest = blob_digest(bytes);
+    let len = bytes.len() as u64;
+    let key = ArtifactRef::s3(NAMESPACE, &digest, len, bucket.bucket, "placeholder")
+        .unwrap()
+        .s3_object()
+        .unwrap()
+        .key;
+    let version = bucket.put(&key, bytes);
+    let reference = ArtifactRef::s3(NAMESPACE, &digest, len, bucket.bucket, &version).unwrap();
+    (reference.clone(), s3_bundle(reference))
+}
+
+fn s3_bundle(reference: ArtifactRef) -> ResultBundle {
+    ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap()
+}
+
+fn completion(fence: &flow_model::native_task::Fence, bundle: &ResultBundle) -> Completion {
+    Completion {
+        commit: format!("accepted-{}-{}", fence.invocation.task, fence.epoch),
+        fence: fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    }
+}
+
+#[test]
+#[ignore = "run via the native-minio group of tools/qualify_local_preview.py"]
+fn configured_s3_schedule_accepts_only_the_retried_attempts_exact_version() {
+    let url =
+        std::env::var("RUSTFLOW_TEST_POSTGRES_OBJECT_SCHEDULE_S3").expect("fresh fixture config");
+    let bucket = VersionedBucket::create(
+        std::env::var("RUSTFLOW_TEST_MINIO").expect("versioned MinIO fixture"),
+        NAMESPACE,
+        "object-schedule",
+    );
+    let json = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: 64,
+        module: None,
+    };
+    let objects = ObjectPlan {
+        outputs: ["capped", "failing", "producer"]
+            .into_iter()
+            .map(|name| (name.to_owned(), json.clone()))
+            .collect(),
+    };
+    let storage = ManagedObjectStorage::VersionedS3;
+    let [capped, failing, late, producer, mut blocked, mut join] = tasks(
+        ["capped", "failing", "late", "producer", "blocked", "join"],
+        &objects,
+    )
+    .map(|mut invocation| {
+        invocation.output_contract = PostgresTasks::managed_output_contract(&objects, storage);
+        invocation
+    });
+    let empty = input_bindings_digest(&BTreeMap::new()).unwrap();
+    blocked.inputs = empty.clone();
+    join.inputs = empty;
+    let blocked_parents = ["late".to_owned(), "producer".to_owned()];
+    let joined_parents = [
+        "capped".to_owned(),
+        "failing".to_owned(),
+        "producer".to_owned(),
+    ];
+    let mut graph = [&capped, &failing, &late, &producer, &blocked, &join].map(|invocation| {
+        PreviewSubmission {
+            invocation,
+            predecessors: match invocation.id.task.as_str() {
+                "blocked" => &blocked_parents,
+                "join" => &joined_parents,
+                _ => &[],
+            },
+            retry: None,
+        }
+    });
+    graph[3].retry = Some(RetryPolicy {
+        max_retries: 2,
+        ..RetryPolicy::fixed(1)
+    });
+    let future = now_ms() + 600_000;
+    let deadlines = BTreeMap::from([
+        ("capped".into(), future),
+        ("join".into(), future),
+        ("late".into(), 1),
+    ]);
+    let rules = TerminalRules::from([
+        ("blocked".into(), TerminalRule::AllDone),
+        ("join".into(), TerminalRule::AllDone),
+    ]);
+    // The storage choice is part of every task's pinned output contract: a
+    // local-CAS bootstrap of the S3-pinned graph creates no state.
+    assert!(
+        PostgresTasks::initialize_local_object_schedule(
+            connect(&url),
+            ManagedObjectStorage::LocalCas,
+            &graph,
+            &objects,
+            None,
+            &rules,
+            &deadlines,
+        )
+        .is_err()
+    );
+    let mut store = call(PostgresTasks::initialize_local_object_schedule(
+        connect(&url),
+        storage,
+        &graph,
+        &objects,
+        None,
+        &rules,
+        &deadlines,
+    ));
+    let worker = call(store.register_worker("s3-retry-worker"));
+
+    // Each attempt uploads its own version before it ends. The first two
+    // spend the classified budget; their versions are never accepted.
+    let mut spent = Vec::new();
+    for epoch in 1..=2 {
+        let attempt = call(store.claim(&producer.id, &worker, 60_000)).unwrap();
+        assert_eq!(attempt.fence.epoch, epoch);
+        let uploaded = upload(&bucket, format!("[{epoch}]").as_bytes());
+        assert!(call(store.record_preview_retry(&attempt.fence)));
+        spent.push((attempt.fence, uploaded));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let last = call(store.claim(&producer.id, &worker, 60_000)).unwrap();
+    assert_eq!(last.fence.epoch, 3);
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    // A stale attempt's own exact version is refused by its fence.
+    for (fence, (_, bundle)) in &spent {
+        assert!(matches!(
+            store.complete_s3_bundle(&completion(fence, bundle), bundle, &bucket, 64, deadline()),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+    }
+    // The current fence cannot adopt an earlier attempt's version ID for
+    // its own bytes: the exact version read refuses before any write.
+    let (current, bundle) = upload(&bucket, b"[3]");
+    let foreign = ArtifactRef::s3(
+        NAMESPACE,
+        &blob_digest(b"[3]"),
+        3,
+        bucket.bucket,
+        spent[0].1.0.s3_object().unwrap().version_id,
+    )
+    .unwrap();
+    let foreign = s3_bundle(foreign);
+    let mut refused = completion(&last.fence, &foreign);
+    refused.commit = "foreign-version".into();
+    assert!(matches!(
+        store.complete_s3_bundle(&refused, &foreign, &bucket, 64, deadline()),
+        Err(Error::Artifact(_))
+    ));
+    assert_eq!(call(store.lookup(&refused.commit)), None);
+    let accepted = completion(&last.fence, &bundle);
+    let receipt = call(store.complete_s3_bundle(&accepted, &bundle, &bucket, 64, deadline()));
+    assert_eq!(
+        call(store.lookup_bundle(&accepted.commit)),
+        Some(bundle.clone())
+    );
+    // Exact replay is decided from retained rows without any bucket read.
+    let reads = bucket.reads.get();
+    assert_eq!(
+        call(store.complete_s3_bundle(&accepted, &bundle, &bucket, 64, Instant::now())),
+        receipt
+    );
+    assert_eq!(bucket.reads.get(), reads);
+    // A completed producer cannot be retried again.
+    assert!(!matches!(store.record_preview_retry(&last.fence), Ok(true)));
+
+    let bounded = call(store.claim(&capped.id, &worker, 600_000)).unwrap();
+    assert!(bounded.lease_until_ms <= future);
+    let (_, capped_bundle) = upload(&bucket, b"[4]");
+    let capped_done = completion(&bounded.fence, &capped_bundle);
+    call(store.complete_s3_bundle(&capped_done, &capped_bundle, &bucket, 64, deadline()));
+    let stage = call(store.claim(&failing.id, &worker, 60_000)).unwrap();
+    let failure = Completion {
+        fence: stage.fence,
+        commit: "object-upload-failure".into(),
+        status: OutcomeStatus::Failed,
+        outcome: ObjectFailure::OutputWrite.digest(),
+    };
+    call(store.complete(&failure));
+
+    // A join after a past-cutoff parent never settles; the other settles on
+    // the S3 objects (one retried) and the failed upload, under its cutoff.
+    assert!(call(store.claim(&late.id, &worker, 60_000)).is_none());
+    assert!(call(store.claim(&blocked.id, &worker, 60_000)).is_none());
+    let joined = call(store.claim(&join.id, &worker, 600_000)).unwrap();
+    assert!(joined.lease_until_ms <= future);
+    assert_eq!(
+        joined
+            .predecessors
+            .iter()
+            .map(|parent| (parent.task.as_str(), parent.commit.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("capped", capped_done.commit.as_str()),
+            ("failing", failure.commit.as_str()),
+            ("producer", accepted.commit.as_str()),
+        ]
+    );
+    let scalar = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(true)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let done = Completion {
+        fence: joined.fence,
+        commit: "accepted-join".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: scalar.outcome_digest(),
+    };
+    call(store.complete_bundle(&done, &scalar));
+    assert!(!call(store.local_preview_has_work()));
+
+    // Exact verification needs the same storage choice; a local-CAS handle
+    // cannot adopt the S3 plan.
+    let local = reader(&url);
+    assert!(
+        local
+            .verify_local_object_schedule(&graph, &objects, None, &rules, &deadlines)
+            .is_err()
+    );
+    let mut read = reader(&url);
+    read.set_managed_object_storage(storage);
+    let snapshot =
+        call(read.verify_local_object_schedule(&graph, &objects, None, &rules, &deadlines));
+    let states: BTreeMap<_, _> = snapshot
+        .iter()
+        .map(|task| (task.name.as_str(), &task.state))
+        .collect();
+    let TaskState::ObjectSucceeded {
+        bundle: retained, ..
+    } = states["producer"]
+    else {
+        panic!("the retried producer has no accepted object");
+    };
+    assert_eq!(retained, &bundle);
+    assert!(matches!(
+        states["late"],
+        TaskState::DeadlineExpired { deadline_at_ms: 1 }
+    ));
+    assert!(matches!(
+        states["capped"],
+        TaskState::ObjectSucceeded { .. }
+    ));
+    assert!(matches!(
+        states["failing"],
+        TaskState::ObjectFailed {
+            stage: ObjectFailure::OutputWrite,
+            ..
+        }
+    ));
+    assert!(matches!(states["join"], TaskState::Succeeded { .. }));
+    assert!(matches!(states["blocked"], TaskState::Queued));
+    // Only the retried attempt's exact version is referenced; the spent
+    // attempts' uploads remain unaccepted orphans in the bucket.
+    let mut admin = connect(&url);
+    let bundles = admin
+        .query(
+            "SELECT a.task, t.epoch, a.cutoff_accepted_at_ms IS NOT NULL, a.bundle
+             FROM flow_native_v1.acceptance a JOIN flow_native_v1.attempt t ON t.id = a.attempt
+             ORDER BY a.task",
+            &[],
+        )
+        .unwrap();
+    let text = bundles
+        .iter()
+        .filter_map(|row| row.get::<_, Option<Vec<u8>>>(3))
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect::<String>();
+    assert!(text.contains(current.s3_object().unwrap().version_id));
+    for (_, (reference, _)) in &spent {
+        assert!(!text.contains(reference.s3_object().unwrap().version_id));
+    }
+    assert_eq!(
+        bundles
+            .iter()
+            .map(|row| (
+                row.get::<_, String>(0),
+                row.get::<_, i64>(1),
+                row.get::<_, bool>(2)
+            ))
+            .collect::<Vec<_>>(),
         [
             ("capped".into(), 1, true),
             ("failing".into(), 1, false),

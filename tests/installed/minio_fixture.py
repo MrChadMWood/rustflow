@@ -176,7 +176,9 @@ class FaultProxy:
 
     Modes: ``pass``; ``corrupt-get`` flips the last byte of an exact-version
     GET body; ``version-get`` reports another version ID for an exact-version
-    GET; ``fail-put`` answers every PUT with 503 without forwarding it;
+    GET; ``corrupt-marked`` does the same only when the body contains
+    ``marker`` (one producer's upload, whatever its key and version);
+    ``fail-put`` answers every PUT with 503 without forwarding it;
     ``unversioned-put`` forwards the PUT but strips ``x-amz-version-id``;
     ``down`` closes every connection unanswered. ``counts`` records relayed
     requests by method and whether they selected an exact version.
@@ -186,6 +188,7 @@ class FaultProxy:
         host, port = target.removeprefix("http://").rsplit(":", 1)
         self.target = (host, int(port))
         self.mode = "pass"
+        self.marker = b"RF_DOOMED_UPLOAD"
         self.counts = {}
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.endpoint = "http://127.0.0.1:%d" % self.listener.getsockname()[1]
@@ -252,7 +255,10 @@ class FaultProxy:
             rhead, _, rbody = response.partition(b"\r\n\r\n")
             lines = rhead.split(b"\r\n")
             ok = lines[0].split(b" ")[1] == b"200"
-            if mode == "corrupt-get" and method == b"GET" and exact and ok and rbody:
+            if mode == "corrupt-marked" and self.marker not in rbody:
+                mode = "pass"
+            if mode in ("corrupt-get", "corrupt-marked") and method == b"GET" and exact and ok \
+                    and rbody:
                 rbody = rbody[:-1] + bytes([rbody[-1] ^ 1])
             if mode == "version-get" and method == b"GET" and exact and ok:
                 lines = [b"x-amz-version-id: 00000000-0000-0000-0000-000000000000"

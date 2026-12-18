@@ -360,7 +360,7 @@ class LocalPlanSDK(unittest.TestCase):
                 self.assertEqual(plan["placement"], placement)
                 self.assertEqual(plan["tasks"][0]["retry"], retry)
                 self.assertEqual(plan["tasks"][0]["output_codec"]["id"], "json")
-                with self.assertRaisesRegex(ValueError, "PostgreSQL.*without retries"):
+                with self.assertRaisesRegex(ValueError, "PostgreSQL.*fixed one-retry policy"):
                     getattr(local, command)(
                         path, postgres=True, artifact_root=folder, placement=placement,
                     )
@@ -375,8 +375,13 @@ class LocalPlanSDK(unittest.TestCase):
                     placement=placement,
                 )
                 self.assertEqual(json.loads(pg_frame)["tasks"][0]["retry"], fixed)
-                with self.assertRaisesRegex(ValueError, "without retries"):
-                    getattr(local, command)(path, postgres=True, artifact_root=folder)
+                # The unconfigured PostgreSQL object route pins the bounded
+                # budget on an artifact root or an object store.
+                for storage in ({"artifact_root": folder}, {"object_store": Path(folder) / "s.json"}):
+                    _, pg_frame = local._run_request(
+                        path, None, 1, postgres=True, command=command, **storage,
+                    )
+                    self.assertEqual(json.loads(pg_frame)["tasks"][0]["retry"], fixed)
             native.assert_not_called()
             self.assertFalse(db.exists())
 

@@ -1,4 +1,8 @@
-"""Verify and time explicit first-run admission on a stock PostgreSQL 16.4 wheel."""
+"""Verify and time explicit first-run admission on a stock PostgreSQL 16.4 wheel.
+
+The pinned first launch also runs a classified retry, and refuses a graph with
+all_done joins or cutoffs (which it cannot pin) before any state.
+"""
 
 import argparse
 import json
@@ -142,6 +146,65 @@ def check_refusals(journey, source):
     refused("inactive deployment", pinned, FIRST_RUN_REFUSAL)
 
 
+RETRIED = """\
+from pathlib import Path
+
+from flow_sdk.local import RetryTask, task
+
+
+@task(output_codec="json", retry={"delay_ms": 1, "max_retries": 2})
+def flaky():
+    path = Path("flaky.effect")
+    with path.open("a", encoding="utf-8") as effect:
+        effect.write("flaky\\n")
+    if path.read_text(encoding="utf-8").count("\\n") < 3:
+        raise RetryTask()
+    return {"attempts": 3}
+
+
+@task(inputs={"value": "flaky"}DEADLINE)
+def consume(value):
+    return value["attempts"]
+"""
+
+
+def check_retry_and_schedule(journey):
+    cwd = journey.root / "retry"
+    cwd.mkdir()
+    (cwd / "cas").mkdir(mode=0o700)
+    db = new_database(journey, "retry")
+    env = journey.flow_env(db)
+    incarnation = provision(journey, db, cwd)["incarnation"]
+    pinned = run_args(journey, cwd, incarnation=incarnation)
+    # The launch cannot pin terminal rules or cutoffs: it refuses before
+    # consuming the pin instead of dropping them.
+    for label, extra in (("cutoff", ", deadline_at_ms=4102444800000"),
+                         ("all_done join", ', after=["flaky"], trigger_rule="all_done"')):
+        source = RETRIED.replace("DEADLINE", extra)
+        if label == "all_done join":
+            source = source.replace('inputs={"value": "flaky"}, ', "").replace(
+                "def consume(value):\n    return value[\"attempts\"]", "def consume():\n    return 3")
+        (cwd / "dag.py").write_text(source, encoding="utf-8")
+        before, artifacts = journey.snapshot(db), sorted((cwd / "cas").rglob("*"))
+        journey.command(f"pinned launch refuses a {label}", pinned, cwd=cwd, env=env, code=2)
+        require(before == journey.snapshot(db), f"{label}: refusal changed SQL state")
+        require(artifacts == sorted((cwd / "cas").rglob("*")), f"{label}: changed artifact root")
+        require(not (cwd / "flaky.effect").exists(), f"{label}: refusal dispatched a task")
+    (cwd / "dag.py").write_text(RETRIED.replace("DEADLINE", ""), encoding="utf-8")
+    report = json.loads(journey.command("pinned launch with a classified retry", pinned,
+                                        cwd=cwd, env=env))
+    require(report["tasks"]["consume"]["value"] == 3
+            and report["tasks"]["flaky"]["status"] == "succeeded"
+            and (cwd / "flaky.effect").read_text(encoding="utf-8").count("\n") == 3,
+            f"the pinned launch did not retry to success: {report}")
+    epoch = journey.sql(db, "SELECT epoch FROM flow_native_v1.invocation WHERE task = 'flaky'").strip()
+    require(epoch == "3", f"unexpected retried epoch: {epoch}")
+    resumed = json.loads(journey.command("resume after the retried launch",
+                                         run_args(journey, cwd, "resume"), cwd=cwd, env=env))
+    require(resumed == report and (cwd / "flaky.effect").read_text(encoding="utf-8").count("\n") == 3,
+            "resume changed the report or repeated a body")
+
+
 def check_race(journey, workload):
     source, graph, expected = workload
     db = new_database(journey, "race")
@@ -243,6 +306,7 @@ def main():
             fixture = fixture_settings(journey, IMAGE_ID, version)
             rows = measure(journey, workload, options.pairs)
             check_refusals(journey, workload[0])
+            check_retry_and_schedule(journey)
             check_race(journey, workload)
             check_sdk(journey, workload)
     require(file_sha(wheel) == options.wheel_sha256, "wheel changed during verification")

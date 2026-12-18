@@ -252,7 +252,7 @@ def check_replacement(case):
     case.place(qualified=False)
     case.refuse("run", b"impossible configuration")
     case.place()
-    case.refuse("run", b"without retries", postgres=True)
+    case.refuse("run", b"fixed one-retry policy", postgres=True)
     case.authoring.write({**retry, "max_retries": 0})
     case.refuse("run", b"YAML_INVALID_RETRY_POLICY" if case.authoring.manifest else b"max_retries")
     require(not case.db.exists() and not list(case.cas.iterdir()), "fresh refusal wrote state")

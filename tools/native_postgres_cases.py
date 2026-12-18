@@ -276,6 +276,9 @@ MINIO = (
     case("s3_bundle_postgres",
          "ordered_capture::ordered_completed_empty::completed_empty_day_gates_strict_delivery_by_configured_predicate",
          "ordered_completed_empty", scratch=ORDERED_SCRATCH),
+    keyed("ordinary_object_schedule_postgres",
+          "configured_s3_schedule_accepts_only_the_retried_attempts_exact_version",
+          OBJECT_SCHEDULE_S3="object_schedule_s3"),
 )
 
 # Ignored tests that need provisioning this gate does not own. Each names the

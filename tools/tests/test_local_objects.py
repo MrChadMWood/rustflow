@@ -185,19 +185,25 @@ class ObjectTests(unittest.TestCase):
             ))
             with self.assertRaisesRegex(ValueError, "only the all_done trigger rule"):
                 local.run(self.source, self.db, artifact_root=self.root)
-            # A fresh unconfigured graph pins all_done joins or cutoffs; other
-            # object routes keep refusing them before any native state.
+            # An unconfigured graph pins all_done joins and cutoffs (with
+            # bounded attempts, on an artifact root or a PostgreSQL object
+            # store); other object routes keep refusing them before any
+            # native state.
+            store = self.folder / "store.json"
             for option in ("after=['root'], trigger_rule='all_done'", "deadline_at_ms=1"):
                 self.source.write_text(_SOURCE.replace("@task\ndef scalar", f"@task({option})\ndef scalar"))
                 for launch in (
                     lambda: local.run(self.source, self.db, artifact_root=self.root),
                     lambda: local.resume(self.source, self.db, artifact_root=self.root),
                     lambda: local.run(self.source, postgres=True, artifact_root=self.root),
+                    lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1),
+                    lambda: local.run(self.source, postgres=True, object_store=store),
+                    lambda: local.resume(self.source, postgres=True, object_store=store,
+                                         max_attempts=1),
                 ):
                     with self.subTest(option=option), self.assertRaises(AssertionError):
                         launch()
                 for refused in (
-                    lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1),
                     lambda: local.run(self.source, self.db, artifact_root=self.root,
                                       placement={"profiles": {"local": {}}}),
                     lambda: local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root),
@@ -231,9 +237,12 @@ class ObjectTests(unittest.TestCase):
             self.source.write_text(_SOURCE.replace(
                 'output_codec="json"', 'output_codec="json", retry={"delay_ms": 1}',
             ))
+            # The unconfigured PostgreSQL route, on an artifact root or an
+            # object store, pins classified retries.
             for launch in (local.run, local.resume):
-                with self.assertRaisesRegex(ValueError, "without retries"):
-                    launch(self.source, postgres=True, artifact_root=self.root)
+                for storage in ({"artifact_root": self.root}, {"object_store": store}):
+                    with self.subTest(storage=storage), self.assertRaises(AssertionError):
+                        launch(self.source, postgres=True, **storage)
             with self.assertRaisesRegex(ValueError, "linked output_codec"):
                 local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
             with self.assertRaisesRegex(ValueError, "linked output_codec"):
@@ -295,12 +304,38 @@ class ObjectTests(unittest.TestCase):
                 self.assertEqual(args[:4], [command, "--postgres", "--object-store", str(config)])
                 self.assertNotIn("--artifact-root", args)
                 self.assertIs(json.loads(frame)["artifacts"], True)
-                for extra in ({"artifact_root": self.root}, {"max_attempts": 1},
+                for extra in ({"artifact_root": self.root}, {"expected_incarnation": "x"},
                               {"postgres": False, "db": self.db}):
                     request = {"postgres": True, "object_store": config, "command": command, **extra}
                     db = request.pop("db", None)
                     with self.assertRaisesRegex(ValueError, "object_store requires"):
                         local._run_request(self.source, db, 1, **request)
+                # The unplaced store route takes the artifact root's bounded
+                # attempts, classified retries, joins and cutoffs.
+                args, _ = local._run_request(
+                    self.source, None, 1, postgres=True, object_store=config, command=command,
+                    max_attempts=1,
+                )
+                self.assertEqual(args[args.index("--max-attempts") + 1], "1")
+        scheduled = self.folder / "scheduled.py"
+        scheduled.write_text(_IMPORT + """
+@task(output_codec="json", retry={"delay_ms": 1, "max_retries": 3})
+def root():
+    return {"items": []}
+
+@task(output_codec="json", deadline_at_ms=1)
+def late():
+    return {"late": True}
+
+@task(after=["root", "late"], trigger_rule="all_done", deadline_at_ms=2)
+def join():
+    return True
+""", encoding="utf-8")
+        _, frame = local._run_request(scheduled, None, 1, postgres=True, object_store=config)
+        tasks = {entry["name"]: entry for entry in json.loads(frame)["tasks"]}
+        self.assertEqual(tasks["root"]["retry"]["max_retries"], 3)
+        self.assertEqual((tasks["late"]["deadline_at_ms"], tasks["join"]["deadline_at_ms"]), (1, 2))
+        self.assertEqual(tasks["join"]["trigger_rule"], "all_done")
         with patch.object(local, "_native", return_value=SimpleNamespace(returncode=0)) as native:
             self.assertEqual(_local_cli.main([
                 "resume", str(self.source), "--postgres", "--object-store", str(config),

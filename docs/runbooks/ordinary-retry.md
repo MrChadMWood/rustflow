@@ -104,8 +104,10 @@ also share the plan with `all_done` joins and `deadline_at_ms` cutoffs; the
 retried attempt that commits its object is the one a join or consumer reads.
 
 Dedicated PostgreSQL applies the same bounded budget to unconfigured scalar
-runs and to unconfigured object runs with a local artifact root; placed
-PostgreSQL objects keep one fixed retry, and an object store takes none.
+runs and to unconfigured object runs with a local artifact root or a
+versioned S3 `--object-store`; there each attempt uploads its own object
+version and only the accepted attempt's exact version is pinned. Placed
+PostgreSQL objects keep one fixed retry.
 Non-default policies are refused on legacy bytes-artifact, configured scalar
 placement, materialization, and linked rerun routes. There is no
 jitter. Uncertain loss still does not authorize repetition.
