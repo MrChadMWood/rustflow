@@ -1,7 +1,8 @@
 //! Installed once scopes on schedule-admitted ordinary roots (R32-J gap A).
 //!
-//! One loader declares `once` with the `occurrence.period` token. A lost
-//! acknowledgement holds its occurrence. The hold refuses a relaunch and a
+//! One loader declares `once` with the `occurrence.period` token. Its
+//! SIGKILLed worker's lease expires and the occurrence stays held; later lost
+//! acknowledgements hold theirs. The hold refuses a relaunch and a
 //! second schedule's backfill of that day, while that backfill's other day
 //! proceeds and the held schedule's later day waits. The occurrences are then
 //! settled by one deliberate repeat, a reconciliation and a release without
@@ -161,6 +162,65 @@ impl Owner {
         }
     }
 
+    /// Launch while the body is blocked after its effect, SIGKILL the whole
+    /// launch process group and let the claim's lease expire. Until it
+    /// expires the occurrence is still its own running attempt; afterwards
+    /// the next launch turns the expired attempt into its durable once hold
+    /// and refuses it. Nothing runs the body again.
+    fn kill_and_expire(&self, profile: &Path, evaluation: &str, key: &str) {
+        use std::os::unix::process::CommandExt;
+        let block = self.scratch.0.join("block");
+        let blocked = self.scratch.0.join("blocked");
+        fs::write(&block, []).unwrap();
+        let mut child = Command::new(&self.flow)
+            .args(["schedule", "launch-task"])
+            .arg(profile)
+            .args([evaluation, key])
+            .current_dir(&self.scratch.0)
+            .env_remove("PYTHONPATH")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !blocked.exists() {
+            assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let group = format!("-{}", child.id());
+        let killed = Command::new("kill")
+            .args(["-KILL", "--", &group])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let killed_at = Instant::now();
+        assert!(!child.wait().unwrap().success());
+        // The lease outlives the killed worker: the attempt is not yet held.
+        assert_eq!(
+            self.refused("launch-task", profile, &[evaluation, key]),
+            "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        );
+        let deadline = killed_at + Duration::from_secs(90);
+        loop {
+            let refusal = self.refused("launch-task", profile, &[evaluation, key]);
+            if refusal == "flow-local: DAILY_TASK_ONCE_SCOPE_HELD" {
+                break;
+            }
+            assert_eq!(refusal, "flow-local: DAILY_TASK_NOT_CLAIMABLE");
+            assert!(
+                Instant::now() < deadline,
+                "the killed attempt's lease never expired"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // Expiry took at least the remaining lease, not an early release.
+        assert!(killed_at.elapsed() >= Duration::from_secs(20));
+        for path in [block, blocked] {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
     fn wake(&self, name: &str, profile: Value) -> (PathBuf, Value) {
         let step = self.step(name, profile);
         let wake = self.call("wake-once", &step, &[]);
@@ -205,10 +265,10 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     let first = owner.step("provision", owner.base.clone());
     owner.call("provision-task", &first, &[]);
 
-    // Day two acts once and loses its acknowledgement.
+    // Day two acts once, then its worker is killed and its lease expires.
     let (day_two_step, wake) = owner.wake("day-two", owner.base.clone());
     let (eval_two, id_two) = admitted(&wake, DAY_TWO);
-    owner.lose(&day_two_step, &eval_two, DAY_TWO, &id_two);
+    owner.kill_and_expire(&day_two_step, &eval_two, DAY_TWO);
     let held = owner.call("resolve-task", &day_two_step, &[&eval_two, DAY_TWO]);
     let (attempt, generation) = held_summary(&held, 2);
     let replacement = held["once"]["repeat_replacement"].clone();
