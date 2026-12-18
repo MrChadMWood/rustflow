@@ -33,7 +33,7 @@ from local_preview import require  # noqa: E402
 from postgres_preview import Journey  # noqa: E402
 from preview_matrix import POSTGRES_IMAGE  # noqa: E402
 from read_model import HEAD, Export  # noqa: E402
-from workspace_sqlite_test import DAG, generation_files  # noqa: E402
+from workspace_sqlite_test import DAG, generation_files, visit  # noqa: E402
 
 DATABASES = ("ws_approved", "ws_chain", "ws_stock")
 READER = "stopped_ancestry_reader"
@@ -138,7 +138,7 @@ def check_export(catalog, deployments):
     assert sorted(e["from"]["task"] for e in edges) == ["enrich", "extract"], edges
     assert all(e["layer"] == "declared" and e["evidence"] == {"kind": "predecessor"} for e in edges)
     hops = [ref(t) for t in ("report", "enrich", "clean", "extract")]
-    return root, asset["id"], rows[0]["coordinate"], hops
+    return root, asset["id"], rows[0]["producer"]["task"], hops
 
 
 def journey(pg, work):
@@ -188,6 +188,8 @@ def journey(pg, work):
 
 def browse(host, raw, root, asset, key, hops, inc, evidence):
     catalog = host / "catalog"
+    # Keep the export as published, before the journeys.
+    shutil.copytree(catalog, evidence / "export", dirs_exist_ok=True)
     ex = Export(catalog)
     data = root["data"]
     run_leaves = {r["ref"]["pack"] for r in data["derived"]["id_index"]["runs"]}
@@ -196,15 +198,16 @@ def browse(host, raw, root, asset, key, hops, inc, evidence):
         page = s.page
         main = page.locator("main")
         try:
-            s.goto("#/export")
+            visit(s, "#/export")
             browser_test.wait_ready(page, "Export")
             for source in data["cut"]["sources"]:
-                expect(main).to_contain_text(source["read_cut"])
+                # The page shortens digests; the prefix names the cut.
+                expect(main).to_contain_text(source["read_cut"][:15])
 
             # One old run: its index leaf and its pack, at most five files.
             adhoc = ex.get("runs", {"type": "run", "id": "approved:adhoc", "deployment": inc})
             before = len(seen)
-            s.goto(f"#/runs/approved%3Aadhoc?d={inc}")
+            visit(s, f"#/runs/approved%3Aadhoc?d={inc}")
             browser_test.wait_ready(page)
             expect(page.get_by_role("heading", name="Timeline")).to_be_visible()
             page.wait_for_load_state("networkidle")
@@ -223,12 +226,13 @@ def browse(host, raw, root, asset, key, hops, inc, evidence):
             page.keyboard.press("Escape")
 
             # The materialized asset by its native binding ID.
-            s.goto("#/assets/" + asset.replace(":", "%3A") + "/history")
+            visit(s, "#/assets/" + asset.replace(":", "%3A") + "/history")
             browser_test.wait_ready(page)
-            expect(main).to_contain_text("local-materialization-v1")
+            # Its history names the producing task (key: the producer).
+            expect(main.get_by_role("link", name=key, exact=True).first).to_be_visible()
 
             # Three retained predecessor hops at task grain, then back.
-            s.goto(f"#/tasks/report?d={inc}")
+            visit(s, f"#/tasks/report?d={inc}")
             browser_test.wait_ready(page, "report")
             for target in hops[1:]:
                 inputs = page.locator("section.card", has=page.get_by_role("heading", name="Inputs and outputs"))
@@ -244,9 +248,6 @@ def browse(host, raw, root, asset, key, hops, inc, evidence):
     report = browser_test.real(argparse.Namespace(export=catalog, evidence=evidence, label="postgres"))
     (evidence / "real-postgres.json").write_text(json.dumps(report, indent=1, default=str) + "\n")
     assert (catalog / HEAD).read_bytes() == raw
-    kept = evidence / "export"
-    if not kept.exists():
-        shutil.copytree(catalog, kept)
 
 
 def main():

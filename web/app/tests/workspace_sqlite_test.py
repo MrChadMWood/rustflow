@@ -229,6 +229,13 @@ def publish(flow, work, catalog):
     return replay
 
 
+def visit(s, hash_):
+    """Open one page in a fresh document: a hash change within a loaded
+    document can race the page it replaces."""
+    s.page.goto("about:blank")
+    s.goto(hash_)
+
+
 def generation_files(seen):
     return [path.split("?")[0] for _, path in seen if "/generations/" in path]
 
@@ -242,18 +249,19 @@ def journey(catalog, root, inc, hops, evidence):
         s = browser_test.Session(pw, base, seen, evidence, "sqlite-journey")
         page = s.page
         try:
-            s.goto("#/export")
+            visit(s, "#/export")
             browser_test.wait_ready(page, "Export")
             main = page.locator("main")
             expect(main).to_contain_text(root["generation"])
             for source in data["cut"]["sources"]:
-                expect(main).to_contain_text(source["read_cut"])
+                # The page shortens digests; the prefix names the cut.
+                expect(main).to_contain_text(source["read_cut"][:15])
 
             # One old run: its index leaf, its pack and the workers listing;
             # never a run collection page or another run's pack.
             chain = ex.get("runs", {"type": "run", "id": "local-materialization-v1", "deployment": inc["chain"]})
             before = len(seen)
-            s.goto(f"#/runs/local-materialization-v1?d={inc['chain']}")
+            visit(s, f"#/runs/local-materialization-v1?d={inc['chain']}")
             browser_test.wait_ready(page)
             expect(page.get_by_role("heading", name="Timeline")).to_be_visible()
             expect(main).to_contain_text("totals")
@@ -271,14 +279,14 @@ def journey(catalog, root, inc, hops, evidence):
             page.keyboard.press("Escape")
 
             # Civil-day partitions of the weekly asset.
-            s.goto("#/assets/daily%3Atotal/partitions")
+            visit(s, "#/assets/daily%3Atotal/partitions")
             browser_test.wait_ready(page, "total")
             for key in DAYS:
                 expect(page.locator(f".pgrid button[aria-label^='{day_label(key)}']")).to_have_count(1)
 
             # Three lineage hops from the materialized asset's producer task,
             # then back through the browser history.
-            s.goto("#/assets/" + ASSET.replace(":", "%3A"))
+            visit(s, "#/assets/" + ASSET.replace(":", "%3A"))
             browser_test.wait_ready(page)
             about = page.locator("section.card", has=page.get_by_role("heading", name="About", exact=True))
             about.get_by_role("link", name=hops[0]["task"], exact=True).click()
@@ -293,12 +301,12 @@ def journey(catalog, root, inc, hops, evidence):
 
             # Workers are a page; each lists its attempts.
             [worker] = [w for w in ex.collection("workers") if w["deployment"]["id"] == inc["chain"]][:1]
-            s.goto(f"#/workers/{worker['id']}?d={inc['chain']}")
+            visit(s, f"#/workers/{worker['id']}?d={inc['chain']}")
             browser_test.wait_ready(page)
             expect(page.get_by_role("heading", name="Attempts", exact=False).first).to_be_visible()
 
             # The held sibling's open recovery hold is listed, never resolved.
-            s.goto("#/recovery")
+            visit(s, "#/recovery")
             browser_test.wait_ready(page, "Recovery holds")
             expect(main.get_by_text("prior dispatch unresolved", exact=False).first).to_be_visible()
             s.check_clean()
@@ -319,7 +327,7 @@ def tamper(catalog, evidence):
         s = browser_test.Session(pw, base, seen, evidence, "sqlite-tamper")
         try:
             s.page.on("console", lambda m: None)
-            s.goto("#/assets/summary%3Atotal")
+            visit(s, "#/assets/summary%3Atotal")
             expect(s.page.locator(".callout.fail")).to_be_visible(timeout=15000)
             text = s.page.locator(".callout.fail").first.inner_text()
             assert "digest" in text.lower() or "sha" in text.lower(), text
@@ -333,14 +341,13 @@ def browse(flow, work, evidence):
     catalog = host / "catalog"
     catalog.mkdir(parents=True)
     raw, root, inc, hops = publish(flow, work, catalog)
+    # Keep the export as published, before any journey or tamper check.
+    shutil.copytree(catalog, evidence / "export", dirs_exist_ok=True)
     journey(catalog, root, inc, hops, evidence)
     # The app's full real-export journey and axe, light and dark.
     report = browser_test.real(argparse.Namespace(export=catalog, evidence=evidence, label="sqlite"))
     (evidence / "real-sqlite.json").write_text(json.dumps(report, indent=1, default=str) + "\n")
     assert (catalog / HEAD).read_bytes() == raw
-    kept = evidence / "export"
-    if not kept.exists():
-        shutil.copytree(catalog, kept)
     tamper(catalog, evidence)
 
 
