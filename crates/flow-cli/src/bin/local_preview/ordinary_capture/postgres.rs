@@ -231,9 +231,25 @@ fn execute_claim(
     uid: u32,
 ) -> Result<u8> {
     let worker = writer.register_worker("ordinary-orders-reader")?;
-    let admitted = writer
-        .claim(&issued.invocation.id, &worker, 60_000)?
-        .ok_or(Error::CompletionUnknown)?;
+    let Some(admitted) = writer.claim(&issued.invocation.id, &worker, 60_000)? else {
+        // A concurrent handoff of this request claimed it first. This command
+        // claimed and read nothing: report the winner's original receipt, or
+        // the definite conflict while that attempt is unsettled or held.
+        let state = writer.read_local_owned_orders_capture(
+            &issued.invocation,
+            &issued.predecessor,
+            &issued.capture,
+        )?;
+        if let Some((receipt, records)) = state.accepted() {
+            return issued.report(receipt, records);
+        }
+        // Still claimable or unissued: the refusal is not explained by a
+        // concurrent owner, so the outcome stays unconfirmed.
+        if state.is_ready() || state.is_unissued() {
+            return Err(Error::CompletionUnknown);
+        }
+        return Err(Error::HandoffClaimed(state.status()));
+    };
     issued.check_admission(&admitted, writer.deployment())?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let prepare = || {

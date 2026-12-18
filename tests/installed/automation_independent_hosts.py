@@ -42,7 +42,9 @@ Schedule occurrence (one-day registrations for consecutive civil days):
    node-b finds the same logical run and executes it once; repeated handoffs
    on both nodes replay the original receipt.
 5b. Both nodes hand off one accepted occurrence at once: one logical run and
-   one attempt; the claim loser exits 2 without claiming.
+   one attempt; the claim loser claims nothing and reports a definite
+   outcome: the winner's receipt, or HANDOFF_ALREADY_CLAIMED (exit 7) while
+   the winner is unsettled.
 
 Sensor revision (ordered merge sensor over the captures):
 
@@ -298,7 +300,7 @@ class Journey:
         self.log(f"{label}: {name} lost after sending COMMIT; the commit completed without it")
         return waiting
 
-    def raced(self, names, operation, operands, label, codes=None):
+    def raced(self, names, operation, operands, label, codes=None, allowed=None):
         """Run one command on two nodes whose writes queue behind the held row."""
         gate = self.hold_deployment()
         try:
@@ -307,11 +309,13 @@ class Journey:
             gate.query("COMMIT")
         finally:
             gate.close()
-        if codes is not None:
+        if codes is not None or allowed is not None:
             for proc in procs:
                 proc.wait(timeout=120)
-            require(sorted(proc.returncode for proc in procs) == sorted(codes),
-                    f"{label}: exit codes {[proc.returncode for proc in procs]}, expected {codes}")
+            exits = [proc.returncode for proc in procs]
+            require(sorted(exits) == sorted(codes) if codes is not None
+                    else set(exits) <= allowed,
+                    f"{label}: exit codes {exits}, expected {codes or sorted(allowed)}")
             results = [self.finish(proc, code=proc.returncode) for proc in procs]
             self.log(f"{label}: {names} raced behind the held row; waiters {waiting}; exits "
                      f"{[proc.returncode for proc in procs]}")
@@ -434,15 +438,22 @@ class Journey:
                               str(body["scheduled_day"] * 86_400))["evaluation"]
         poll = ("--plan", plan, "--evaluation", evaluation, "--snapshot", snap)
         # Both admit the one logical run (the second replays the admission). The
-        # claim has one winner, which captures; the loser never claims and
-        # exits 2 without a receipt rather than reporting a completion.
+        # claim has one winner, which captures; the loser never claims or reads
+        # the source. It returns the winner's original receipt if that is
+        # already accepted, otherwise the definite CONFLICT 7 while the winner
+        # is unsettled; an unconfirmed completion is never reported.
         raced, waiters = self.raced(("node-a", "node-b"), "scheduled-poll", poll, "S1b handoff",
-                                    codes=[0, 2])
-        [winner] = [result for result in raced if isinstance(result, dict)]
-        [loser] = [result for result in raced if not isinstance(result, dict)]
-        require(winner["status"] == "accepted" and loser.strip().endswith(
-            "local worker completion not confirmed; inspect the retained task state before proceeding"),
-            f"S1b: unexpected concurrent handoff results {raced}")
+                                    codes=None, allowed={0, 7})
+        claimed = ("HANDOFF_ALREADY_CLAIMED: another attempt already owns this request and it "
+                   "is unsettled; this command claimed nothing and read no source; repeat the "
+                   "handoff later to read its original receipt")
+        winners = [result for result in raced if isinstance(result, dict)]
+        losers = [result for result in raced if not isinstance(result, dict)]
+        require(winners and all(result["status"] == "accepted" for result in winners)
+                and all(result == winners[0] for result in winners)
+                and all(loser.strip().endswith(claimed) for loser in losers),
+                f"S1b: unexpected concurrent handoff results {raced}")
+        winner = winners[0]
         self.record("handoff-race", {"results": raced, "waiters": waiters})
         state = self.schedule_state(trigger)
         require(state.split("|")[:5] == ["1", "1", "1", "1", "1"],

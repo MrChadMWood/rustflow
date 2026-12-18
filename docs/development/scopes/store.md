@@ -296,7 +296,7 @@ hook:
 | S3 | node-a lost after sending the wake commit | Evaluation and pending intent retained; both nodes replay the same evaluation |
 | S4 | node-a lost while its handoff waits (before run dispatch) | No run, admission or attempt |
 | S5 | node-a lost after the admission commit (run created, unclaimed) | One run and admission, no attempt; node-b executes once; handoffs from both nodes replay the original receipt |
-| S1b | Both nodes hand off one accepted occurrence at once | Both admit the same run; one claims and captures; the other exits 2 (`local worker completion not confirmed`) without a claim; one run and attempt; later handoffs replay the winner's receipt |
+| S1b | Both nodes hand off one accepted occurrence at once | Both admit the same run; one claims and captures; the other claims and reads nothing and reports a definite outcome: the winner's receipt if already accepted, otherwise CONFLICT 7 `HANDOFF_ALREADY_CLAIMED` with the winner's retained status (never `not confirmed`); one run and attempt; later handoffs replay the winner's receipt |
 | S6 | node-a lost while its sensor wake (revision 0) waits | Head stays at revision 0 with no evaluation or intent |
 | S7 | Both nodes wake the same revision and cut behind the held row | One fresh decision and one exact replay; one evaluation and request |
 | S8 | node-b lost while its delivery of that request waits (before dispatch) | No attempt, consumption or destination change; restarted, it delivers once and replays the receipt |

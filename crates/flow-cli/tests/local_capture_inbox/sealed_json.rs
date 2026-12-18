@@ -499,7 +499,16 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
                 private(&snapshot, rows);
                 let watch = watch_source(&snapshot);
                 poll(&manual, &snapshot, true, 2);
-                scheduled_poll(&plan, &evaluation, true, 2);
+                // A held scheduled attempt is a definite owner, not an
+                // unconfirmed completion; manual ownership stays a refusal.
+                let (cmd, input) = scheduled_command(&plan, &evaluation, true);
+                let refused = start(cmd, input, if manual_first { 2 } else { 7 }, true);
+                assert!(refused.stdout.is_empty());
+                if !manual_first {
+                    assert!(String::from_utf8_lossy(&refused.stderr).contains(
+                        "HANDOFF_ALREADY_CLAIMED: another attempt already owns this request and it is held"
+                    ));
+                }
                 assert_source_unopened(watch);
                 assert_eq!(
                     receipt(&manual, 0)["status"],
@@ -571,6 +580,71 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
                 winner["materializations"].as_array().unwrap().len(),
                 usize::from(coverage == "batch")
             );
+
+            // Two handoffs of the same scheduled occurrence at once. The claim
+            // loser claims and reads nothing: it returns the winner's original
+            // receipt once accepted, or the definite HANDOFF_ALREADY_CLAIMED
+            // conflict while the winner is unsettled, never "not confirmed".
+            // In the first rounds a separate session holds the SQLite write
+            // lock until both handoffs have read the unissued occurrence, so
+            // both reach the claim and exactly one loses it.
+            let mut outcomes = std::collections::BTreeSet::new();
+            for round in 0..6 {
+                let source = format!("sealed-json:{coverage}-same-race-{round}");
+                let details = issue(&source, 0, coverage, rows);
+                let evaluation = enroll(&plan, &details, day);
+                private(&snapshot, rows);
+                let gate = (round < 3).then(|| WriteGate::hold(&db));
+                let barrier = std::sync::Barrier::new(2);
+                let results = std::thread::scope(|scope| {
+                    let handoffs: Vec<_> = (0..2)
+                        .map(|_| {
+                            let (cmd, input) = scheduled_command(&plan, &evaluation, true);
+                            let barrier = &barrier;
+                            scope.spawn(move || {
+                                barrier.wait();
+                                run_process(cmd, input, true)
+                            })
+                        })
+                        .collect();
+                    if let Some(gate) = gate {
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        gate.release();
+                    }
+                    handoffs
+                        .into_iter()
+                        .map(|handoff| handoff.join().unwrap())
+                        .collect::<Vec<_>>()
+                });
+                let settled = scheduled_poll(&plan, &evaluation, false, 0);
+                assert_eq!(settled["status"], "accepted");
+                let mut winners = 0;
+                for output in &results {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    match output.status.code() {
+                        Some(0) => {
+                            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                            assert_eq!(report, settled, "{stderr}");
+                            winners += 1;
+                        }
+                        Some(7) => {
+                            assert!(output.stdout.is_empty());
+                            assert!(
+                                stderr.contains(
+                                    "HANDOFF_ALREADY_CLAIMED: another attempt already owns this request and it is unsettled"
+                                ),
+                                "{stderr}"
+                            );
+                        }
+                        code => panic!("concurrent handoff exited {code:?}: {stderr}"),
+                    }
+                }
+                assert!(winners >= 1, "no handoff reported the receipt");
+                outcomes.insert(winners);
+                assert_eq!(store.checkpoint(&source).unwrap().revision, 1);
+                assert_eq!(scheduled_poll(&plan, &evaluation, true, 0), settled);
+            }
+            eprintln!("{coverage}: concurrent handoff receipt counts {outcomes:?}");
         }
     }
 
@@ -621,4 +695,42 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
         store.checkpoint("sealed-json:missing").unwrap(),
         Checkpoint::default()
     );
+}
+
+/// A separate SQLite session holding the database write lock (`BEGIN
+/// IMMEDIATE`) until released; readers continue, writers wait for it.
+struct WriteGate(std::process::Child);
+
+impl WriteGate {
+    fn hold(db: &Path) -> Self {
+        let mut child = Command::new("/usr/bin/python3")
+            .args([
+                "-I",
+                "-c",
+                "import sqlite3, sys\n\
+                 db = sqlite3.connect(sys.argv[1], isolation_level=None)\n\
+                 db.execute('BEGIN IMMEDIATE')\n\
+                 print('locked', flush=True)\n\
+                 sys.stdin.readline()\n\
+                 db.execute('ROLLBACK')\n",
+            ])
+            .arg(db)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        assert_eq!(line, "locked\n");
+        Self(child)
+    }
+
+    fn release(mut self) {
+        self.0.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert!(self.0.wait().unwrap().success());
+    }
 }
