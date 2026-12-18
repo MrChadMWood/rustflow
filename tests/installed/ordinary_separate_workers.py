@@ -138,7 +138,7 @@ def fixture_wheel(directory, version="1.0", *, model_source=MODEL, codec_source=
 class Host:
     """One separately provisioned runner host: venv, interpreter and cwd."""
 
-    def __init__(self, root, name, wheel, fixture):
+    def __init__(self, root, name, wheel, fixture, interpreter=sys.executable):
         self.name = name
         self.root = root / name
         self.cwd = self.root / "work"
@@ -146,7 +146,7 @@ class Host:
         self.env = {"PATH": os.defpath, "HOME": str(self.root), "TMPDIR": str(self.root),
                     "LANG": "C.UTF-8"}
         venv = self.root / "venv"
-        command(f"{name}: fresh venv", [sys.executable, "-I", "-m", "venv", venv], self.root,
+        command(f"{name}: fresh venv", [interpreter, "-I", "-m", "venv", venv], self.root,
                 self.env)
         bin_dir = venv / "bin"
         self.env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
@@ -317,8 +317,14 @@ def check_exchange(root, a, b):
                   codecs=["json-v1", "pickle-v1", f"custom.{CUSTOM['module']}-v1"])
 
 
-def check_interpreter(root, a, b):
-    """An authored interpreter pin excludes a mismatched slot before dispatch."""
+def check_interpreter(root, a, b, c313=None):
+    """An authored interpreter pin excludes a mismatched slot before dispatch.
+
+    With ``c313`` (a host provisioned from a CPython 3.13 interpreter and the
+    cp313 wheel of the same cut), a replacement whose consumer slot uses that
+    interpreter satisfies the retained pin and consumes the 3.14-produced
+    objects.
+    """
     lane = "interpreter"
     shared = Shared(root, lane)
     observed = a.versions["python"]
@@ -366,10 +372,50 @@ def check_interpreter(root, a, b):
     after = (shared.claims(), shared.epochs(), shared.accepted(), shared.blobs())
     require(after == before, "an interpreter mismatch changed native admission state")
     check_effects(b.workdir(lane), {})
+    if c313 is not None:
+        finish_interpreter(shared, lane, a, b, c313, other, first)
     return matrix(lane, (a, b), {"a": f"observed {observed}, pin {other}",
                                  "b": f"observed {b.versions['python']}, pin {other}",
                                  "standby": "offline"},
                   result="consumer excluded before dispatch on every measured slot")
+
+
+def finish_interpreter(shared, lane, a, b, c313, pin, first):
+    """A matching interpreter on a separately provisioned host consumes."""
+    observed = c313.versions["python"]
+    require(observed.startswith(pin + "."), f"host c313 runs {observed}, not {pin}")
+    blobs = shared.blobs()
+    produced = {task: first["tasks"][task] for task in ("make_json", "make_pickle", "make_custom")}
+    replacement = policy_file(c313, shared, "matching", {
+        "expected_revision": 1,
+        "runtime": {"consume": {"python": pin}},
+        "profiles": {"a": {"online": False}, "b": {"online": False},
+                     "c313": {"python": str(c313.python)}, "standby": {"online": False}},
+    })
+    shutil.rmtree(a.workdir(lane))
+    finished = c313.invoke(f"replacement on CPython {observed} consumes",
+                           shared.args("resume", replacement), lane)
+    require(finished["tasks"]["consume"]["status"] == "succeeded"
+            and finished["tasks"]["consume"]["value"] == 42,
+            f"the matching interpreter did not consume: {finished}")
+    for task, row in produced.items():
+        require(finished["tasks"][task] == row, "resume changed an accepted object reference")
+    require(shared.blobs() == blobs, "the consumer changed or added managed bytes")
+    require(shared.claims() == [("consume", 1, 2, "c313"), ("make_custom", 1, 1, "a"),
+                                ("make_json", 1, 1, "a"), ("make_pickle", 1, 1, "a")],
+            f"unexpected worker assignment: {shared.claims()}")
+    [(runtime,)] = shared.query(
+        "SELECT w.runtime FROM attempt a JOIN worker w ON w.incarnation = a.worker "
+        "WHERE a.task = 'consume'")
+    require(json.loads(runtime)["python"] == observed,
+            f"the consumer's worker did not retain the 3.13 runtime: {runtime}")
+    check_effects(c313.workdir(lane), {"consume": 1})
+    check_effects(b.workdir(lane), {})
+    matrix("interpreter-combination", (a, b, c313), {
+        "a": f"CPython {a.versions['python']} producers",
+        "c313": f"CPython {observed} consumer, pin {pin}",
+    }, result="objects produced on CPython "
+              f"{a.versions['python']} decoded on CPython {observed}")
 
 
 def check_package(root, a, c):
@@ -579,8 +625,18 @@ def main():
                         help="run only the PostgreSQL/S3 lane on emulated independent hosts")
     parser.add_argument("--image", default="postgres:16.4", help="cached PostgreSQL image")
     parser.add_argument("--minio-image", default="minio/minio:RELEASE.2024-08-17T01-24-54Z")
+    parser.add_argument("--py313-wheel", type=Path,
+                        help="cp313 wheel of the same cut (with --py313)")
+    parser.add_argument("--py313", type=Path,
+                        help="CPython 3.13 interpreter for a host that satisfies the pin")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
+    if (args.py313 is None) != (args.py313_wheel is None):
+        parser.error("--py313-wheel and --py313 go together")
+    if args.py313 is not None and not (
+            args.py313_wheel.suffix == ".whl" and args.py313_wheel.is_file()
+            and "-cp313-" in args.py313_wheel.name and args.py313.is_file()):
+        parser.error("provide a cp313 .whl and an existing CPython 3.13 interpreter")
     if (sys.platform != "linux" or sys.implementation.name != "cpython"
             or sysconfig.get_config_var("Py_GIL_DISABLED")):
         parser.error("use a GIL-enabled Linux CPython interpreter compatible with the wheel")
@@ -606,7 +662,11 @@ def main():
             a = Host(root, "a", wheel, original)
             b = Host(root, "b", wheel, original)
             records.append(check_exchange(root, a, b))
-            records.append(check_interpreter(root, a, b))
+            c313 = None
+            if args.py313:
+                c313 = Host(root, "c313", args.py313_wheel.resolve(), original,
+                            interpreter=args.py313.resolve(strict=True))
+            records.append(check_interpreter(root, a, b, c313))
             if args.package_mismatch:
                 changed = fixture_wheel(root / "fixture-2", "2.0", model_source=MODEL.replace(
                     "self.x = x", "self.x = x  # 2.0"))

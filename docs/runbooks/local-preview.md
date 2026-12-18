@@ -998,6 +998,24 @@ definitive branch failure, and a declared asset task through `flow
 materialize`. Each reaches ordinary success with that one command; no check,
 publication or approval command is involved.
 
+### Tested versions and support direction
+
+The support direction for the initial release is CPython 3.13 or newer and
+PostgreSQL 16 or newer, with ordinary unmodified dependencies. That direction
+is not a list of tested configurations. The installed object and placement
+journeys of acceptance case R32-A were last exercised on one Linux x86-64 host
+(glibc 2.43) with CPython 3.14.7 (producers and runners) and CPython 3.13.5 (a
+separately provisioned consumer slot from the matching `cp313` wheel), stock
+SQLite 3.53.3, the `postgres:16.4` image over a private Unix socket, MinIO
+`RELEASE.2024-08-17T01-24-54Z` with bucket versioning, and NumPy 2.5.2,
+pandas 3.0.5 and Polars 2.2.0 from the hash-locked scientific requirements.
+Workers ran as separate processes and virtual environments on that host, and
+in namespace-emulated hosts for the PostgreSQL/S3 lane; no physically separate
+hosts, other platforms or other database or interpreter versions were tested.
+Each journey prints its own version and isolation line (`MATRIX` for the
+separately provisioned worker lanes); the retained evidence for a cut is the
+authority for what that cut was tested with.
+
 ### Capture the installed environment
 
 Run `flow environment` or call `flow_sdk.local.environment()` to get the same
