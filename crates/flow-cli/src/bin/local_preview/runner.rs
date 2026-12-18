@@ -2809,6 +2809,15 @@ fn run_postgres_scalar(
     graph: &Graph<'_>,
 ) -> Result<u8> {
     let cohort = scalar_postgres::Cohort::open(endpoint, mode, graph, workers)?;
+    // Record configured budgets beside the admitted or verified plan before
+    // any worker claims; a resume replays the same record exactly.
+    if graph.budgets != PreviewBudgets::DEFAULT {
+        let revision = &graph.entries[0].invocation.id.revision;
+        endpoint
+            .open_worker(cohort.deployment())?
+            .record_local_preview_budgets(revision, graph.budgets)
+            .map_err(|_| Error::ResumeMismatch)?;
+    }
     // After the exact plan comparison, run each recorded deliberate repeat
     // of a declared once task once under its own fence and gate grant;
     // downstream work then runs on the cohort with the adopted result.

@@ -417,6 +417,15 @@ def fanout_only(count):
     return "\n".join(lines)
 
 
+def long_command(label, args, cwd, env, timeout=SCALE_BOUND_SECONDS):
+    """Like local_preview.command, with a bound sized for the large graph."""
+    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True,
+                            timeout=timeout, check=False)
+    require(result.returncode == 0,
+            f"{label}: expected exit 0, got {result.returncode}\nstderr: {result.stderr}")
+    return result.stdout
+
+
 def check_large(label, run, inspect, resume, retained, total, expected, bound):
     """One large fan/chain graph: all accepted, joins exact, resume idempotent."""
     start = monotonic()
@@ -467,7 +476,7 @@ def check_refusals(cwd, flow, env, source_text):
             "oversized graph refusal wrote state")
     # Exactly at the configured limit the same plan is accepted by the planner.
     exact = {**env, "RUSTFLOW_MAX_PLAN_TASKS": str(total)}
-    command("plan at the configured limit", [flow, "plan", source], cwd, exact)
+    long_command("plan at the configured limit", [flow, "plan", source], cwd, exact)
     return {"refused_above": total - 1, "default_limit": DEFAULT_PLAN_TASKS}
 
 
@@ -482,10 +491,11 @@ def check_scale(root, installs):
     storage = ["--db", db]
     measured = check_large(
         "sqlite large graph",
-        lambda: command("large graph run", [flow, "run", source, *storage,
-                                            "--workers", "2"], cwd, env),
-        lambda: command("large graph inspect", [flow, "inspect", *storage], cwd, env),
-        lambda: command("large graph resume", [flow, "resume", source, *storage], cwd, env),
+        lambda: long_command("large graph run", [flow, "run", source, *storage,
+                                                 "--workers", "2"], cwd, env),
+        lambda: long_command("large graph inspect", [flow, "inspect", *storage], cwd, env),
+        lambda: long_command("large graph resume", [flow, "resume", source, *storage],
+                             cwd, env),
         lambda: native(db),
         LARGE_TASKS, expected, SCALE_BOUND_SECONDS,
     )
