@@ -20,6 +20,8 @@ pub struct CatalogWorkspaceReceipt {
     pub commit: String,
     pub outcome: String,
     pub succeeded: bool,
+    /// Worker incarnation in the accepted attempt's fence.
+    pub worker: String,
     /// Every retained attempt for the invocation, in epoch order.
     pub attempts: Vec<(String, String)>,
 }
@@ -42,6 +44,8 @@ pub struct CatalogWorkspacePartition {
     pub binding: String,
     pub coordinate: String,
     pub producer: InvocationId,
+    /// Calendar contract of a civil-day partition dimension, when retained.
+    pub calendar_contract: Option<String>,
 }
 
 /// One retained edge between two accepted receipts of the same run.
@@ -59,7 +63,10 @@ pub struct CatalogWorkspaceEdge {
 #[derive(Debug, Serialize)]
 pub struct CatalogWorkspaceSource {
     pub deployment: Deployment,
-    pub captured_at: u64,
+    /// Native store kind: `sqlite` or `postgres`.
+    pub backend: &'static str,
+    /// Read time (Unix milliseconds); excluded from the evidence cut.
+    pub captured_at_ms: u64,
     pub runs: Vec<CatalogWorkspaceRun>,
     pub partitions: Vec<CatalogWorkspacePartition>,
     pub edges: Vec<CatalogWorkspaceEdge>,
@@ -111,6 +118,7 @@ impl CatalogWorkspaceSource {
         materialization: &str,
         asset: &str,
         partition: Option<String>,
+        calendar_contract: Option<&str>,
     ) -> Result<()> {
         let row = self
             .partitions
@@ -121,6 +129,7 @@ impl CatalogWorkspaceSource {
         require(row.asset.is_none() || row.asset.as_deref() == Some(asset))?;
         row.asset = Some(asset.into());
         row.partition = partition;
+        row.calendar_contract = calendar_contract.map(Into::into);
         Ok(())
     }
 }
@@ -143,10 +152,14 @@ impl SqliteTaskStore {
         tx: &rusqlite::Transaction<'_>,
     ) -> Result<CatalogWorkspaceSource> {
         let namespace = &self.deployment.namespace;
-        let captured_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| CommandError::Format)?
-            .as_secs();
+        let captured_at_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| CommandError::Format)?
+                .as_millis(),
+        )
+        .map_err(|_| CommandError::Format)?;
+        let captured_at = captured_at_ms / 1000;
         let total: i64 = tx.query_row(
             "SELECT count(*) FROM (SELECT 1 FROM accepted LIMIT ?1)",
             [MAX_WORKSPACE_RECEIPTS as i64 + 1],
@@ -174,6 +187,7 @@ impl SqliteTaskStore {
                     commit: completion.commit,
                     outcome: completion.outcome,
                     succeeded: completion.status == OutcomeStatus::Succeeded,
+                    worker: completion.fence.worker_incarnation,
                     attempts: task.attempts,
                 });
             }
@@ -202,27 +216,39 @@ impl SqliteTaskStore {
                     binding: m.binding,
                     coordinate: m.coordinate,
                     producer: receipt.invocation.clone(),
+                    calendar_contract: None,
                 });
             }
         }
         let mut source = CatalogWorkspaceSource {
             deployment: self.deployment.clone(),
-            captured_at,
+            backend: "sqlite",
+            captured_at_ms,
             runs,
             partitions,
             edges: Vec::new(),
-            data_bindings: "not-retained",
+            data_bindings: "not_retained",
         };
         let mut edges = Vec::new();
         if let Some(evidence) = mapped_window_sink::catalog_two_day(tx, &self.deployment)? {
-            source.data_bindings = "mapped-window-sink";
+            source.data_bindings = "mapped_window_sink";
             let pin = &evidence.requested_coverage;
             if let Some(accepted) = &evidence.accepted_coverage {
                 for (day, m) in pin.days.iter().zip(&accepted.days) {
                     let key = format!("civil-day:{}", day.day_start_local_seconds);
-                    source.label(&m.id, &pin.civil_asset, Some(key))?;
+                    source.label(
+                        &m.id,
+                        &pin.civil_asset,
+                        Some(key),
+                        Some(&pin.calendar_contract_id),
+                    )?;
                 }
-                source.label(&accepted.unpartitioned.id, &pin.unpartitioned_asset, None)?;
+                source.label(
+                    &accepted.unpartitioned.id,
+                    &pin.unpartitioned_asset,
+                    None,
+                    None,
+                )?;
                 let consumer = &accepted.receipt.completion;
                 for (input, upstream) in &evidence.inputs {
                     // An accepted sink consumed every bound input.
@@ -231,13 +257,13 @@ impl SqliteTaskStore {
                 }
             }
         } else if let Some(assets) = preview_materialization::catalog_dag_assets(tx)? {
-            source.data_bindings = "materialization-dag";
+            source.data_bindings = "materialization_dag";
             for asset in assets {
                 let report = preview_materialization::inspect(tx, &self.deployment, &asset)?;
                 let Some(m) = report.materialization else {
                     continue;
                 };
-                source.label(&m.id, &asset, None)?;
+                source.label(&m.id, &asset, None, None)?;
                 for input in report.supplied_inputs.into_iter().flatten() {
                     let completion = |task: &str, commit: &str| -> Result<Completion> {
                         let receipt = lookup(tx, namespace, commit)?.ok_or(CommandError::Format)?;
@@ -256,7 +282,7 @@ impl SqliteTaskStore {
             match Self::read_preview_with_inputs(tx, None, now(tx)?) {
                 Ok(read) => {
                     if let Some(inputs) = read.inputs {
-                        source.data_bindings = "ordinary-inputs";
+                        source.data_bindings = "ordinary_inputs";
                         for (consumer, map) in inputs {
                             let Some(c) = source.receipt(local_preview::RUN, &consumer) else {
                                 continue;

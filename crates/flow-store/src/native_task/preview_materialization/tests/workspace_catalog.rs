@@ -41,7 +41,7 @@ fn workspace_catalog_labels_the_dependent_chain_and_binds_its_data_hops() {
     // Before the producer is accepted there is no materialization, and the
     // retained chain binds no edge to an unaccepted consumer.
     let early = reader.read_workspace_catalog_source().unwrap();
-    assert_eq!(early.data_bindings, "materialization-dag");
+    assert_eq!(early.data_bindings, "materialization_dag");
     assert!(early.partitions.is_empty() && early.edges.is_empty());
 
     let admission = store

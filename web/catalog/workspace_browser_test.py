@@ -53,17 +53,45 @@ DAYS = ("civil-day:1730592000", "civil-day:1730764800")
 
 
 def member(catalog, ref):
+    """One sealed rustflow.read/1 file, verified against its reference."""
     data = (catalog / ref["path"]).read_bytes()
     assert len(data) == ref["size"] and hashlib.sha256(data).hexdigest() == ref["sha256"]
-    return json.loads(data)["data"]
+    body = json.loads(data)
+    assert body["schema"] == "rustflow.read/1"
+    return body
 
 
-def entities(catalog, root, kind):
-    rows = {}
-    for rng in root["indexes"][kind]:
-        for row in member(catalog, rng["ref"]):
-            rows[row["id"]] = member(catalog, row["detail"])
+def listing(catalog, first):
+    """Every record of a paged listing, following opaque next references."""
+    rows, ref = [], first
+    while ref is not None:
+        page = member(catalog, ref)
+        assert page["kind"] == "page" and page["page"]["count"] == len(page["data"])
+        rows += page["data"]
+        ref = page["page"]["next"]
     return rows
+
+
+def collection(catalog, root, name):
+    entry = root["data"]["collections"][name]
+    rows = listing(catalog, entry["first"])
+    assert len(rows) == entry["total"]
+    return rows
+
+
+def resource(catalog, root, name, key, ref):
+    """Exact lookup through the derived ID index: one shard, one resource."""
+    [rng] = [r for r in root["data"]["derived"]["id_index"][name] if r["first"] <= key <= r["last"]]
+    shard = member(catalog, rng["ref"])
+    assert shard["kind"] == "derived" and shard["collection"] == name
+    [row] = [r for r in shard["data"] if r["key"] == key and r["ref"] == ref]
+    body = member(catalog, row["resource"])
+    assert body["kind"] == "resource"
+    return body["data"]
+
+
+def inv(deployment, run, revision, task):
+    return {"type": "invocation", "deployment": deployment, "run": run, "revision": revision, "task": task}
 
 
 def incarnation(db):
@@ -116,47 +144,68 @@ def export(call, catalog, dbs, *, error=None):
 def check_export(catalog, sources, reply):
     raw = (catalog / HEAD).read_bytes()
     root = json.loads(raw)
-    assert root["generation"] == reply["generation"] and root["native"] == reply["native"]
+    data = root["data"]
+    assert root["schema"] == "rustflow.read/1" and root["kind"] == "resource" and data["type"] == "export"
+    assert root["generation"] == reply["generation"] == data["id"] and data["cut"]["digest"] == reply["cut"]
+    assert data["format"]["version"] == "1.0" and data["captured_at"].endswith("Z")
     assert (catalog / "generations" / root["generation"] / "root.json").read_bytes() == raw
     inc = {name: incarnation(db) for name, db in sources.items()}
-    assert [s["incarnation"] for s in root["workspace_sources"]] == sorted(inc.values())
-    by = {s["incarnation"]: s for s in root["workspace_sources"]}
-    assert by[inc["week"]]["data_bindings"] == "mapped-window-sink" and by[inc["week"]]["materializations"] == 3
-    assert by[inc["held"]]["materializations"] == 0 and by[inc["held"]]["receipts"] == 4
-    assert by[inc["chain"]]["data_bindings"] == "materialization-dag"
-    assert by[inc["dag"]]["data_bindings"] == "ordinary-inputs"
-    runs = entities(catalog, root, "run")
-    # Four databases reuse two stock run IDs; namespacing keeps four runs.
-    assert sorted(runs) == sorted([
-        f"run/{inc['week']}/local-preview-v1", f"run/{inc['held']}/local-preview-v1",
-        f"run/{inc['dag']}/local-preview-v1", f"run/{inc['chain']}/local-materialization-v1",
-    ])
-    tasks = entities(catalog, root, "task")
-    assert len(tasks) == 4 + 5 + 3 + 4 and len(root["indexes"]["task"]) == 2
-    assets = entities(catalog, root, "asset")
-    assert sorted(assets) == sorted([f"asset/{ASSET}", "asset/daily:total", "asset/summary:total"])
-    daily = assets["asset/daily:total"]
-    assert root["read_model"] == "rustflow.workspace-catalog/1"
-    assert daily["schema"] == "rustflow.workspace.asset/1" and daily["asset_key"] == "daily:total"
-    assert [f"civil-day:{m['partition']['day_start_local_seconds']}" for m in daily["materializations"]
-            if m["partition"]["kind"] == "civil-day"] == list(DAYS)
-    assert {m["producer"] for m in daily["materializations"]} == {f"task/{inc['week']}/local-preview-v1/total"}
-    total = tasks[f"task/{inc['week']}/local-preview-v1/total"]
-    assert total["schema"] == "rustflow.workspace.task/1" and total["receipt"]["outcome"] == "succeeded"
-    assert isinstance(total["receipt"]["epoch"], int)
-    assert sorted(e["name"] for e in total["inputs"]) == ["early", "late", "opening", "reference"]
-    held = tasks[f"task/{inc['held']}/local-preview-v1/b_fold_early"]
-    assert held["inputs"] == [] and f"task/{inc['held']}/local-preview-v1/total" not in tasks
-    hops = [f"task/{inc['chain']}/local-materialization-v1/{t}" for t in ("totals", "prepare", "raw")]
-    [materialization] = assets[f"asset/{ASSET}"]["materializations"]
-    assert materialization["producer"] == hops[0] and materialization["partition"] == {"kind": "whole-asset"}
-    for here, there in zip(hops, hops[1:]):
-        [edge] = tasks[here]["inputs"]
-        assert edge["upstream"] == there and edge["kind"] == "data-input"
-    report = tasks[f"task/{inc['dag']}/local-preview-v1/report"]
-    assert sorted(e["upstream"].rsplit("/", 1)[1] for e in report["inputs"]) == ["enrich", "extract"]
-    for run_id, run in runs.items():
-        assert run["links"]["self"] == run_id and all(t in tasks for t in run["links"]["tasks"])
+    cuts = data["cut"]["sources"]
+    assert [s["deployment"]["id"] for s in cuts] == sorted(inc.values())
+    by = {s["deployment"]["id"]: s for s in cuts}
+    assert by[inc["week"]]["input_route"] == "mapped_window_sink" and by[inc["week"]]["counts"]["materializations"] == 3
+    assert by[inc["held"]]["counts"]["materializations"] == 0 and by[inc["held"]]["counts"]["invocations"] == 4
+    assert by[inc["chain"]]["input_route"] == "materialization_dag"
+    assert by[inc["dag"]]["input_route"] == "ordinary_inputs"
+    assert all(s["backend"] == "sqlite" for s in cuts)
+    # Four databases reuse two stock run IDs; the deployment tells them apart.
+    runs = collection(catalog, root, "runs")
+    assert sorted((r["deployment"]["id"], r["id"]) for r in runs) == sorted([
+        (inc["week"], "local-preview-v1"), (inc["held"], "local-preview-v1"),
+        (inc["dag"], "local-preview-v1"), (inc["chain"], "local-materialization-v1")])
+    invocations = collection(catalog, root, "invocations")
+    assert len(invocations) == 4 + 5 + 3 + 4
+    attempts = collection(catalog, root, "attempts")
+    assert {a["status"] for a in attempts} <= {"succeeded", "failed", "unknown_effects", "blocked", "running"}
+    workers = collection(catalog, root, "workers")
+    assert {w["deployment"]["id"] for w in workers} == set(inc.values())
+    accepted = [a for a in attempts if a["accepted"]]
+    assert accepted and all(a["worker"]["type"] == "worker" for a in accepted)
+    assets = {a["id"]: a for a in collection(catalog, root, "assets")}
+    assert sorted(assets) == sorted([ASSET, "daily:total", "summary:total"])
+    daily = resource(catalog, root, "assets", "daily:total", {"type": "asset", "id": "daily:total"})
+    [dimension] = daily["partitioning"]["dimensions"]
+    assert dimension["kind"] == "civil_day" and dimension["calendar_contract"].startswith("contract:sha256:")
+    rows = listing(catalog, daily["links"]["materializations"])
+    assert [m["partition_key"] for m in rows] == list(DAYS)
+    revision = next(i["revision"] for i in invocations if i["deployment"]["id"] == inc["week"])
+    total_ref = inv(inc["week"], "local-preview-v1", revision, "total")
+    assert all(m["producer"] == total_ref for m in rows)
+    total = resource(catalog, root, "invocations", "total", total_ref)
+    assert total["status"] == "succeeded" and isinstance(total["epoch"], int)
+    inputs = listing(catalog, total["links"]["inputs"])
+    assert sorted(e["evidence"]["parameter"] for e in inputs) == ["early", "late", "opening", "reference"]
+    assert all(e["layer"] == "execution" and e["to"] == total_ref for e in inputs)
+    held_ids = {i["task"] for i in invocations if i["deployment"]["id"] == inc["held"]}
+    assert "b_fold_early" in held_ids and "total" not in held_ids
+    sales = resource(catalog, root, "assets", ASSET, {"type": "asset", "id": ASSET})
+    assert sales["partitioning"] == {"dimensions": []}
+    [m] = listing(catalog, sales["links"]["materializations"])
+    assert m["partition_key"] is None
+    hops, target = [], m["producer"]
+    while True:
+        hops.append(target)
+        node = resource(catalog, root, "invocations", target["task"], target)
+        edges = listing(catalog, node["links"]["inputs"])
+        if not edges:
+            break
+        [edge] = edges
+        assert edge["evidence"]["kind"] == "data_input"
+        target = edge["from"]
+    assert [h["task"] for h in hops] == ["totals", "prepare", "raw"]
+    dag_rev = next(i["revision"] for i in invocations if i["deployment"]["id"] == inc["dag"])
+    report = resource(catalog, root, "invocations", "report", inv(inc["dag"], "local-preview-v1", dag_rev, "report"))
+    assert sorted(e["from"]["task"] for e in listing(catalog, report["links"]["inputs"])) == ["enrich", "extract"]
     return raw, root, inc, hops
 
 
@@ -183,8 +232,8 @@ def publish(flow, work, catalog):
     again = export(call, catalog, list(reversed(dbs)))
     replay = check_export(catalog, sources, again)
     assert again["generation"] != first["generation"]
-    assert replay[1]["native"]["read_cut"] == view[1]["native"]["read_cut"]
-    assert replay[1]["indexes"].keys() == view[1]["indexes"].keys()
+    assert replay[1]["data"]["cut"] == view[1]["data"]["cut"] | {"sources": [
+        s | {"captured_at": r["captured_at"]} for s, r in zip(view[1]["data"]["cut"]["sources"], replay[1]["data"]["cut"]["sources"])]}
     # Stop RustFlow's evidence: every database, source and artifact store offline.
     for name in ("week", "chain", "dag"):
         (work / name).rename(work / f"{name}-offline")
@@ -196,7 +245,7 @@ def browse(flow, work):
     catalog = host / "catalog"
     catalog.mkdir(parents=True)
     raw, root, inc, hops = publish(flow, work, catalog)
-    old_run = f"run/{inc['dag']}/local-preview-v1"
+    label = lambda ref: f"{ref['task']} in {ref['run']} @ {ref['deployment']}"
     with sync_playwright() as pw, server(host) as url:
         browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         try:
@@ -206,7 +255,7 @@ def browse(flow, work):
             page.goto(url)
             snapshot = page.locator("#snapshot")
             expect(snapshot).to_contain_text(root["generation"])
-            for source in root["workspace_sources"]:
+            for source in root["data"]["cut"]["sources"]:
                 expect(snapshot).to_contain_text(source["read_cut"])
 
             def find(kind, query, mode="exact"):
@@ -215,64 +264,56 @@ def browse(flow, work):
                 page.locator("#lookup").fill(query)
                 page.get_by_role("button", name="Find").click()
 
-            # One old run: exactly one index shard and one detail page.
+            # One old run: one derived index shard, its resource and the first
+            # page of its invocations relation; no collection or other run.
             requests.clear()
-            find("run", old_run)
-            page.locator("#results button", has_text=old_run).click()
+            find("run", "local-materialization-v1")
+            page.locator("#results button", has_text=f"local-materialization-v1 @ {inc['chain']}").click()
             detail = page.locator("#detail")
-            expect(detail).to_contain_text("Accepted task receipts in this run")
-            run_pages = [r["ref"]["path"] for r in root["indexes"]["run"]]
+            expect(detail).to_contain_text("Invocations in this run")
+            expect(detail.get_by_role("button", name="Inspect totals in local-materialization-v1")).to_have_count(1)
+            run_shards = [r["ref"]["path"] for r in root["data"]["derived"]["id_index"]["runs"]]
             fetched = [u.removeprefix(url) for _, u in requests]
-            assert len(fetched) == 2 and fetched[0] in run_pages and fetched[1].startswith("generations/"), fetched
+            assert len(fetched) == 3 and fetched[0] in run_shards, fetched
 
-            # Search runs by prefix across sources.
-            find("run", "run/", mode="prefix")
-            expect(page.locator("#results button")).to_have_count(4)
+            # One stock run ID, four deployments: exact lookup lists each.
+            find("run", "local-preview-v1")
+            expect(page.locator("#results button")).to_have_count(3)
 
             # Search assets and inspect partitions.
-            find("asset", "asset/daily", mode="prefix")
-            page.locator("#results button", has_text="asset/daily:total").click()
+            find("asset", "daily", mode="prefix")
+            page.locator("#results button", has_text="daily:total").click()
             for day in DAYS:
                 expect(detail).to_contain_text(day)
-            expect(detail.get_by_role("button", name=f"Inspect task/{inc['week']}/local-preview-v1/total")).to_have_count(2)
+            expect(detail.get_by_role("button", name=f"Inspect total in local-preview-v1 @ {inc['week']}")).to_have_count(2)
 
-            # Traverse three hops from the materialized asset.
-            find("asset", f"asset/{ASSET}")
-            page.locator("#results button", has_text=f"asset/{ASSET}").click()
+            # Traverse three hops from the materialized asset, then retrace.
+            find("asset", ASSET)
+            page.locator("#results button", has_text=ASSET).click()
             for target in hops:
-                page.get_by_role("button", name=f"Inspect {target}").click()
-                expect(page.locator("#status")).to_contain_text(f"Showing task {target}")
-            expect(detail).to_contain_text("Accepted task receipt")
-            expect(detail).to_contain_text("materialization-dag")
+                page.get_by_role("button", name=f"Inspect {label(target)}").first.click()
+                expect(page.locator("#status")).to_contain_text(f"Showing task {target['task']}")
+            expect(detail).to_contain_text("Accepted invocation receipt")
+            expect(detail).to_contain_text("materialization_dag")
             for back in reversed(hops[:-1]):
                 page.locator("#back").click()
-                expect(page.locator("#status")).to_contain_text(f"Showing task {back}")
+                expect(page.locator("#status")).to_contain_text(f"Showing task {back['task']}")
 
-            # Tasks are a searchable collection with exact receipts.
-            # A prefix can span two of the eight-row shards: page through them.
-            find("task", f"task/{inc['week']}/", mode="prefix")
-            found = []
-            while True:
-                expect(page.locator("#status")).to_contain_text("Prefix page")
-                found += page.locator("#results button").evaluate_all("bs => bs.map(b => b.dataset.id)")
-                if page.locator("#next").is_disabled():
-                    break
-                before = page.locator("#status").text_content()
-                page.locator("#next").click()
-                expect(page.locator("#status")).not_to_have_text(before)
-            assert sorted(found) == sorted(
-                f"task/{inc['week']}/local-preview-v1/{t}"
-                for t in ("a_open", "b_fold_early", "c_fold_late", "d_reference", "total")), found
+            # Workers are a searchable collection; each links its attempts.
+            [worker] = [w for w in collection(catalog, root, "workers") if w["deployment"]["id"] == inc["chain"]][:1]
+            find("worker", worker["id"])
+            page.locator("#results button", has_text=worker["id"]).first.click()
+            expect(detail).to_contain_text("Accepted attempts")
 
             assert requests and all(m == "GET" and u.startswith(url) for m, u in requests), requests
 
             # A damaged sealed page is refused; no other source is consulted.
-            [range_] = [r for r in root["indexes"]["asset"]]
-            asset_rows = member(catalog, range_["ref"])
-            target = catalog / [r for r in asset_rows if r["id"] == "asset/summary:total"][0]["detail"]["path"]
-            target.write_bytes(target.read_bytes().replace(b"whole-asset", b"whole-assex"))
-            find("asset", "asset/summary:total")
-            page.locator("#results button", has_text="asset/summary:total").click()
+            [range_] = root["data"]["derived"]["id_index"]["assets"]
+            shard = member(catalog, range_["ref"])["data"]
+            target = catalog / [r for r in shard if r["key"] == "summary:total"][0]["resource"]["path"]
+            target.write_bytes(target.read_bytes().replace(b'"asset"', b'"assex"'))
+            find("asset", "summary:total")
+            page.locator("#results button", has_text="summary:total").click()
             expect(page.locator("#status")).to_contain_text("Catalog data unavailable or invalid")
         finally:
             browser.close()

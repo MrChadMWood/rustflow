@@ -1,83 +1,481 @@
-//! Multi-run workspace catalog (R32-M5-02 / M5-04): run, task and asset
-//! indexes, partition rows and attributed multi-hop lineage from up to eight
-//! dedicated native SQLite sources of one workspace, each read in a single
-//! read-only snapshot and sealed together in one static generation.
+//! Multi-run workspace catalog (R32-M5-02 / M5-04) as the versioned
+//! `rustflow.read/1` read model: canonical paged collections, point-read
+//! resources and paged relations for deployments, runs, invocations,
+//! attempts, workers, assets, materializations and lineage edges from up to
+//! eight native sources of one workspace, each read in a single read-only
+//! snapshot and sealed together in one static generation. Range-sharded ID
+//! lookups are a separate, rebuildable derived index.
 //!
-//! Entity identity is namespaced by deployment incarnation: every stock local
-//! database reuses the same run IDs, so `run/<incarnation>/<run>` and
-//! `task/<incarnation>/<run>/<task>` cannot collide across sources. Assets keep
-//! their workspace key (`asset/<key>`), or the exact native binding
-//! (`binding/<binding>`) where the route retained no human key.
+//! IDs are the native public identities, unchanged; relationships are typed
+//! refs. A ref carries `deployment` (the incarnation) where the native ID is
+//! only unique within one deployment. Every file is a body a live
+//! `GET /v1/...` could return; `next` cursors are opaque sealed references.
 use super::*;
-use flow_store::native_task::{CatalogWorkspaceSource, MAX_WORKSPACE_RECEIPTS};
-use std::collections::BTreeMap;
+use flow_store::native_task::{
+    CatalogWorkspaceEdge, CatalogWorkspaceReceipt, CatalogWorkspaceSource, MAX_WORKSPACE_RECEIPTS,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MAX_SOURCES: usize = 8;
-/// Index rows per sealed shard. Small shards keep one lookup to one GET.
+/// Records per canonical collection or relation page.
+const PAGE_ROWS: usize = 25;
+/// Target rows per derived ID-index shard; equal keys never straddle shards.
 const SHARD_ROWS: usize = 8;
-/// Root ranges per collection, matching the static reader's bound.
-const MAX_SHARDS: usize = 32;
-const MAX_DETAIL_ROWS: usize = 64;
 const SELECTION: &str = "rustflow.sqlite-workspace-catalog/1";
-/// Versioned read model of the canonical resources (detail pages). Any
-/// change to a resource's fields or meaning takes a new version.
-pub(super) const READ_MODEL: &str = "rustflow.workspace-catalog/1";
-const RUN_SCHEMA: &str = "rustflow.workspace.run/1";
-const TASK_SCHEMA: &str = "rustflow.workspace.task/1";
-const ASSET_SCHEMA: &str = "rustflow.workspace.asset/1";
-/// Integers are JSON numbers within the interoperable (IEEE double) range.
-const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
-
-/// Native attempt states as kebab-case enum values; the accepted attempt is
-/// `accepted-succeeded` or `accepted-failed`.
-fn attempt_status(status: &str) -> Result<String, Error> {
-    let value = match status {
-        "accepted success" => "accepted-succeeded".to_owned(),
-        "accepted failure" => "accepted-failed".to_owned(),
-        other => other.replace('_', "-"),
-    };
-    if value.is_empty()
-        || value.len() > 32
-        || !value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-    {
-        return Err(UNAVAILABLE);
-    }
-    Ok(value)
-}
-
-/// A retained partition key as a structured value with explicit units.
-fn partition(key: Option<&str>, keyed: bool) -> Result<Value, Error> {
-    Ok(match key {
-        None if keyed => json!({"kind":"whole-asset"}),
-        None => json!({"kind":"not-retained"}),
-        Some(key) => {
-            let day = key
-                .strip_prefix("civil-day:")
-                .and_then(|n| n.parse::<i64>().ok())
-                .filter(|n| n.abs() <= MAX_SAFE_INTEGER)
-                .ok_or(UNAVAILABLE)?;
-            json!({"kind":"civil-day","day_start_local_seconds":day})
-        }
-    })
-}
+const FORMAT_VERSION: &str = "1.0";
 const INVALID: Error = Error("INVALID_CATALOG_PAGE");
 const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
 
-fn entity(id: String) -> Result<String, Error> {
-    let valid = !id.is_empty()
-        && id.len() <= 160
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:/-".contains(&b));
-    if valid { Ok(id) } else { Err(UNAVAILABLE) }
+/// RFC 3339 UTC instant with millisecond precision from Unix milliseconds.
+fn instant(ms: u64) -> Result<String, Error> {
+    let secs = ms / 1000;
+    let days = i64::try_from(secs / 86_400).map_err(|_| INVALID)?;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    if !(1970..=9999).contains(&year) {
+        return Err(INVALID);
+    }
+    Ok(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        ms % 1000
+    ))
 }
 
-fn run_id(incarnation: &str, run: &str) -> Result<String, Error> {
-    entity(format!("run/{incarnation}/{run}"))
+/// Map a retained native attempt state once to the public lifecycle.
+fn attempt_status(native: &str, accepted: bool, succeeded: bool) -> Result<&'static str, Error> {
+    Ok(match (native, accepted) {
+        (_, true) if succeeded => "succeeded",
+        (_, true) => "failed",
+        // Failed and a retry was scheduled.
+        ("retry_failed", false) => "failed",
+        // The lease expired before acceptance: effects are unknown.
+        ("expired", false) => "unknown_effects",
+        // Held for recovery.
+        ("held", false) => "blocked",
+        ("dispatch", false) => "running",
+        _ => return Err(UNAVAILABLE),
+    })
 }
 
-fn task_id(incarnation: &str, run: &str, task: &str) -> Result<String, Error> {
-    entity(format!("task/{incarnation}/{run}/{task}"))
+fn input_route(route: &str) -> Result<&'static str, Error> {
+    Ok(match route {
+        "mapped_window_sink" => "mapped_window_sink",
+        "materialization_dag" => "materialization_dag",
+        "ordinary_inputs" => "ordinary_inputs",
+        "retained_predecessors" => "retained_predecessors",
+        "not_retained" => "not_retained",
+        _ => return Err(UNAVAILABLE),
+    })
+}
+
+fn deployment_ref(incarnation: &str) -> Value {
+    json!({"type":"deployment","id":incarnation})
+}
+
+fn run_ref(incarnation: &str, run: &str) -> Value {
+    json!({"type":"run","id":run,"deployment":incarnation})
+}
+
+/// An invocation's native identity is the (run, revision, task) triple.
+fn invocation_ref(incarnation: &str, id: &flow_model::native_task::InvocationId) -> Value {
+    json!({"type":"invocation","deployment":incarnation,"run":id.run,
+        "revision":id.revision,"task":id.task})
+}
+
+fn attempt_ref(incarnation: &str, attempt: &str) -> Value {
+    json!({"type":"attempt","id":attempt,"deployment":incarnation})
+}
+
+fn worker_ref(incarnation: &str, worker: &str) -> Value {
+    json!({"type":"worker","id":worker,"deployment":incarnation})
+}
+
+fn asset_ref(id: &str) -> Value {
+    json!({"type":"asset","id":id})
+}
+
+/// Sealed read-model files of one generation.
+struct Files<'a> {
+    generation: &'a str,
+    pages: Pages,
+}
+
+impl Files<'_> {
+    fn seal(&mut self, body: Value) -> Result<Value, Error> {
+        let (bytes, reference) = catalog::encode_read_file(self.generation, body)?;
+        self.pages.push((PageKind::Read, bytes, reference.clone()));
+        Ok(reference)
+    }
+
+    fn resource(&mut self, data: &Value) -> Result<Value, Error> {
+        self.seal(json!({"kind":"resource","data":data}))
+    }
+
+    /// Seal records as pages back to front so every `next` is a content
+    /// reference; returns the first page. An empty listing is one empty page.
+    fn paged(&mut self, head: Value, rows: &[Value]) -> Result<Value, Error> {
+        let chunks: Vec<_> = if rows.is_empty() {
+            vec![&rows[..0]]
+        } else {
+            rows.chunks(PAGE_ROWS).collect()
+        };
+        let mut next = Value::Null;
+        for (number, chunk) in chunks.iter().enumerate().rev() {
+            let mut body = head.clone();
+            body["kind"] = json!("page");
+            body["data"] = json!(chunk);
+            body["page"] = json!({"number":number + 1,"size":PAGE_ROWS,"count":chunk.len(),
+                "total":rows.len(),"next":next});
+            next = self.seal(body)?;
+        }
+        Ok(next)
+    }
+
+    fn relation(
+        &mut self,
+        subject: &Value,
+        relation: &str,
+        rows: &[Value],
+    ) -> Result<Value, Error> {
+        self.paged(json!({"subject":subject,"relation":relation}), rows)
+    }
+
+    /// Derived ID index: rows sorted by key; equal keys stay in one shard.
+    fn id_index(
+        &mut self,
+        collection: &str,
+        mut rows: Vec<(String, Value, Value)>,
+    ) -> Result<Vec<Value>, Error> {
+        rows.sort_by(|a, b| (&a.0, a.1.to_string()).cmp(&(&b.0, b.1.to_string())));
+        let mut shards: Vec<Vec<(String, Value, Value)>> = Vec::new();
+        for row in rows {
+            match shards.last_mut() {
+                Some(shard)
+                    if shard.len() < SHARD_ROWS || shard.last().is_some_and(|l| l.0 == row.0) =>
+                {
+                    shard.push(row)
+                }
+                _ => shards.push(vec![row]),
+            }
+        }
+        let mut ranges = Vec::new();
+        for shard in shards {
+            let first = shard.first().expect("nonempty").0.clone();
+            let last = shard.last().expect("nonempty").0.clone();
+            let data: Vec<_> = shard
+                .into_iter()
+                .map(|(key, r, resource)| json!({"key":key,"ref":r,"resource":resource}))
+                .collect();
+            let reference = self.seal(json!({"kind":"derived","name":"id_index",
+                "collection":collection,"derived_from":{"collection":collection},"data":data}))?;
+            ranges.push(json!({"first":first,"last":last,"ref":reference}));
+        }
+        Ok(ranges)
+    }
+}
+
+#[derive(Default)]
+struct Asset {
+    key: Option<String>,
+    calendars: BTreeSet<String>,
+    unpartitioned: bool,
+    materializations: Vec<Value>,
+}
+
+fn lineage_edge(incarnation: &str, edge: &CatalogWorkspaceEdge) -> Result<Value, Error> {
+    let identity = serde_json::to_vec(&json!([
+        incarnation,
+        edge.consumer_commit,
+        edge.input,
+        edge.upstream_commit
+    ]))
+    .map_err(|_| INVALID)?;
+    let (layer, evidence) = match &edge.input {
+        Some(parameter) => (
+            "execution",
+            json!({"kind":"data_input","parameter":parameter}),
+        ),
+        None => ("declared", json!({"kind":"predecessor"})),
+    };
+    Ok(json!({"type":"lineage_edge",
+        "id":format!("lineage_edge:{}", identity::blob_digest(&identity)),
+        "deployment":deployment_ref(incarnation),
+        "from":invocation_ref(incarnation, &edge.upstream),"from_commit":edge.upstream_commit,
+        "to":invocation_ref(incarnation, &edge.consumer),"to_commit":edge.consumer_commit,
+        "layer":layer,"evidence":evidence}))
+}
+
+fn attempts(incarnation: &str, receipt: &CatalogWorkspaceReceipt) -> Result<Vec<Value>, Error> {
+    let last = receipt.attempts.len();
+    receipt
+        .attempts
+        .iter()
+        .enumerate()
+        .map(|(n, (attempt, native))| {
+            let accepted = n + 1 == last;
+            if accepted != (attempt == &receipt.attempt) {
+                return Err(UNAVAILABLE);
+            }
+            Ok(json!({"type":"attempt","id":attempt,"deployment":deployment_ref(incarnation),
+                "invocation":invocation_ref(incarnation, &receipt.invocation),"number":n + 1,
+                "status":attempt_status(native, accepted, receipt.succeeded)?,"accepted":accepted,
+                // Only the accepted attempt's fence names its worker here.
+                "worker":if accepted { worker_ref(incarnation, &receipt.worker) } else { Value::Null }}))
+        })
+        .collect()
+}
+
+/// Pure projection of already-read sources. No store, filesystem or clock.
+pub(super) fn project(
+    generation: &str,
+    mut sources: Vec<CatalogWorkspaceSource>,
+) -> Result<Projection, Error> {
+    sources.sort_by(|a, b| a.deployment.incarnation.cmp(&b.deployment.incarnation));
+    let namespace = sources
+        .first()
+        .ok_or(UNAVAILABLE)?
+        .deployment
+        .namespace
+        .clone();
+    if sources.len() > MAX_SOURCES
+        || sources.iter().any(|s| s.deployment.namespace != namespace)
+        || sources
+            .windows(2)
+            .any(|w| w[0].deployment.incarnation == w[1].deployment.incarnation)
+        || sources
+            .iter()
+            .map(|s| s.runs.iter().map(|r| r.receipts.len()).sum::<usize>())
+            .sum::<usize>()
+            > MAX_SOURCES * MAX_WORKSPACE_RECEIPTS
+        // Unnamed (predecessor) edges only come from, and only appear with,
+        // the retained-predecessor route.
+        || sources.iter().any(|s| {
+            s.edges.iter().any(|e| {
+                e.input.is_none() != (s.data_bindings == "retained_predecessors")
+            })
+        })
+    {
+        return Err(UNAVAILABLE);
+    }
+    let mut files = Files {
+        generation,
+        pages: Vec::new(),
+    };
+    let mut collections = BTreeMap::<&str, Vec<Value>>::new();
+    let mut index = BTreeMap::<&str, Vec<(String, Value, Value)>>::new();
+    let mut assets = BTreeMap::<String, Asset>::new();
+    let mut cuts = Vec::new();
+    for source in &sources {
+        let inc = source.deployment.incarnation.as_str();
+        let route = input_route(source.data_bindings)?;
+        // The cut identifies native evidence, not when it was read.
+        let mut evidence = serde_json::to_value(source).map_err(|_| INVALID)?;
+        evidence
+            .as_object_mut()
+            .ok_or(INVALID)?
+            .remove("captured_at_ms");
+        let cut = identity::blob_digest(&serde_json::to_vec(&evidence).map_err(|_| INVALID)?);
+        // Inputs keyed by run and task: runs of one source reuse task names.
+        let mut inputs = BTreeMap::<(&str, &str), Vec<Value>>::new();
+        for edge in &source.edges {
+            let row = lineage_edge(inc, edge)?;
+            inputs
+                .entry((edge.consumer.run.as_str(), edge.consumer.task.as_str()))
+                .or_default()
+                .push(row.clone());
+            collections.entry("lineage_edges").or_default().push(row);
+        }
+        let mut produced = BTreeMap::<(&str, &str), Vec<Value>>::new();
+        for row in &source.partitions {
+            let asset_id = row.asset.clone().unwrap_or_else(|| row.binding.clone());
+            let accepted = source
+                .runs
+                .iter()
+                .flat_map(|r| &r.receipts)
+                .find(|r| r.invocation == row.producer && r.commit == row.commit && r.succeeded)
+                .ok_or(UNAVAILABLE)?;
+            let m = json!({"type":"materialization","id":row.materialization,
+                "asset":asset_ref(&asset_id),"partition_key":row.partition,
+                "asset_binding":row.binding,"coordinate":row.coordinate,"commit":row.commit,
+                "producer":invocation_ref(inc, &row.producer),
+                "attempt":attempt_ref(inc, &accepted.attempt)});
+            produced
+                .entry((row.producer.run.as_str(), row.producer.task.as_str()))
+                .or_default()
+                .push(m.clone());
+            let asset = assets.entry(asset_id).or_default();
+            asset.key = row.asset.clone();
+            match (&row.partition, &row.calendar_contract) {
+                (Some(_), Some(calendar)) => {
+                    asset.calendars.insert(calendar.clone());
+                }
+                (None, None) => asset.unpartitioned = true,
+                _ => return Err(UNAVAILABLE),
+            }
+            asset.materializations.push(m.clone());
+            collections.entry("materializations").or_default().push(m);
+        }
+        let mut workers = BTreeMap::<&str, Vec<Value>>::new();
+        let mut run_refs = Vec::new();
+        for run in &source.runs {
+            let rref = run_ref(inc, &run.run);
+            let mut members = Vec::new();
+            for receipt in &run.receipts {
+                let id = &receipt.invocation;
+                let iref = invocation_ref(inc, id);
+                let tries = attempts(inc, receipt)?;
+                workers
+                    .entry(receipt.worker.as_str())
+                    .or_default()
+                    .push(tries.last().ok_or(UNAVAILABLE)?.clone());
+                collections
+                    .entry("attempts")
+                    .or_default()
+                    .extend(tries.iter().cloned());
+                let key = (run.run.as_str(), id.task.as_str());
+                let links = json!({
+                    "attempts":files.relation(&iref, "attempts", &tries)?,
+                    "inputs":files.relation(&iref, "inputs", &inputs.remove(&key).unwrap_or_default())?,
+                    "materializations":files.relation(&iref, "materializations",
+                        &produced.remove(&key).unwrap_or_default())?,
+                });
+                let data = json!({"type":"invocation","deployment":deployment_ref(inc),
+                    "run":rref,"revision":id.revision,"task":id.task,
+                    "status":if receipt.succeeded {"succeeded"} else {"failed"},
+                    "epoch":receipt.epoch,"accepted_attempt":attempt_ref(inc, &receipt.attempt),
+                    "commit":receipt.commit,"outcome_digest":receipt.outcome,
+                    "input_route":route,"links":links});
+                let file = files.resource(&data)?;
+                index
+                    .entry("invocations")
+                    .or_default()
+                    .push((id.task.clone(), iref.clone(), file));
+                collections.entry("invocations").or_default().push(data);
+                members.push(iref);
+            }
+            let data = json!({"type":"run","id":run.run,"deployment":deployment_ref(inc),
+                "coverage":"accepted_receipts_only","counts":{"invocations":members.len()},
+                "links":{"invocations":files.relation(&rref, "invocations", &members)?}});
+            let file = files.resource(&data)?;
+            index
+                .entry("runs")
+                .or_default()
+                .push((run.run.clone(), rref.clone(), file));
+            collections.entry("runs").or_default().push(data);
+            run_refs.push(rref);
+        }
+        // Edges or materializations whose endpoint is not a selected receipt
+        // are not silently dropped.
+        if !inputs.is_empty() || !produced.is_empty() {
+            return Err(UNAVAILABLE);
+        }
+        for (worker, tries) in workers {
+            let wref = worker_ref(inc, worker);
+            let data = json!({"type":"worker","id":worker,"deployment":deployment_ref(inc),
+                "links":{"attempts":files.relation(&wref, "attempts", &tries)?}});
+            let file = files.resource(&data)?;
+            index
+                .entry("workers")
+                .or_default()
+                .push((worker.into(), wref, file));
+            collections.entry("workers").or_default().push(data);
+        }
+        let dref = deployment_ref(inc);
+        let data = json!({"type":"deployment","id":inc,"namespace":namespace,
+            "backend":source.backend,"links":{"runs":files.relation(&dref, "runs", &run_refs)?}});
+        files.resource(&data)?;
+        collections.entry("deployments").or_default().push(data);
+        cuts.push(
+            json!({"deployment":dref,"backend":source.backend,"read_cut":cut,
+            "captured_at":instant(source.captured_at_ms)?,"input_route":route,
+            "counts":{"runs":source.runs.len(),
+                "invocations":source.runs.iter().map(|r| r.receipts.len()).sum::<usize>(),
+                "materializations":source.partitions.len()}}),
+        );
+    }
+    for (id, asset) in assets {
+        // One partitioning per asset key across every source, or refuse.
+        let partitioning = match (&asset.key, asset.calendars.len(), asset.unpartitioned) {
+            (None, ..) => Value::Null,
+            (Some(_), 0, true) => json!({"dimensions":[]}),
+            (Some(_), 1, false) => json!({"dimensions":[{"name":"civil_day","kind":"civil_day",
+                "calendar_contract":asset.calendars.first()}]}),
+            _ => return Err(UNAVAILABLE),
+        };
+        let aref = asset_ref(&id);
+        let data = json!({"type":"asset","id":id,"key":asset.key,"partitioning":partitioning,
+            "links":{"materializations":files.relation(&aref, "materializations", &asset.materializations)?}});
+        let file = files.resource(&data)?;
+        index
+            .entry("assets")
+            .or_default()
+            .push((id.clone(), aref, file));
+        collections.entry("assets").or_default().push(data);
+    }
+    let pinned = cuts
+        .iter()
+        .map(|cut| json!({"deployment":cut["deployment"]["id"],"read_cut":cut["read_cut"]}))
+        .collect::<Vec<_>>();
+    let selection =
+        serde_json::to_vec(&json!({"selection":SELECTION,"namespace":namespace,"sources":pinned}))
+            .map_err(|_| INVALID)?;
+    let digest = identity::blob_digest(&selection);
+    let mut listed = serde_json::Map::new();
+    for name in [
+        "deployments",
+        "runs",
+        "invocations",
+        "attempts",
+        "workers",
+        "assets",
+        "materializations",
+        "lineage_edges",
+    ] {
+        let mut rows = collections.remove(name).unwrap_or_default();
+        if name == "materializations" || name == "lineage_edges" {
+            rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
+        let total = rows.len();
+        let first = files.paged(json!({"collection":name}), &rows)?;
+        listed.insert(name.into(), json!({"first":first,"total":total}));
+    }
+    let mut derived = serde_json::Map::new();
+    for name in ["runs", "invocations", "assets", "workers"] {
+        let rows = index.remove(name).unwrap_or_default();
+        derived.insert(name.into(), json!(files.id_index(name, rows)?));
+    }
+    let captured_at = sources
+        .iter()
+        .map(|s| s.captured_at_ms)
+        .min()
+        .ok_or(UNAVAILABLE)?;
+    let root = json!({"schema":catalog::READ_SCHEMA,"generation":generation,"kind":"resource",
+        "data":{"type":"export","id":generation,
+            "format":{"name":"rustflow.read","version":FORMAT_VERSION},
+            "namespace":namespace,"captured_at":instant(captured_at)?,
+            "cut":{"kind":"selected_native_sha256","digest":digest,"sources":cuts},
+            "coverage":{"accepted_receipts":"complete","unaccepted_work":"not_evaluated",
+                "recovery_holds":"not_evaluated","checks":"not_evaluated","schemas":"not_evaluated",
+                "archives":"not_evaluated","observations":"not_evaluated",
+                "cross_source_order":"not_claimed","input_reads":"not_proven"},
+            "collections":listed,"derived":{"id_index":derived}}});
+    Ok(Projection {
+        pages: files.pages,
+        manifests: Vec::new(),
+        root,
+    })
 }
 
 /// Read every source, each in its own read-only snapshot, before staging.
@@ -127,225 +525,11 @@ pub(super) fn publish(
 ) -> Result<Value, Error> {
     let generation = new_generation()?;
     let projection = project(&generation, sources)?;
-    publish_projection(destination, &generation, projection, None)
-}
-
-#[derive(Default)]
-struct Asset {
-    key: Option<String>,
-    binding: Option<String>,
-    materializations: Vec<Value>,
-}
-
-/// Pure projection of already-read sources. No store, filesystem or clock.
-pub(super) fn project(
-    generation: &str,
-    mut sources: Vec<CatalogWorkspaceSource>,
-) -> Result<Projection, Error> {
-    sources.sort_by(|a, b| a.deployment.incarnation.cmp(&b.deployment.incarnation));
-    let namespace = sources
-        .first()
-        .ok_or(UNAVAILABLE)?
-        .deployment
-        .namespace
-        .clone();
-    if sources.len() > MAX_SOURCES
-        || sources.iter().any(|s| s.deployment.namespace != namespace)
-        || sources
-            .windows(2)
-            .any(|w| w[0].deployment.incarnation == w[1].deployment.incarnation)
-        || sources
-            .iter()
-            .map(|s| s.runs.iter().map(|r| r.receipts.len()).sum::<usize>())
-            .sum::<usize>()
-            > MAX_SOURCES * MAX_WORKSPACE_RECEIPTS
-        // Unnamed predecessor edges only come from, and only appear with,
-        // the retained-predecessor route.
-        || sources.iter().any(|s| {
-            s.edges.iter().any(|e| {
-                e.input.is_none() != (s.data_bindings == "retained-predecessors")
-            })
-        })
-    {
-        return Err(UNAVAILABLE);
-    }
-    let mut pages = Vec::new();
-    let mut runs = BTreeMap::new();
-    let mut tasks = BTreeMap::new();
-    let mut assets = BTreeMap::<String, Asset>::new();
-    let mut cuts = Vec::new();
-    for source in &sources {
-        let incarnation = &source.deployment.incarnation;
-        // The cut identifies native evidence, not when it was read.
-        let mut evidence = serde_json::to_value(source).map_err(|_| INVALID)?;
-        evidence
-            .as_object_mut()
-            .ok_or(INVALID)?
-            .remove("captured_at");
-        let bytes = serde_json::to_vec(&evidence).map_err(|_| INVALID)?;
-        let cut = identity::blob_digest(&bytes);
-        let deployment = json!({"namespace":source.deployment.namespace,"incarnation":incarnation});
-        // Keyed by run and task: runs of one source reuse task names.
-        let mut inputs_by_task = BTreeMap::<(&str, &str), Vec<Value>>::new();
-        for edge in &source.edges {
-            // A named binding is a DATA input; a bare retained predecessor
-            // does not say whether it was a DATA input or ordering only.
-            let kind = if edge.input.is_some() {
-                "data-input"
-            } else {
-                "predecessor"
-            };
-            inputs_by_task
-                .entry((edge.consumer.run.as_str(), edge.consumer.task.as_str()))
-                .or_default()
-                .push(json!({
-                    "kind":kind,"name":edge.input,
-                    "upstream":task_id(incarnation, &edge.upstream.run, &edge.upstream.task)?,
-                    "upstream_commit":edge.upstream_commit,
-                }));
-        }
-        for run in &source.runs {
-            let id = run_id(incarnation, &run.run)?;
-            let mut members = Vec::new();
-            for receipt in &run.receipts {
-                let invocation = &receipt.invocation;
-                let task = task_id(incarnation, &run.run, &invocation.task)?;
-                members.push(task.clone());
-                let inputs = inputs_by_task
-                    .remove(&(run.run.as_str(), invocation.task.as_str()))
-                    .unwrap_or_default();
-                let epoch = Some(receipt.epoch)
-                    .filter(|e| (0..=MAX_SAFE_INTEGER).contains(e))
-                    .ok_or(UNAVAILABLE)?;
-                if receipt.attempts.len() > MAX_DETAIL_ROWS || inputs.len() > MAX_DETAIL_ROWS {
-                    return Err(UNAVAILABLE);
-                }
-                let attempts = receipt
-                    .attempts
-                    .iter()
-                    .map(|(attempt, status)| {
-                        Ok(json!({"attempt":attempt,"status":attempt_status(status)?}))
-                    })
-                    .collect::<Result<Vec<_>, Error>>()?;
-                let detail = json!({
-                    "schema":TASK_SCHEMA,"type":"task","id":task,"deployment":deployment,
-                    "run":invocation.run,"revision":invocation.revision,"task":invocation.task,
-                    "receipt":{"attempt":receipt.attempt,"epoch":epoch,"commit":receipt.commit,
-                        "outcome":if receipt.succeeded {"succeeded"} else {"failed"},
-                        "outcome_digest":receipt.outcome},
-                    "attempts":attempts,
-                    "inputs":inputs,"inputs_retained_by":source.data_bindings,
-                    "links":{"self":task,"run":id},
-                });
-                let reference = seal(&mut pages, generation, PageKind::TaskDetail, detail)?;
-                tasks.insert(task, json!({"label":invocation.task,"detail":reference}));
-            }
-            if members.len() > MAX_DETAIL_ROWS {
-                return Err(UNAVAILABLE);
-            }
-            let detail = json!({
-                "schema":RUN_SCHEMA,"type":"run","id":id,"deployment":deployment,"run":run.run,
-                "coverage":"accepted-receipts-only",
-                "links":{"self":id,"tasks":members},
-            });
-            let reference = seal(&mut pages, generation, PageKind::RunDetail, detail)?;
-            runs.insert(id, json!({"label":run.run,"detail":reference}));
-        }
-        // Edges whose consumer is not a selected receipt are not dropped.
-        if !inputs_by_task.is_empty() {
-            return Err(UNAVAILABLE);
-        }
-        for row in &source.partitions {
-            let id = match &row.asset {
-                Some(asset) => entity(format!("asset/{asset}"))?,
-                None => entity(format!("binding/{}", row.binding))?,
-            };
-            let asset = assets.entry(id).or_insert_with(|| Asset {
-                key: row.asset.clone(),
-                binding: row.asset.is_none().then(|| row.binding.clone()),
-                ..Asset::default()
-            });
-            asset.materializations.push(json!({
-                "materialization":row.materialization,
-                "partition":partition(row.partition.as_deref(), row.asset.is_some())?,
-                "asset_binding":row.binding,"coordinate":row.coordinate,"commit":row.commit,
-                "producer":task_id(incarnation, &row.producer.run, &row.producer.task)?,
-            }));
-        }
-        cuts.push(
-            json!({"incarnation":incarnation,"read_cut":&cut["sha256:".len()..],
-            "captured_at":source.captured_at,"runs":source.runs.len(),
-            "receipts":source.runs.iter().map(|r| r.receipts.len()).sum::<usize>(),
-            "materializations":source.partitions.len(),"data_bindings":source.data_bindings}),
-        );
-    }
-    let mut asset_rows = BTreeMap::new();
-    for (id, asset) in assets {
-        if asset.materializations.len() > MAX_DETAIL_ROWS {
-            return Err(UNAVAILABLE);
-        }
-        let label = asset.key.clone().unwrap_or_else(|| id.clone());
-        let detail = json!({
-            "schema":ASSET_SCHEMA,"type":"asset","id":id,"asset_key":asset.key,
-            "asset_binding":asset.binding,"materializations":asset.materializations,
-            "links":{"self":id},
-        });
-        let reference = seal(&mut pages, generation, PageKind::AssetDetail, detail)?;
-        asset_rows.insert(id, json!({"label":label,"detail":reference}));
-    }
-    let pinned = cuts
-        .iter()
-        .map(|cut| json!([cut["incarnation"], cut["read_cut"]]))
-        .collect::<Vec<_>>();
-    let selection =
-        serde_json::to_vec(&json!([SELECTION, namespace, pinned])).map_err(|_| INVALID)?;
-    let digest = identity::blob_digest(&selection);
-    let run_ranges = shards(&mut pages, generation, PageKind::RunIndex, runs)?;
-    let task_ranges = shards(&mut pages, generation, PageKind::TaskIndex, tasks)?;
-    let asset_ranges = shards(&mut pages, generation, PageKind::AssetIndex, asset_rows)?;
-    let captured_at = sources
-        .iter()
-        .map(|s| s.captured_at)
-        .min()
-        .ok_or(UNAVAILABLE)?;
-    let root = json!({"format":FORMAT,"mode":"export","generation":generation,
-        "native":{"workspace":namespace,"incarnation":"multi-source","read_cut":&digest["sha256:".len()..],
-            "cut_kind":"selected-native-sha256"},
-        "freshness":{"captured_at":captured_at,"stale_after_seconds":null},
-        "coverage":{"native":"partial","archive":"unknown","observed":"unknown",
-            "archive_watermark":null,"observed_watermark":null,
-            "note":format!("Every accepted run of {} native source(s), each read in one read-only snapshot and pinned below. No ordering or join across sources is claimed. Asset materializations are accepted native materializations; task inputs are DATA bindings or predecessors retained by the route, not proof of reads. Unaccepted work, holds, checks, schemas and archives are not evaluated.", sources.len())},
-        "observation":null,"archives":[],
-        "indexes":{"asset":asset_ranges,"run":run_ranges,"observed":[],"task":task_ranges},
-        "read_model":READ_MODEL,"workspace_sources":cuts});
-    Ok(Projection {
-        pages,
-        manifests: Vec::new(),
-        root,
-    })
-}
-
-fn shards(
-    pages: &mut Pages,
-    generation: &str,
-    kind: PageKind,
-    rows: BTreeMap<String, Value>,
-) -> Result<Vec<Value>, Error> {
-    let rows = rows
-        .into_iter()
-        .map(|(id, mut row)| {
-            row["id"] = json!(id);
-            row
-        })
-        .collect::<Vec<_>>();
-    if rows.len() > SHARD_ROWS * MAX_SHARDS {
-        return Err(UNAVAILABLE);
-    }
-    let mut ranges_out = Vec::new();
-    for chunk in rows.chunks(SHARD_ROWS) {
-        ranges_out.extend(ranges(pages, generation, kind, chunk.to_vec())?);
-    }
-    Ok(ranges_out)
+    let reply = json!({"generation":generation,"schema":catalog::READ_SCHEMA,
+        "cut":projection.root["data"]["cut"]["digest"],
+        "sources":projection.root["data"]["cut"]["sources"].as_array().map_or(0, Vec::len)});
+    publish_projection(destination, &generation, projection, None)?;
+    Ok(reply)
 }
 
 #[cfg(test)]

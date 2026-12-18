@@ -25,7 +25,7 @@ from pathlib import Path
 from browser_test import server
 from ordinary_ancestry_browser_test import provision_reader
 from playwright.sync_api import expect, sync_playwright
-from workspace_browser_test import DAG, HEAD, member
+from workspace_browser_test import DAG, HEAD, collection, listing, resource
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
@@ -82,36 +82,41 @@ def export(pg, destination, profiles, error=None):
 
 def check_export(catalog, deployments):
     root = json.loads((catalog / HEAD).read_text())
+    data = root["data"]
     inc = {db: d["incarnation"] for db, d in deployments.items()}
-    assert [s["incarnation"] for s in root["workspace_sources"]] == sorted(inc.values())
-    by = {s["incarnation"]: s for s in root["workspace_sources"]}
-    assert all(s["data_bindings"] == "retained-predecessors" for s in by.values())
-    assert by[inc["ws_approved"]]["runs"] == 2 and by[inc["ws_approved"]]["receipts"] == 8
-    assert by[inc["ws_stock"]]["runs"] == 1 and by[inc["ws_stock"]]["receipts"] == 4
-    assert root["native"]["incarnation"] == "multi-source"
-    rows = {kind: [row for r in root["indexes"][kind] for row in member(catalog, r["ref"])]
-            for kind in ("run", "task", "asset")}
-    assert sorted(r["id"] for r in rows["run"]) == sorted([
-        f"run/{inc['ws_approved']}/approved:adhoc", f"run/{inc['ws_approved']}/approved:nightly",
-        f"run/{inc['ws_stock']}/local-preview-v1", f"run/{inc['ws_chain']}/local-materialization-v1",
-    ])
-    chain_tasks = by[inc["ws_chain"]]["receipts"]
-    assert len(rows["task"]) == 8 + 4 + chain_tasks
-    assert rows["asset"], "the accepted materialization is not listed"
-    asset = rows["asset"][0]
-    detail = member(catalog, asset["detail"])
-    assert detail["asset_key"] is None and asset["id"] == f"binding/{detail['asset_binding']}"
-    assert all(m["partition"] == {"kind": "not-retained"} for m in detail["materializations"])
-    key = detail["materializations"][0]["coordinate"]
-    producers = {m["producer"] for m in detail["materializations"]}
-    assert all(p.startswith(f"task/{inc['ws_chain']}/local-materialization-v1/") for p in producers), producers
-    tasks = {r["id"]: r for r in rows["task"]}
-    run = f"task/{inc['ws_approved']}/approved:nightly"
-    report = member(catalog, tasks[f"{run}/report"]["detail"])
-    assert sorted(e["upstream"] for e in report["inputs"]) == [f"{run}/enrich", f"{run}/extract"], report
-    assert all(e["kind"] == "predecessor" and e["name"] is None for e in report["inputs"])
-    hops = [f"{run}/{t}" for t in ("enrich", "clean", "extract")]
-    return root, asset["id"], key, hops
+    cuts = data["cut"]["sources"]
+    assert [s["deployment"]["id"] for s in cuts] == sorted(inc.values())
+    by = {s["deployment"]["id"]: s for s in cuts}
+    assert all(s["input_route"] == "retained_predecessors" and s["backend"] == "postgres" for s in cuts)
+    assert by[inc["ws_approved"]]["counts"]["runs"] == 2 and by[inc["ws_approved"]]["counts"]["invocations"] == 8
+    assert by[inc["ws_stock"]]["counts"]["runs"] == 1 and by[inc["ws_stock"]]["counts"]["invocations"] == 4
+    runs = collection(catalog, root, "runs")
+    assert sorted((r["deployment"]["id"], r["id"]) for r in runs) == sorted([
+        (inc["ws_approved"], "approved:adhoc"), (inc["ws_approved"], "approved:nightly"),
+        (inc["ws_stock"], "local-preview-v1"), (inc["ws_chain"], "local-materialization-v1")])
+    invocations = collection(catalog, root, "invocations")
+    assert len(invocations) == 8 + 4 + by[inc["ws_chain"]]["counts"]["invocations"]
+    workers = collection(catalog, root, "workers")
+    assert {w["deployment"]["id"] for w in workers} == set(inc.values())
+    assets = collection(catalog, root, "assets")
+    assert assets, "the accepted materialization is not listed"
+    asset = assets[0]
+    # This route keeps no human key: the native binding is the asset ID.
+    assert asset["key"] is None and asset["id"].startswith("asset_binding:sha256:") and asset["partitioning"] is None
+    rows = listing(catalog, asset["links"]["materializations"])
+    assert all(m["partition_key"] is None for m in rows)
+    assert all(m["producer"]["run"] == "local-materialization-v1"
+               and m["producer"]["deployment"] == inc["ws_chain"] for m in rows)
+    nightly = [i for i in invocations if i["run"]["id"] == "approved:nightly"]
+    revision = nightly[0]["revision"]
+    ref = lambda task: {"type": "invocation", "deployment": inc["ws_approved"], "run": "approved:nightly",
+                        "revision": revision, "task": task}
+    report = resource(catalog, root, "invocations", "report", ref("report"))
+    edges = listing(catalog, report["links"]["inputs"])
+    assert sorted(e["from"]["task"] for e in edges) == ["enrich", "extract"], edges
+    assert all(e["layer"] == "declared" and e["evidence"] == {"kind": "predecessor"} for e in edges)
+    hops = [ref(t) for t in ("enrich", "clean", "extract")]
+    return root, asset["id"], rows[0]["coordinate"], hops
 
 
 def journey(pg, work):
@@ -152,7 +157,7 @@ def journey(pg, work):
     again = export(pg, catalog, list(reversed(paths)))
     assert again["generation"] != first["generation"]
     replay, *_ = check_export(catalog, deployments)
-    assert replay["native"]["read_cut"] == root["native"]["read_cut"]
+    assert replay["data"]["cut"]["digest"] == root["data"]["cut"]["digest"]
     for db in DATABASES:
         assert pg.snapshot(db) == before[db], f"export modified {db}"
     old = deployments["ws_approved"]["incarnation"]
@@ -161,7 +166,7 @@ def journey(pg, work):
 
 def browse(host, raw, root, asset, key, hops, inc):
     catalog = host / "catalog"
-    old_run = f"run/{inc}/approved:adhoc"
+    label = lambda ref: f"{ref['task']} in {ref['run']} @ {ref['deployment']}"
     with sync_playwright() as pw, server(host) as url:
         browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         try:
@@ -169,7 +174,7 @@ def browse(host, raw, root, asset, key, hops, inc):
             requests = []
             page.on("request", lambda request: requests.append((request.method, request.url)))
             page.goto(url)
-            for source in root["workspace_sources"]:
+            for source in root["data"]["cut"]["sources"]:
                 expect(page.locator("#snapshot")).to_contain_text(source["read_cut"])
 
             def find(kind, query, mode="exact"):
@@ -178,33 +183,34 @@ def browse(host, raw, root, asset, key, hops, inc):
                 page.locator("#lookup").fill(query)
                 page.get_by_role("button", name="Find").click()
 
+            # One old run: its derived shard, resource and first relation page.
             requests.clear()
-            find("run", old_run)
-            page.locator("#results button", has_text=old_run).click()
+            find("run", "approved:adhoc")
+            page.locator("#results button", has_text=f"approved:adhoc @ {inc}").click()
             detail = page.locator("#detail")
-            expect(detail).to_contain_text("Accepted task receipts in this run")
-            run_pages = [r["ref"]["path"] for r in root["indexes"]["run"]]
+            expect(detail).to_contain_text("Invocations in this run")
+            shards = [r["ref"]["path"] for r in root["data"]["derived"]["id_index"]["runs"]]
             fetched = [u.removeprefix(url) for _, u in requests]
-            assert len(fetched) == 2 and fetched[0] in run_pages, fetched
+            assert len(fetched) == 3 and fetched[0] in shards, fetched
 
-            find("run", "run/", mode="prefix")
-            expect(page.locator("#results button")).to_have_count(4)
-            find("task", f"task/{inc}/approved:nightly/", mode="prefix")
-            expect(page.locator("#results button")).to_have_count(4)
+            find("run", "approved:", mode="prefix")
+            expect(page.locator("#results button")).to_have_count(2)
+            find("task", "report")
+            expect(page.locator("#results button")).to_have_count(3)
 
             find("asset", asset)
             page.locator("#results button", has_text=asset).click()
             expect(detail).to_contain_text(key)
 
-            find("task", f"task/{inc}/approved:nightly/report")
-            page.locator("#results button", has_text="approved:nightly/report").click()
-            expect(detail).to_contain_text("retained-predecessors")
+            find("task", "report")
+            page.locator("#results button", has_text=f"report in approved:nightly @ {inc}").click()
+            expect(detail).to_contain_text("retained_predecessors")
             for target in hops:
-                page.get_by_role("button", name=f"Inspect {target}").click()
-                expect(page.locator("#status")).to_contain_text(f"Showing task {target}")
+                page.get_by_role("button", name=f"Inspect {label(target)}").first.click()
+                expect(page.locator("#status")).to_contain_text(f"Showing task {target['task']}")
             for back in reversed(hops[:-1]):
                 page.locator("#back").click()
-                expect(page.locator("#status")).to_contain_text(f"Showing task {back}")
+                expect(page.locator("#status")).to_contain_text(f"Showing task {back['task']}")
             assert requests and all(m == "GET" and u.startswith(url) for m, u in requests), requests
         finally:
             browser.close()

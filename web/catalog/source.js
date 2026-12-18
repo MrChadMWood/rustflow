@@ -2,8 +2,7 @@
 const FORMAT = "rustflow.static-catalog/1";
 const LIMIT = 65536;
 const KINDS = ["asset", "run", "observed"];
-const WORKSPACE_KINDS = [...KINDS, "task"];
-const WORKSPACE_READ_MODEL = "rustflow.workspace-catalog/1";
+const READ_SCHEMA_MAJOR = "rustflow.read/1";
 const generation = s => typeof s === "string" && s.length > 0 && s.length <= 48 && !/[^a-z0-9-]/.test(s);
 export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-zA-Z0-9_.:/-]/.test(s);
 const text = s => typeof s === "string" && s.trim().length > 0 && s.length <= 2048;
@@ -365,8 +364,6 @@ function rootSchema(v) {
     const fields = ["format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation"];
     if (v != null && Object.hasOwn(v, "packed_layout")) fields.push("packed_layout");
     if (v != null && Object.hasOwn(v, "postgres_archive_retention")) fields.push("postgres_archive_retention");
-    const workspace = v != null && Object.hasOwn(v, "workspace_sources");
-    if (workspace) fields.push("read_model", "workspace_sources");
     check(shape(v, ...fields)
         && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
     const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
@@ -381,27 +378,7 @@ function rootSchema(v) {
         && nullable(text, c.archive_watermark) && nullable(text, c.observed_watermark));
     check(list(v.archives, 32, r => reference(r, gen, "manifests", Number.MAX_SAFE_INTEGER))
         && new Set(v.archives.map(r => r.path)).size === v.archives.length);
-    const kinds = workspace ? WORKSPACE_KINDS : KINDS;
-    check(shape(i, ...kinds));
-    if (workspace) {
-        // Several independent native sources, each pinned by its own read cut.
-        // Entity IDs are namespaced so equal stock run IDs cannot collide.
-        const source = s => shape(s, "incarnation", "read_cut", "captured_at", "runs", "receipts",
-            "materializations", "data_bindings") && entityId(s.incarnation) && hex(s.read_cut)
-            && uint(s.captured_at) && [s.runs, s.receipts, s.materializations].every(uint)
-            && ["mapped-window-sink", "materialization-dag", "ordinary-inputs", "retained-predecessors", "not-retained"].includes(s.data_bindings);
-        const sources = v.workspace_sources;
-        // Fail closed on any other read-model version.
-        check(v.read_model === WORKSPACE_READ_MODEL && v.mode === "export"
-            && n.cut_kind === "selected-native-sha256" && n.incarnation === "multi-source"
-            && list(sources, 8, source) && sources.length > 0
-            && sources.every((s, k) => k === 0 || sources[k - 1].incarnation < s.incarnation)
-            && v.observation === null && v.archives.length === 0 && i.observed.length === 0
-            && i.run.every(p => p.first.startsWith("run/") && p.last.startsWith("run/"))
-            && i.task.every(p => p.first.startsWith("task/") && p.last.startsWith("task/"))
-            && i.asset.every(p => /^(asset|binding)\//.test(p.first) && /^(asset|binding)\//.test(p.last)),
-        "Invalid workspace catalog root");
-    }
+    const kinds = KINDS;
     for (const kind of kinds) {
         check(list(i[kind], 32, p => shape(p, "first", "last", "ref") && entityId(p.first) && entityId(p.last)
             && p.first <= p.last && reference(p.ref, gen, "pages", LIMIT)));
@@ -1084,75 +1061,23 @@ function receiptDirectory(run, root, isPage) {
             && run.attempts[i].status === `accepted success (task ${pin.task})`);
 }
 
-// Workspace read model v1: canonical resources with closed field sets.
-// Links are entity IDs within the same native source; they are resolved
-// through the (derived) index shards, never through storage paths.
-function workspaceResource(kind, v, root) {
-    const safe = n => Number.isSafeInteger(n);
-    const enumValue = s => typeof s === "string" && /^[a-z]+(-[a-z]+)*$/.test(s) && s.length <= 32;
-    const source = root.workspace_sources.find(s => s.incarnation === v?.deployment?.incarnation);
-    const common = shape(v.deployment, "namespace", "incarnation") && source !== undefined
-        && v.deployment.namespace === root.native.workspace && v.type === kind
-        && v.schema === `rustflow.workspace.${kind}/1`;
-    if (kind === "run") {
-        const id = `run/${v.deployment?.incarnation}/${v.run}`;
-        return shape(v, "schema", "type", "id", "deployment", "run", "coverage", "links") && common
-            && nativeKey(v.run) && v.id === id && v.coverage === "accepted-receipts-only"
-            && shape(v.links, "self", "tasks") && v.links.self === id
-            && list(v.links.tasks, 64, t => typeof t === "string" && t.startsWith(`task/${id.slice(4)}/`))
-            && new Set(v.links.tasks).size === v.links.tasks.length;
-    }
-    if (kind === "task") {
-        const run = `run/${v.deployment?.incarnation}/${v.run}`;
-        const id = `task/${v.deployment?.incarnation}/${v.run}/${v.task}`;
-        const r = v.receipt;
-        const predecessors = source?.data_bindings === "retained-predecessors";
-        return shape(v, "schema", "type", "id", "deployment", "run", "revision", "task", "receipt", "attempts",
-            "inputs", "inputs_retained_by", "links") && common && v.id === id
-            && [v.run, v.revision, v.task].every(nativeKey) && v.inputs_retained_by === source.data_bindings
-            && shape(r, "attempt", "epoch", "commit", "outcome", "outcome_digest")
-            && nativeKey(r.attempt) && nativeKey(r.commit) && safe(r.epoch) && r.epoch >= 0
-            && ["succeeded", "failed"].includes(r.outcome) && digest(r.outcome_digest)
-            && list(v.attempts, 64, a => shape(a, "attempt", "status") && nativeKey(a.attempt) && enumValue(a.status))
-            && v.attempts.at(-1)?.attempt === r.attempt
-            && list(v.inputs, 64, e => shape(e, "kind", "name", "upstream", "upstream_commit")
-                && (predecessors ? e.kind === "predecessor" && e.name === null
-                    : e.kind === "data-input" && nativeKey(e.name))
-                && typeof e.upstream === "string" && e.upstream.startsWith(`task/${run.slice(4)}/`)
-                && e.upstream !== id && nativeKey(e.upstream_commit))
-            && shape(v.links, "self", "run") && v.links.self === id && v.links.run === run;
-    }
-    if (kind === "asset") {
-        const partition = (p, keyed) => keyed
-            ? shape(p, "kind") && p.kind === "whole-asset"
-                || shape(p, "kind", "day_start_local_seconds") && p.kind === "civil-day" && safe(p.day_start_local_seconds)
-            : shape(p, "kind") && p.kind === "not-retained";
-        const keyed = v?.asset_key !== null;
-        return shape(v, "schema", "type", "id", "asset_key", "asset_binding", "materializations", "links")
-            && v.type === "asset" && v.schema === "rustflow.workspace.asset/1"
-            && (keyed ? text(v.asset_key) && v.asset_binding === null && v.id === `asset/${v.asset_key}`
-                : typeof v.asset_binding === "string" && v.id === `binding/${v.asset_binding}`)
-            && list(v.materializations, 64, m => shape(m, "materialization", "partition", "asset_binding",
-                "coordinate", "commit", "producer") && partition(m.partition, keyed)
-                && [m.materialization, m.asset_binding, m.coordinate, m.commit].every(x => typeof x === "string" && x.length > 0)
-                && typeof m.producer === "string" && m.producer.startsWith("task/")
-                && root.workspace_sources.some(s => m.producer.startsWith(`task/${s.incarnation}/`)))
-            && v.materializations.length > 0 && shape(v.links, "self") && v.links.self === v.id;
-    }
-    return false;
-}
-
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
-    return catalogAt(rootSchema(await readJson(new URL("catalog-v1.json", base))), base);
+    const root = await readJson(new URL("catalog-v1.json", base));
+    if (typeof root?.schema === "string" && root.schema.startsWith("rustflow.read/")) {
+        check(root.schema === READ_SCHEMA_MAJOR,
+            "Unsupported read-model major version; republish with this RustFlow version");
+        return readModelAt(root, base);
+    }
+    return catalogAt(rootSchema(root), base);
 }
 
 function catalogAt(root, base) {
     const gen = root.generation;
     const isPage = r => reference(r, gen, "pages", LIMIT);
     const page = async (ref, type, kind) => {
-        check((root.workspace_sources ? WORKSPACE_KINDS : KINDS).includes(kind) && isPage(ref),
+        check(KINDS.includes(kind) && isPage(ref),
             "Invalid catalog page reference");
         const envelope = await readJson(new URL(ref.path, base), ref);
         check(shape(envelope, "format", "generation", "type", "kind", "data") && envelope.format === FORMAT
@@ -1232,11 +1157,6 @@ function catalogAt(root, base) {
         },
         async detail(kind, id, ref) {
             const v = await page(ref, "detail", kind);
-            if (root.workspace_sources) {
-                check(v !== null && typeof v === "object" && v.id === id && workspaceResource(kind, v, root),
-                    "Invalid workspace catalog detail");
-                return freeze(v);
-            }
             const runField = key => kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, key);
             const hasInvocationEvidence = runField("invocation_evidence");
             const hasConsumptionEvidence = runField("consumption_evidence");
@@ -1355,4 +1275,135 @@ function freeze(v) {
         Object.freeze(v);
     }
     return v;
+}
+
+// ---------------------------------------------------------------------------
+// Versioned read model (rustflow.read/1). Every file is a body a live
+// GET /v1/... could return. Known fields are validated strictly; unknown
+// fields are ignored (minor versions are additive). Identity, generation,
+// digests and sizes stay strict. Static paths are resolved only here.
+
+const READ_TYPES = {run: "runs", task: "invocations", asset: "assets", worker: "workers"};
+const refKind = ref => ({run: "run", invocation: "task", asset: "asset", worker: "worker"})[ref?.type];
+export const refKey = ref => ref.type === "invocation" ? ref.task : ref.id;
+export const sameRef = (a, b) => canonical(a) === canonical(b);
+const snake = s => typeof s === "string" && /^[a-z]+(_[a-z]+)*$/.test(s) && s.length <= 48;
+const instant = s => typeof s === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)
+    && !Number.isNaN(Date.parse(s));
+const obj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+const has = (v, ...keys) => obj(v) && keys.every(k => Object.hasOwn(v, k));
+
+function readRef(v, deployments) {
+    if (!has(v, "type") || typeof v.type !== "string") return false;
+    const scoped = () => typeof v.deployment === "string" && deployments.has(v.deployment);
+    switch (v.type) {
+        case "deployment": return typeof v.id === "string" && deployments.has(v.id);
+        case "run": case "attempt": case "worker": return nativeKey(v.id) && scoped();
+        case "invocation": return [v.run, v.revision, v.task].every(nativeKey) && scoped();
+        case "asset": return typeof v.id === "string" && v.id.length > 0 && v.id.length <= 256;
+        default: return false;
+    }
+}
+
+function readModelAt(top, base) {
+    const gen = top.generation;
+    const isFile = r => reference(r, gen, "pages", LIMIT);
+    check(has(top, "kind", "data") && typeof gen === "string" && generation(gen) && top.kind === "resource",
+        "Invalid read-model root");
+    const e = top.data;
+    check(has(e, "type", "id", "format", "namespace", "captured_at", "cut", "coverage", "collections", "derived")
+        && e.type === "export" && e.id === gen && has(e.format, "version") && /^1\.\d+$/.test(e.format.version)
+        && nativeKey(e.namespace) && instant(e.captured_at) && obj(e.coverage)
+        && Object.values(e.coverage).every(snake) && has(e.cut, "kind", "digest", "sources")
+        && digest(e.cut.digest) && list(e.cut.sources, 8, () => true) && e.cut.sources.length > 0,
+    "Invalid read-model export");
+    const deployments = new Set();
+    for (const s of e.cut.sources) {
+        check(has(s, "deployment", "backend", "read_cut", "captured_at", "input_route", "counts")
+            && s.deployment?.type === "deployment" && nativeKey(s.deployment.id) && !deployments.has(s.deployment.id)
+            && snake(s.backend) && digest(s.read_cut) && instant(s.captured_at) && snake(s.input_route),
+        "Invalid read-model source");
+        deployments.add(s.deployment.id);
+    }
+    const isRef = v => readRef(v, deployments);
+    check(Object.values(e.collections).every(c => has(c, "first", "total") && isFile(c.first) && uint(c.total)));
+    const index = {observed: []};
+    for (const [kind, name] of Object.entries(READ_TYPES)) {
+        const ranges = e.derived?.id_index?.[name] ?? [];
+        check(list(ranges, 4096, r => has(r, "first", "last", "ref") && typeof r.first === "string"
+            && typeof r.last === "string" && r.first <= r.last && isFile(r.ref))
+            && ranges.every((r, k) => k === 0 || ranges[k - 1].last < r.first), "Invalid derived index");
+        index[kind] = ranges;
+    }
+    const file = async (ref, kind) => {
+        check(isFile(ref), "Invalid read-model reference");
+        const body = await readJson(new URL(ref.path, base), ref);
+        check(obj(body) && body.schema === READ_SCHEMA_MAJOR && body.generation === gen && body.kind === kind,
+            "Read-model file does not match this generation");
+        return body;
+    };
+    const resource = {
+        run: v => has(v, "type", "id", "deployment", "coverage", "counts", "links") && v.type === "run"
+            && isRef({type: "run", id: v.id, deployment: v.deployment?.id}) && snake(v.coverage)
+            && isFile(v.links?.invocations),
+        invocation: v => has(v, "type", "deployment", "run", "revision", "task", "status", "epoch",
+            "accepted_attempt", "commit", "outcome_digest", "input_route", "links") && v.type === "invocation"
+            && isRef({type: "invocation", deployment: v.deployment?.id, run: v.run?.id, revision: v.revision, task: v.task})
+            && isRef(v.run) && v.run.deployment === v.deployment.id && snake(v.status) && uint(v.epoch)
+            && isRef(v.accepted_attempt) && nativeKey(v.commit) && digest(v.outcome_digest) && snake(v.input_route)
+            && ["attempts", "inputs", "materializations"].every(k => isFile(v.links?.[k])),
+        asset: v => has(v, "type", "id", "key", "partitioning", "links") && v.type === "asset" && isRef(v)
+            && (v.key === null ? v.partitioning === null && v.id.startsWith("asset_binding:")
+                : typeof v.key === "string" && v.id === v.key && has(v.partitioning, "dimensions")
+                    && list(v.partitioning.dimensions, 8, d => has(d, "name", "kind") && snake(d.name) && snake(d.kind)))
+            && isFile(v.links?.materializations),
+        worker: v => has(v, "type", "id", "deployment", "links") && v.type === "worker"
+            && isRef({type: "worker", id: v.id, deployment: v.deployment?.id}) && isFile(v.links?.attempts),
+    };
+    const row = {
+        attempts: v => has(v, "type", "id", "deployment", "invocation", "number", "status", "accepted", "worker")
+            && v.type === "attempt" && isRef({type: "attempt", id: v.id, deployment: v.deployment?.id})
+            && isRef(v.invocation) && uint(v.number) && v.number > 0 && snake(v.status)
+            && typeof v.accepted === "boolean" && (v.worker === null || isRef(v.worker)),
+        inputs: v => has(v, "type", "id", "from", "to", "layer", "evidence") && v.type === "lineage_edge"
+            && /^lineage_edge:sha256:[0-9a-f]{64}$/.test(v.id) && isRef(v.from) && isRef(v.to)
+            && snake(v.layer) && has(v.evidence, "kind") && snake(v.evidence.kind)
+            && (v.evidence.kind !== "data_input" || nativeKey(v.evidence.parameter)),
+        materializations: v => has(v, "type", "id", "asset", "partition_key", "asset_binding", "coordinate",
+            "commit", "producer", "attempt") && v.type === "materialization" && typeof v.id === "string"
+            && isRef(v.asset) && (v.partition_key === null || typeof v.partition_key === "string")
+            && isRef(v.producer) && isRef(v.attempt),
+        invocations: isRef,
+        runs: isRef,
+    };
+    return Object.freeze({
+        root: freeze({generation: gen, indexes: index, readModel: e}),
+        readModel: true,
+        async discovery(kind, position) {
+            const range = index[kind]?.[position];
+            check(range, "Invalid catalog page reference");
+            const body = await file(range.ref, "derived");
+            check(body.name === "id_index" && body.collection === READ_TYPES[kind]
+                && list(body.data, 4096, r => has(r, "key", "ref", "resource") && typeof r.key === "string"
+                    && range.first <= r.key && r.key <= range.last && isRef(r.ref) && refKind(r.ref) === kind
+                    && refKey(r.ref) === r.key && isFile(r.resource)), "Invalid derived index shard");
+            return freeze(body.data.map(r => ({id: r.key, ref: r.ref, detail: r.resource})));
+        },
+        async detail(kind, id, ref) {
+            const body = await file(ref, "resource");
+            const type = kind === "task" ? "invocation" : kind;
+            check(resource[type]?.(body.data) && refKey({...body.data, task: body.data.task}) === id,
+                "Invalid read-model resource");
+            return freeze(body.data);
+        },
+        // One page of a relation; `next` is an opaque cursor.
+        async relation(ref, relation) {
+            const body = await file(ref, "page");
+            check(body.relation === relation && has(body.page, "number", "count", "total", "next")
+                && Array.isArray(body.data) && body.data.length === body.page.count
+                && body.data.every(row[relation] ?? (() => false))
+                && (body.page.next === null || isFile(body.page.next)), "Invalid read-model page");
+            return freeze({data: body.data, next: body.page.next, total: body.page.total});
+        },
+    });
 }

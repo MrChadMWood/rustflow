@@ -1,4 +1,4 @@
-import {entityId, openCatalog} from "./source.js";
+import {entityId, openCatalog, refKey, sameRef} from "./source.js";
 
 const el = id => document.getElementById(id);
 const add = (parent, tag, text) => {
@@ -726,8 +726,33 @@ async function start() {
         return;
     }
     const {root} = catalog;
-    const {native, observation, coverage, freshness} = root;
     const summary = el("snapshot");
+    if (catalog.readModel) showExport(summary, root.readModel);
+    else showSnapshot(summary, root);
+    await browse(catalog, root);
+}
+
+// Read-model export summary; prose is generated here from structured codes.
+function showExport(summary, e) {
+    field(summary, "Generation", e.id);
+    field(summary, "Source", `Static export (read model ${e.format.version})`);
+    field(summary, "Workspace", e.namespace);
+    field(summary, "Selected cut", e.cut.digest);
+    field(summary, "Capture time", e.captured_at);
+    for (const s of e.cut.sources) {
+        field(summary, "Native source (independent read cut)",
+            `${s.deployment.id} (${s.backend}) / ${s.read_cut} at ${s.captured_at} — ${s.counts.runs} runs, ${s.counts.invocations} invocations, ${s.counts.materializations} materializations; inputs: ${s.input_route}`);
+    }
+    const coverage = Object.entries(e.coverage).map(([domain, code]) => `${domain.replaceAll("_", " ")}: ${code.replaceAll("_", " ")}`);
+    field(summary, "Coverage", coverage.join("; "));
+    el("cut").textContent = `Static export · ${e.cut.sources.length} native sources · ${e.captured_at.slice(0, 16).replace("T", " ")} UTC`;
+    el("scope").textContent = "Accepted native receipts only. Inputs are retained bindings, not proof of reads; no scheduling authority.";
+    for (const id of ["task-option", "worker-option"]) el(id).hidden = el(id).disabled = false;
+    add(el("manifests"), "li", "No manifest references pinned.");
+}
+
+function showSnapshot(summary, root) {
+    const {native, observation, coverage, freshness} = root;
     field(summary, "Generation", root.generation);
     field(summary, "Source", root.mode === "fixture" ? "Synthetic fixture — not an engine export" : "Static export");
     field(summary, "Native cut", `${native.workspace} / ${native.incarnation} / ${native.read_cut} (${native.cut_kind})`);
@@ -759,15 +784,11 @@ async function start() {
         }
         el("observed-option").hidden = el("observed-option").disabled = false;
     }
-    if (root.workspace_sources) {
-        for (const s of root.workspace_sources) {
-            field(summary, "Native source (independent read cut)",
-                `${s.incarnation} / ${s.read_cut} — ${s.runs} runs, ${s.receipts} accepted receipts, ${s.materializations} materializations; inputs retained by: ${s.data_bindings}`);
-        }
-        el("task-option").hidden = el("task-option").disabled = false;
-    }
     for (const ref of root.archives) add(el("manifests"), "li", `${ref.path} — sha256:${ref.sha256} — ${ref.size} bytes`);
     if (!root.archives.length) add(el("manifests"), "li", "No manifest references pinned.");
+}
+
+async function browse(catalog, root) {
 
     let trail = [];
     let current;
@@ -813,75 +834,116 @@ async function start() {
         }
         return {kind, mode, query, pages};
     }
-    // One hop to a linked workspace resource, resolved through the index.
-    const inspect = (li, targetKind, target, path) => {
-        if (rangeFor(targetKind, target) < 0) add(li, "p", "Target not in snapshot index.");
-        else if (path.some(entry => entry.kind === targetKind && entry.id === target)) add(li, "p", "Already on this lineage path.");
+    // Read model: labels are formatted here from typed refs.
+    const refLabel = ref => ref.type === "invocation" ? `${ref.task} in ${ref.run} @ ${ref.deployment}`
+        : ref.deployment ? `${ref.id} @ ${ref.deployment}` : ref.id;
+    const refKind = ref => ({run: "run", invocation: "task", asset: "asset", worker: "worker"})[ref.type];
+    // One hop to a referenced resource, resolved through the derived index.
+    const inspect = (li, ref, path) => {
+        const kind = refKind(ref);
+        const key = refKey(ref);
+        if (!kind || rangeFor(kind, key) < 0) add(li, "p", "Target not in snapshot index.");
+        else if (path.some(entry => entry.target && sameRef(entry.target, ref))) add(li, "p", "Already on this lineage path.");
         else if (path.length >= 16) add(li, "p", "View depth limit reached.");
-        else button(li, `Inspect ${target}`, () => action(async () => {
-            const rows = await catalog.discovery(targetKind, rangeFor(targetKind, target));
-            const row = rows.find(r => r.id === target);
-            if (row) await show(targetKind, row.id, row.detail, path);
+        else button(li, `Inspect ${refLabel(ref)}`, () => action(async () => {
+            const rows = await catalog.discovery(kind, rangeFor(kind, key));
+            const row = rows.find(r => sameRef(r.ref, ref));
+            if (row) await show(kind, row.id, row.detail, path, row.ref);
             else status("Target not in snapshot index.");
         }));
     };
-    const partitionText = p => p.kind === "civil-day" ? `civil-day:${p.day_start_local_seconds}` : p.kind;
-    const showWorkspace = (detail, kind, v, path) => {
-        add(detail, "p", v.id);
+    // A paged relation: the first page now, later pages on request.
+    const relation = async (parent, title, ref, name, render) => {
+        const section = add(parent, "section", "");
+        add(section, "h3", title);
+        const items = add(section, "ul", "");
+        let next = ref;
+        const more = async () => {
+            const page = await catalog.relation(next, name);
+            for (const record of page.data) render(add(items, "li", ""), record);
+            if (!page.total) add(items, "li", "None in this export.");
+            next = page.next;
+            if (next) button(section, `More ${title.toLowerCase()}`, () => action(async () => {
+                section.lastElementChild.remove();
+                await more();
+            }));
+        };
+        await more();
+    };
+    const showResource = async (detail, kind, v, path) => {
+        const self = kind === "task" ? {type: "invocation", deployment: v.deployment.id, run: v.run.id,
+            revision: v.revision, task: v.task} : kind === "asset" ? {type: "asset", id: v.id}
+            : {type: kind, id: v.id, deployment: v.deployment.id};
+        add(detail, "p", refLabel(self));
         const dl = add(detail, "dl", "");
-        field(dl, "Resource schema", v.schema);
         if (kind === "run") {
-            field(dl, "Native run", `${v.run} @ ${v.deployment.incarnation}`);
-            field(dl, "Coverage", v.coverage);
-            list(detail, "Accepted task receipts in this run", v.links.tasks, (li, task) => {
-                add(li, "span", task);
-                inspect(li, "task", task, path);
+            field(dl, "Run", v.id);
+            field(dl, "Deployment", v.deployment.id);
+            field(dl, "Coverage", v.coverage.replaceAll("_", " "));
+            await relation(detail, "Invocations in this run", v.links.invocations, "invocations", (li, ref) => {
+                add(li, "span", refLabel(ref));
+                inspect(li, ref, path);
             });
         } else if (kind === "task") {
-            add(detail, "h3", "Accepted task receipt");
-            const pins = add(detail, "dl", "");
-            field(pins, "Run", `${v.run} @ ${v.deployment.incarnation}`);
-            field(pins, "Revision", v.revision);
-            field(pins, "Attempt", `${v.receipt.attempt} (epoch ${v.receipt.epoch})`);
-            field(pins, "Commit", v.receipt.commit);
-            field(pins, "Outcome", v.receipt.outcome);
-            field(pins, "Outcome digest", v.receipt.outcome_digest);
-            field(pins, "Inputs retained by", v.inputs_retained_by);
-            list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.attempt}: ${a.status}`));
-            add(detail, "p", "Retained bindings only. An input does not prove a read; lineage is not scheduling authority.");
-            list(detail, "Inputs", v.inputs, (li, e) => {
-                const fields = add(li, "dl", "");
-                field(fields, "Upstream task", e.upstream);
-                field(fields, "Kind", e.kind);
-                field(fields, "DATA input", e.name);
-                field(fields, "Upstream commit", e.upstream_commit);
-                inspect(li, "task", e.upstream, path);
+            add(detail, "h3", "Accepted invocation receipt");
+            field(dl, "Run", `${v.run.id} @ ${v.deployment.id}`);
+            field(dl, "Revision", v.revision);
+            field(dl, "Status", v.status);
+            field(dl, "Accepted attempt", `${v.accepted_attempt.id} (epoch ${v.epoch})`);
+            field(dl, "Commit", v.commit);
+            field(dl, "Outcome digest", v.outcome_digest);
+            field(dl, "Inputs retained by", v.input_route);
+            inspect(add(detail, "p", ""), v.run, path);
+            await relation(detail, "Attempts", v.links.attempts, "attempts", (li, a) => {
+                add(li, "span", `#${a.number} ${a.id}: ${a.status}`);
+                if (a.worker) inspect(li, a.worker, path);
             });
-            const run = add(detail, "p", "");
-            inspect(run, "run", v.links.run, path);
-        } else {
-            field(dl, "Asset key", v.asset_key);
-            field(dl, "Native asset binding", v.asset_binding);
-            list(detail, "Accepted materializations by partition", v.materializations, (li, m) => {
-                add(li, "strong", partitionText(m.partition));
+            add(detail, "p", "Retained bindings only. An input does not prove a read; lineage is not scheduling authority.");
+            await relation(detail, "Inputs", v.links.inputs, "inputs", (li, edge) => {
                 const fields = add(li, "dl", "");
-                field(fields, "Materialization", m.materialization);
+                field(fields, "Upstream", refLabel(edge.from));
+                field(fields, "Layer", edge.layer);
+                field(fields, "Evidence", edge.evidence.kind === "data_input"
+                    ? `DATA input ${edge.evidence.parameter}` : edge.evidence.kind);
+                field(fields, "Upstream commit", edge.from_commit);
+                inspect(li, edge.from, path);
+            });
+            await relation(detail, "Materializations", v.links.materializations, "materializations", (li, m) => {
+                add(li, "span", `${m.asset.id} ${m.partition_key ?? ""} — ${m.id}`);
+                inspect(li, m.asset, path);
+            });
+        } else if (kind === "asset") {
+            field(dl, "Asset", v.id);
+            field(dl, "Key", v.key ?? "Not retained (native binding only)");
+            field(dl, "Partitioning", v.partitioning === null ? "Unknown"
+                : v.partitioning.dimensions.map(d => `${d.name} (${d.kind}${d.calendar_contract ? `, ${d.calendar_contract}` : ""})`).join(", ") || "Unpartitioned");
+            await relation(detail, "Materializations by partition", v.links.materializations, "materializations", (li, m) => {
+                add(li, "strong", m.partition_key ?? (v.partitioning ? "whole asset" : "partition not retained"));
+                const fields = add(li, "dl", "");
+                field(fields, "Materialization", m.id);
                 field(fields, "Asset binding", m.asset_binding);
                 field(fields, "Coordinate", m.coordinate);
                 field(fields, "Commit", m.commit);
-                field(fields, "Producer task", m.producer);
-                inspect(li, "task", m.producer, path);
+                field(fields, "Producer", refLabel(m.producer));
+                inspect(li, m.producer, path);
+            });
+        } else {
+            field(dl, "Worker incarnation", v.id);
+            field(dl, "Deployment", v.deployment.id);
+            await relation(detail, "Accepted attempts", v.links.attempts, "attempts", (li, a) => {
+                add(li, "span", `${a.id}: ${a.status}`);
+                inspect(li, a.invocation, path);
             });
         }
     };
-    const show = async (kind, id, ref, path) => {
+    const show = async (kind, id, ref, path, target = null) => {
         const v = await catalog.detail(kind, id, ref);
-        trail = [...path, {kind, id, ref}];
+        trail = [...path, {kind, id, ref, target}];
         el("back").disabled = trail.length < 2;
         const detail = el("detail");
         detail.replaceChildren();
-        if (root.workspace_sources) {
-            showWorkspace(detail, kind, v, trail);
+        if (catalog.readModel) {
+            await showResource(detail, kind, v, trail);
             status(`Showing ${kind} ${id} in generation ${root.generation}.`);
             presentDetail(trail.at(-1));
             return;
@@ -1005,9 +1067,10 @@ async function start() {
         const results = el("results");
         results.replaceChildren();
         for (const r of matches) {
-            const result = button(add(results, "li", ""), `${r.label} — ${r.id}`,
-                () => action(() => show(kind, r.id, r.detail, [])));
-            if (r.label === r.id) {
+            const label = catalog.readModel ? refLabel(r.ref) : r.label;
+            const result = button(add(results, "li", ""), `${label} — ${r.id}`,
+                () => action(() => show(kind, r.id, r.detail, [], r.ref ?? null)));
+            if (label === r.id) {
                 result.setAttribute("aria-label", result.textContent);
                 result.textContent = r.id;
             }
@@ -1070,7 +1133,7 @@ async function start() {
     el("next").addEventListener("click", () => action(() => discover(current.selection, current.position + 1)));
     el("back").addEventListener("click", () => action(() => {
         const entry = trail.at(-2);
-        return show(entry.kind, entry.id, entry.ref, trail.slice(0, -2));
+        return show(entry.kind, entry.id, entry.ref, trail.slice(0, -2), entry.target);
     }));
     el("discovery").querySelector("fieldset").disabled = false;
     await action(() => discover(discoveryQuery("asset", "browse"), 0, false));

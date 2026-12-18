@@ -99,7 +99,7 @@ fn workspace_source_reads_every_run_and_retained_predecessors_once() {
 
     let source = PostgresTasks::read_workspace_catalog_source(&mut reader, &deployment).unwrap();
     assert_eq!(source.deployment, deployment);
-    assert_eq!(source.data_bindings, "retained-predecessors");
+    assert_eq!(source.data_bindings, "retained_predecessors");
     let runs: Vec<_> = source.runs.iter().map(|r| r.run.as_str()).collect();
     assert_eq!(runs, ["adhoc", "nightly"]);
     assert!(!source.runs[0].receipts[0].succeeded);

@@ -84,7 +84,7 @@ fn workspace_source_reads_every_run_from_one_snapshot() {
     assert_eq!(nightly[1].attempts[0].1, "accepted failure");
     // No route retains names or DATA bindings for these generic runs.
     assert!(after.partitions.is_empty() && after.edges.is_empty());
-    assert_eq!(after.data_bindings, "not-retained");
+    assert_eq!(after.data_bindings, "not_retained");
 
     // A writable connection is refused, so the read cannot take a write lock.
     assert!(writer.read_workspace_catalog_source().is_err());

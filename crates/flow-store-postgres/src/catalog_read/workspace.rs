@@ -22,7 +22,9 @@ impl PostgresTasks {
         validate(valid_deployment(deployment))?;
         let mut tx = read_transaction(client)?;
         let captured_at = pin(&mut tx, deployment)?;
-        let source = read_workspace_at(&mut tx, deployment, captured_at)?;
+        let captured_at_ms = u64::try_from(clock_ms(&mut tx)?).map_err(|_| Error::Invariant)?;
+        let mut source = read_workspace_at(&mut tx, deployment, captured_at)?;
+        source.captured_at_ms = captured_at_ms;
         tx.commit()?;
         Ok(source)
     }
@@ -64,6 +66,7 @@ fn read_workspace_at(
                 commit: c.commit,
                 outcome: c.outcome,
                 succeeded: c.status == OutcomeStatus::Succeeded,
+                worker: c.fence.worker_incarnation,
                 attempts: task.attempts,
             });
         }
@@ -84,6 +87,7 @@ fn read_workspace_at(
                     binding: m.binding,
                     coordinate: m.coordinate,
                     producer: receipt.invocation.clone(),
+                    calendar_contract: None,
                 });
             }
         }
@@ -124,10 +128,11 @@ fn read_workspace_at(
     edges.dedup();
     Ok(CatalogWorkspaceSource {
         deployment: deployment.clone(),
-        captured_at,
+        backend: "postgres",
+        captured_at_ms: captured_at * 1000,
         runs,
         partitions,
-        data_bindings: "retained-predecessors",
+        data_bindings: "retained_predecessors",
         edges,
     })
 }
