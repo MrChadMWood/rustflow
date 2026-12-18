@@ -286,6 +286,17 @@ pub struct CatalogWorkspaceEvaluation {
     pub requests: Vec<(String, Option<String>)>,
 }
 
+/// The separately configured budgets recorded beside an ordinary plan
+/// (SQLite `preview_budgets`): the plan revision of the stock run.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspacePlanBudgets {
+    pub run: String,
+    pub revision: String,
+    pub task_ms: u32,
+    pub exchange_ms: u32,
+    pub staging_ms: u32,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CatalogWorkspaceSource {
     pub deployment: Deployment,
@@ -312,6 +323,8 @@ pub struct CatalogWorkspaceSource {
     pub triggers: Vec<CatalogWorkspaceTrigger>,
     /// Native run ID to the trigger key that requested it.
     pub trigger_runs: BTreeMap<String, String>,
+    /// Recorded plan budgets (at most one per run and revision).
+    pub plan_budgets: Vec<CatalogWorkspacePlanBudgets>,
 }
 
 impl CatalogWorkspaceSource {
@@ -703,6 +716,7 @@ impl SqliteTaskStore {
             holds: read_holds(tx)?,
             triggers: read_triggers(tx)?,
             trigger_runs,
+            plan_budgets: read_plan_budgets(tx)?,
         };
         require(source.validate())?;
         for n in bundled {
@@ -873,6 +887,27 @@ fn read_holds(tx: &Connection) -> Result<Vec<CatalogWorkspaceHold>> {
         require(hold.writes.len() <= 256)?;
     }
     Ok(holds)
+}
+
+/// The stock ordinary plan's recorded budgets, if any.
+fn read_plan_budgets(tx: &Connection) -> Result<Vec<CatalogWorkspacePlanBudgets>> {
+    if !table(tx, "preview_budgets")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt =
+        tx.prepare("SELECT revision, task_ms, exchange_ms, staging_ms FROM preview_budgets")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(CatalogWorkspacePlanBudgets {
+                run: super::super::local_preview::RUN.to_owned(),
+                revision: row.get(0)?,
+                task_ms: row.get(1)?,
+                exchange_ms: row.get(2)?,
+                staging_ms: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 fn read_triggers(tx: &Connection) -> Result<Vec<CatalogWorkspaceTrigger>> {

@@ -1,5 +1,5 @@
 //! Multi-run workspace catalog (R32-M5-02 / M5-04) as the versioned
-//! `rustflow.read/1` read model: canonical paged collections, point-read
+//! `rustflow.read/2` read model: canonical paged collections, point-read
 //! resources and paged relations for deployments, runs, invocations,
 //! attempts, tasks, workers, assets, partitions, materializations,
 //! completed-empty coverage records, check results, recovery holds,
@@ -11,8 +11,9 @@
 //!
 //! IDs are the native public identities, unchanged; relationships are typed
 //! refs. A ref carries `deployment` (the incarnation) where the native ID is
-//! only unique within one deployment. Every file is a body a live
-//! `GET /v1/...` could return; `next` cursors are opaque sealed references.
+//! only unique within one deployment. Every body is what a live
+//! `GET /v1/...` could return; bodies are packed (see `files`) and cursors
+//! are opaque.
 //! Facts the native store does not record (attempt lifecycle instants before
 //! the lifecycle records, run job, automation specs, ...) are `null`.
 use super::*;
@@ -25,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod derived;
 mod files;
 pub(super) use files::ReadStage;
-use files::{Files, IndexRow};
+use files::{BodyId, Files, IndexRow, cursor};
 
 pub(super) const MAX_SOURCES: usize = 8;
 /// Rows per canonical collection page and per relation page (pages are also
@@ -36,7 +37,7 @@ const RELATION_ROWS: usize = 200;
 /// cut. Runs whose creation is not recorded are always included.
 const WINDOW_MS: i64 = 14 * 86_400_000;
 const SELECTION: &str = "rustflow.sqlite-workspace-catalog/1";
-const FORMAT_VERSION: &str = "1.1";
+const FORMAT_VERSION: &str = "2.0";
 const INVALID: Error = Error("INVALID_CATALOG_PAGE");
 const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
 
@@ -165,6 +166,24 @@ pub(super) fn index_key(reference: &Value) -> String {
 fn digest_id(prefix: &str, parts: &Value) -> Result<String, Error> {
     let bytes = serde_json::to_vec(parts).map_err(|_| INVALID)?;
     Ok(format!("{prefix}:{}", identity::blob_digest(&bytes)))
+}
+
+/// A lineage edge to list: its ID digest, then (source, edge index) for an
+/// invocation edge or None and the index of a produced edge.
+type LineageRow = ([u8; 32], Option<(usize, usize)>, usize);
+
+/// The digest of a `lineage_edge:sha256:<hex>` ID.
+fn id_digest(id: &Value) -> Result<[u8; 32], Error> {
+    let hex = id
+        .as_str()
+        .and_then(|id| id.strip_prefix("lineage_edge:sha256:"))
+        .filter(|h| h.len() == 64)
+        .ok_or(INVALID)?;
+    let mut out = [0; 32];
+    for (k, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * k..2 * k + 2], 16).map_err(|_| INVALID)?;
+    }
+    Ok(out)
 }
 
 fn lineage_edge(incarnation: &str, edge: &CatalogWorkspaceEdge) -> Result<Value, Error> {
@@ -518,8 +537,8 @@ struct Asset {
     unpartitioned: bool,
     /// (source, output index), materialized and completed-empty.
     outputs: Vec<(usize, usize)>,
-    /// (source, check index).
-    checks: Vec<(usize, usize)>,
+    /// Indexes of its check result rows.
+    checks: Vec<usize>,
     /// (source, hold index) of holds whose scope names this asset.
     holds: Vec<(usize, usize)>,
 }
@@ -572,11 +591,32 @@ fn validate_sources(sources: &[CatalogWorkspaceSource]) -> Result<String, Error>
 
 /// The projector's output for one generation.
 struct Projected {
+    /// The root with every cursor absolute.
     root: Value,
+    root_bytes: Vec<u8>,
     files: Files,
 }
 
-/// Pure projection of already-read sources into sealed files. No store or
+/// One exported run: its source, index and first relation pages.
+struct RunAt {
+    si: usize,
+    ri: usize,
+    invocations: BodyId,
+    /// Page ranges of the invocations relation when it has several pages.
+    invocation_pages: Option<BodyId>,
+    attempts: BodyId,
+}
+
+/// A run's links as cursors.
+fn run_links(run: &RunAt) -> Value {
+    let mut links = json!({"attempts":cursor(run.attempts),"invocations":cursor(run.invocations)});
+    if let Some(pages) = run.invocation_pages {
+        links["invocation_pages"] = cursor(pages);
+    }
+    links
+}
+
+/// Pure projection of already-read sources into packed bodies. No store or
 /// clock; `published_ms` and `previous` describe the publication.
 fn project_into(
     generation: &str,
@@ -599,26 +639,214 @@ fn project_into(
         .map(|s| Src::new(s, Some(window_from)))
         .collect::<Result<Vec<_>, _>>()?;
     let mut index = BTreeMap::<&str, Vec<IndexRow>>::new();
-    let mut add_index = |collection: &'static str, reference: Value, resource: Value| {
+    let mut add_index = |collection: &'static str, reference: &Value, body: BodyId| {
+        let kind = match collection {
+            "deployments" => "deployment",
+            "runs" => "run",
+            "tasks" => "task",
+            "workers" => "worker",
+            "assets" => "asset",
+            "recovery_holds" => "recovery_hold",
+            _ => "automation",
+        };
         index.entry(collection).or_default().push(IndexRow {
-            key: index_key(&reference),
-            reference,
-            resource,
+            key: index_key(reference),
+            kind,
+            body,
         });
     };
+    // Every exported run, newest recorded creation first, then by
+    // deployment and ID: the runs collection order and the pack order.
+    let mut order: Vec<(usize, usize)> = srcs
+        .iter()
+        .enumerate()
+        .flat_map(|(si, src)| {
+            src.runs
+                .iter()
+                .enumerate()
+                .filter(|(_, run)| run.in_window)
+                .map(move |(ri, _)| (si, ri))
+        })
+        .collect();
+    order.sort_by(|a, b| {
+        let (ra, rb) = (&srcs[a.0].runs[a.1], &srcs[b.0].runs[b.1]);
+        rb.created
+            .cmp(&ra.created)
+            .then_with(|| (srcs[a.0].inc, ra.name).cmp(&(srcs[b.0].inc, rb.name)))
+    });
+    // Attempts in the window, newest recorded readiness first: the order of
+    // task, worker and open-work listings.
+    // Pre-sized: growing vectors of a million rows would leave their
+    // abandoned buffers behind as heap holes for the rest of the export.
+    let mut attempt_order = Vec::with_capacity(srcs.iter().map(|s| s.s.attempts.len()).sum());
+    for &(si, ri) in &order {
+        let src = &srcs[si];
+        for n in src.runs[ri].invocations.clone() {
+            for k in src.attempts[n].clone() {
+                let l = &src.s.attempts[k].lifecycle;
+                attempt_order.push((l.ready_at_ms.or(l.claimed_at_ms), si, k));
+            }
+        }
+    }
+    attempt_order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
+    // Runs: each run's invocation relations, its invocations and attempts
+    // pages and its resource are written together, so one run reads from
+    // one pack.
+    let mut runs = Vec::with_capacity(order.len());
+    for &(si, ri) in &order {
+        let src = &srcs[si];
+        let s = src.s;
+        let inc = src.inc;
+        let run = &src.runs[ri];
+        let mut members = Vec::with_capacity(run.invocations.len());
+        for n in run.invocations.clone() {
+            let iref = invocation_ref(inc, &s.invocations[n].id);
+            let tries = src.attempts[n].clone();
+            // An empty relation is not a body: the invocation's `counts`
+            // record zero and its `links` omit it (known none, not unknown).
+            let mut link = serde_json::Map::new();
+            if !tries.is_empty() {
+                let first = files.chain(
+                    "page",
+                    &[("subject", iref.clone()), ("relation", json!("attempts"))],
+                    tries.len(),
+                    RELATION_ROWS,
+                    |i| src.attempt_json(tries.start + i),
+                )?;
+                link.insert("attempts".into(), cursor(first));
+            }
+            let edges = src
+                .inputs
+                .get(&n)
+                .map(|ks| {
+                    ks.iter()
+                        .map(|k| lineage_edge(inc, &s.edges[*k]))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            if !edges.is_empty() {
+                let first = files.relation(&iref, "inputs", &edges)?;
+                link.insert("inputs".into(), cursor(first));
+            }
+            let produced = src
+                .outputs
+                .get(&n)
+                .map(|ks| {
+                    ks.iter()
+                        .filter(|k| s.partitions[**k].kind == WorkspaceOutputKind::Materialized)
+                        .map(|k| output_json(src, *k))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            if !produced.is_empty() {
+                let first = files.relation(&iref, "materializations", &produced)?;
+                link.insert("materializations".into(), cursor(first));
+            }
+            members.push(invocation_json(src, n, Some(&Value::Object(link)))?);
+        }
+        let rref = run_ref(inc, run.name);
+        // Members as full invocation resources, so a run page needs no
+        // point read per invocation. They are in (revision, task) order; a
+        // run of more than one page adds the page ranges, so one invocation
+        // of a 100,000-task run is one index read and one page.
+        let pages = files.chain_pages(
+            "page",
+            &[
+                ("subject", rref.clone()),
+                ("relation", json!("invocations")),
+            ],
+            members.len(),
+            RELATION_ROWS,
+            |i| Ok(members[i].clone()),
+        )?;
+        let invocations = pages.first().map(|(_, id)| *id).ok_or(INVALID)?;
+        let key = |i: usize| json!({"revision":members[i]["revision"],"task":members[i]["task"]});
+        let invocation_pages = if pages.len() > 1 {
+            let ranges: Vec<Value> = pages
+                .iter()
+                .map(|(range, id)| {
+                    json!({"first":key(range.start),"last":key(range.end - 1),"ref":cursor(*id)})
+                })
+                .collect();
+            Some(files.derived(
+                "invocation_pages",
+                json!(["runs"]),
+                Value::Array(ranges),
+                &[("subject", rref.clone())],
+            )?)
+        } else {
+            None
+        };
+        drop(members);
+        let tries: Vec<usize> = run
+            .invocations
+            .clone()
+            .flat_map(|i| src.attempts[i].clone())
+            .collect();
+        let attempts = files.chain(
+            "page",
+            &[("subject", rref.clone()), ("relation", json!("attempts"))],
+            tries.len(),
+            RELATION_ROWS,
+            |i| src.attempt_json(tries[i]),
+        )?;
+        let at = RunAt {
+            si,
+            ri,
+            invocations,
+            invocation_pages,
+            attempts,
+        };
+        let body = files.resource(&run_json(src, ri, Some(&run_links(&at)))?)?;
+        add_index("runs", &rref, body);
+        runs.push(at);
+    }
+    files.boundary()?;
+    let mut listed = serde_json::Map::new();
+    let first = files.chain(
+        "page",
+        &[("collection", json!("runs"))],
+        runs.len(),
+        PAGE_ROWS,
+        |i| {
+            let run = &runs[i];
+            run_json(&srcs[run.si], run.ri, Some(&run_links(run)))
+        },
+    )?;
+    listed.insert(
+        "runs".into(),
+        json!({"first":cursor(first),"total":runs.len()}),
+    );
+    files.boundary()?;
+    // Task and worker attempts, newest first.
+    let mut task_attempts = BTreeMap::<(usize, &str), Vec<usize>>::new();
+    let mut worker_attempts = BTreeMap::<(usize, &str), Vec<usize>>::new();
+    for &(_, si, k) in &attempt_order {
+        let s = srcs[si].s;
+        let a = &s.attempts[k];
+        task_attempts
+            .entry((si, s.invocations[a.invocation].id.task.as_str()))
+            .or_default()
+            .push(k);
+        worker_attempts
+            .entry((si, a.worker.as_str()))
+            .or_default()
+            .push(k);
+    }
     let mut cuts = Vec::new();
     let mut assets = BTreeMap::<String, Asset>::new();
-    // Collection rows that are cheap to keep; high-volume ones (attempts,
-    // invocations) are regenerated from the typed sources when sealed.
     let mut rows = BTreeMap::<&str, Vec<Value>>::new();
-    let mut run_rows = Vec::new();
-    let mut invocation_links = Vec::new();
+    // Outputs and checks by (source, index), sorted by ID when listed.
     let mut materialization_rows = Vec::new();
     let mut coverage_rows = Vec::new();
     let mut check_rows = Vec::new();
-    let mut lineage_rows = Vec::new();
+    // Lineage edges by ID digest; produced edges are appended below. The
+    // 32-byte digest sorts as the `lineage_edge:sha256:` ID does.
+    let mut lineage: Vec<LineageRow> =
+        Vec::with_capacity(srcs.iter().map(|s| s.s.edges.len()).sum());
     let mut task_rows = Vec::new();
-    let mut tasks_seen = Vec::new();
     for (si, src) in srcs.iter().enumerate() {
         let s = src.s;
         let inc = src.inc;
@@ -668,113 +896,10 @@ fn project_into(
             }
         }
         // Lineage edges between invocations.
-        for e in &s.edges {
-            lineage_rows.push(lineage_edge(inc, e)?);
+        for (k, e) in s.edges.iter().enumerate() {
+            let row = lineage_edge(inc, e)?;
+            lineage.push((id_digest(&row["id"])?, Some((si, k)), 0));
         }
-        // Per-invocation relations and resources.
-        let in_window: Vec<bool> = {
-            let mut v = vec![false; s.invocations.len()];
-            for run in &src.runs {
-                for i in run.invocations.clone() {
-                    v[i] = run.in_window;
-                }
-            }
-            v
-        };
-        let mut links = vec![None; s.invocations.len()];
-        for (n, inv) in s.invocations.iter().enumerate() {
-            if !in_window[n] {
-                continue;
-            }
-            let iref = invocation_ref(inc, &inv.id);
-            let tries = src.attempts[n].clone();
-            // An empty relation is not a file: the invocation's `counts`
-            // record zero and its `links` omit it (known none, not unknown).
-            let mut link = serde_json::Map::new();
-            if !tries.is_empty() {
-                let first = files.chain(
-                    "page",
-                    &[("subject", iref.clone()), ("relation", json!("attempts"))],
-                    tries.len(),
-                    RELATION_ROWS,
-                    |i| src.attempt_json(tries.start + i),
-                )?;
-                link.insert("attempts".into(), first);
-            }
-            let edges = src
-                .inputs
-                .get(&n)
-                .map(|ks| {
-                    ks.iter()
-                        .map(|k| lineage_edge(inc, &s.edges[*k]))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?
-                .unwrap_or_default();
-            if !edges.is_empty() {
-                link.insert("inputs".into(), files.relation(&iref, "inputs", &edges)?);
-            }
-            let produced = src
-                .outputs
-                .get(&n)
-                .map(|ks| {
-                    ks.iter()
-                        .filter(|k| s.partitions[**k].kind == WorkspaceOutputKind::Materialized)
-                        .map(|k| output_json(src, *k))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?
-                .unwrap_or_default();
-            if !produced.is_empty() {
-                link.insert(
-                    "materializations".into(),
-                    files.relation(&iref, "materializations", &produced)?,
-                );
-            }
-            let link = Value::Object(link);
-            let data = invocation_json(src, n, Some(&link))?;
-            let file = files.resource(&data)?;
-            add_index("invocations", iref, file);
-            links[n] = Some(link);
-        }
-        // Runs.
-        let mut run_refs = Vec::new();
-        for (ri, run) in src.runs.iter().enumerate() {
-            if !run.in_window {
-                continue;
-            }
-            let rref = run_ref(inc, run.name);
-            // Members as full invocation resources, so a run page needs no
-            // point read per invocation.
-            let members: Vec<Value> = run
-                .invocations
-                .clone()
-                .map(|i| invocation_json(src, i, links[i].as_ref()))
-                .collect::<Result<_, _>>()?;
-            let tries: Vec<usize> = run
-                .invocations
-                .clone()
-                .flat_map(|i| src.attempts[i].clone())
-                .collect();
-            let attempts_first = files.chain(
-                "page",
-                &[("subject", rref.clone()), ("relation", json!("attempts"))],
-                tries.len(),
-                RELATION_ROWS,
-                |i| src.attempt_json(tries[i]),
-            )?;
-            let invocations_first = files.relation(&rref, "invocations", &members)?;
-            let data = run_json(
-                src,
-                ri,
-                Some(&json!({"attempts":attempts_first,"invocations":invocations_first})),
-            )?;
-            let file = files.resource(&data)?;
-            add_index("runs", rref.clone(), file);
-            run_rows.push((run.created, data));
-            run_refs.push(rref);
-        }
-        invocation_links.push(links);
         // Tasks: one per (deployment, task name), over every retained invocation.
         let mut by_task = BTreeMap::<&str, Vec<usize>>::new();
         for (n, inv) in s.invocations.iter().enumerate() {
@@ -782,11 +907,7 @@ fn project_into(
         }
         for (task, members) in &by_task {
             let tref = task_ref(inc, task);
-            let tries: Vec<usize> = members
-                .iter()
-                .filter(|n| in_window[**n])
-                .flat_map(|n| src.attempts[*n].clone())
-                .collect();
+            let tries = task_attempts.remove(&(si, *task)).unwrap_or_default();
             let attempts_first = files.chain(
                 "page",
                 &[("subject", tref.clone()), ("relation", json!("attempts"))],
@@ -819,22 +940,25 @@ fn project_into(
                 // Which assets: the lineage adjacency's task-to-asset edges.
                 "counts":{"invocations":members.len(),"attempts":tries.len(),
                     "produced_assets":outputs.len()},
-                "links":{"attempts":attempts_first}});
-            let file = files.resource(&data)?;
-            add_index("tasks", tref, file);
+                "links":{"attempts":cursor(attempts_first)}});
+            let body = files.resource(&data)?;
+            add_index("tasks", &tref, body);
             task_rows.push(data);
-            tasks_seen.push((si, task.to_string()));
         }
-        // Workers.
-        let mut by_worker = BTreeMap::<&str, Vec<usize>>::new();
-        for (k, a) in s.attempts.iter().enumerate() {
-            if in_window[a.invocation] {
-                by_worker.entry(a.worker.as_str()).or_default().push(k);
+        // Workers. The last activity reads every retained attempt.
+        let mut last_seen = BTreeMap::<&str, i64>::new();
+        for a in &s.attempts {
+            let l = &a.lifecycle;
+            if let Some(t) = l.last_renewed_at_ms.max(l.claimed_at_ms).max(l.ended_at_ms) {
+                let entry = last_seen.entry(a.worker.as_str()).or_insert(t);
+                *entry = (*entry).max(t);
             }
         }
         for w in &s.workers {
             let wref = worker_ref(inc, &w.incarnation);
-            let tries = by_worker.remove(w.incarnation.as_str()).unwrap_or_default();
+            let tries = worker_attempts
+                .remove(&(si, w.incarnation.as_str()))
+                .unwrap_or_default();
             let attempts_first = files.chain(
                 "page",
                 &[("subject", wref.clone()), ("relation", json!("attempts"))],
@@ -847,39 +971,31 @@ fn project_into(
                 .as_deref()
                 .and_then(|r| serde_json::from_str::<Value>(r).ok())
                 .filter(Value::is_object);
-            let last_seen = s
-                .attempts
-                .iter()
-                .filter(|a| a.worker == w.incarnation)
-                .filter_map(|a| {
-                    a.lifecycle
-                        .last_renewed_at_ms
-                        .max(a.lifecycle.claimed_at_ms)
-                        .max(a.lifecycle.ended_at_ms)
-                })
-                .max();
             let data = json!({"type":"worker","id":w.incarnation,"deployment":deployment_ref(inc),
                 "logical_id":w.logical_id,"pools":null,"task_groups":null,"labels":null,
                 "runtime":runtime,"admission":null,"registered_at":at(w.registered_at_ms)?,
-                "last_heartbeat_at":at(last_seen)?,
+                "last_heartbeat_at":at(last_seen.get(w.incarnation.as_str()).copied())?,
                 "host":if w.host.is_some() {json!({"name":w.host,"cpus":null,"memory_bytes":null})} else {Value::Null},
                 "capacity":if w.slots.is_some() {json!({"slots":w.slots})} else {Value::Null},
                 "slot":w.slot,
-                "links":{"attempts":attempts_first}});
-            let file = files.resource(&data)?;
-            add_index("workers", wref, file);
+                "links":{"attempts":cursor(attempts_first)}});
+            let body = files.resource(&data)?;
+            add_index("workers", &wref, body);
             rows.entry("workers").or_default().push(data);
         }
         // Attempts by a worker the registry does not list are refused.
-        if !by_worker.is_empty() {
+        if worker_attempts.keys().any(|(s, _)| *s == si) {
             return Err(UNAVAILABLE);
         }
         // Outputs and checks.
         for (k, p) in s.partitions.iter().enumerate() {
-            let row = output_json(src, k)?;
             match p.kind {
-                WorkspaceOutputKind::Materialized => materialization_rows.push(row),
-                WorkspaceOutputKind::CompletedEmpty => coverage_rows.push(row),
+                WorkspaceOutputKind::Materialized => {
+                    materialization_rows.push((p.materialization.as_str(), si, k));
+                }
+                WorkspaceOutputKind::CompletedEmpty => {
+                    coverage_rows.push((p.materialization.as_str(), si, k));
+                }
             }
         }
         let materialized: BTreeMap<&str, usize> = s
@@ -889,7 +1005,7 @@ fn project_into(
             .filter(|(_, p)| p.kind == WorkspaceOutputKind::Materialized)
             .map(|(k, p)| (p.materialization.as_str(), k))
             .collect();
-        for (k, c) in s.checks.iter().enumerate() {
+        for c in &s.checks {
             let Some(&m) = materialized.get(c.materialization.as_str()) else {
                 continue;
             };
@@ -905,7 +1021,11 @@ fn project_into(
                 "evaluated_at":at(src.accepted_at(evaluator))?,
                 "evaluator":invocation_ref(inc, &c.evaluator),"commit":c.commit,
                 "value":null,"detail":null});
-            assets.entry(asset).or_default().checks.push((si, k));
+            assets
+                .entry(asset)
+                .or_default()
+                .checks
+                .push(check_rows.len());
             check_rows.push(row);
         }
         // Recovery holds.
@@ -954,8 +1074,8 @@ fn project_into(
                 "attempt":attempt_ref(inc, &hold.attempt),
                 "opened_at":at(opened)?,"reason":hold.reason,"summary":null,
                 "pending_inputs":null,"resolutions":null,"history":history});
-            let file = files.resource(&data)?;
-            add_index("recovery_holds", href, file);
+            let body = files.resource(&data)?;
+            add_index("recovery_holds", &href, body);
             rows.entry("recovery_holds").or_default().push(data);
         }
         // Automations (triggers whose kind the store records).
@@ -984,9 +1104,9 @@ fn project_into(
                 "kind":kind,
                 "target":trigger.target_task.as_deref().map(|t| task_ref(inc, t)),
                 "spec":null,"enabled":null,"last_evaluated_at":null,"next_due_at":null,
-                "description":null,"links":{"evaluations":evaluations_first}});
-            let file = files.resource(&data)?;
-            add_index("automations", aref, file);
+                "description":null,"links":{"evaluations":cursor(evaluations_first)}});
+            let body = files.resource(&data)?;
+            add_index("automations", &aref, body);
             rows.entry("automations").or_default().push(data);
             rows.entry("automation_evaluations")
                 .or_default()
@@ -994,11 +1114,16 @@ fn project_into(
         }
         // Deployment.
         let dref = deployment_ref(inc);
+        let run_refs: Vec<Value> = runs
+            .iter()
+            .filter(|r| r.si == si)
+            .map(|r| run_ref(inc, src.runs[r.ri].name))
+            .collect();
         let runs_first = files.relation(&dref, "runs", &run_refs)?;
         let data = json!({"type":"deployment","id":inc,"namespace":namespace,
-            "backend":s.backend,"active":true,"links":{"runs":runs_first}});
-        let file = files.resource(&data)?;
-        add_index("deployments", dref.clone(), file);
+            "backend":s.backend,"active":true,"links":{"runs":cursor(runs_first)}});
+        let body = files.resource(&data)?;
+        add_index("deployments", &dref, body);
         rows.entry("deployments").or_default().push(data);
         cuts.push(json!({"deployment":dref,"backend":s.backend,"read_cut":cut,
             "captured_at":instant(s.captured_at_ms)?,"input_route":src.route,
@@ -1010,7 +1135,8 @@ fn project_into(
                 "holds":s.holds.len()},
             "watermarks":null}));
     }
-    // Assets.
+    files.boundary()?;
+    // Assets: each asset's relations, summary and resource share a pack.
     let mut asset_rows = Vec::new();
     let mut summaries = Vec::new();
     for (id, asset) in &assets {
@@ -1076,20 +1202,8 @@ fn project_into(
         let mut checks: Vec<Value> = asset
             .checks
             .iter()
-            .map(|(si, k)| {
-                let src = &srcs[*si];
-                let c = &src.s.checks[*k];
-                check_rows
-                    .iter()
-                    .find(|row| {
-                        row["evaluator"] == invocation_ref(src.inc, &c.evaluator)
-                            && row["check"] == c.contract
-                            && row["materialization"]["id"] == c.materialization
-                    })
-                    .cloned()
-                    .ok_or(INVALID)
-            })
-            .collect::<Result<_, _>>()?;
+            .map(|c| check_rows[*c].clone())
+            .collect();
         checks.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         let producer = materializations
             .first()
@@ -1101,10 +1215,10 @@ fn project_into(
                 )
             });
         let links = json!({
-            "materializations":files.relation(&aref, "materializations", &materializations)?,
-            "coverage_records":files.relation(&aref, "coverage_records", &coverage)?,
-            "partitions":files.relation(&aref, "partitions", &partitions)?,
-            "check_results":files.relation(&aref, "check_results", &checks)?,
+            "materializations":cursor(files.relation(&aref, "materializations", &materializations)?),
+            "coverage_records":cursor(files.relation(&aref, "coverage_records", &coverage)?),
+            "partitions":cursor(files.relation(&aref, "partitions", &partitions)?),
+            "check_results":cursor(files.relation(&aref, "check_results", &checks)?),
         });
         let contracts: BTreeSet<&str> = checks.iter().filter_map(|c| c["check"].as_str()).collect();
         let mut data = json!({"type":"asset","id":id,"key":asset.key,
@@ -1133,7 +1247,8 @@ fn project_into(
                 .collect(),
             materializations: materializations.len(),
         };
-        data["summary"] = derived::asset_summary(
+        let status = derived::asset_status(&facts);
+        data["summary"] = cursor(derived::asset_summary(
             &mut files,
             &aref,
             &[
@@ -1142,16 +1257,18 @@ fn project_into(
                 ("partitions", &facts.partitions),
                 ("check_results", &facts.checks),
             ],
-            derived::asset_status(&facts),
-        )?;
-        let file = files.resource(&data)?;
-        add_index("assets", aref, file);
-        summaries.push(derived::AssetFacts {
+            status.clone(),
+        )?);
+        let body = files.resource(&data)?;
+        add_index("assets", &aref, body);
+        // Only the resource and its status outlive this asset.
+        summaries.push(derived::AssetRow {
             data: data.clone(),
-            ..facts
+            status,
         });
         asset_rows.push(data);
     }
+    files.boundary()?;
     // Execution lineage: each task that produced an asset, per deployment.
     let mut produced = BTreeMap::<(String, String, String), Value>::new();
     for src in &srcs {
@@ -1173,82 +1290,28 @@ fn project_into(
                 });
         }
     }
+    let mut produced_rows = Vec::new();
     for ((inc, task, asset), mut edge) in produced {
         edge["id"] = json!(digest_id("lineage_edge", &json!([inc, task, asset]))?);
-        lineage_rows.push(edge);
+        produced_rows.push(edge);
     }
     // Canonical collections.
-    let mut listed = serde_json::Map::new();
+    // Each collection starts its own pack: a reader of one listing never
+    // pays for the tail of another.
     let mut put = |files: &mut Files, name: &str, rows: &[Value]| -> Result<(), Error> {
+        files.boundary()?;
         let first = files.page_rows(&[("collection", json!(name))], rows, PAGE_ROWS)?;
-        listed.insert(name.into(), json!({"first":first,"total":rows.len()}));
+        listed.insert(
+            name.into(),
+            json!({"first":cursor(first),"total":rows.len()}),
+        );
         Ok(())
     };
-    let by_id =
-        |rows: &mut Vec<Value>| rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     put(
         &mut files,
         "deployments",
         &rows.remove("deployments").unwrap_or_default(),
     )?;
-    // Runs: newest recorded creation first, then by deployment and ID.
-    run_rows.sort_by(|a, b| {
-        b.0.cmp(&a.0).then_with(|| {
-            (a.1["deployment"]["id"].as_str(), a.1["id"].as_str())
-                .cmp(&(b.1["deployment"]["id"].as_str(), b.1["id"].as_str()))
-        })
-    });
-    let run_rows: Vec<Value> = run_rows.into_iter().map(|(_, v)| v).collect();
-    put(&mut files, "runs", &run_rows)?;
-    // Invocations and attempts in the window, regenerated per page.
-    let mut invocation_order = Vec::new();
-    let mut attempt_order = Vec::new();
-    for (si, src) in srcs.iter().enumerate() {
-        for run in src.runs.iter().filter(|r| r.in_window) {
-            for n in run.invocations.clone() {
-                invocation_order.push((si, n));
-                for k in src.attempts[n].clone() {
-                    let l = &src.s.attempts[k].lifecycle;
-                    attempt_order.push((l.ready_at_ms.or(l.claimed_at_ms), si, k));
-                }
-            }
-        }
-    }
-    // Attempts: newest recorded readiness first.
-    attempt_order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
-    let first = files.chain(
-        "page",
-        &[("collection", json!("invocations"))],
-        invocation_order.len(),
-        PAGE_ROWS,
-        |i| {
-            let (si, n) = invocation_order[i];
-            invocation_json(&srcs[si], n, invocation_links[si][n].as_ref())
-        },
-    )?;
-    listed.insert(
-        "invocations".into(),
-        json!({"first":first,"total":invocation_order.len()}),
-    );
-    let first = files.chain(
-        "page",
-        &[("collection", json!("attempts"))],
-        attempt_order.len(),
-        PAGE_ROWS,
-        |i| {
-            let (_, si, k) = attempt_order[i];
-            srcs[si].attempt_json(k)
-        },
-    )?;
-    listed.insert(
-        "attempts".into(),
-        json!({"first":first,"total":attempt_order.len()}),
-    );
-    let mut put = |files: &mut Files, name: &str, rows: &[Value]| -> Result<(), Error> {
-        let first = files.page_rows(&[("collection", json!(name))], rows, PAGE_ROWS)?;
-        listed.insert(name.into(), json!({"first":first,"total":rows.len()}));
-        Ok(())
-    };
     put(&mut files, "tasks", &task_rows)?;
     put(
         &mut files,
@@ -1256,30 +1319,66 @@ fn project_into(
         &rows.remove("workers").unwrap_or_default(),
     )?;
     put(&mut files, "assets", &asset_rows)?;
-    by_id(&mut materialization_rows);
-    put(&mut files, "materializations", &materialization_rows)?;
-    by_id(&mut coverage_rows);
-    put(&mut files, "coverage_records", &coverage_rows)?;
-    by_id(&mut check_rows);
-    put(&mut files, "check_results", &check_rows)?;
-    put(
+    let mut sealed = |files: &mut Files,
+                      name: &str,
+                      count: usize,
+                      row: &mut dyn FnMut(usize) -> Result<Value, Error>|
+     -> Result<(), Error> {
+        files.boundary()?;
+        let first = files.chain(
+            "page",
+            &[("collection", json!(name))],
+            count,
+            PAGE_ROWS,
+            row,
+        )?;
+        listed.insert(name.into(), json!({"first":cursor(first),"total":count}));
+        Ok(())
+    };
+    materialization_rows.sort_unstable();
+    sealed(
         &mut files,
-        "recovery_holds",
-        &rows.remove("recovery_holds").unwrap_or_default(),
+        "materializations",
+        materialization_rows.len(),
+        &mut |i| {
+            let (_, si, k) = materialization_rows[i];
+            output_json(&srcs[si], k)
+        },
     )?;
-    put(
+    coverage_rows.sort_unstable();
+    sealed(
         &mut files,
-        "automations",
-        &rows.remove("automations").unwrap_or_default(),
+        "coverage_records",
+        coverage_rows.len(),
+        &mut |i| {
+            let (_, si, k) = coverage_rows[i];
+            output_json(&srcs[si], k)
+        },
     )?;
-    put(
-        &mut files,
-        "automation_evaluations",
-        &rows.remove("automation_evaluations").unwrap_or_default(),
-    )?;
-    by_id(&mut lineage_rows);
-    put(&mut files, "lineage_edges", &lineage_rows)?;
-    // Derived files.
+    check_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    sealed(&mut files, "check_results", check_rows.len(), &mut |i| {
+        Ok(check_rows[i].clone())
+    })?;
+    for name in ["recovery_holds", "automations", "automation_evaluations"] {
+        let rows = rows.remove(name).unwrap_or_default();
+        sealed(&mut files, name, rows.len(), &mut |i| Ok(rows[i].clone()))?;
+    }
+    // Lineage edges by ID: invocation edges regenerated from the source.
+    for (i, e) in produced_rows.iter().enumerate() {
+        lineage.push((id_digest(&e["id"])?, None, i));
+    }
+    lineage.sort_unstable();
+    let lineage_row = |i: usize| -> Result<Value, Error> {
+        match &lineage[i] {
+            (_, Some((si, k)), _) => lineage_edge(srcs[*si].inc, &srcs[*si].s.edges[*k]),
+            (_, None, p) => Ok(produced_rows[*p].clone()),
+        }
+    };
+    sealed(&mut files, "lineage_edges", lineage.len(), &mut |i| {
+        lineage_row(i)
+    })?;
+    files.boundary()?;
+    // Derived bodies.
     let mut id_index = serde_json::Map::new();
     for (name, rows) in index {
         id_index.insert(name.into(), json!(files.id_index(name, rows)?));
@@ -1294,14 +1393,15 @@ fn project_into(
         })
         .map(|(_, si, k)| (*si, *k))
         .collect();
+    let run_order: Vec<(usize, usize)> = runs.iter().map(|r| (r.si, r.ri)).collect();
     let derived = derived::project(
         &mut files,
-        &derived::Inputs {
+        &mut derived::Inputs {
             srcs: &srcs,
             assets: &summaries,
             tasks: &task_rows,
-            runs: &run_rows,
-            lineage: &lineage_rows,
+            runs: &run_order,
+            lineage: &mut (0..lineage.len()).map(lineage_row),
             open_work: &open_work,
             attempt_order: &attempt_order,
         },
@@ -1344,7 +1444,13 @@ fn project_into(
                 "resources":if lifecycle {"worker_reported"} else {"not_recorded"},"partition_failures":"not_evaluated",
                 "cross_source_order":"not_claimed","input_reads":"not_proven"},
             "collections":listed,"derived":derived}});
-    Ok(Projected { root, files })
+    let root_bytes = files.finish_value(&root)?;
+    let root: Value = serde_json::from_slice(&root_bytes).map_err(|_| INVALID)?;
+    Ok(Projected {
+        root,
+        root_bytes,
+        files,
+    })
 }
 
 fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Value, Error> {
@@ -1417,8 +1523,19 @@ fn run_json(src: &Src<'_>, ri: usize, links: Option<&Value>) -> Result<Value, Er
             None => json!({"source":null,"actor":null}),
         }
     });
+    // Recorded plan budgets of this run's plan revision; null when the
+    // store recorded none for it.
+    let budgets = s
+        .plan_budgets
+        .iter()
+        .find(|b| b.run == run.name && revisions.contains(b.revision.as_str()))
+        .map(|b| {
+            json!({"revision":b.revision,"task_ms":b.task_ms,"exchange_ms":b.exchange_ms,
+                "staging_ms":b.staging_ms})
+        });
     let mut data = json!({"type":"run","id":run.name,"deployment":deployment_ref(src.inc),
         "job":null,"trigger":trigger,"partition_key":null,"revisions":revisions,
+        "plan_budgets":budgets,
         "status":run.status,"coverage":"complete",
         "created_at":at(run.created)?,"started_at":at(run.started)?,
         "finished_at":at(run.finished)?,"duration_ms":span(run.started, run.finished),
@@ -1459,6 +1576,16 @@ fn output_json(src: &Src<'_>, k: usize) -> Result<Value, Error> {
     })
 }
 
+/// A projection held in memory (tests): the root and every uncompressed
+/// pack by SHA-256.
+#[cfg(test)]
+pub(super) struct Projection {
+    root: Value,
+    packs: BTreeMap<String, Vec<u8>>,
+    files: u64,
+    bytes: u64,
+}
+
 /// In-memory projection (tests).
 #[cfg(test)]
 pub(super) fn project(
@@ -1466,7 +1593,13 @@ pub(super) fn project(
     sources: Vec<CatalogWorkspaceSource>,
 ) -> Result<Projection, Error> {
     let projected = project_into(generation, sources, Files::memory(generation), None, None)?;
-    projected.files.into_projection(projected.root)
+    let (files, bytes) = (projected.files.files, projected.files.bytes);
+    Ok(Projection {
+        root: projected.root,
+        packs: projected.files.into_packs()?.into_iter().collect(),
+        files,
+        bytes,
+    })
 }
 
 /// Read every source, each in its own read-only snapshot, before staging.
@@ -1558,15 +1691,11 @@ pub(super) fn publish(
     let reply = json!({"generation":generation,"schema":catalog::READ_SCHEMA,
         "cut":projected.root["data"]["cut"]["digest"],
         "sources":projected.root["data"]["cut"]["sources"].as_array().map_or(0, Vec::len),
-        "files":projected.files.files,"bytes":projected.files.bytes});
-    let root = projected.root;
+        "files":projected.files.files,"bytes":projected.files.bytes,
+        "bodies":projected.files.bodies,"uncompressed_bytes":projected.files.raw_bytes});
     let stage = projected.files.into_stage()?;
-    let app: Vec<(&str, &[u8])> = FRONTEND
-        .files()
-        .into_iter()
-        .chain(READ_APP.iter().copied())
-        .collect();
-    stage.finish(&root, &app)?;
+    // The web app is the whole frontend of a read-model export.
+    stage.finish(&projected.root_bytes, &READ_APP)?;
     Ok(reply)
 }
 

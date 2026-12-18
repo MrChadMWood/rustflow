@@ -52,7 +52,7 @@ export function checkRoot(body: unknown): { generation: string; root: ExportRoot
   }
   const d = body.data;
   if (body.kind !== "resource" || !isGeneration(body.generation) || !isObj(d) || d.type !== "export" || d.id !== body.generation
-    || !isObj(d.format) || d.format.name !== "rustflow.read" || typeof d.format.version !== "string" || !/^1\.[0-9]+$/.test(d.format.version)
+    || !isObj(d.format) || d.format.name !== "rustflow.read" || typeof d.format.version !== "string" || !new RegExp(`^${READ_MAJOR}\\.[0-9]+$`).test(d.format.version)
     || !isObj(d.cut) || !Array.isArray(d.cut.sources) || !isObj(d.coverage) || !isObj(d.collections) || !isObj(d.derived)
     || typeof d.captured_at !== "string" || !INSTANT.test(d.captured_at)) fail("root");
   for (const [name, listing] of Object.entries(d.collections)) {

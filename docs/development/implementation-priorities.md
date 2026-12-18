@@ -12,7 +12,7 @@ assignments and the current integration outcome.
 R32-J (the [incremental extract/load journey](../architecture/r3.2/WORKFLOW-CASE-STUDY.md))
 passes on the installed product. The remaining work is the open adjustments of
 R32-A, the restore routes of R32-I, and the static web application on the
-`rustflow.read/1` export. The [task](../../contracts/work-items.json) and
+`rustflow.read/2` export. The [task](../../contracts/work-items.json) and
 [acceptance](../../contracts/acceptance.json) catalogs define the full exits.
 
 Inspect a task before work, for example:

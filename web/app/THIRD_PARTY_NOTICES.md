@@ -1,7 +1,7 @@
 # Third-party notices: RustFlow web app (`web/app`)
 
 The shipped files (`dist/app.js`, `dist/app-layout.js`, `dist/app.css`,
-`dist/app.html`) bundle exactly these third-party packages. Each shipped
+`dist/index.html`) bundle exactly these third-party packages. Each shipped
 JavaScript file also carries the notice of what it bundles as a leading
 legal comment.
 

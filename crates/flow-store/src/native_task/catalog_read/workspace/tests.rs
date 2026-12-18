@@ -261,3 +261,38 @@ fn workspace_source_refuses_rather_than_truncates() {
     writer.register_worker("worker-overflow").unwrap();
     assert!(reader.read_workspace_catalog_source().is_err());
 }
+
+#[test]
+fn workspace_source_reads_recorded_plan_budgets() {
+    let scratch = Scratch::new("catalog-workspace-budgets");
+    let path = scratch.path().join("native.sqlite");
+    let writer = SqliteTaskStore::initialize(&path, "catalog-workspace").unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert!(
+        reader
+            .read_workspace_catalog_source()
+            .unwrap()
+            .plan_budgets
+            .is_empty()
+    );
+    writer
+        .conn
+        .execute(
+            "INSERT INTO preview_budgets (singleton, revision, task_ms, exchange_ms, staging_ms)
+             VALUES (1, 'rev-1', 1000, 2000, 3000)",
+            [],
+        )
+        .unwrap();
+    let source = reader.read_workspace_catalog_source().unwrap();
+    let [budgets] = source.plan_budgets.as_slice() else {
+        panic!("one recorded budget");
+    };
+    assert_eq!(
+        (budgets.run.as_str(), budgets.revision.as_str()),
+        (crate::native_task::local_preview::RUN, "rev-1")
+    );
+    assert_eq!(
+        (budgets.task_ms, budgets.exchange_ms, budgets.staging_ms),
+        (1000, 2000, 3000)
+    );
+}

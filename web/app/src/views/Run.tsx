@@ -80,10 +80,12 @@ function RunBody({ d, params }: { d: Loaded; params: URLSearchParams }) {
       {run.coverage && run.coverage !== "complete" && <p class="gap-note">Coverage of this run: {humanize(run.coverage)}. Unaccepted work and run status are not evaluated.</p>}
       <div class="grid g-4">
         <Stat label="Duration" value={run.duration_ms != null ? duration(run.duration_ms) : run.status === "running" ? "running" : <NR />} foot={run.started_at ? `started ${dateTime(run.started_at)}` : "start not recorded"} />
-        <Stat label="Tasks · attempts" value={<>{count(invs.size)}<small>{count(atts.length)} attempts</small></>} />
+        <Stat label="Tasks · attempts" value={<>{count(run.counts?.invocations ?? invs.size)}<small>{count(run.counts?.attempts ?? atts.length)} attempts</small></>}
+          foot={atts.length < (run.counts?.attempts ?? 0) ? `timeline shows the first ${count(atts.length)}` : undefined} />
         <Stat label="Failed · retried" value={<>{failed ? <span class="fail-ink">{failed}</span> : 0}<small>{retried} retried</small></>} />
         <Stat label="Queue wait · workers" value={timed ? duration(queue) : <NR />} small={atts.some(a => a.worker) ? `${workersUsed} worker${workersUsed === 1 ? "" : "s"}` : undefined} foot="Total ready → claimed" />
       </div>
+      {run.plan_budgets && <p class="muted">Plan budgets (revision <span class="mono" title={run.plan_budgets.revision}>{shortId(run.plan_budgets.revision, 12)}</span>): task {duration(run.plan_budgets.task_ms)} · exchange {duration(run.plan_budgets.exchange_ms)} · staging {duration(run.plan_budgets.staging_ms)}</p>}
       <div class="grid g-main section">
         <Card title="Timeline" aside={<div class="seg" role="group" aria-label="Group rows by">
           <button type="button" aria-pressed={by === "task"} onClick={() => setP({ by: null })}>By task</button>

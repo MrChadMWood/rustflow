@@ -1,15 +1,17 @@
-// TypeScript mirror of schemas/read/1/read-model.schema.json (rustflow.read/1).
+// TypeScript mirror of schemas/read/2/read-model.schema.json (rustflow.read/2).
 // Optional fields are "not known in this export" when absent or null; an empty
 // array means "known to be none". Readers ignore fields they do not know.
 
-export const READ_SCHEMA = "rustflow.read/1";
-export const READ_MAJOR = 1;
+export const READ_SCHEMA = "rustflow.read/2";
+export const READ_MAJOR = 2;
 
 export type Instant = string;
 export type Opt<T> = T | null | undefined;
 
-export interface ContentRef { path: string; sha256: string; size: number }
-/** Opaque to views. Static: a content reference. Server: a token string. */
+/** Body `body` of the pack whose uncompressed JSON has this SHA-256 and size. */
+export interface ContentRef { pack: string; size: number; body: number }
+/** Opaque to views. Static: an absolute pack cursor (the source resolves
+ *  same-pack `{body}` cursors before views see them). Server: a token string. */
 export type Cursor = ContentRef | string;
 export interface Listing { first: Cursor; total: number }
 
@@ -121,6 +123,7 @@ export interface Run extends Resource {
   status?: string | null; coverage?: string | null;
   created_at?: Instant | null; started_at?: Instant | null; finished_at?: Instant | null; duration_ms?: number | null;
   counts?: Record<string, number> | null;
+  plan_budgets?: { revision: string; task_ms: number; exchange_ms: number; staging_ms: number } | null;
 }
 
 export interface PlacementCandidate { worker: Ref; eligible: boolean; reason: string; summary?: string | null }
@@ -229,8 +232,8 @@ export type AnyResource = Deployment | Asset | Partition | Task | Invocation | R
 
 /** Canonical collection name for each resource type that has one. */
 export const COLLECTION_OF: Record<string, string> = {
-  deployment: "deployments", asset: "assets", task: "tasks", invocation: "invocations", run: "runs",
-  attempt: "attempts", worker: "workers", materialization: "materializations", coverage: "coverage_records",
+  deployment: "deployments", asset: "assets", task: "tasks", run: "runs",
+  worker: "workers", materialization: "materializations", coverage: "coverage_records",
   check_result: "check_results", recovery_hold: "recovery_holds", automation: "automations",
   automation_evaluation: "automation_evaluations", backfill: "backfills", lineage_edge: "lineage_edges",
 };
