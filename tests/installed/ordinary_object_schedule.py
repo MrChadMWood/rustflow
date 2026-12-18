@@ -60,7 +60,7 @@ def summarize():
 @task(inputs={{"summary": "summarize", "total": "total"}})
 def after_join(summary, total):
     record("after_join")
-    return [summary["joined"], total["sum"]]
+    return summary["joined"] and total["sum"] == 6
 '''
 
 DEADLINES = '''\
@@ -186,7 +186,7 @@ def check_join(journey, backend):
         "after_join": "succeeded", "broken": "failed", "produce": "succeeded",
         "summarize": "succeeded", "total": "succeeded",
     }, f"unexpected join statuses: {statuses(report)}")
-    require(tasks["after_join"]["value"] == [True, 6], f"join consumer value: {tasks['after_join']}")
+    require(tasks["after_join"]["value"] is True, f"join consumer value: {tasks['after_join']}")
     for name in ("produce", "total", "summarize"):
         require(tasks[name]["object"]["codec"]["id"] == "json", f"{name} is not a managed object")
     require(seen == {name: 1 for name in tasks}, f"each body runs exactly once: {seen}")
