@@ -606,9 +606,9 @@ the placement authority, and records it on the attempt. If the activation
 committed first, the claim uses the new routes and roster, so a worker the new
 revision excludes is never admitted afterwards. If the claim committed first,
 the later activation does not revoke it; the attempt completes under its
-recorded revision on its own fence. See
-[worker policy](../development/worker-policy.md#excluded-capabilities-and-route-changes-during-a-claim-p35-p36)
-for the full order and the installed race check.
+recorded revision on its own fence. The source tree's
+`docs/development/worker-policy.md` describes the full order and the
+installed race check.
 
 To restart a configured slot on the same local store, reuse its profile name
 in the complete `flow resume --placement` configuration with the current
