@@ -771,5 +771,5 @@ PostgreSQL it refuses a shared task beside an owned domain with its explanation,
 then hands the owned `load_tasks` domain to a restarted `loaders` slot while
 `load` is still admitted. Workers are local slots on one host.
 Shared/owned throughput is compared separately by
-`tools/ordinary_placement_measurement.py`
-([placement modes](../../benchmarks/ordinary-placement-modes.md)).
+`tools/ordinary_placement_measurement.py` (see
+`benchmarks/ordinary-placement-modes.md` in the source tree).
