@@ -581,6 +581,58 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
     assert!(!call(store.local_preview_has_work()));
     let reader = call(PostgresTasks::open_local_preview(connect(&fixture.url)));
     assert!(call(reader.local_preview_snapshot()) == snapshot);
+
+    // The workspace catalog source exports exactly the recorded coverage
+    // and verdicts (the same projection the SQLite reader makes): object and
+    // scalar receipts carry none, the subset's unfilled key is absent, and
+    // the sealed (empty) input bindings are the DATA route.
+    let source = call(PostgresTasks::read_workspace_catalog_source(
+        &mut connect(&fixture.url),
+        store.deployment(),
+    ));
+    assert_eq!(source.data_bindings, "ordinary_inputs");
+    assert!(source.edges.is_empty() && source.plan_budgets.is_empty());
+    let mut exported: Vec<_> = source
+        .partitions
+        .iter()
+        .map(|p| {
+            assert!(p.asset.is_none() && p.partition.is_none());
+            assert!(p.version.is_some() && p.bytes.is_some());
+            (
+                p.producer.task.as_str(),
+                p.commit.as_str(),
+                p.materialization.clone(),
+            )
+        })
+        .collect();
+    exported.sort();
+    let mut recorded: Vec<_> = [("required", &required_commit), ("subset", &subset_commit)]
+        .into_iter()
+        .flat_map(|(task, commit)| {
+            call(store.materializations(commit))
+                .into_iter()
+                .map(move |m| (task, commit.as_str(), m.id))
+        })
+        .collect();
+    recorded.sort();
+    assert_eq!(exported, recorded);
+    let [check] = source.checks.as_slice() else {
+        panic!("one exported check result: {:?}", source.checks);
+    };
+    assert_eq!(
+        (
+            check.commit.as_str(),
+            check.verdict,
+            check.evaluator.task.as_str()
+        ),
+        (required_commit.as_str(), "fail", "required")
+    );
+    assert_eq!(check.contract, required.checks()[0].contract);
+    assert!(
+        exported
+            .iter()
+            .any(|(_, _, id)| *id == check.materialization)
+    );
 }
 
 #[test]

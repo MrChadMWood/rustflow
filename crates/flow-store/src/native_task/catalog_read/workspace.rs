@@ -287,7 +287,8 @@ pub struct CatalogWorkspaceEvaluation {
 }
 
 /// The separately configured budgets recorded beside an ordinary plan
-/// (SQLite `preview_budgets`): the plan revision of the stock run.
+/// (SQLite `preview_budgets`, PostgreSQL `local_preview_v1`): the plan
+/// revision of the stock run.
 #[derive(Debug, Clone, Serialize)]
 pub struct CatalogWorkspacePlanBudgets {
     pub run: String,
@@ -317,7 +318,10 @@ pub struct CatalogWorkspaceSource {
     pub partitions: Vec<CatalogWorkspacePartition>,
     pub checks: Vec<CatalogWorkspaceCheck>,
     pub edges: Vec<CatalogWorkspaceEdge>,
-    /// Which retained route supplied the edges, or `not_retained`.
+    /// Which retained route supplied the edges: `mapped_window_sink`,
+    /// `materialization_dag` or `ordinary_inputs` (named DATA inputs), else
+    /// `retained_predecessors` (unnamed). `not_retained` is reserved for a
+    /// source that keeps neither.
     pub data_bindings: &'static str,
     pub holds: Vec<CatalogWorkspaceHold>,
     pub triggers: Vec<CatalogWorkspaceTrigger>,
@@ -352,27 +356,149 @@ impl CatalogWorkspaceSource {
         input: &str,
         upstream: &Completion,
     ) -> Result<CatalogWorkspaceEdge> {
-        let (c, u) = (&consumer.fence.invocation, &upstream.fence.invocation);
-        // Both endpoints must be the selected accepted successes of one run.
+        self.data_edge(
+            &consumer.fence.invocation,
+            &consumer.commit,
+            input,
+            &upstream.fence.invocation,
+            &upstream.commit,
+        )
+        .ok_or(CommandError::Format)
+    }
+
+    /// One named DATA edge between two selected accepted successes of the
+    /// same run and revision; `None` when either endpoint is not one.
+    fn data_edge(
+        &self,
+        c: &InvocationId,
+        consumer_commit: &str,
+        input: &str,
+        u: &InvocationId,
+        upstream_commit: &str,
+    ) -> Option<CatalogWorkspaceEdge> {
         let accepted = |id: &InvocationId, commit: &str| {
             self.receipt(id)
                 .is_some_and(|r| r.succeeded && r.commit == commit)
         };
-        require(
-            c.run == u.run
-                && c.revision == u.revision
-                && c != u
-                && valid_key(input)
-                && accepted(c, &consumer.commit)
-                && accepted(u, &upstream.commit),
-        )?;
-        Ok(CatalogWorkspaceEdge {
+        (c.run == u.run
+            && c.revision == u.revision
+            && c != u
+            && valid_key(input)
+            && accepted(c, consumer_commit)
+            && accepted(u, upstream_commit))
+        .then(|| CatalogWorkspaceEdge {
             consumer: c.clone(),
-            consumer_commit: consumer.commit.clone(),
+            consumer_commit: consumer_commit.into(),
             input: Some(input.into()),
             upstream: u.clone(),
-            upstream_commit: upstream.commit.clone(),
+            upstream_commit: upstream_commit.into(),
         })
+    }
+
+    /// The named DATA edge of a retained ordinary input binding: `input` of
+    /// task `consumer` reads the output of task `upstream`, both of `run`
+    /// with one accepted revision each. `Ok(None)` when the consumer has no
+    /// accepted success; an accepted consumer whose upstream is not an
+    /// accepted success of the same revision is contradictory.
+    pub fn ordinary_input_edge(
+        &self,
+        run: &str,
+        consumer: &str,
+        input: &str,
+        upstream: &str,
+    ) -> std::result::Result<Option<CatalogWorkspaceEdge>, flow_model::Error> {
+        let invalid = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
+        let Some(c) = self.receipt_by_task(run, consumer) else {
+            return Ok(None);
+        };
+        if !c.succeeded {
+            return Ok(None);
+        }
+        let u = self.receipt_by_task(run, upstream).ok_or(invalid)?;
+        self.data_edge(&c.invocation, &c.commit, input, &u.invocation, &u.commit)
+            .map(Some)
+            .ok_or(invalid)
+    }
+
+    /// Retained predecessor lists as unnamed (`declared`) edges between
+    /// exact accepted successes, for a source whose route keeps no named
+    /// DATA bindings: they do not distinguish DATA inputs from ordering.
+    /// An accepted success was admitted only after each predecessor
+    /// succeeded, or (a tolerant join) was accepted as a failure, which is
+    /// no edge; an accepted consumer of an unaccepted predecessor is
+    /// contradictory.
+    pub fn retained_predecessor_edges(
+        &self,
+    ) -> std::result::Result<Vec<CatalogWorkspaceEdge>, flow_model::Error> {
+        let mut edges = Vec::new();
+        for consumer in self.receipts.iter().filter(|r| r.succeeded) {
+            let id = &consumer.invocation;
+            let invocation = self
+                .invocations
+                .binary_search_by(|i| i.id.cmp(id))
+                .map(|n| &self.invocations[n])
+                .map_err(|_| flow_model::Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+            for task in &invocation.predecessors {
+                let upstream = self
+                    .receipt(&InvocationId {
+                        run: id.run.clone(),
+                        revision: id.revision.clone(),
+                        task: task.clone(),
+                    })
+                    .ok_or(flow_model::Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+                if !upstream.succeeded {
+                    continue;
+                }
+                edges.push(CatalogWorkspaceEdge {
+                    consumer: id.clone(),
+                    consumer_commit: consumer.commit.clone(),
+                    input: None,
+                    upstream: upstream.invocation.clone(),
+                    upstream_commit: upstream.commit.clone(),
+                });
+            }
+        }
+        Ok(edges)
+    }
+
+    /// Label the accepted materialization of one asset of a retained
+    /// dependent materialization DAG with its asset key, and add the named
+    /// DATA edge of each supplied input between the exact receipts the
+    /// report names (by task and commit). A report without an accepted
+    /// materialization adds nothing.
+    pub fn add_dag_report(
+        &mut self,
+        report: &preview_materialization::PreviewMaterializationReport,
+    ) -> std::result::Result<(), flow_model::Error> {
+        let invalid = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
+        let Some(m) = &report.materialization else {
+            return Ok(());
+        };
+        self.label(&m.id, &report.asset, None, None)
+            .map_err(|_| invalid)?;
+        let by_commit = |task: &str, commit: &str| {
+            let mut found = self.receipts.iter().filter(|r| r.commit == commit);
+            let first = found.next()?;
+            (found.next().is_none() && first.invocation.task == task).then_some(first)
+        };
+        let mut edges = Vec::new();
+        for input in report.supplied_inputs.iter().flatten() {
+            let (c, u) = by_commit(&input.consumer, &input.consumer_commit)
+                .zip(by_commit(&input.upstream, &input.upstream_commit))
+                .ok_or(invalid)?;
+            edges.push(
+                self.data_edge(
+                    &c.invocation,
+                    &c.commit,
+                    &input.input,
+                    &u.invocation,
+                    &u.commit,
+                )
+                .ok_or(invalid)?,
+            );
+        }
+        self.edges.extend(edges);
+        Ok(())
     }
 
     fn label(
@@ -762,21 +888,12 @@ impl SqliteTaskStore {
             source.data_bindings = "materialization_dag";
             for asset in assets {
                 let report = preview_materialization::inspect(tx, &self.deployment, &asset)?;
-                let Some(m) = report.materialization else {
-                    continue;
-                };
-                source.label(&m.id, &asset, None, None)?;
-                for input in report.supplied_inputs.into_iter().flatten() {
-                    let completion = |task: &str, commit: &str| -> Result<Completion> {
-                        let receipt = lookup(tx, namespace, commit)?.ok_or(CommandError::Format)?;
-                        require(receipt.completion.fence.invocation.task == task)?;
-                        Ok(receipt.completion)
-                    };
-                    let consumer = completion(&input.consumer, &input.consumer_commit)?;
-                    let upstream = completion(&input.upstream, &input.upstream_commit)?;
-                    edges.push(source.edge(&consumer, &input.input, &upstream)?);
-                }
+                require(report.asset == asset)?;
+                source
+                    .add_dag_report(&report)
+                    .map_err(|_| CommandError::Format)?;
             }
+            edges.append(&mut source.edges);
         } else if source
             .invocations
             .iter()
@@ -784,7 +901,8 @@ impl SqliteTaskStore {
         {
             // The local preview route retains one canonical keyword-to-producer
             // map per invocation. A route that keeps no such map (or refuses
-            // this passive read) leaves DATA bindings unevaluated, never guessed.
+            // this passive read) keeps its retained predecessors (below),
+            // never guessed DATA bindings.
             match Self::read_preview_with_inputs(tx, None, now(tx)?) {
                 Ok(read) => {
                     if let Some(inputs) = read.inputs {
@@ -813,6 +931,12 @@ impl SqliteTaskStore {
                 Err(CommandError::Rejected(_)) => {}
                 Err(error) => return Err(error),
             }
+        }
+        if source.data_bindings == "not_retained" {
+            source.data_bindings = "retained_predecessors";
+            edges = source
+                .retained_predecessor_edges()
+                .map_err(|_| CommandError::Format)?;
         }
         edges.sort_unstable();
         edges.dedup();

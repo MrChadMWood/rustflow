@@ -698,6 +698,43 @@ pub(super) fn catalog_materialization_reports(
         .collect()
 }
 
+/// Per-asset reports of this deployment's retained materialization DAG, in
+/// the workspace catalog's read-only snapshot (whose active deployment is
+/// already pinned). `None` when the database keeps no DAG route for it,
+/// including a route whose graph this passive read does not serve.
+pub(super) fn catalog_dag_reports(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+) -> Result<Option<Vec<PreviewMaterializationReport>>, Error> {
+    if deployment.namespace != NAMESPACE || !has_marker(tx)? {
+        return Ok(None);
+    }
+    let marked = tx.query_opt(
+        "SELECT 1 FROM flow_native_v1.preview_materialization_v1 WHERE singleton AND incarnation = $1",
+        &[&deployment.incarnation],
+    )?;
+    if marked.is_none() {
+        return Ok(None);
+    }
+    local_preview::require_preview_server(tx)?;
+    let head = placement::read_head_state(tx)?;
+    let graph = match read_graph(tx, deployment, &head) {
+        Ok(graph) => graph,
+        Err(Error::Rejected(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if graph.dag.is_none() {
+        return Ok(None);
+    }
+    graph
+        .plan
+        .assets()
+        .iter()
+        .map(|asset| inspect(tx, deployment, &graph, asset, true))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
 fn canonical_selection(selection: &PreviewMaterializationSelection) -> Result<String, Error> {
     serde_json::to_string(selection).map_err(|_| Error::Invariant)
 }

@@ -135,7 +135,8 @@ listing each page as `{first, last, ref}` with `{revision, task}` bounds, so
 the reader reads that body and one page.
 
 `plan_budgets` is `{revision, task_ms, exchange_ms, staging_ms}`, the budgets
-recorded beside the run's plan revision (SQLite stock plans), or null. A
+recorded beside the run's plan revision (stock plans on SQLite and
+PostgreSQL), or null. A
 live API answers `GET /v1/invocations/...` with that row as a `resource`.
 
 ### Statuses

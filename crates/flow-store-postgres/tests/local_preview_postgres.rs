@@ -3628,7 +3628,36 @@ fn local_preview_ten_thousand_task_plan_pages_and_records_budgets() {
         staging_ms: 5_000,
     };
     assert_eq!(call(store.local_preview_budgets()), None);
+    let deployment = store.deployment().clone();
+    let workspace = || {
+        call(PostgresTasks::read_workspace_catalog_source(
+            &mut connect(url),
+            &deployment,
+        ))
+    };
+    assert!(workspace().plan_budgets.is_empty());
     call(store.record_local_preview_budgets(revision, budgets));
+    // The workspace catalog exports the recorded budgets with the plan's
+    // one revision, as SQLite does from `preview_budgets`.
+    let source = workspace();
+    let [exported] = source.plan_budgets.as_slice() else {
+        panic!("one exported plan budget");
+    };
+    assert_eq!(
+        (exported.run.as_str(), exported.revision.as_str()),
+        (RUN, revision.as_str())
+    );
+    assert_eq!(
+        (exported.task_ms, exported.exchange_ms, exported.staging_ms),
+        (budgets.task_ms, budgets.exchange_ms, budgets.staging_ms)
+    );
+    assert_eq!(source.invocations.len(), total);
+    // No input bindings were sealed: retained predecessors stay declared.
+    assert_eq!(source.data_bindings, "retained_predecessors");
+    assert_eq!(
+        source.edges.len(),
+        plan.iter().map(|(_, p)| p.len()).sum::<usize>()
+    );
     call(store.record_local_preview_budgets(revision, budgets));
     assert!(matches!(
         store.record_local_preview_budgets(

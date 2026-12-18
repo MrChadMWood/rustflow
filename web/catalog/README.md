@@ -95,12 +95,18 @@ All runs of one database are read in one `REPEATABLE READ` read-only
 transaction that first checks the exact active deployment, so each source is
 one consistent cut across its runs; the same source bounds apply. A
 wrong incarnation, a role that cannot connect or a duplicate source refuses the
-whole export and keeps the head. PostgreSQL retains each
-task's predecessor list but not its parameter names, so its lineage edges are
-`declared` with `predecessor` evidence and the source's `input_route` is
-`retained_predecessors`. Accepted materializations use their native
-`asset_binding:sha256:...` ID with `key` and `partitioning` null, because
-this route keeps no human asset key.
+whole export and keeps the head. Each source reads the same routes as its
+SQLite counterpart. A stock run with sealed ordinary input bindings exports
+named `data_input` edges (`input_route` `ordinary_inputs`). A dependent
+materialization chain names its asset by its key, unpartitioned, and exports
+its supplied inputs as `data_input` edges (`materialization_dag`). The
+recorded plan budgets of a stock run are on its run. Other databases,
+such as operator-approved runs, retain each task's predecessor list but not
+its parameter names; their lineage edges are `declared` with `predecessor`
+evidence (`retained_predecessors`). A standalone materialization and the
+recorded asset outputs of `flow run` use their native
+`asset_binding:sha256:...` ID with `key` and `partitioning` null on both
+backends, because those routes keep no exported asset key.
 
 Unaccepted work, recovery holds, checks and registered schedules are exported;
 schemas, archives, backfills and observations are not evaluated in this view.

@@ -11,8 +11,10 @@ seals one generation of packs with the web app as its index.html. Refusals
 keep the previous head and leave the database dump unchanged. With the
 container stopped, Chromium on a plain static GET server reads one old run
 from its index leaf and pack, searches runs and tasks, opens the materialized
-asset, follows three retained predecessor hops and runs the app's full
-real-export journey with axe in both themes.
+asset by its key, follows three retained predecessor hops and runs the app's
+full real-export journey with axe in both themes. The stock run and the
+materialization chain export the same DATA routes as on SQLite: the stock
+run's sealed ordinary input bindings and the chain's named supplied inputs.
 """
 
 import argparse
@@ -28,7 +30,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
 import browser_test  # noqa: E402
-from dependent_materialization import SOURCE as CHAIN  # noqa: E402
+from dependent_materialization import ASSET, SOURCE as CHAIN  # noqa: E402
 from local_preview import require  # noqa: E402
 from postgres_preview import Journey  # noqa: E402
 from preview_matrix import POSTGRES_IMAGE  # noqa: E402
@@ -109,7 +111,11 @@ def check_export(catalog, deployments):
     cuts = data["cut"]["sources"]
     assert [s["deployment"]["id"] for s in cuts] == sorted(inc.values())
     by = {s["deployment"]["id"]: s for s in cuts}
-    assert all(s["input_route"] == "retained_predecessors" and s["backend"] == "postgres" for s in cuts)
+    assert all(s["backend"] == "postgres" for s in cuts)
+    # The same DATA routes as SQLite; approved runs keep their predecessors.
+    assert by[inc["ws_approved"]]["input_route"] == "retained_predecessors"
+    assert by[inc["ws_stock"]]["input_route"] == "ordinary_inputs"
+    assert by[inc["ws_chain"]]["input_route"] == "materialization_dag"
     assert by[inc["ws_approved"]]["counts"]["runs"] == 2 and by[inc["ws_approved"]]["counts"]["invocations"] == 8
     assert by[inc["ws_stock"]]["counts"]["runs"] == 1 and by[inc["ws_stock"]]["counts"]["invocations"] == 4
     runs = ex.collection("runs")
@@ -121,14 +127,32 @@ def check_export(catalog, deployments):
     workers = ex.collection("workers")
     assert {w["deployment"]["id"] for w in workers} == set(inc.values())
     assets = ex.collection("assets")
-    assert assets, "the accepted materialization is not listed"
-    asset = assets[0]
-    # This route keeps no human key: the native binding is the asset ID.
-    assert asset["key"] is None and asset["id"].startswith("asset_binding:sha256:") and asset["partitioning"] is None
+    assert [a["id"] for a in assets] == [ASSET], "the accepted materialization is not listed by its key"
+    asset = ex.get("assets", {"type": "asset", "id": ASSET})
+    # The retained DAG names its unpartitioned asset, as on SQLite.
+    assert asset["partitioning"] == {"dimensions": []}, asset["partitioning"]
     rows = ex.listing(asset["links"]["materializations"])
-    assert all(m["partition_key"] is None for m in rows)
+    assert len(rows) == 1 and rows[0]["partition_key"] is None
     assert all(m["producer"]["run"] == "local-materialization-v1"
                and m["producer"]["deployment"] == inc["ws_chain"] for m in rows)
+    # Three named DATA hops from the materialization's producer.
+    chain, target = [], rows[0]["producer"]
+    while True:
+        chain.append(target["task"])
+        edges = ex.related(ex.get("invocations", target), "inputs")
+        if not edges:
+            break
+        [edge] = edges
+        assert edge["evidence"]["kind"] == "data_input" and edge["layer"] == "execution", edge
+        target = edge["from"]
+    assert chain == ["totals", "prepare", "raw"], chain
+    stock_rev = next(i["revision"] for i in invocations if i["deployment"]["id"] == inc["ws_stock"])
+    stock = ex.get("invocations", {"type": "invocation", "deployment": inc["ws_stock"],
+                                   "run": "local-preview-v1", "revision": stock_rev, "task": "report"})
+    stock_edges = ex.related(stock, "inputs")
+    assert sorted((e["from"]["task"], e["evidence"]["parameter"]) for e in stock_edges) == [
+        ("enrich", "rows"), ("extract", "base")], stock_edges
+    assert all(e["layer"] == "execution" for e in stock_edges)
     nightly = [i for i in invocations if i["run"]["id"] == "approved:nightly"]
     revision = nightly[0]["revision"]
     ref = lambda task: {"type": "invocation", "deployment": inc["ws_approved"], "run": "approved:nightly",
@@ -206,6 +230,10 @@ def browse(host, raw, root, asset, key, hops, inc, evidence):
 
             # One old run: its index leaf and its pack, at most five files.
             adhoc = ex.get("runs", {"type": "run", "id": "approved:adhoc", "deployment": inc})
+            # The app shell reads the open-holds listing once, asynchronously,
+            # for its navigation badge; let it finish so only this run's
+            # reads are counted.
+            page.wait_for_load_state("networkidle")
             before = len(seen)
             visit(s, f"#/runs/approved%3Aadhoc?d={inc}")
             browser_test.wait_ready(page)
@@ -225,7 +253,7 @@ def browse(host, raw, root, asset, key, hops, inc, evidence):
             expect(page.get_by_role("option").filter(has_text="task ·")).to_have_count(2)
             page.keyboard.press("Escape")
 
-            # The materialized asset by its native binding ID.
+            # The materialized asset by its retained key.
             visit(s, "#/assets/" + asset.replace(":", "%3A") + "/history")
             browser_test.wait_ready(page)
             # Its history names the producing task (key: the producer).

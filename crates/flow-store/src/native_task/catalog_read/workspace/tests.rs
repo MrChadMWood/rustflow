@@ -152,10 +152,10 @@ fn workspace_source_reads_every_invocation_from_one_snapshot() {
     );
     assert_eq!(before.workers.len(), 1);
     assert_eq!(before.workers[0].incarnation, worker);
-    // No route retains names or DATA bindings for these generic runs, and
-    // this store records no lifecycle instants.
+    // No route retains names or DATA bindings for these generic runs; their
+    // (empty) predecessor lists are retained.
     assert!(after.partitions.is_empty() && after.edges.is_empty());
-    assert_eq!(after.data_bindings, "not_retained");
+    assert_eq!(after.data_bindings, "retained_predecessors");
     assert!(after.holds.is_empty() && after.triggers.is_empty());
 
     // A writable connection is refused, so the read cannot take a write lock.
@@ -236,6 +236,73 @@ fn workspace_source_retains_holds_and_their_release() {
             .state,
         WorkspaceAttemptState::Held
     );
+}
+
+#[test]
+fn workspace_source_exports_retained_predecessors_as_declared_edges() {
+    let scratch = Scratch::new("catalog-workspace-predecessors");
+    let path = scratch.path().join("native.sqlite");
+    let mut writer = SqliteTaskStore::initialize(&path, "catalog-workspace").unwrap();
+    let worker = writer.register_worker("worker").unwrap();
+    // nightly: raw -> prepare -> totals, then a waiting report after totals.
+    let mut run = |task: &str, after: &[&str], accept: bool| {
+        let invocation = invocation("nightly", task);
+        let after: Vec<String> = after.iter().map(|t| t.to_string()).collect();
+        writer.submit_after(&invocation, None, &after).unwrap();
+        if accept {
+            let fence = writer
+                .claim(&invocation.id, &worker, 60_000)
+                .unwrap()
+                .unwrap()
+                .fence;
+            writer
+                .complete(&Completion {
+                    fence,
+                    commit: format!("nightly-{task}"),
+                    status: OutcomeStatus::Succeeded,
+                    outcome: blob_digest(task.as_bytes()),
+                })
+                .unwrap();
+        }
+    };
+    run("raw", &[], true);
+    run("prepare", &["raw"], true);
+    run("totals", &["prepare"], true);
+    run("report", &["totals"], false);
+    let source = SqliteTaskStore::open_read_only(&path)
+        .unwrap()
+        .read_workspace_catalog_source()
+        .unwrap();
+    // The same projection PostgreSQL makes for a route without named inputs.
+    assert_eq!(source.data_bindings, "retained_predecessors");
+    let edges: Vec<_> = source
+        .edges
+        .iter()
+        .map(|e| {
+            assert!(e.input.is_none());
+            assert_eq!(e.consumer_commit, format!("nightly-{}", e.consumer.task));
+            assert_eq!(e.upstream_commit, format!("nightly-{}", e.upstream.task));
+            (e.consumer.task.as_str(), e.upstream.task.as_str())
+        })
+        .collect();
+    assert_eq!(edges, [("prepare", "raw"), ("totals", "prepare")]);
+    // A predecessor accepted as a failure (a tolerant join's) is no edge;
+    // an accepted consumer of an unaccepted predecessor is contradictory.
+    let mut tolerant = source;
+    let at = |s: &CatalogWorkspaceSource, task: &str| {
+        s.receipts
+            .iter()
+            .position(|r| r.invocation.task == task)
+            .unwrap()
+    };
+    let raw = at(&tolerant, "raw");
+    tolerant.receipts[raw].succeeded = false;
+    let edges = tolerant.retained_predecessor_edges().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].consumer.task, "totals");
+    let prepare = at(&tolerant, "prepare");
+    tolerant.receipts.remove(prepare);
+    assert!(tolerant.retained_predecessor_edges().is_err());
 }
 
 #[test]

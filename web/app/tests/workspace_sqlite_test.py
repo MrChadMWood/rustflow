@@ -260,6 +260,10 @@ def journey(catalog, root, inc, hops, evidence):
             # One old run: its index leaf, its pack and the workers listing;
             # never a run collection page or another run's pack.
             chain = ex.get("runs", {"type": "run", "id": "local-materialization-v1", "deployment": inc["chain"]})
+            # The app shell reads the open-holds listing once, asynchronously,
+            # for its navigation badge; let it finish so only this run's
+            # reads are counted.
+            page.wait_for_load_state("networkidle")
             before = len(seen)
             visit(s, f"#/runs/local-materialization-v1?d={inc['chain']}")
             browser_test.wait_ready(page)

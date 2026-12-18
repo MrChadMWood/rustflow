@@ -3,17 +3,21 @@
 //! Every invocation and attempt of one deployment, its worker registry,
 //! accepted receipts and bundles, recovery holds and trigger evaluations,
 //! read in one REPEATABLE READ read-only snapshot: a single consistent cut.
-//! Retained predecessor lists become `declared` edges between exact accepted
-//! receipts: the route keeps no parameter names, so DATA inputs and ordering
-//! are not distinguished and neither proves a read.
+//! DATA edges come from the same retained routes as on SQLite: the
+//! dependent materialization DAG's supplied inputs, or the stock preview's
+//! sealed ordinary input bindings (named parameters between exact accepted
+//! receipts; supplied bindings do not prove reads). Any other deployment's
+//! retained predecessor lists become `declared` edges: those routes keep no
+//! parameter names, so DATA inputs and ordering are not distinguished.
 use super::*;
 use flow_store::native_task::{
-    CatalogWorkspaceAttempt, CatalogWorkspaceEdge, CatalogWorkspaceEvaluation,
-    CatalogWorkspaceHold, CatalogWorkspaceHoldRelease, CatalogWorkspaceInvocation,
-    CatalogWorkspaceLifecycle, CatalogWorkspaceReceipt, CatalogWorkspaceSource,
+    CatalogWorkspaceAttempt, CatalogWorkspaceEvaluation, CatalogWorkspaceHold,
+    CatalogWorkspaceHoldRelease, CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle,
+    CatalogWorkspacePlanBudgets, CatalogWorkspaceReceipt, CatalogWorkspaceSource,
     CatalogWorkspaceTrigger, CatalogWorkspaceWorker, MAX_WORKSPACE_ATTEMPTS,
     MAX_WORKSPACE_EVALUATIONS, MAX_WORKSPACE_HOLDS, MAX_WORKSPACE_INVOCATIONS,
     MAX_WORKSPACE_WORKERS, WorkspaceAttemptState, WorkspaceInvocationState,
+    local_preview::{NAMESPACE, OrdinaryInputBindings, RUN},
 };
 use std::collections::BTreeMap;
 
@@ -190,6 +194,7 @@ fn read_workspace_at(
     validate(trigger_runs.len() <= MAX_WORKSPACE_EVALUATIONS)?;
     let holds = read_holds(tx)?;
     let triggers = read_triggers(tx)?;
+    let plan_budgets = read_plan_budgets(tx, deployment)?;
     let mut source = CatalogWorkspaceSource {
         deployment: deployment.clone(),
         backend: "postgres",
@@ -207,9 +212,7 @@ fn read_workspace_at(
         holds,
         triggers,
         trigger_runs,
-        // Plan budgets live beside the stock local preview, outside the
-        // native schema this SELECT-only reader is granted.
-        plan_budgets: Vec::new(),
+        plan_budgets,
     };
     validate(source.validate())?;
     for n in bundled {
@@ -224,42 +227,93 @@ fn read_workspace_at(
             .add_bundle(&receipt, &bundle)
             .map_err(|_| Error::Invariant)?;
     }
-    // An accepted success was admitted only after its predecessors succeeded
-    // in the same revision.
+    let invalid = |_| Error::Invariant;
     let mut edges = Vec::new();
-    for consumer in source.receipts.iter().filter(|r| r.succeeded) {
-        let id = &consumer.invocation;
-        let invocation = source
-            .invocations
-            .binary_search_by(|i| i.id.cmp(id))
-            .map(|n| &source.invocations[n])
-            .map_err(|_| Error::Invariant)?;
-        for task in &invocation.predecessors {
-            let upstream = InvocationId {
-                run: id.run.clone(),
-                revision: id.revision.clone(),
-                task: task.clone(),
-            };
-            let upstream = source
-                .receipts
-                .binary_search_by(|r| r.invocation.cmp(&upstream))
-                .map(|n| &source.receipts[n])
-                .ok()
-                .filter(|r| r.succeeded)
-                .ok_or(Error::Invariant)?;
-            edges.push(CatalogWorkspaceEdge {
-                consumer: id.clone(),
-                consumer_commit: consumer.commit.clone(),
-                input: None,
-                upstream: upstream.invocation.clone(),
-                upstream_commit: upstream.commit.clone(),
-            });
+    if let Some(reports) = preview_materialization::catalog_dag_reports(tx, deployment)? {
+        source.data_bindings = "materialization_dag";
+        for report in &reports {
+            source.add_dag_report(report).map_err(invalid)?;
         }
+        edges.append(&mut source.edges);
+    } else if let Some(bindings) = read_ordinary_inputs(tx, deployment, &source)? {
+        source.data_bindings = "ordinary_inputs";
+        for (consumer, inputs) in &bindings {
+            for (input, upstream) in inputs {
+                edges.extend(
+                    source
+                        .ordinary_input_edge(RUN, consumer, input, upstream)
+                        .map_err(invalid)?,
+                );
+            }
+        }
+    } else {
+        edges = source.retained_predecessor_edges().map_err(invalid)?;
     }
     edges.sort_unstable();
     edges.dedup();
     source.edges = edges;
     Ok(source)
+}
+
+/// The stock preview's sealed ordinary input bindings, when this deployment
+/// is that preview and retains them. A route whose bindings this passive
+/// read refuses keeps its retained predecessors instead, never guessed.
+fn read_ordinary_inputs(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    source: &CatalogWorkspaceSource,
+) -> Result<Option<OrdinaryInputBindings>, Error> {
+    if !preview(tx, deployment)? || !source.invocations.iter().any(|i| i.id.run == RUN) {
+        return Ok(None);
+    }
+    let objects = ordinary_object::read(tx, deployment)?;
+    match local_preview::ordinary_inputs::read(tx, deployment, objects.as_ref()) {
+        Ok(read) => Ok(read.map(|(_, bindings)| bindings)),
+        Err(Error::Rejected(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether this deployment is the stock local preview of its database.
+fn preview(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<bool, Error> {
+    if deployment.namespace != NAMESPACE || !present(tx, "local_preview_v1")? {
+        return Ok(false);
+    }
+    Ok(tx
+        .query_opt(
+            "SELECT 1 FROM flow_native_v1.local_preview_v1 WHERE singleton AND incarnation = $1",
+            &[&deployment.incarnation],
+        )?
+        .is_some())
+}
+
+/// The budgets recorded beside the stock preview's plan, with that plan's
+/// one revision: the same record SQLite keeps in `preview_budgets`.
+fn read_plan_budgets(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+) -> Result<Vec<CatalogWorkspacePlanBudgets>, Error> {
+    if !preview(tx, deployment)? {
+        return Ok(Vec::new());
+    }
+    let Some(budgets) = local_preview::read_budgets(tx)? else {
+        return Ok(Vec::new());
+    };
+    // Budgets are recorded only after the one unlinked plan was submitted.
+    let revisions = tx.query(
+        "SELECT DISTINCT revision FROM flow_native_v1.invocation WHERE run = $1 LIMIT 2",
+        &[&RUN],
+    )?;
+    let [revision] = revisions.as_slice() else {
+        return Err(Error::Invariant);
+    };
+    Ok(vec![CatalogWorkspacePlanBudgets {
+        run: RUN.into(),
+        revision: revision.try_get(0)?,
+        task_ms: budgets.task_ms,
+        exchange_ms: budgets.exchange_ms,
+        staging_ms: budgets.staging_ms,
+    }])
 }
 
 fn read_holds(tx: &mut Transaction<'_>) -> Result<Vec<CatalogWorkspaceHold>, Error> {
