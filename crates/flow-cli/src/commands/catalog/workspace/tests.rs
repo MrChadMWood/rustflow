@@ -574,6 +574,21 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
             .iter()
             .any(|d| d["title"] == "totals")
     );
+    // Exported runs are searchable by their whole ID, in every deployment.
+    let shard = search
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["prefix"] == "lo")
+        .unwrap();
+    let docs = file(&projection, &shard["ref"]);
+    let runs = docs["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["ref"]["type"] == "run" && d["title"] == "local-preview-v1")
+        .count();
+    assert_eq!(runs, 2);
     assert_eq!(rollup(&projection, "task_daily").len(), 7);
     assert!(!rollup(&projection, "worker_hourly").is_empty());
     assert_eq!(rollup(&projection, "open_work").len(), 0);

@@ -74,7 +74,7 @@ read-only snapshot:
 | `assets` | `asset` (partitioning, producer, checks, `summary`); relations `materializations`, `coverage_records`, `partitions`, `check_results` |
 | `materializations`, `coverage_records` | accepted outputs, with `version`, bytes and `accepted_at` |
 | `check_results` | accepted check proposals against an exported materialization |
-| `recovery_holds` | `recovery_hold` (open or resolved, every declared write in `scopes`, the release in `history`) |
+| `recovery_holds` | `recovery_hold` (open or resolved, every declared write in `scopes`, the release in `history`; an asset scope that names no exported asset keeps its native name in `asset_key`) |
 | `automations`, `automation_evaluations` | registered schedules and fenced sensors with their evaluations; relation `evaluations` |
 | `lineage_edges` | execution DATA-input edges, retained predecessors, and task-to-asset materialization edges |
 
@@ -82,7 +82,8 @@ An empty relation is not a file: the resource's `counts` record zero and its
 `links` omit the relation, which means known none.
 
 Derived files: the `id_index` per collection, `search` (two-character prefix
-shards over assets, tasks, workers and automations), `facets` over assets,
+shards over assets, tasks, exported runs (by whole run ID), workers and
+automations), `facets` over assets,
 `lineage` adjacency at task and asset grain, the rollups `asset_status`,
 `task_daily`, `run_daily`, `worker_hourly` and `open_work`, and one
 `asset_summary` per asset (1.1): the newest rows of each asset relation and

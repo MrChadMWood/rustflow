@@ -230,7 +230,7 @@ pub(super) fn project(
     inputs: &Inputs<'_>,
     id_index: Map<String, Value>,
 ) -> Result<Value, Error> {
-    // Search over assets, tasks, workers and automations.
+    // Search over assets, tasks, exported runs, workers and automations.
     let mut docs = Vec::new();
     for facts in inputs.assets {
         let id = facts.data["id"].as_str().unwrap_or_default();
@@ -244,6 +244,19 @@ pub(super) fn project(
         docs.push(
             json!({"ref":task_ref(inc, id),"title":id,"detail":format!("task · {inc}"),
             "terms":search_terms(id)}),
+        );
+    }
+    for run in inputs.runs {
+        // Only the whole run ID is a term: generated IDs share their
+        // leading words, which would put every run behind one prefix.
+        let id = run["id"].as_str().unwrap_or_default();
+        let detail = match run["status"].as_str() {
+            Some(status) => format!("run · {status}"),
+            None => "run".to_owned(),
+        };
+        docs.push(
+            json!({"ref":{"type":"run","id":id,"deployment":run["deployment"]["id"]},
+            "title":id,"detail":detail,"terms":[id.to_lowercase()]}),
         );
     }
     for src in inputs.srcs {
@@ -290,13 +303,13 @@ pub(super) fn project(
     for (prefix, ds) in refined {
         let reference = files.derived(
             "search",
-            json!(["assets", "tasks", "workers", "automations"]),
+            json!(["assets", "tasks", "runs", "workers", "automations"]),
             json!(ds),
             &[("prefix", json!(prefix))],
         )?;
         search_shards.push(json!({"prefix":prefix,"ref":reference}));
     }
-    let search = json!({"covers":["asset","task","worker","automation"],"prefix_length":2,
+    let search = json!({"covers":["asset","task","run","worker","automation"],"prefix_length":2,
         "shards":search_shards});
     // Asset status and facets.
     let mut status: Vec<Value> = inputs.assets.iter().map(asset_status).collect();

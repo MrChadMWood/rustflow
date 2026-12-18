@@ -342,12 +342,13 @@ def real(args):
         wait_ready(p, "Runs")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
         # Run status is exported (a public lifecycle status per run).
-        expect(p.locator(".vbody .vrow").first).to_contain_text(re.compile("succeeded|failed|running|blocked|queued|cancelled"))
+        expect(p.locator(".vbody .vrow").first).to_contain_text(re.compile("succeeded|failed|running|blocked|queued|cancelled", re.IGNORECASE))
         s.shot("runs")
         p.locator(".vbody .vrow a.link.mono").first.click()
         wait_ready(p)
         expect(p.get_by_role("heading", name="Timeline")).to_be_visible()
-        p.locator("main table button.link-btn").first.click()
+        # Timed attempts render as Gantt bars; untimed ones as a table.
+        p.locator(".gantt button.bar, main table button.link-btn").first.click()
         expect(p.locator(".attempt h3")).to_be_visible()
         s.shot("run")
         p.get_by_role("button", name="By worker").click()
