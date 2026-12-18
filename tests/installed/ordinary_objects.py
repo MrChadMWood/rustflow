@@ -920,21 +920,16 @@ def check_offline_placed_object(
         require(epochs == [("consumer", 0), ("producer", 1)], "wrong retained epochs")
     if codec == "pickle":
         # A never-dispatched consumer behind an accepted producer is a
-        # recoverable cut (ordinary_restore_activation.py restores and
-        # activates one). Reading its status changes nothing.
-        # PostgreSQL has no recovery route for trusted pickle.
-        authority, *_ = facts(case.db)
-        if postgres is not None:
-            require_placed_refusal(
-                case, "pending pickle work has no PostgreSQL recovery route",
-                [case.flow, "recovery-deactivate", *target, "--expect-incarnation", authority["incarnation"]],
-                b"no usable recovery-deactivate report",
-            )
-        else:
-            status = case.invoke("recovery status of the pending pickle cut",
-                                 [case.flow, "recovery-status", *target])
-            require(status["incarnation"] == authority["incarnation"] and status["active"],
-                    "status of the pending pickle cut changed authority")
+        # recoverable cut on both stores (ordinary_restore_activation.py
+        # restores and activates one). Reading its status changes nothing.
+        status = case.invoke("recovery status of the pending pickle cut",
+                             [case.flow, "recovery-status", *target])
+        incarnation = (
+            postgres.sql(case.cwd.name, "SELECT incarnation FROM flow_native_v1.deployment")
+            if postgres is not None else facts(case.db)[0]["incarnation"]
+        )
+        require(status["active"] and status["incarnation"] == incarnation,
+                "status of the pending pickle cut changed authority")
         require(placed_native_facts(case, postgres) == before, "pending recovery changed native evidence")
     case.bodies(consumed=False)
 
@@ -1131,8 +1126,11 @@ raise SystemExit(result.returncode)
     require(probes.get("encode") == probes.get("decode") == b"hit\n",
             "replacement did not use the exact installed codec once per direction")
     retained = placed_native_facts(exact, None)
-    require_placed_refusal(exact, "custom codec passive-copy route remains unsupported",
-                           [flow, "recovery-status", "--db", exact.db], b"no usable recovery-status report")
+    # A settled custom-codec cut is recoverable by digest without importing
+    # the codec (ordinary_restore_activation.py restores and activates one).
+    status = exact.invoke("custom codec recovery status", [flow, "recovery-status", "--db", exact.db])
+    require(status["active"] and status["incarnation"] == facts(exact.db)[0]["incarnation"]
+            and exact.probes() == probes, "custom codec recovery status changed authority or imported it")
     for path in (exact.source, policy, exact.cas):
         path.rename(path.with_name(path.name + ".offline"))
     hidden = package.with_name(package.name + ".offline")

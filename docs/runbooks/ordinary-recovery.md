@@ -2,20 +2,23 @@
 
 Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
-targets and bounded local artifacts. It also covers local JSON object cuts:
-unconfigured managed JSON, configured JSON (and explicitly trusted pickle on
-SQLite) and stock named-output graphs. On both stores such a cut can be
-restored inactive, verified and then
-[deliberately activated under a fresh incarnation](#activate-a-restored-json-object-cut)
-to run its queued work. Settled scalar checkpoints support inactive copies
-under fresh incarnations on both stores. Settled unconfigured linked JSON
-supports passive PostgreSQL validation, a settled
+targets and bounded local artifacts. It also covers configured scalar graphs
+and managed-object cuts: unconfigured managed JSON, configured JSON, trusted
+pickle v1 and packaged custom codecs, and stock named-output graphs. On
+PostgreSQL the objects may be in the local CAS or a
+[configured versioned S3 bucket](#restore-objects-held-in-a-versioned-s3-bucket).
+On both stores such a cut can be restored inactive, verified and then
+[deliberately activated under a fresh incarnation](#activate-a-restored-cut)
+to run its queued work. An activated copy can itself be fenced and restored
+again. Settled scalar checkpoints support inactive copies under fresh
+incarnations on both stores. Settled unconfigured linked JSON supports passive
+PostgreSQL validation, a settled
 [selected named-slot consumer](#passive-copy-of-a-settled-sqlite-linked-named-consumer)
 supports passive SQLite copy and validation, and so does the bounded typed
 manual orders capture below. These, scalar cutoff graphs, ordered sensor
-copies and owner-attested capture remain passive-only. Remote workers, S3,
-high availability and protected-operation reconciliation are outside this
-runbook.
+copies and owner-attested capture remain
+[passive-only](#routes-that-stay-passive). Remote workers, high availability
+and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
 and isolate any old workers. Deactivation fences database writes; it does not
@@ -399,7 +402,8 @@ flow recovery-status --db recovered.sqlite
 ### Passive copy of configured SQLite objects
 
 For an ordinary Python or YAML graph, configured or not, with built-in
-JSON v1 or explicitly trusted pickle v1,
+JSON v1, explicitly trusted pickle v1 or a packaged custom codec, or a
+configured graph of scalar tasks without managed objects,
 each invocation must have a terminal accepted receipt, a native
 cancellation before dispatch (epoch zero, with no attempt or receipt), or
 be queued and never dispatched (epoch zero, with no attempt or receipt).
@@ -426,7 +430,7 @@ not needed: recovery does not import task code or decode objects. A missing,
 corrupt, or substituted object prevents publication or validation. The copied
 database retains the original incarnation, receipts, and placement history and
 stays inactive, and neither it nor the fenced source can resume. Continue
-only by [activating the copy](#activate-a-restored-json-object-cut). Keep the
+only by [activating the copy](#activate-a-restored-cut). Keep the
 original CAS separately; the copy contains only SQLite metadata.
 
 ### Passive copy of a settled SQLite named pair
@@ -455,7 +459,7 @@ Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
 separately. Resume on either inactive database is refused; to continue the
-copy, [activate it](#activate-a-restored-json-object-cut).
+copy, [activate it](#activate-a-restored-cut).
 
 ### Passive recovery of configured named JSON
 
@@ -483,7 +487,7 @@ with source, placement file and CAS offline. The copy retains the original
 inactive incarnation, producer bundle, successful consumer receipts, and the
 policy and admission history. A cancelled consumer remains cancelled with no
 attempt or receipt. Ordinary and linked resume of the inactive copy are
-refused; [activation](#activate-a-restored-json-object-cut) is the only way
+refused; [activation](#activate-a-restored-cut) is the only way
 to continue it.
 
 ### Passive copy of a settled SQLite linked named consumer
@@ -658,7 +662,7 @@ corrupt, or invalid CAS entries, pending, failed, or held work, crossed
 history, and a second rekey are refused. After an ambiguous copy
 acknowledgement, inspect the loaded database's status before taking further
 action. The staged copy admits no resume or external replay until it is
-[activated](#activate-a-restored-json-object-cut) under its expected
+[activated](#activate-a-restored-cut) under its expected
 incarnation.
 
 ### Passive validation of settled scalar cutoffs
@@ -718,7 +722,7 @@ file. Keep the CAS immutable and retained through validation. The dump does
 not include CAS bytes, and a missing or corrupt object refuses validation.
 The load keeps the original incarnation and remains inactive. Neither the
 source nor the loaded copy can run more tasks until the copy is
-[deliberately activated](#activate-a-restored-json-object-cut).
+[deliberately activated](#activate-a-restored-cut).
 
 For SELECT-only validation of configured, linked, or named PostgreSQL JSON
 copies, grant the reviewed login `CONNECT` to the copy, `USAGE` on
@@ -815,21 +819,22 @@ to the original deployment. `recovery-activate` and `resume` refuse the copy.
 An accepted continuation establishes a native outcome; it does not attest
 that an external operation finished or that a prior process stopped.
 
-## Activate a restored JSON object cut
+## Activate a restored cut
 
-A restored local JSON object cut can be activated deliberately to run its
-queued work. This covers unconfigured managed JSON (and trusted pickle on
-SQLite), configured JSON, and stock named-output graphs, configured or not,
-on SQLite and dedicated Unix-socket PostgreSQL. Every task must be accepted,
+A restored cut can be activated deliberately to run its queued work. This
+covers unconfigured managed JSON, configured scalar graphs, configured JSON,
+trusted pickle v1 and packaged custom codec graphs, and stock named-output
+graphs, configured or not, on SQLite and dedicated Unix-socket PostgreSQL
+(including objects in a versioned S3 bucket). Every task must be accepted,
 cancelled before dispatch, or queued and never dispatched, as described in
 the passive sections above. First fence the source, copy or load it, and
-validate the inactive copy with the original CAS:
+validate the inactive copy with the original object store:
 
 ```sh
 # SQLite: the copy keeps the original inactive incarnation.
 flow recovery-activate --db retained.sqlite --expect-incarnation "$old" \
   --artifact-root /absolute/private/cas
-# PostgreSQL configured or managed JSON: the DSN selects the loaded database.
+# PostgreSQL configured or managed objects: the DSN selects the loaded database.
 flow recovery-activate --postgres --expect-incarnation "$old" \
   --artifact-root /absolute/private/cas
 # PostgreSQL unconfigured named JSON: activate the staged recovery-copy.
@@ -837,6 +842,11 @@ flow recovery-activate --postgres --expect-incarnation "$fresh" \
   --artifact-root /absolute/private/cas
 flow recovery-status --db retained.sqlite   # or --postgres
 ```
+
+A configured scalar graph has no managed objects; omit `--artifact-root`.
+Recovery verifies pickle and custom codec objects by digest only. It never
+decodes them or imports the codec package; `flow resume` checks the pinned
+codec origin before it decodes anything.
 
 Under the deployment lock, activation rechecks the retained history and
 verifies every accepted object reference by its digest, including unselected
@@ -853,20 +863,63 @@ under an earlier incarnation is refused as stale. Keep old runners stopped and
 isolated anyway; activation does not prove that a previous process has exited.
 
 Continue with `flow resume` and the exact source, `--yaml` manifest when
-applicable, and the same `--artifact-root`. For a configured graph, supply a
-replacement placement with `expected_revision` set to the retained revision.
-Only the queued tasks run. They read the retained accepted objects and
-register new workers under the fresh incarnation. Accepted producers do not
-run again, and the source database stays fenced.
+applicable, and the same `--artifact-root` or `--object-store`. For a
+configured graph, supply a replacement placement with `expected_revision` set
+to the retained revision. Only the queued tasks run. They read the retained
+accepted objects and register new workers under the fresh incarnation.
+Accepted producers do not run again, and the source database stays fenced.
 
-An activated PostgreSQL named JSON copy spans several incarnations. Its
-recovery commands read it only while it is active; a further restore of that
-copy is refused.
+### Restore an activated copy again
 
-Linked targets, scalar cutoff graphs, ordered sensor copies, owner-attested
-capture, manual orders polls and campaign copies remain passive-only.
-Trusted pickle and custom codecs have no PostgreSQL recovery route, and
-managed S3 objects are outside this runbook.
+An activated copy is an ordinary source. Fence it with `recovery-deactivate`
+under its current incarnation, then copy (SQLite) or dump and load
+(PostgreSQL) it as above. The new copy is inactive under that same
+incarnation. Validate and activate it with that incarnation; do not stage a
+PostgreSQL named copy again. Validation reads the history across every
+recorded incarnation, with each attempt and worker attributed to the one that
+admitted it. Activation records yet another fresh incarnation, and `resume`
+runs only work that was never dispatched.
+
+### Restore objects held in a versioned S3 bucket
+
+For a PostgreSQL run that used `--object-store`, the accepted references pin
+exact bucket versions instead of local CAS blobs. Deactivate, dump and load the
+database as above, then pass the run's store configuration instead of an
+artifact root:
+
+```sh
+flow recovery-validate --postgres --expect-incarnation "$old" \
+  --object-store /absolute/private/object-store.json
+flow recovery-activate --postgres --expect-incarnation "$old" \
+  --object-store /absolute/private/object-store.json
+flow resume dag.py --postgres --object-store /absolute/private/object-store.json \
+  --placement replacement.json
+```
+
+Validation and activation read every retained reference at its exact pinned
+version and check its length and digest. A bucket without that version, an
+unreachable or denied store, an artifact root instead of the store, or no store
+at all refuses and changes nothing. Keep bucket versioning enabled and do not
+delete the referenced versions during recovery. The SDK equivalents take
+`object_store=PATH` on `recovery_validate` and `recovery_activate`.
+
+### Routes that stay passive
+
+These copies validate retained history but refuse `recovery-activate`:
+
+- **Scalar cutoff graphs** (PostgreSQL). A settled cut has no runnable work:
+  each task is accepted, cancelled before dispatch, or past its absolute
+  cutoff. An absolute deadline is never renewed by a restart or restore, so
+  expired work must not become runnable on another server's clock.
+- **Settled scalar checkpoints and linked JSON targets.** These routes accept
+  only fully settled cuts, so there is nothing left to run. A checkpoint
+  graph whose continuation is still waiting, or a linked target with queued
+  work, has no restore route; continue it on the original database.
+- **Ordered sensor copies, owner-attested capture, manual orders polls and
+  campaign copies.** Their copies retain capture cursors, consumption
+  reservations, recovery holds or owner attestations. A copy must not
+  advance or resolve those under a new identity, so these copies are for
+  inspection and validation only.
 
 ## Artifacts and continuation
 
@@ -903,6 +956,7 @@ python3 -B tests/installed/ordinary_postgres_linked_json_recovery.py /absolute/p
 python3 -B tests/installed/ordinary_postgres_named_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
+python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl --postgres --s3 --image postgres:16.4
 python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4 --yaml --placed
@@ -910,6 +964,14 @@ python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --r
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker --postgres
 ```
+
+The restore-activation journey also restores every activated copy a second
+time. With `--stale-fence-probe`, it runs a native probe against the activated
+copy. On SQLite the probe is the `flow-store` library test executable. On
+PostgreSQL it is the `local_preview_postgres` executable. The probe presents
+each original worker registration and checks that it is refused (stale on the
+copy, inactive on the fenced source). The `--s3` lanes need Docker with the
+cached MinIO image.
 
 The paused-worker lane stops the installed native coordinator with `SIGSTOP`
 while its body runs and lets the claim expire. A second `flow resume` then

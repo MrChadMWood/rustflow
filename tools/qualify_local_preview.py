@@ -323,7 +323,7 @@ NATIVE = (
                 test_args="--exact",
             ),
             pg_test(
-                "preview-configured-scalar-restore-refusal",
+                "preview-configured-scalar-restore",
                 "local_preview_postgres configured_placement::configured_placement_rollback_cas_and_claim_race",
                 databases=(("PREVIEW_PLACEMENT", "preview_scalar_placement"),),
                 test_args="--exact",

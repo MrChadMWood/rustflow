@@ -342,7 +342,10 @@ def race_placed_resume(case):
 
 
 def check_placed(pg, *, yaml=False):
-    case = Case(pg, "checkpoint_placed", delay=6000, budget=None, placed=True, yaml=yaml)
+    # The early replacement below must resume before the checkpoint comes due.
+    # The original run with its lost acknowledgement takes about six seconds
+    # here, so a six-second delay could expire first; leave ample margin.
+    case = Case(pg, "checkpoint_placed", delay=20000, budget=None, placed=True, yaml=yaml)
 
     def place(*slots, expected=None):
         policy = {"profiles": {name: {"capabilities": ["checkpoint"]} for name in slots},

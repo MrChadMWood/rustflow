@@ -22,6 +22,8 @@ mod preprovision;
 #[cfg(target_os = "linux")]
 mod recovery;
 #[cfg(target_os = "linux")]
+pub use recovery::RetainedObjects;
+#[cfg(target_os = "linux")]
 pub(super) use recovery::{
     read_passive_named_ancestry_at, validate_inactive_named_link_metadata,
     validate_inactive_placed_named_metadata,

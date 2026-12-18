@@ -473,11 +473,12 @@ If a required object is missing, use
 with `--postgres`, the original CAS root, and an independent exact backup.
 Restore reads the accepted JSON reference and codec without the source or
 placement file. It does not change SQL history or overwrite occupied corrupt
-bytes. Restore and passive copy support configured built-in JSON only; they
-refuse pickle and custom objects. Settled configured JSON also supports
+bytes. Byte restore supports configured built-in JSON only; it refuses pickle
+and custom objects. Settled configured JSON, trusted pickle and custom codec
+cuts also support
 [passive validation of an offline database load](ordinary-recovery.md#passive-validation-of-configured-postgresql-json).
 A validated load can be
-[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut)
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-cut)
 to run its never-dispatched tasks. This configured route excludes linked
 execution and shared storage other than the versioned S3 store below.
 
@@ -531,7 +532,10 @@ per-slot interpreters, `retain_offline`, exact placement replacement and the
 fixed one-retry policy. The runner refuses, before writing state and with a
 diagnostic that starts `--object-store supports`, named outputs, raw byte artifacts, keyed, mapped, monthly or deferred graphs,
 owned domains, `--max-attempts`, `--config`, `--expect-incarnation`, linked
-reruns, `artifact-restore` and passive recovery copies.
+reruns, `artifact-restore` and `recovery-copy`. A fenced database can be
+dumped, loaded, validated and
+[activated with `--object-store`](ordinary-recovery.md#restore-objects-held-in-a-versioned-s3-bucket)
+under a fresh incarnation.
 
 Failures are closed and never accepted. The runner prints
 `flow-local: object store <operation> refused: <CODE>` and either refuses

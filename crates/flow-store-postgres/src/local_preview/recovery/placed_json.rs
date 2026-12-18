@@ -1,6 +1,7 @@
-//! Proof of a stock local-CAS JSON cut, with or without configured placement.
-//! The cut may be retained passively or deliberately activated; queued work
-//! has never been dispatched and runs only under a fresh incarnation.
+//! Proof of a stock local-CAS JSON cut, with or without configured placement,
+//! or of a configured scalar cut. The cut may be retained passively or
+//! deliberately activated; queued work has never been dispatched and runs only
+//! under a fresh incarnation.
 
 use super::*;
 use flow_core::worker_policy::prebound::check_accepted;
@@ -10,8 +11,13 @@ pub(super) fn validate_settled(
     deployment: &Deployment,
     head: Option<i64>,
 ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
-    let plan = ordinary_object::read(tx, deployment)?.ok_or(Error::UnsupportedFormat)?;
-    if !plan.local_cas() || has_link(tx)? {
+    // A configured graph without managed objects keeps only scalar results.
+    let plan = match ordinary_object::read(tx, deployment)? {
+        Some(plan) if plan.local_cas() || plan.configured_s3() => Some(plan),
+        None if head.is_some() && !ordinary_object::exists(tx)? => None,
+        _ => return Err(Error::UnsupportedFormat),
+    };
+    if has_link(tx)? {
         return Err(Error::UnsupportedFormat);
     }
     let placed = head.is_some();
@@ -28,20 +34,45 @@ pub(super) fn validate_settled(
     restore::validate_task_history(tx, deployment)?;
     // The preview projection validates the closed graph, the canonical
     // bundles and the fixed retry's exact stored timing and successor epoch.
-    let tasks = read_tasks_with_objects(tx, deployment, None, Some(&plan))?;
+    let tasks = read_tasks_with_objects(tx, deployment, None, plan.as_ref())?;
+    validate(!tasks.is_empty())?;
     if let Some(head) = head {
         let names = tasks.iter().map(|task| task.name.clone()).collect();
-        validate_admissions(tx, &names, &plan.revision, head)?;
+        let graph_revision = match &plan {
+            Some(plan) => plan.revision.clone(),
+            None => {
+                let revisions = tx.query(
+                    "SELECT DISTINCT revision FROM flow_native_v1.invocation LIMIT 2",
+                    &[],
+                )?;
+                let [revision] = revisions.as_slice() else {
+                    return Err(Error::Invariant);
+                };
+                revision.try_get(0)?
+            }
+        };
+        validate_admissions(tx, &names, &graph_revision, head)?;
     }
     let mut references = BTreeMap::new();
     for task in tasks {
         match task.state {
             TaskState::ObjectSucceeded { bundle, .. } => {
-                let reference = bundle::local_return(&bundle).ok_or(Error::Invariant)?;
+                // The retained plan fixes where every accepted object lives.
+                let reference = if plan.as_ref().is_some_and(|plan| plan.configured_s3()) {
+                    bundle::s3_return(&bundle)
+                } else {
+                    bundle::local_return(&bundle)
+                }
+                .ok_or(Error::Invariant)?;
                 remember(&mut references, reference.clone())?;
             }
-            TaskState::Succeeded { .. }
-            | TaskState::Failed { .. }
+            TaskState::Succeeded { bundle, .. } => {
+                // Opted-in local bytes of a configured scalar result.
+                if let Some(reference) = preview_artifact(&bundle) {
+                    remember(&mut references, reference.clone())?;
+                }
+            }
+            TaskState::Failed { .. }
             | TaskState::ObjectFailed { .. }
             | TaskState::Cancelled
             | TaskState::Queued => {}

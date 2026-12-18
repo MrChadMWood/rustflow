@@ -50,7 +50,7 @@ pub(super) fn read(
     deployment: &Deployment,
     active: bool,
 ) -> Result<Cut, Error> {
-    let (origin, single) = history_origin(tx, deployment, active)?;
+    let (origin, single) = history_origin(tx, deployment, active, true)?;
     read_cut(
         tx,
         origin,
@@ -61,14 +61,15 @@ pub(super) fn read(
     )
 }
 
-/// A passive configured load keeps its original incarnation and is never rekeyed.
+/// A passive configured load keeps its original incarnation and is never
+/// staged; only a deliberate activation gives it a fresh one.
 pub(super) fn read_placed(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     head: i64,
     active: bool,
 ) -> Result<Cut, Error> {
-    let (origin, single) = history_origin(tx, deployment, active)?;
+    let (origin, single) = history_origin(tx, deployment, active, false)?;
     validate(origin == *deployment)?;
     read_cut(tx, origin, single, NamedHistory::Placed { head })
 }
@@ -77,10 +78,14 @@ fn history_origin(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     active: bool,
+    stageable: bool,
 ) -> Result<(Deployment, bool), Error> {
-    // A staged passive copy has a fresh inactive identity with no workers of
-    // its own. Any other multi-incarnation history must follow a deliberate
-    // activation, so it is read only while that activation is current.
+    // A staged passive copy of an unconfigured cut has a fresh inactive
+    // identity with no workers of its own. Any other multi-incarnation
+    // history follows a deliberate activation. It stays readable after that
+    // activation is fenced again, so a restore of an activated copy is
+    // another inactive copy under the incarnation it was fenced at. Every
+    // admission remains attributed to the recorded incarnation that made it.
     let (recorded, staged): (i64, bool) = {
         let row = tx.query_one(
             "SELECT (SELECT count(*) FROM flow_native_v1.deployment_incarnation),
@@ -89,10 +94,27 @@ fn history_origin(
         )?;
         (row.try_get(0)?, row.try_get(1)?)
     };
-    if recorded == 1 || (recorded == 2 && !active && staged) {
+    if recorded == 1 || (stageable && recorded == 2 && !active && staged) {
         return Ok((passive_origin(tx, deployment, active)?, true));
     }
-    validate(active)?;
+    // A deliberate activation always follows accepted work admitted under an
+    // earlier incarnation. A recorded identity with no such history is not
+    // an activation. Without a physical binding, an inactive load whose
+    // current identity admitted nothing must not also carry another unused
+    // identity: that is the shape of a staged copy with a foreign record.
+    validate(
+        tx.query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.attempt a
+                    JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+                    WHERE w.deployment <> $1)
+                AND ($2 OR EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE deployment = $1)
+                    OR NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation i
+                        WHERE i.id <> $1 AND NOT EXISTS (
+                            SELECT 1 FROM flow_native_v1.worker w WHERE w.deployment = i.id)))",
+            &[&deployment.incarnation, &active],
+        )?
+        .try_get(0)?,
+    )?;
     Ok((deployment.clone(), false))
 }
 
@@ -161,10 +183,11 @@ fn read_cut(
             && (failed_consumer.is_none() || accepted_tasks.len() == tasks.len()),
     )?;
     let rows = tx.query(
-        "SELECT c.commit_id, a.deadline_ms, o.pending
+        "SELECT c.commit_id, a.deadline_ms, o.pending, a.id, a.worker, w.deployment
          FROM flow_native_v1.acceptance c
          JOIN flow_native_v1.outcome_outbox o USING (commit_id)
          JOIN flow_native_v1.attempt a ON a.id = c.attempt
+         JOIN flow_native_v1.worker w ON w.incarnation = a.worker
          WHERE o.history_batch IS NULL ORDER BY c.task LIMIT $1",
         &[&(tasks.len() as i64 + 1)],
     )?;
@@ -199,6 +222,13 @@ fn read_cut(
             _ => return Err(Rejection::Conflict.into()),
         };
         let fence = &receipt.completion.fence.deployment;
+        // The receipt's own fence must name the stored attempt, its worker and
+        // the incarnation that worker was registered under.
+        validate(
+            receipt.completion.fence.attempt == row.try_get::<_, &str>(3)?
+                && receipt.completion.fence.worker_incarnation == row.try_get::<_, &str>(4)?
+                && fence.incarnation == row.try_get::<_, &str>(5)?,
+        )?;
         validate(
             receipt.completion.fence.invocation.task == task.name
                 && if single {

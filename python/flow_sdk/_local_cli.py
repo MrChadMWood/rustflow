@@ -142,6 +142,7 @@ def _recover(options):
         options.db,
         postgres=options.postgres,
         artifact_root=options.artifact_root,
+        object_store=options.object_store,
     )
 
 
@@ -887,6 +888,11 @@ def main(argv=None):
                 "--artifact-root",
                 metavar="ABS",
                 help="absolute path to the retained artifact store",
+            )
+        if verb in ("recovery-validate", "recovery-activate"):
+            recovery.add_argument(
+                "--object-store", metavar="FILE", type=os.path.abspath,
+                help="PostgreSQL only: versioned S3 store configuration holding the objects",
             )
     mapped = commands.add_parser(
         "mapped", help="inspect mapped inputs or operate an owner-approved SQLite projection",

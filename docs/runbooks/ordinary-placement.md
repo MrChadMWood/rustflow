@@ -706,7 +706,7 @@ fixed-delay retry; configured SQLite JSON also supports extended policies.
 Settled SQLite JSON and trusted pickle placement support
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects);
 a validated copy whose remaining tasks were never dispatched can be
-[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut)
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-cut)
 and resumed with a replacement placement.
 [Source-free per-task cancellation](ordinary-cancel.md#configured-built-in-json-tasks)
 also applies to configured JSON on SQLite and dedicated local PostgreSQL;

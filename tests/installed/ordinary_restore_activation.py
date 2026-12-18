@@ -1,15 +1,18 @@
-"""Restore a JSON object cut inactive, verify it, activate a fresh incarnation and run new work.
+"""Restore an object or scalar cut inactive, verify it, activate a fresh incarnation and run new work.
 
-Each lane leaves a never-dispatched consumer queued behind an accepted JSON
+Each lane leaves a never-dispatched consumer queued behind an accepted
 producer, fences the source, restores an inactive copy without authoring
 files, and verifies retained receipts, history and exact object bytes by
 digest. Missing or corrupt bytes refuse validation and activation. A
 deliberate activation installs a fresh incarnation; original workers stay
-fenced. Resume then runs only the queued consumer, which reads the retained
-producer object under the new authority. Lanes cover unconfigured managed
-JSON, configured JSON, configured stock named fanout and an unconfigured
-stock named pair, on SQLite or (with --postgres) a private PostgreSQL 16
-server over a Unix socket using an offline dump and load.
+fenced (checked by an optional native stale-fence probe). Resume then runs
+only the queued consumer, which reads the retained producer object under the
+new authority. The activated copy is then fenced and restored again: the
+second copy validates its multi-incarnation history, activates under another
+fresh incarnation and runs nothing. Lanes cover unconfigured managed JSON,
+configured JSON, configured trusted pickle and packaged custom codecs, a
+configured scalar graph, configured stock named fanout and an unconfigured stock named pair, on SQLite or (with --postgres) a private
+PostgreSQL 16 server over a Unix socket using an offline dump and load.
 """
 
 import argparse
@@ -20,10 +23,12 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from local_preview import ROOT, command, require
+from minio_fixture import MINIO_IMAGE, Minio, store_config
+from ordinary_objects import CUSTOM, PIP, PROJECT, fixture_wheel
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects, install
 from postgres_preview import Journey
@@ -49,6 +54,44 @@ def count(batch):
     # The retained object, not a recomputation from today's seed.
     assert batch == {"rows": ["ready", 1.25, False, None], "seed": "original"}
     return len(batch["rows"])
+"""
+PICKLE_DAG = HEADER + """
+@task(output_codec="pickle")
+def produce():
+    record("produce")
+    seed = Path("seed").read_text(encoding="utf-8")
+    return (frozenset({seed}), b"\\x00\\xff", {4: [None, False]})
+
+@task(inputs={"batch": "produce"})
+def count(batch):
+    record("count")
+    assert batch == (frozenset({"original"}), b"\\x00\\xff", {4: [None, False]})
+    return 4
+"""
+CUSTOM_DAG = HEADER + f"""
+@task(output_codec={CUSTOM!r})
+def produce():
+    from {PROJECT}.model import Point
+    record("produce")
+    return Point(4, Path("seed").read_text(encoding="utf-8"))
+
+@task(inputs={{"batch": "produce"}})
+def count(batch):
+    from {PROJECT}.model import Point
+    record("count")
+    assert type(batch) is Point and batch.x == 4 and batch.y == "original"
+    return batch.x
+"""
+SCALAR_DAG = HEADER + """
+@task()
+def produce():
+    record("produce")
+    return len(Path("seed").read_text(encoding="utf-8"))
+
+@task(after=["produce"])
+def count():
+    record("count")
+    return 4
 """
 NAMED_DAG = HEADER + """
 @task(outputs={"left": {"id": "json", "max_bytes": 64}, "right": {"id": "json", "max_bytes": 64}})
@@ -90,6 +133,12 @@ LANES = {
     "managed_json": (OBJECT_DAG, ["--workers", "1", "--max-attempts", "1"], None,
                      ["count"], [], {"count": 4}),
     "placed_json": (OBJECT_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "placed_scalar": (SCALAR_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "placed_pickle": (PICKLE_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "placed_custom": (CUSTOM_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    # PostgreSQL with --s3: accepted objects live in a versioned bucket.
+    "s3_placed_json": (OBJECT_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "s3_placed_pickle": (PICKLE_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
     "placed_named": (NAMED_DAG, [], NAMED_ROUTES, ["right_sum"], ["left_sum"],
                      {"left_sum": 19, "right_sum": 46}),
     "named_pair": (NAMED_DAG, ["--workers", "1", "--max-attempts", "1"], None,
@@ -100,8 +149,8 @@ LANES = {
 class Backend:
     """SQLite files or databases on one private PostgreSQL server."""
 
-    def __init__(self, root, flow, env, pg):
-        self.root, self.flow, self.env, self.pg = root, flow, env, pg
+    def __init__(self, root, flow, env, pg, minio=None):
+        self.root, self.flow, self.env, self.pg, self.minio = root, flow, env, pg, minio
 
     def name(self, lane, role):
         return f"{lane}_{role}" if self.pg else self.root / lane / f"{role}.sqlite"
@@ -176,7 +225,26 @@ def objects(report):
     require(produce["status"] == "succeeded", "producer was not accepted")
     if "object" in produce:
         return {"result": produce["object"]["artifact"]}
-    return {slot: ref["artifact"] for slot, ref in produce["named_outputs"].items()}
+    if "named_outputs" in produce:
+        return {slot: ref["artifact"] for slot, ref in produce["named_outputs"].items()}
+    return {}  # A scalar producer retains only its inline receipt.
+
+
+BUCKET, EMPTY_BUCKET = "rf-restore", "rf-restore-empty"
+
+
+def s3_version(minio, ref):
+    """The exact bucket version a retained reference pins, checked by digest."""
+    require(ref["backend"] == "s3" and ref["bucket"] == BUCKET and ref["version_id"],
+            "reference does not pin an exact bucket version")
+    workspace = ref["workspace_id"].rsplit(":", 1)[1]
+    digest = ref["blob_digest"].removeprefix("sha256:")
+    _, headers, body = minio.get(BUCKET, f"rustflow/artifacts/{workspace}/blob-{digest}",
+                                 ref["version_id"])
+    require(headers.get("x-amz-version-id") == ref["version_id"]
+            and hashlib.sha256(body).hexdigest() == digest and str(len(body)) == ref["byte_count"],
+            "bucket version does not hold the exact referenced bytes")
+    return body
 
 
 def blob(cas, ref):
@@ -208,7 +276,16 @@ def check_lane(backend, lane, probe):
     source, target = backend.name(lane, "source"), backend.name(lane, "target")
     for db in (source, target):
         backend.create(db)
-    flow, storage, artifact = backend.flow, backend.storage, ["--artifact-root", cas]
+    flow, storage = backend.flow, backend.storage
+    # A configured scalar graph keeps inline receipts and takes no artifact root.
+    artifact = [] if lane == "placed_scalar" else ["--artifact-root", cas]
+    s3 = lane.startswith("s3_")
+    if s3:
+        config = store_config(cwd / "object-store.json", backend.minio.endpoint, BUCKET,
+                              backend.minio.user, backend.minio.password)
+        empty = store_config(cwd / "empty-store.json", backend.minio.endpoint, EMPTY_BUCKET,
+                             backend.minio.user, backend.minio.password)
+        artifact = ["--object-store", config]
 
     def recovery(verb, db, expected=None, *extra, code=0):
         args = [flow, f"recovery-{verb}", *storage(db)]
@@ -223,8 +300,9 @@ def check_lane(backend, lane, probe):
     def inspect(db):
         return json.loads(backend.run(f"{lane}: inspect", [flow, "inspect", *storage(db)], cwd, db))
 
-    def resume(db, *, code):
-        out = backend.run(f"{lane}: resume", [flow, "resume", dag, *storage(db), *artifact, *placed],
+    def resume(db, *, code, placement_args=None):
+        options = placed if placement_args is None else placement_args
+        out = backend.run(f"{lane}: resume", [flow, "resume", dag, *storage(db), *artifact, *options],
                           cwd, db, code=code)
         return json.loads(out) if code != 2 else require(not out.strip(), "refused resume emitted a report")
 
@@ -238,8 +316,9 @@ def check_lane(backend, lane, probe):
     for task in accepted:
         require(report["tasks"][task]["value"] == values[task], f"{lane}: {task} not accepted")
     refs = objects(report)
-    blobs = {slot: blob(cas, ref) for slot, ref in refs.items()}
+    blobs = {} if s3 else {slot: blob(cas, ref) for slot, ref in refs.items()}
     payload = {slot: path.read_bytes() for slot, path in blobs.items()}
+    versions = {slot: s3_version(backend.minio, ref) for slot, ref in refs.items()} if s3 else {}
     effects = {"produce": 1, **{task: 1 for task in accepted}}
     check_effects(cwd, effects)
 
@@ -271,7 +350,8 @@ def check_lane(backend, lane, probe):
     expected = old
     if backend.pg:
         copy_postgres(backend.pg, source, target)
-        recovery("validate", target, old, code=2)  # Objects need the exact CAS bytes.
+        if artifact:
+            recovery("validate", target, old, code=2)  # Objects need the exact CAS bytes.
         if lane == "named_pair":
             # The rekeyed passive copy gets its own inactive identity first.
             staged = recovery("copy", target, old, *artifact)
@@ -279,8 +359,9 @@ def check_lane(backend, lane, probe):
                     and staged["source_incarnation"] == old, f"{lane}: staging did not rekey")
             expected = staged["incarnation"]
     else:
-        recovery("copy", source, old, "--target-db", target, code=2)
-        require(not target.exists(), f"{lane}: copy without the object bytes was published")
+        if artifact:
+            recovery("copy", source, old, "--target-db", target, code=2)
+            require(not target.exists(), f"{lane}: copy without the object bytes was published")
         require(recovery("copy", source, old, "--target-db", target, *artifact) == inactive,
                 f"{lane}: copy did not keep the original inactive authority")
     copied = {**inactive, "incarnation": expected}
@@ -311,6 +392,21 @@ def check_lane(backend, lane, probe):
                     path.unlink()
         finally:
             aside.rename(path)
+    if s3:
+        # Each exact version is read from the configured bucket: a store
+        # without it, a local artifact root or no store at all refuses.
+        for wrong in (["--object-store", empty], ["--artifact-root", cas], []):
+            for verb in ("validate", "activate"):
+                recovery(verb, target, expected, *wrong, code=2)
+                unchanged("a store without the retained versions changed the copy")
+        require(not any(cas.rglob("blob-*")), f"{lane}: S3 objects were written locally")
+    elif backend.pg and blobs:
+        # A local-CAS cut never reads a bucket, even one that is configured.
+        bucket = store_config(cwd / "unrelated-store.json", "http://127.0.0.1:9", BUCKET,
+                              "rf-unused", "RF_UNUSED_" + "0" * 24)
+        for verb in ("validate", "activate"):
+            recovery(verb, target, expected, "--object-store", bucket, code=2)
+            unchanged("an object store for a local cut changed the copy")
     recovery("activate", target, different, *artifact, code=2)
     unchanged("a wrong expected incarnation changed the copy")
     for path in offline.iterdir():
@@ -330,7 +426,10 @@ def check_lane(backend, lane, probe):
         require(backend.facts(target) == original_facts,
                 f"{lane}: activation rewrote receipts, attempts or original workers")
         if probe:
-            fence_probe(backend, probe, target, active, sorted(original_workers), queued_ids[queued[0]])
+            fence_probe(backend, probe, source, target, active, sorted(original_workers),
+                        queued_ids[queued[0]])
+            require(inspect(target) == original_view and backend.facts(target) == original_facts,
+                    f"{lane}: the stale-fence probe changed the activated copy")
 
         # New work: the producer must not run again (today's seed differs).
         seed.write_text("changed", encoding="utf-8")
@@ -356,16 +455,89 @@ def check_lane(backend, lane, probe):
                     and row[4] not in original_workers for row in new_attempts),
             f"{lane}: new work was not admitted to fresh workers under the fresh incarnation")
     require(recovery("status", target) == fresh, f"{lane}: status changed after new work")
-    require(all(path.read_bytes() == payload[slot] for slot, path in blobs.items()),
+    require(all(path.read_bytes() == payload[slot] for slot, path in blobs.items())
+            and all(s3_version(backend.minio, refs[slot]) == data for slot, data in versions.items()),
             f"{lane}: recovery or new work changed retained bytes")
     require(recovery("status", source) == inactive and backend.snapshot(source) == source_before,
             f"{lane}: the original source changed after cutover")
     resume(source, code=2)
+    if routes:
+        # The first resume installed the replacement as the next policy revision.
+        p3 = cwd / "second-replacement.json"
+        p3.write_text(json.dumps(placement(routes, False, revision=2)), encoding="utf-8")
+        placed[:] = ["--placement", p3]
+    second = restore_activated(backend, lane, cwd, recovery, inspect, resume, target, fresh,
+                               {old, expected}, artifact, values, refs, effects, blobs, payload)
     print(f"{lane}: restored inactive copy activated {old[:8]}.. -> {fresh['incarnation'][:8]}.. "
-          f"and ran {', '.join(queued)} on retained objects", flush=True)
+          f"and ran {', '.join(queued)} on retained objects; its own restore activated "
+          f"{second[:8]}..", flush=True)
 
 
-def fence_probe(backend, probe, target, active, workers, queued):
+def restore_activated(backend, lane, cwd, recovery, inspect, resume, target, fresh, earlier,
+                      artifact, values, refs, effects, blobs, payload):
+    """Restore the activated copy again: another inactive copy, then a further fresh incarnation."""
+    current = fresh["incarnation"]
+    inactive = {**fresh, "active": False}
+    second = backend.name(lane, "second")
+    backend.create(second)
+    require(recovery("deactivate", target, current) == inactive,
+            f"{lane}: the activated copy was not fenced")
+    fenced = backend.snapshot(target)
+    view, facts = inspect(target), backend.facts(target)
+    if backend.pg:
+        copy_postgres(backend.pg, target, second)
+    else:
+        require(recovery("copy", target, current, "--target-db", second, *artifact) == inactive,
+                f"{lane}: the activated copy did not restore under its fenced incarnation")
+    require(recovery("status", second) == inactive, f"{lane}: the second restore is not inactive")
+    require(recovery("validate", second, current, *artifact) == inactive,
+            f"{lane}: the second restore did not validate")
+    require(inspect(second) == view and backend.facts(second) == facts,
+            f"{lane}: the second restore changed retained history")
+    resume(second, code=2)
+    with backend.isolate(target):
+        again = recovery("activate", second, current, *artifact)
+        require(again["active"] and again["incarnation"] not in {*earlier, current},
+                f"{lane}: the second activation reused an incarnation")
+        finished = resume(second, code=0)
+    for task, value in values.items():
+        require(finished["tasks"][task]["value"] == value, f"{lane}: {task} changed")
+    require(finished["tasks"] == view["tasks"] and objects(finished) == refs,
+            f"{lane}: the second activation ran or changed accepted work")
+    check_effects(cwd, effects)
+    after = backend.facts(second)
+    require(after["attempts"] == facts["attempts"] and after["receipts"] == facts["receipts"],
+            f"{lane}: the second activation dispatched work")
+    require(all(path.read_bytes() == payload[slot] for slot, path in blobs.items()),
+            f"{lane}: the second restore changed retained bytes")
+    require(recovery("status", target) == inactive and backend.snapshot(target) == fenced,
+            f"{lane}: the fenced activated copy changed")
+    resume(target, code=2)
+    return again["incarnation"]
+
+
+def fence_probe(backend, probe, source, target, active, workers, queued):
+    if not backend.pg:
+        output = command(
+            "native original-worker refusal on the activated SQLite copy",
+            [probe, "--ignored", "--exact", "--nocapture", "--test-threads=1",
+             "native_task::preview_recovery::tests::activated_sqlite_copy_refuses_original_workers"],
+            backend.root,
+            {
+                **backend.env,
+                "RUSTFLOW_TEST_I_SOURCE": str(source),
+                "RUSTFLOW_TEST_I_TARGET": str(target),
+                "RUSTFLOW_TEST_I_ORIGINAL": json.dumps(
+                    {"namespace": active["namespace"], "incarnation": active["incarnation"]}),
+                "RUSTFLOW_TEST_I_WORKERS": json.dumps(workers),
+                "RUSTFLOW_TEST_I_QUEUED": json.dumps(queued),
+            },
+        )
+        marker = "Original workers refused on activated SQLite copy:"
+        lines = [line for line in output.splitlines() if marker in line]
+        require(lines, "native SQLite probe did not run")
+        print(lines[0], flush=True)
+        return
     env = backend.pg.flow_env(target)
     output = backend.pg.command(
         "native original-worker refusal on the activated copy",
@@ -387,23 +559,40 @@ def fence_probe(backend, probe, target, active, workers, queued):
     print(lines[0], flush=True)
 
 
+def install_codec(root, flow, env):
+    """Install the packaged custom codec fixture beside the preview wheel."""
+    fixture = fixture_wheel(root)
+    command("offline codec fixture install",
+            [flow.with_name("python"), *PIP, "install", "--no-index", fixture], root, env)
+    fixture.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--postgres", action="store_true")
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     parser.add_argument("--lane", action="append", choices=sorted(LANES))
+    parser.add_argument("--s3", action="store_true",
+                        help="with --postgres, run the versioned S3 object-store lanes")
+    parser.add_argument("--minio-image", default=MINIO_IMAGE)
     parser.add_argument("--stale-fence-probe", type=Path,
-                        help="flow-store-postgres local_preview_postgres test executable")
+                        help="flow-store-postgres local_preview_postgres test executable, or "
+                             "without --postgres the flow-store library test executable")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use Linux CPython compatible with the stock wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing wheel outside the checkout")
-    if args.stale_fence_probe and not args.postgres:
-        parser.error("--stale-fence-probe requires --postgres")
-    lanes = args.lane or list(LANES)
+    probe = args.stale_fence_probe and args.stale_fence_probe.resolve(strict=True)
+    if args.s3 and not args.postgres:
+        parser.error("--s3 requires --postgres")
+    s3_lanes = [lane for lane in LANES if lane.startswith("s3_")]
+    lanes = args.lane or (s3_lanes if args.s3 else [l for l in LANES if l not in s3_lanes])
+    if any(lane in s3_lanes for lane in lanes) != args.s3 or (
+            args.s3 and not all(lane in s3_lanes for lane in lanes)):
+        parser.error("S3 lanes run only, and only, with --postgres --s3")
     with tempfile.TemporaryDirectory(prefix="rf-restore-activation-") as scratch:
         root = Path(scratch).resolve()
         require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
@@ -412,17 +601,25 @@ def main():
             require(docker, "PostgreSQL lanes need Docker with a cached image")
             journey = Journey(root, Path(docker).resolve())
             journey.install(wheel)
-            with journey.server(args.image) as version:
-                backend = Backend(root, journey.flow, journey.env, journey)
+            install_codec(root, journey.flow, journey.env)
+            with journey.server(args.image) as version, ExitStack() as stack:
+                minio = None
+                if args.s3:
+                    minio = stack.enter_context(Minio(root, docker, image=args.minio_image))
+                    journey.sentinels = (*journey.sentinels, minio.password)
+                    minio.make_bucket(BUCKET)
+                    minio.make_bucket(EMPTY_BUCKET)
+                backend = Backend(root, journey.flow, journey.env, journey, minio)
                 for lane in lanes:
-                    check_lane(backend, lane, args.stale_fence_probe)
+                    check_lane(backend, lane, probe)
             label = f"PostgreSQL (server_version_num={version})"
         else:
             env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
             flow, _ = install(root, wheel, env)
+            install_codec(root, flow, env)
             backend = Backend(root, flow, env, None)
             for lane in lanes:
-                check_lane(backend, lane, None)
+                check_lane(backend, lane, probe)
             label = "SQLite"
     print(f"PASS installed {label} inactive restore, verification, fresh activation and new work "
           f"({', '.join(lanes)}): {wheel}")

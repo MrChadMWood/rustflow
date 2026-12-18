@@ -1,8 +1,8 @@
-//! Installed recovery for dedicated preview databases. Unconfigured scalar
-//! graphs and stock local-CAS JSON cuts (configured or not) can be activated
-//! under a fresh incarnation. Linked JSON and scalar cutoff graphs support
-//! passive validation, and settled checkpoint, owned scalar and stock named
-//! JSON graphs passive rekey.
+//! Installed recovery for dedicated preview databases. Unconfigured and
+//! configured scalar graphs, stock local-CAS JSON cuts (configured or not) and
+//! stock named JSON cuts can be activated under a fresh incarnation. Linked
+//! JSON and scalar cutoff graphs support passive validation, and settled
+//! checkpoint and owned scalar graphs passive rekey.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -37,16 +37,27 @@ struct Preview {
     checkpoint: bool,
     named_json: bool,
     managed_json: bool,
-    objects: bool,
+    /// Accepted bytes live in a configured versioned S3 bucket, not the CAS.
+    s3: bool,
+}
+
+/// Where restore verification reads the retained object bytes: the trusted
+/// local CAS, or a trusted reader of the exact versions in the configured
+/// versioned bucket. Both check exact identity, length and digest; neither
+/// decodes an object.
+#[derive(Clone, Copy)]
+pub enum RetainedObjects<'a> {
+    Local(Option<&'a LocalArtifacts>),
+    VersionedS3(&'a dyn Fn(&ArtifactRef, u64, Instant) -> Result<(), flow_model::Error>),
 }
 
 impl Preview {
-    /// A stock local-CAS JSON cut, configured or not, whose activation needs
-    /// its complete object proof rather than the scalar recovery history.
+    /// A stock local-CAS JSON cut, configured or not, or a configured scalar
+    /// cut, whose activation needs its complete placement and object proof
+    /// rather than the unconfigured scalar recovery history.
     fn json_cut(&self) -> bool {
         self.managed_json
             || (self.placed.is_some()
-                && self.objects
                 && !(self.named_json
                     || self.checkpoint
                     || self.owned
@@ -80,9 +91,7 @@ impl Preview {
         } else if self.checkpoint {
             checkpoint_history::read(tx, &self.deployment, self.active)?;
             Ok(BTreeMap::new())
-        } else if self.json_cut() || self.placed.is_some() {
-            // A configured scalar cut is checked by the same reader, which
-            // refuses it because it retains no object proof.
+        } else if self.json_cut() {
             placed_json::validate_settled(tx, &self.deployment, self.placed)
         } else if self.cutoff {
             scalar_cutoff::validate_settled(tx, &self.deployment)?;
@@ -174,6 +183,15 @@ impl PostgresTasks {
         expected: &str,
         cas: Option<&LocalArtifacts>,
     ) -> Result<Deployment, Error> {
+        Self::validate_retained_restore(client, expected, RetainedObjects::Local(cas))
+    }
+
+    /// Validate an inactive copy whose objects are read from the given store.
+    pub fn validate_retained_restore(
+        client: &mut Client,
+        expected: &str,
+        objects: RetainedObjects<'_>,
+    ) -> Result<Deployment, Error> {
         validate(valid_key(expected))?;
         let mut tx = read_transaction(client)?;
         let copied = recovery_identity(&mut tx)?;
@@ -190,9 +208,9 @@ impl PostgresTasks {
         // It is not an activation grant and does not hold SQL open during CAS reads.
         if copied.placed.is_some() || copied.linked_json || copied.named_json || copied.managed_json
         {
-            verify_json_objects(&references, cas)?;
+            verify_retained(&references, copied.s3, objects)?;
         } else {
-            verify_objects(references, cas)?;
+            verify_objects(references, local_only(copied.s3, objects)?)?;
         }
         Ok(copied.deployment)
     }
@@ -207,13 +225,22 @@ impl PostgresTasks {
         expected: &str,
         cas: Option<&LocalArtifacts>,
     ) -> Result<Deployment, Error> {
+        Self::activate_retained_restore(client, expected, RetainedObjects::Local(cas))
+    }
+
+    /// Activate an inactive copy after verifying its objects in the given store.
+    pub fn activate_retained_restore(
+        client: &mut Client,
+        expected: &str,
+        objects: RetainedObjects<'_>,
+    ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
         if preview.json_cut() || preview.named_json {
             require_inactive(&preview.deployment, expected, preview.active)?;
             // Hold the deployment lock while proving the exact retained
             // bytes, so no native writer can change the cut being activated.
-            verify_json_objects(&preview.validate_history(&mut tx)?, cas)?;
+            verify_retained(&preview.validate_history(&mut tx)?, preview.s3, objects)?;
             let mut activated = preview;
             activated.deployment = rekey_preview(&mut tx, activated.deployment, true)?;
             activated.active = true;
@@ -230,7 +257,10 @@ impl PostgresTasks {
         require_inactive(&copied, expected, preview.active)?;
         // The deployment lock excludes native writers through commit. CAS
         // durability/immutability is a separate operator-owned boundary.
-        verify_objects(recovery_history(&mut tx, &copied, false)?, cas)?;
+        verify_objects(
+            recovery_history(&mut tx, &copied, false)?,
+            local_only(preview.s3, objects)?,
+        )?;
         let fresh = rekey_preview(&mut tx, copied, true)?;
         // Also exclude an accidental collision with a linked parent identity.
         rerun_target::read_validated_link(&mut tx)?;
@@ -354,20 +384,23 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
         || (named_json && (cutoff || checkpoint))
         || (head.owned_domains && (cutoff || checkpoint || named_json))
-        // Owned managed-object graphs and placed trusted pickle or custom
-        // local codecs have no exercised passive copy route.
+        // Owned managed-object graphs have no exercised passive copy route.
+        // Trusted pickle and packaged custom codecs are verified by digest
+        // like JSON; recovery never decodes or imports them.
         || (head.owned_domains && ordinary_object::exists(tx)?)
-        || ordinary_object::has_trusted_local_codecs(tx, &deployment)?
-        // Accepted bytes in a configured versioned bucket have no exercised
-        // passive copy or restore route.
-        || ordinary_object::has_configured_s3(tx, &deployment)?
     {
+        return Err(Error::UnsupportedFormat);
+    }
+    // Accepted bytes in a configured versioned bucket restore only through the
+    // stock managed or configured object cut, verified against exact versions.
+    let s3 = ordinary_object::has_configured_s3(tx, &deployment)?;
+    if s3 && (cutoff || checkpoint || named_json || head.owned_domains) {
         return Err(Error::UnsupportedFormat);
     }
     let linked_json =
         placed.is_none() && rerun_target::read_link(tx)?.is_some_and(|link| link.objects.is_some());
-    let objects = ordinary_object::exists(tx)?;
-    let managed_json = placed.is_none() && !linked_json && !named_json && objects;
+    let managed_json =
+        placed.is_none() && !linked_json && !named_json && ordinary_object::exists(tx)?;
     if managed_json && (cutoff || checkpoint || rerun_target::check_link_presence(tx)?) {
         return Err(Error::UnsupportedFormat);
     }
@@ -381,7 +414,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         checkpoint,
         named_json,
         managed_json,
-        objects,
+        s3,
     })
 }
 
@@ -526,11 +559,38 @@ fn verify_json_objects(
     references: &BTreeMap<String, ArtifactRef>,
     cas: Option<&LocalArtifacts>,
 ) -> Result<(), Error> {
+    verify_retained(references, false, RetainedObjects::Local(cas))
+}
+
+/// Read every retained reference from the store that holds it. A local cut
+/// never reads S3 and an S3 cut never reads the local CAS.
+fn verify_retained(
+    references: &BTreeMap<String, ArtifactRef>,
+    s3: bool,
+    objects: RetainedObjects<'_>,
+) -> Result<(), Error> {
+    if s3 != matches!(objects, RetainedObjects::VersionedS3(_)) {
+        return Err(Error::Artifact(flow_model::Error("OBJECT_STORE_MISMATCH")));
+    }
     let deadline = Instant::now() + Duration::from_secs(30);
     for reference in references.values() {
-        cas.ok_or(Error::Artifact(flow_model::Error("ARTIFACT_ROOT_REQUIRED")))?
-            .copy_verified(reference, io::sink(), reference.byte_count(), deadline)
-            .map_err(Error::Artifact)?;
+        match objects {
+            RetainedObjects::Local(cas) if !s3 => cas
+                .ok_or(Error::Artifact(flow_model::Error("ARTIFACT_ROOT_REQUIRED")))?
+                .copy_verified(reference, io::sink(), reference.byte_count(), deadline),
+            RetainedObjects::VersionedS3(verify) if s3 && reference.s3_object().is_some() => {
+                verify(reference, reference.byte_count(), deadline)
+            }
+            _ => return Err(Error::Artifact(flow_model::Error("OBJECT_STORE_MISMATCH"))),
+        }
+        .map_err(Error::Artifact)?;
     }
     Ok(())
+}
+
+fn local_only(s3: bool, objects: RetainedObjects<'_>) -> Result<Option<&LocalArtifacts>, Error> {
+    match objects {
+        RetainedObjects::Local(cas) if !s3 => Ok(cas),
+        _ => Err(Error::Artifact(flow_model::Error("OBJECT_STORE_MISMATCH"))),
+    }
 }
