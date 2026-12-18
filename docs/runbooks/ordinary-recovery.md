@@ -786,8 +786,12 @@ This route supports one ordinary scalar `checkpoint_v1` root authored in
 Python or YAML, with or without configured placement. Its first attempt must
 have ended in one retained checkpoint. The cut is either **settled**, with
 the second attempt accepted, or **waiting**: the continuation has not been
-dispatched yet, whether or not it is already due. Every other task must have
-an accepted receipt, have been cancelled before its first dispatch, or be
+dispatched yet, whether or not it is already due. A root that declared
+[`loss_policy="retry_safe"`](ordinary-resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
+may also have re-entered: each lost continuation stays in the cut as
+`expired`. Such a cut is settled once a re-entry was accepted, and waiting
+while the next re-entry, due after the lost lease, has not been dispatched.
+Every other task must have an accepted receipt, have been cancelled before its first dispatch, or be
 queued and never dispatched. Live, held or cancelled continuations, and
 incomplete or damaged checkpoint histories, refuse. Graphs that actually used
 a classified retry are outside this route.
@@ -836,6 +840,8 @@ and, for a configured graph, a replacement placement with `expected_revision`
 set to the retained revision. Once the continuation is due, a worker
 registered under the new incarnation claims it as a fresh attempt and
 re-enters the body once with the retained checkpoint; queued work then runs.
+After a lost continuation, the fresh attempt takes the next epoch; the lost
+fence stays expired and can never publish.
 A settled cut has nothing left to run. An activated copy can be fenced and
 [restored again](#restore-an-activated-copy-again) without staging.
 

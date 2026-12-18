@@ -352,6 +352,9 @@ def check_reentry(pg):
         assert (case.cwd / f"{name}.effect").read_bytes() == b"once\n" * count, name
     assert case.call("resume") == resumed
     assert case.attempts() == [first, expired, reentered]
+    # The re-entered history, with its expired continuation, restores and
+    # activates under a new incarnation like any settled checkpoint cut.
+    check_passive_copy(case, resumed)
 
 
 def race_placed_resume(case):

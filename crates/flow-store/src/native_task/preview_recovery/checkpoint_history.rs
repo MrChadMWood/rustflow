@@ -1,5 +1,6 @@
 //! Restore of one scalar checkpoint graph, settled or with its continuation
-//! still waiting. A cut without an absolute cutoff can be activated.
+//! still waiting, including a retry-safe root that re-entered its checkpoint
+//! after lost continuations. A cut without an absolute cutoff can be activated.
 
 use super::*;
 use crate::native_task::local_preview::{TaskSnapshot, output_contract};
@@ -12,8 +13,9 @@ pub(in crate::native_task) fn read(
 }
 
 /// Read one settled or waiting checkpoint cut. A waiting cut has ended its
-/// first segment with one retained checkpoint and has not dispatched its
-/// continuation; it reports `true`. History may span earlier restore
+/// first segment with one retained checkpoint and has no live continuation:
+/// none was dispatched, or each one dispatched was lost and expired before a
+/// retry-safe re-entry; it reports `true`. History may span earlier restore
 /// activations: every attempt and worker stays attributed to the recorded
 /// incarnation that admitted it, and the current identity is the latest one.
 pub(in crate::native_task) fn read_cut(
@@ -29,13 +31,14 @@ pub(in crate::native_task) fn read_cut(
                          AND h.sequence = (SELECT max(sequence) FROM deployment_history))
             AND NOT EXISTS (SELECT 1 FROM invocation
                          WHERE NOT (state = 'accepted' OR (state IN ('cancelled', 'ready') AND epoch = 0)
-                                    OR (state = 'ready' AND epoch = 1))
+                                    OR (state = 'ready' AND epoch BETWEEN 1 AND ?4 - 1))
                             OR output_contract <> ?2)
             AND NOT EXISTS (SELECT 1 FROM attempt a
                          WHERE NOT EXISTS (SELECT 1 FROM deployment_history h
                                            WHERE h.incarnation = a.deployment)
                             OR deadline <= 0
-                            OR state NOT IN ('deferred', 'accepted') OR named_input IS NOT NULL)
+                            OR state NOT IN ('deferred', 'expired', 'accepted')
+                            OR named_input IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
                          WHERE a.commit_id <> 'local:' || t.id)
             AND NOT EXISTS (SELECT 1 FROM preview_retry_failure)
@@ -44,24 +47,33 @@ pub(in crate::native_task) fn read_cut(
             EXISTS (SELECT 1 FROM ordinary_deferral d JOIN attempt a USING (run, revision, task)
                          JOIN accepted c ON (c.run, c.revision, c.task, c.epoch)
                                            = (a.run, a.revision, a.task, a.epoch)
-                         WHERE a.epoch = 2 AND d.eligible_at_ms <= ?3
+                         WHERE a.epoch BETWEEN 2 AND ?4 AND d.eligible_at_ms <= ?3
                            AND a.deadline > d.eligible_at_ms
                            AND coalesce(c.cutoff_accepted_at_ms >= d.eligible_at_ms, true)),
             EXISTS (SELECT 1 FROM ordinary_deferral d JOIN invocation i USING (run, revision, task)
                          JOIN attempt a ON (a.run, a.revision, a.task, a.epoch)
                                          = (i.run, i.revision, i.task, 1)
-                         WHERE i.state = 'ready' AND i.epoch = 1 AND a.state = 'deferred'
+                         WHERE i.state = 'ready' AND i.epoch BETWEEN 1 AND ?4 - 1
+                           AND a.state = 'deferred'
                            AND NOT EXISTS (SELECT 1 FROM attempt x
                                 WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)
-                                  AND x.epoch > 1))",
-        params![deployment.incarnation, output_contract(), at],
+                                  AND (x.epoch > i.epoch
+                                       OR (x.epoch > 1 AND x.state <> 'expired'))))",
+        params![
+            deployment.incarnation,
+            output_contract(),
+            at,
+            ordinary_deferral::MAX_REENTRY_EPOCH
+        ],
         |row| {
             let valid = row.get::<_, bool>(0)?;
             Ok((valid && row.get::<_, bool>(1)?, valid && row.get::<_, bool>(2)?))
         },
     )?;
     // Exactly one root: settled after its accepted continuation, or waiting
-    // with no dispatched continuation. Every other ready task has epoch 0.
+    // with no live continuation. Every other ready task has epoch 0. Expired
+    // continuations are only valid on a retry-safe root; the deferral reader
+    // checks that and its closed prefix.
     require(settled != waiting)?;
     let placement = super::super::preview_placement::mode(conn)?;
     check_ordinary_graph(conn, placement.is_some(), true, false)?;

@@ -1,5 +1,6 @@
 //! Restore of one scalar checkpoint graph, settled or with its continuation
-//! still waiting. A cut without an absolute cutoff can be activated.
+//! still waiting, including a retry-safe root that re-entered its checkpoint
+//! after lost continuations. A cut without an absolute cutoff can be activated.
 
 use super::*;
 
@@ -12,8 +13,9 @@ pub(in crate::local_preview) fn read(
 }
 
 /// Read a settled cut, or a waiting one (reported as `true`) whose first
-/// segment ended with one retained checkpoint and whose continuation was
-/// never dispatched. Without an absolute cutoff, history may span earlier
+/// segment ended with one retained checkpoint and which has no live
+/// continuation: none was dispatched, or each one was lost and expired before
+/// a retry-safe re-entry. Without an absolute cutoff, history may span earlier
 /// restore activations: each attempt stays attributed to the recorded
 /// incarnation of the worker that it was admitted under.
 pub(in crate::local_preview) fn read_cut(
@@ -35,7 +37,9 @@ pub(in crate::local_preview) fn read_cut(
     validate(
         !outbox::local_history_bound(tx)?
             && !ordered_consumption::present(tx)?
-            && !has_loss_recovery(tx)?
+            // Only the checkpoint root may declare retry-safe re-entry; the
+            // deferral reader checks its declaration and expired prefix.
+            && !has_ordinary_loss_recovery(tx)?
             && !has_link(tx)?
             && !ordinary_object::exists(tx)?
             && tx
@@ -51,11 +55,13 @@ pub(in crate::local_preview) fn read_cut(
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation
                             WHERE NOT (state = 'complete'
                                        OR (state IN ('cancelled', 'ready') AND epoch = 0)
-                                       OR (state = 'deferral_waiting' AND epoch = 1 AND checkpoint_v1))
+                                       OR (state = 'deferral_waiting' AND epoch = 1 AND checkpoint_v1)
+                                       OR (state = 'ready' AND epoch BETWEEN 2 AND 3
+                                           AND checkpoint_v1 AND retry_safe))
                                OR output_contract <> $2
                                OR named_only OR named_returns IS NOT NULL)
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt
-                            WHERE state NOT IN ('deferred', 'complete'))
+                            WHERE state NOT IN ('deferred', 'expired', 'complete'))
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.acceptance
                             WHERE commit_id <> 'local:' || attempt OR named_bundle)
                         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.worker_checkpoint)
@@ -68,7 +74,8 @@ pub(in crate::local_preview) fn read_cut(
                                   AND (c.cutoff_accepted_at_ms >= d.eligible_at_ms) IS NOT FALSE)
                              OR EXISTS (SELECT 1 FROM flow_native_v1.ordinary_deferral d
                                 JOIN flow_native_v1.invocation i USING (run, revision, task)
-                                WHERE i.state = 'deferral_waiting'))",
+                                WHERE i.state = 'deferral_waiting'
+                                   OR (i.state = 'ready' AND i.epoch > 0)))",
                     &[
                         &history.incarnation,
                         &output_contract(),

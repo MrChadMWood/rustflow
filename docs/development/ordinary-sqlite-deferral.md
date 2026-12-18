@@ -98,8 +98,20 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
   `retry_safe` and `expired`.
 - PostgreSQL scalar roots use `invocation_checkpoint_placement_v3`, which
   admits `retry_safe` on `checkpoint_v1` roots, up to epoch 4, and the ready
-  state only at epochs 2–3 with no cutoff. `require_continued` still accepts
-  only an epoch-two history, so a re-entered history is not restorable.
+  state only at epochs 2–3 with no cutoff.
+- Restore: both checkpoint-history readers accept a scalar re-entered
+  history, settled (accepted at epoch 2–4 after expired continuations) or
+  waiting (ready at epoch 2–3 with every continuation expired). Expired
+  attempts are accepted only on the retry-safe checkpoint root, under any
+  recorded incarnation; the deferral reader still checks the closed prefix
+  and lease order. SQLite activation leaves a waiting re-entry ready instead
+  of holding it, and the re-entry is claimed afresh under the new
+  incarnation. PostgreSQL recovery admits `retry_safe` only on the
+  checkpoint root (`has_ordinary_loss_recovery`). Configured object-input
+  checkpoints still have no passive-copy route.
+  `reentered_checkpoint_histories_restore_and_activate` (SQLite) and the
+  ignored `reentered_checkpoint_cuts_restore_and_activate` (PostgreSQL)
+  cover both cuts.
 
 `crates/flow-store/tests/ordinary_checkpoint_reentry.rs`, the
 `ordinary_object::tests::checkpoint_reentry` unit test, and the ignored

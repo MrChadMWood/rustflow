@@ -704,6 +704,19 @@ pub(super) fn has_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(rerun_target::read_link(tx)?.is_some())
 }
 
+/// Ordinary loss recovery outside a checkpoint root. A retry-safe checkpoint
+/// root only re-enters its committed checkpoint; its own reader validates the
+/// declaration and expired prefix, so a recovery copy may retain it.
+fn has_ordinary_loss_recovery(tx: &mut impl TransactionSql) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation
+                WHERE retry_safe AND NOT checkpoint_v1)",
+            &[],
+        )?
+        .try_get(0)?)
+}
+
 fn has_loss_recovery(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(

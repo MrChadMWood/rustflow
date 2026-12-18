@@ -233,8 +233,10 @@ declare `loss_policy`. It is supported on SQLite with
 root or a configured custom-object checkpoint consumer, and on a scalar
 dedicated PostgreSQL root. Each configured object re-entry needs a
 replacement placement revision. Unconfigured SQLite checkpoints and
-PostgreSQL object checkpoints refuse the declaration. A PostgreSQL history
-with a re-entered checkpoint cannot be copied for passive inspection.
+PostgreSQL object checkpoints refuse the declaration. A scalar history with
+re-entered continuations can be
+[copied, validated and activated](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
+like any other checkpoint cut, on both stores.
 
 ## Verify the exact wheel
 

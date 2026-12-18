@@ -264,8 +264,10 @@ pub(super) fn wake(
 }
 
 /// A retained checkpoint root is either settled after its accepted
-/// continuation (`false`) or still waiting with no continuation dispatched
-/// (`true`). Live, held and cancelled roots are neither.
+/// continuation (`false`) or still waiting with no live continuation
+/// (`true`): none was dispatched, or a retry-safe root's lost continuation
+/// expired and its re-entry is not yet dispatched. Live, held and cancelled
+/// roots are neither.
 pub(super) fn retained_cut(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -273,8 +275,9 @@ pub(super) fn retained_cut(
 ) -> Result<bool, Error> {
     let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
     let waiting = match (invocation.epoch, invocation.state.as_str()) {
-        (2, "complete") => false,
+        (epoch, "complete") if (2..=MAX_REENTRY_EPOCH).contains(&epoch) => false,
         (1, "deferral_waiting") => true,
+        (_, "ready") if reentry_ready(&invocation) => true,
         _ => return Err(Error::Invariant),
     };
     validate(read(tx, deployment, &invocation)?.is_some())?;
