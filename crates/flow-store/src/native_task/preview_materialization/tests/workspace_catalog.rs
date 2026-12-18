@@ -81,7 +81,7 @@ fn workspace_catalog_labels_the_dependent_chain_and_binds_its_data_hops() {
         .map(|e| {
             (
                 e.consumer.task.as_str(),
-                e.input.as_str(),
+                e.input.as_deref().unwrap(),
                 e.upstream.task.as_str(),
                 e.upstream_commit.as_str(),
             )

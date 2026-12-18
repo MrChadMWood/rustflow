@@ -44,12 +44,14 @@ pub struct CatalogWorkspacePartition {
     pub producer: InvocationId,
 }
 
-/// One retained DATA binding between two accepted receipts of the same run.
+/// One retained edge between two accepted receipts of the same run.
+/// `input` names the DATA parameter, or is `None` for a retained predecessor
+/// whose kind (DATA input or ordering) the route did not keep.
 #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CatalogWorkspaceEdge {
     pub consumer: InvocationId,
     pub consumer_commit: String,
-    pub input: String,
+    pub input: Option<String>,
     pub upstream: InvocationId,
     pub upstream_commit: String,
 }
@@ -61,7 +63,7 @@ pub struct CatalogWorkspaceSource {
     pub runs: Vec<CatalogWorkspaceRun>,
     pub partitions: Vec<CatalogWorkspacePartition>,
     pub edges: Vec<CatalogWorkspaceEdge>,
-    /// Which retained route supplied the DATA bindings, or `not-retained`.
+    /// Which retained route supplied the edges, or `not-retained`.
     pub data_bindings: &'static str,
 }
 
@@ -98,7 +100,7 @@ impl CatalogWorkspaceSource {
         Ok(CatalogWorkspaceEdge {
             consumer: c.clone(),
             consumer_commit: consumer.commit.clone(),
-            input: input.into(),
+            input: Some(input.into()),
             upstream: u.clone(),
             upstream_commit: upstream.commit.clone(),
         })

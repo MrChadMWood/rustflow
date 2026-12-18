@@ -307,6 +307,54 @@ impl Profile {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceProfile {
+    version: u8,
+    socket_dir: PathBuf,
+    socket_owner_uid: u32,
+    port: u16,
+    database: String,
+    reader_role: String,
+    namespace: String,
+    deployment_incarnation: String,
+}
+
+/// Every accepted run of one dedicated PostgreSQL deployment, read by the
+/// SELECT-only Unix-socket login in one snapshot, as a workspace catalog.
+pub(crate) fn export_workspace(args: &[OsString]) -> Result<serde_json::Value, Error> {
+    let [profile, destination] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let uid = rustix::process::geteuid().as_raw();
+    let profile: WorkspaceProfile =
+        read_private_config(Path::new(profile), uid, 8192).map_err(|_| INVALID)?;
+    let reader = SocketReader {
+        socket_dir: profile.socket_dir,
+        socket_owner_uid: profile.socket_owner_uid,
+        port: profile.port,
+        database: profile.database,
+        reader_role: profile.reader_role,
+    };
+    if profile.version != 1
+        || !reader.is_valid()
+        || ![&profile.namespace, &profile.deployment_incarnation]
+            .into_iter()
+            .all(|key| valid_key(key))
+    {
+        return Err(INVALID);
+    }
+    let deployment = Deployment {
+        namespace: profile.namespace,
+        incarnation: profile.deployment_incarnation,
+    };
+    let mut client = reader.connect("rustflow_workspace_catalog", SOURCE)?;
+    let source = PostgresTasks::read_workspace_catalog_source(&mut client, &deployment)
+        .map_err(|_| SELECTION)?;
+    drop(client);
+    super::catalog::publish_workspace_postgres(Path::new(destination), source)
+}
+
 pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
     let [profile, destination] = args else {
         return Err(Error("INVALID_ARGUMENTS"));

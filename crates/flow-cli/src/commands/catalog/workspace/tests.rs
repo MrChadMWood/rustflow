@@ -48,7 +48,7 @@ fn edge(run: &str, consumer: &str, input: &str, upstream: &str) -> CatalogWorksp
     CatalogWorkspaceEdge {
         consumer: id(run, consumer),
         consumer_commit: format!("commit-{run}-{consumer}"),
-        input: input.into(),
+        input: Some(input.into()),
         upstream: id(run, upstream),
         upstream_commit: format!("commit-{run}-{upstream}"),
     }

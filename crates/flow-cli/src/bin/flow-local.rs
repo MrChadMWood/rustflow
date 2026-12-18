@@ -157,6 +157,10 @@ fn main() -> std::process::ExitCode {
             catalog_publication::catalog::export_workspace_installed
         }
         #[cfg(not(test))]
+        Some("__catalog_export_workspace_postgres") => {
+            catalog_publication::postgres::export_workspace
+        }
+        #[cfg(not(test))]
         Some("__catalog_export_postgres") => catalog_publication::postgres::execute,
         #[cfg(not(test))]
         Some("__catalog_passive_ordinary_upstream") => {

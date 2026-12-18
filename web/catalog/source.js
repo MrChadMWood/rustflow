@@ -390,7 +390,7 @@ function rootSchema(v) {
         const source = s => shape(s, "incarnation", "read_cut", "captured_at", "runs", "receipts",
             "materializations", "data_bindings") && entityId(s.incarnation) && hex(s.read_cut)
             && uint(s.captured_at) && [s.runs, s.receipts, s.materializations].every(uint)
-            && ["mapped-window-sink", "materialization-dag", "ordinary-inputs", "not-retained"].includes(s.data_bindings);
+            && ["mapped-window-sink", "materialization-dag", "ordinary-inputs", "retained-predecessors", "not-retained"].includes(s.data_bindings);
         const sources = v.workspace_sources;
         check(v.mode === "export" && n.cut_kind === "selected-native-sha256" && n.incarnation === "multi-source"
             && list(sources, 8, source) && sources.length > 0
@@ -1101,8 +1101,10 @@ function workspaceDetail(kind, v, root) {
             && root.workspace_sources.some(s => s.incarnation === r.incarnation && s.data_bindings === r.data_bindings)
             && [r.run, r.revision, r.task, r.attempt, r.commit].every(nativeKey) && digest(r.outcome)
             && nonnegativeI64(r.epoch) && ["accepted success", "accepted failure"].includes(r.accepted)
-            && lineage.every(e => edge(e, ["supplied"], "reported") && incarnation(e.target) === r.incarnation
-                && e.target !== v.id && /^DATA input [a-zA-Z0-9_.:-]+$/.test(e.source) && e.mapping === null);
+            && lineage.every(e => (r.data_bindings === "retained-predecessors"
+                    ? edge(e, ["declared"], "reported") && e.source === "Retained predecessor (DATA input or ordering)"
+                    : edge(e, ["supplied"], "reported") && /^DATA input [a-zA-Z0-9_.:-]+$/.test(e.source))
+                && incarnation(e.target) === r.incarnation && e.target !== v.id && e.mapping === null);
     }
     if (kind === "run") return typeof v?.id === "string" && v.id.startsWith("run/")
         && lineage.every(e => edge(e, ["execution"], "verified") && e.mapping === null

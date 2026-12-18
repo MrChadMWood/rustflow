@@ -75,7 +75,15 @@ pub(super) fn export(
     dbs: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
-    let sources = read_sources(dbs, installed)?;
+    publish(destination, read_sources(dbs, installed)?)
+}
+
+/// Seal already-read sources (SQLite or PostgreSQL) as one generation.
+#[cfg(target_os = "linux")]
+pub(super) fn publish(
+    destination: &Path,
+    sources: Vec<CatalogWorkspaceSource>,
+) -> Result<Value, Error> {
     let generation = new_generation()?;
     let projection = project(&generation, sources)?;
     publish_projection(destination, &generation, projection, None)
@@ -110,6 +118,13 @@ pub(super) fn project(
             .map(|s| s.runs.iter().map(|r| r.receipts.len()).sum::<usize>())
             .sum::<usize>()
             > MAX_SOURCES * MAX_WORKSPACE_RECEIPTS
+        // Unnamed predecessor edges only come from, and only appear with,
+        // the retained-predecessor route.
+        || sources.iter().any(|s| {
+            s.edges.iter().any(|e| {
+                e.input.is_none() != (s.data_bindings == "retained-predecessors")
+            })
+        })
     {
         return Err(UNAVAILABLE);
     }
@@ -130,8 +145,17 @@ pub(super) fn project(
         let cut = identity::blob_digest(&bytes);
         let mut lineage_by_task = BTreeMap::<&str, Vec<Value>>::new();
         for edge in &source.edges {
+            // A named binding is supplied DATA; a bare retained predecessor
+            // is only a declared dependency (DATA input or ordering).
+            let (kind, source_text) = match &edge.input {
+                Some(input) => ("supplied", format!("DATA input {input}")),
+                None => (
+                    "declared",
+                    "Retained predecessor (DATA input or ordering)".into(),
+                ),
+            };
             lineage_by_task.entry(edge.consumer.task.as_str()).or_default().push(json!({
-                "kind":"supplied","source":format!("DATA input {}", edge.input),
+                "kind":kind,"source":source_text,
                 "evidence_id":edge.upstream_commit,"at":null,"confidence":"reported",
                 "mapping":null,"target":task_id(incarnation, &edge.upstream.run, &edge.upstream.task)?,
             }));
@@ -163,7 +187,7 @@ pub(super) fn project(
                     "id":task,"label":invocation.task,"source_url":null,
                     "attempts":receipt.attempts.iter().map(|(a, s)| json!({"id":a,"status":s})).collect::<Vec<_>>(),
                     "status":format!("{accepted}; upstream DATA bindings: {}",
-                        if upstream.is_empty() { if source.data_bindings == "not-retained" {"not retained by this route"} else {"none"} } else {"supplied (not proof of reads)"}),
+                        if upstream.is_empty() { if source.data_bindings == "not-retained" {"not retained by this route"} else {"none"} } else {"retained (not proof of reads)"}),
                     "lineage":upstream,
                     "receipt":{"workspace":source.deployment.namespace,"incarnation":incarnation,
                         "run":invocation.run,"revision":invocation.revision,"task":invocation.task,
@@ -258,7 +282,7 @@ pub(super) fn project(
         "freshness":{"captured_at":captured_at,"stale_after_seconds":null},
         "coverage":{"native":"partial","archive":"unknown","observed":"unknown",
             "archive_watermark":null,"observed_watermark":null,
-            "note":format!("Every accepted run of {} native SQLite source(s), each read in one read-only snapshot and pinned below. No ordering or join across sources is claimed. Partitions are accepted materializations; DATA edges are supplied bindings retained by the route, not proof of reads. Unaccepted work, holds, checks, schemas and archives are not evaluated.", sources.len())},
+            "note":format!("Every accepted run of {} native source(s), each read in one read-only snapshot and pinned below. No ordering or join across sources is claimed. Partitions are accepted materializations; DATA edges are supplied bindings retained by the route and declared edges are retained predecessors (DATA input or ordering); neither is proof of reads. Unaccepted work, holds, checks, schemas and archives are not evaluated.", sources.len())},
         "observation":null,"archives":[],
         "indexes":{"asset":asset_ranges,"run":run_ranges,"observed":[],"task":task_ranges},
         "workspace_sources":cuts});

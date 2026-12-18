@@ -297,6 +297,13 @@ def main(argv=None):
     )
     export_workspace.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_workspace.add_argument("dbs", metavar="DB", nargs="+", help="owner-private native SQLite database")
+    export_workspace_postgres = catalog_commands.add_parser(
+        "export-workspace-postgres",
+        help="publish every accepted run of one dedicated PostgreSQL deployment as one catalog",
+        allow_abbrev=False,
+    )
+    export_workspace_postgres.add_argument("profile", metavar="PROFILE", help="absolute owner-private reader profile")
+    export_workspace_postgres.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     check_sqlite = catalog_commands.add_parser(
         "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
     )
@@ -1612,6 +1619,10 @@ def main(argv=None):
             request = [
                 "__catalog_export_workspace_sqlite", os.path.abspath(options.directory),
                 *(os.path.abspath(db) for db in options.dbs),
+            ], None
+        elif options.command == "catalog" and options.operation == "export-workspace-postgres":
+            request = [
+                "__catalog_export_workspace_postgres", options.profile, os.path.abspath(options.directory),
             ], None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [
