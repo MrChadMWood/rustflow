@@ -1,12 +1,14 @@
 //! Required output pins and exact completion coverage.
 use super::*;
 use flow_model::result_bundle::{
-    CheckedOutputContract, EmptyOutputContract, MaterializedOutputContract, MixedOutputContract,
-    ResultBundle,
+    AssetOutputContract, CheckedOutputContract, EmptyOutputContract, MaterializedOutputContract,
+    MixedOutputContract, ResultBundle,
 };
 use flow_store::native_task::local_preview::RUN;
 
 pub(super) enum RequiredOutputs {
+    /// An ordinary asset task's declared outputs; matching needs the commit.
+    Asset(AssetOutputContract),
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),
     Mixed(MixedOutputContract),
@@ -19,8 +21,24 @@ impl RequiredOutputs {
             || matches!(self, Self::Materialized(pin) if pin.is_sliced())
     }
 
+    /// Exact coverage of one completion. Only an asset pin needs the commit:
+    /// its check subjects name this commit's own materializations.
+    pub(super) fn matches_completion(
+        &self,
+        bundle: &ResultBundle,
+        local_materialization: bool,
+        commit: &str,
+    ) -> bool {
+        match self {
+            Self::Asset(contract) => ordinary_assets::matches_success(contract, bundle, commit),
+            _ => self.matches(bundle, local_materialization),
+        }
+    }
+
     pub(super) fn matches(&self, bundle: &ResultBundle, local_materialization: bool) -> bool {
         match self {
+            // Restored or uncommitted evidence cannot establish the subjects.
+            Self::Asset(_) => false,
             // The caller has already checked the preview role. The pinned
             // contract is exact for empty coverage regardless of storage;
             // only materialized outputs need backend-specific artifact checks.
@@ -114,6 +132,18 @@ pub(super) fn check_pin(
     namespace: &str,
     raw: &str,
 ) -> Result<RequiredOutputs, Error> {
+    if AssetOutputContract::is_pin(raw) {
+        // Only the ordinary asset route retains this pin; `read` checks the
+        // route, the canonical pin, its digest and the declared writes.
+        let contract = ordinary_assets::read(tx, id)?.ok_or(Error::Invariant)?;
+        if namespace != flow_store::native_task::local_preview::NAMESPACE
+            || contract.canonical_json() != raw
+            || contract.digest() != digest
+        {
+            return Err(Error::Invariant);
+        }
+        return Ok(RequiredOutputs::Asset(contract));
+    }
     if let Ok(contract) = CheckedOutputContract::parse(raw) {
         let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
         if !standalone(tx, id)?
@@ -241,9 +271,13 @@ pub(super) fn validate_completion(
     if completion.status == OutcomeStatus::Failed && bundle.is_none() {
         return Ok(());
     }
-    if !bundle
-        .is_some_and(|b| contract.matches(b, invocation.id.run == preview_materialization::RUN))
-    {
+    if !bundle.is_some_and(|b| {
+        contract.matches_completion(
+            b,
+            invocation.id.run == preview_materialization::RUN,
+            &completion.commit,
+        )
+    }) {
         return Err(Rejection::Conflict.into());
     }
     Ok(())

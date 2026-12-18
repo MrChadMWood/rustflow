@@ -268,6 +268,73 @@ pub(crate) fn once_scopes(node: &Node) -> Result<Value, Error> {
     ))
 }
 
+/// Recorded `flow run` asset outputs: a list of one to sixteen distinct
+/// native asset keys (canonically sorted) and optional named checks mapping
+/// an identifier to a declared key or to `{asset, severity}` with severity
+/// `error` (the omitted default) or `warn`.
+pub(crate) fn recorded_assets(
+    node: &Node,
+    checks: Option<&Node>,
+) -> Result<(Value, Option<Value>), Error> {
+    let invalid = |node: &Node| asset_authoring::fail(node, "YAML_INVALID_RECORDED_ASSETS");
+    let Kind::List(items) = &node.kind else {
+        return Err(invalid(node));
+    };
+    if !(1..=16).contains(&items.len()) {
+        return Err(invalid(node));
+    }
+    let mut assets = BTreeSet::new();
+    for item in items {
+        let key = asset_authoring::text(item).map_err(|_| invalid(item))?;
+        if flow_model::result_bundle::asset_key_id(key).is_err()
+            || !key.contains(':')
+            || !assets.insert(key.to_owned())
+        {
+            return Err(invalid(item));
+        }
+    }
+    let Some(checks) = checks else {
+        return Ok((json!(assets), None));
+    };
+    let Kind::Map(entries) = &checks.kind else {
+        return Err(invalid(checks));
+    };
+    if !(1..=16).contains(&entries.len()) {
+        return Err(invalid(checks));
+    }
+    let mut declared = Map::new();
+    for (name, entry) in entries {
+        if !named_python(name) {
+            return Err(invalid(&entry.node));
+        }
+        let check = match &entry.node.kind {
+            Kind::Map(_) => {
+                let fields =
+                    asset_authoring::fields(&entry.node, &["asset", "severity"], &["asset"])?;
+                let asset = asset_authoring::text(&fields["asset"].node)?;
+                match fields
+                    .get("severity")
+                    .map(|severity| asset_authoring::text(&severity.node))
+                    .transpose()?
+                {
+                    None | Some("error") => json!({"asset": asset}),
+                    Some("warn") => json!({"asset": asset, "severity": "warn"}),
+                    Some(_) => return Err(invalid(&entry.node)),
+                }
+            }
+            _ => json!({"asset": asset_authoring::text(&entry.node)?}),
+        };
+        if !check["asset"]
+            .as_str()
+            .is_some_and(|asset| assets.contains(asset))
+            || declared.insert(name.clone(), check).is_some()
+        {
+            return Err(invalid(&entry.node));
+        }
+    }
+    Ok((json!(assets), Some(Value::Object(declared))))
+}
+
 pub(crate) fn deadline_at_ms(node: &Node) -> Result<i64, Error> {
     if let Kind::Scalar(Scalar::Int(integer)) = &node.kind
         && let Ok(timestamp) = integer.parse::<i64>()
@@ -431,6 +498,16 @@ pub(crate) fn project(
         }
         if let Some(codec) = producer.get("output_codec") {
             task["output_codec"] = codec.clone();
+        }
+        if let Some(assets) = producer.get("record_assets") {
+            task["assets"] = assets.clone();
+            task["record_assets"] = true.into();
+        }
+        if let Some(subset) = producer.get("subsettable") {
+            task["subsettable"] = subset.clone();
+        }
+        if let Some(checks) = producer.get("checks") {
+            task["checks"] = checks.clone();
         }
         if let Some(deferral) = producer.get("deferral") {
             task["deferral"] = deferral.clone();

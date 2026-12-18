@@ -831,7 +831,8 @@ class LocalMaterialization(unittest.TestCase):
                 (_SOURCE.replace(declaration, f"{declaration}, inputs={{'x': 'produce'}}")
                         .replace("produce()", "produce(x)"), "contains a cycle"),
                 *(
-                    (_SOURCE.replace(declaration, f"{declaration}, {option}"), "accepts only")
+                    (_SOURCE.replace(declaration, f"{declaration}, {option}"),
+                     "checks must map" if option == "checks=[]" else "accepts only")
                     for option in ("protected=True", "partitions=[]", "checks=[]", "logical_version='v'")
                 ),
             ):

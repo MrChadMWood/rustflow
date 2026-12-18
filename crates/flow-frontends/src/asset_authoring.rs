@@ -474,6 +474,9 @@ pub(crate) fn render(
                     "deferral",
                     "infer_inputs",
                     "once",
+                    "record_assets",
+                    "subsettable",
+                    "checks",
                 ]
             } else {
                 &[
@@ -817,6 +820,26 @@ pub(crate) fn render(
         }
         if let Some(codec) = properties.get("output_codec") {
             producer["output_codec"] = crate::ordinary_yaml::output_codec(&codec.node)?;
+        }
+        if let Some(recorded) = properties.get("record_assets") {
+            let (assets, checks) = crate::ordinary_yaml::recorded_assets(
+                &recorded.node,
+                properties.get("checks").map(|entry| &entry.node),
+            )?;
+            producer["record_assets"] = assets;
+            if let Some(checks) = checks {
+                producer["checks"] = checks;
+            }
+        } else if let Some(entry) = properties.get("checks") {
+            return Err(fail(&entry.node, "YAML_INVALID_RECORDED_ASSETS"));
+        }
+        if let Some(subset) = properties.get("subsettable") {
+            if !properties.contains_key("record_assets")
+                || !matches!(subset.node.kind, Kind::Scalar(Scalar::Bool(true)))
+            {
+                return Err(fail(&subset.node, "YAML_INVALID_RECORDED_ASSETS"));
+            }
+            producer["subsettable"] = true.into();
         }
         if let Some(infer) = properties
             .get("infer_inputs")

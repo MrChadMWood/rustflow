@@ -350,6 +350,14 @@ impl SqliteTaskStore {
                 return Err(CommandError::Format);
             }
             let bundle = decode_retained_bundle(&bytes, succeeded, &digest, namespace)?;
+            #[cfg(target_os = "linux")]
+            if let Some(contract) = super::ordinary_assets::read(conn, &id)? {
+                // An asset task's verdicts name its own materializations.
+                if !uncaptured || !contract.matches(&bundle, commit) {
+                    return Err(CommandError::Format);
+                }
+                return Ok(Some(bundle));
+            }
             if bundle.checked_materialized_outputs().is_some() {
                 super::coverage::validate_retained_checked(conn, &id, namespace, &bundle)?;
             }
@@ -631,8 +639,20 @@ impl SqliteTaskStore {
             }
             #[cfg(target_os = "linux")]
             let objects = super::ordinary_object::read(tx)?;
+            // An ordinary asset task's outputs are verified against its own
+            // pin below; it shares only the plan's failure encoding.
             #[cfg(target_os = "linux")]
-            if let Some(plan) = &objects {
+            let asset_task = super::ordinary_assets::route(tx, &fence.invocation)?;
+            #[cfg(target_os = "linux")]
+            if asset_task {
+                require(capture.is_none() && confirmation.is_none() && match completion.status {
+                    OutcomeStatus::Failed => bundle.is_none()
+                        && super::ordinary_assets::matches_failure(tx, &completion.outcome)?,
+                    OutcomeStatus::Succeeded => bundle.is_some() && local_artifact,
+                })?;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(plan) = objects.as_ref().filter(|_| !asset_task) {
                 let codec = plan.codec(tx, &completion.fence.invocation)?;
                 require(capture.is_none() && confirmation.is_none() && match completion.status {
                     OutcomeStatus::Failed => bundle.is_none()

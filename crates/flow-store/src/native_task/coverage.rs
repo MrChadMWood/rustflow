@@ -3,11 +3,13 @@ use super::*;
 #[cfg(target_os = "linux")]
 use flow_model::result_bundle::MixedOutputContract;
 use flow_model::result_bundle::{
-    CheckedOutputContract, EmptyOutputContract, MaterializedOutputContract, NativeMaterialization,
-    ResultBundle,
+    AssetOutputContract, CheckedOutputContract, EmptyOutputContract, MaterializedOutputContract,
+    NativeMaterialization, ResultBundle,
 };
 
 enum RequiredOutputs {
+    /// An ordinary asset task's declared outputs; matching needs the commit.
+    Asset(AssetOutputContract),
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),
     Checked(CheckedOutputContract),
@@ -16,8 +18,20 @@ enum RequiredOutputs {
 }
 
 impl RequiredOutputs {
+    fn matches_commit(&self, bundle: &ResultBundle, commit: &str) -> bool {
+        match self {
+            Self::Asset(contract) => {
+                contract.matches(bundle, commit)
+                    && (super::materialization::local_outputs(bundle).is_some()
+                        || super::materialization::checked_local_outputs(bundle).is_some())
+            }
+            _ => self.matches(bundle),
+        }
+    }
+
     fn matches(&self, bundle: &ResultBundle) -> bool {
         match self {
+            Self::Asset(_) => false,
             Self::Empty(contract) => contract.matches(bundle),
             Self::Materialized(contract) => {
                 contract.matches(bundle) && super::materialization::local_outputs(bundle).is_some()
@@ -147,6 +161,23 @@ fn check_pin(
             return Err(CommandError::Format);
         }
         return Ok(RequiredOutputs::Materialized(contract));
+    }
+    if AssetOutputContract::is_pin(raw) {
+        let contract = AssetOutputContract::parse(raw).map_err(|_| CommandError::Format)?;
+        let writes = contract
+            .writes(namespace)
+            .map_err(|_| CommandError::Format)?;
+        #[cfg(target_os = "linux")]
+        let ordinary = super::ordinary_assets::route(conn, id)?;
+        #[cfg(not(target_os = "linux"))]
+        let ordinary = false;
+        if contract.digest() != digest
+            || !ordinary
+            || !write_scope::matches_declaration(conn, id, Some(&writes))?
+        {
+            return Err(CommandError::Format);
+        }
+        return Ok(RequiredOutputs::Asset(contract));
     }
     if raw.starts_with('{')
         && let Ok(contract) = CheckedOutputContract::parse(raw)
@@ -324,7 +355,7 @@ pub(super) fn validate_completion(
         return Ok(());
     }
     let contract = check_pin(conn, id, &digest, namespace, &raw)?;
-    if !bundle.is_some_and(|bundle| contract.matches(bundle)) {
+    if !bundle.is_some_and(|bundle| contract.matches_commit(bundle, &completion.commit)) {
         return Err(Rejection::Conflict.into());
     }
     #[cfg(all(test, target_os = "linux"))]

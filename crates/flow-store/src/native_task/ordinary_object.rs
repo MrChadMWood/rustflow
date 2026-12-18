@@ -11,7 +11,7 @@ use flow_model::{
 };
 use std::collections::BTreeMap;
 
-const MAX_PLAN_BYTES: usize = 65_536;
+pub(super) const MAX_PLAN_BYTES: usize = 65_536;
 
 pub(super) struct RetainedPlan {
     pub revision: String,
@@ -371,6 +371,19 @@ impl RetainedPlan {
     ) -> Result<Option<&'a ObjectCodec>> {
         let stored = read_invocation(conn, id)?.ok_or(Rejection::Stale)?;
         let configured = super::preview_placement::mode(conn)?;
+        if super::ordinary_assets::route(conn, id)? {
+            // An asset task pins its own contract in the same fresh graph;
+            // it never returns an object.
+            if id.revision != self.revision
+                || stored.invocation.definition != self.revision
+                || self.linked
+                || configured.is_some()
+                || super::ordinary_assets::read(conn, id)?.is_none()
+            {
+                return Err(CommandError::Format);
+            }
+            return Ok(None);
+        }
         if id.run != local_preview::RUN
             || id.revision != self.revision
             || stored.invocation.definition != self.revision

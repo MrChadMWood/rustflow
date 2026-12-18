@@ -133,6 +133,10 @@ impl PostgresTasks {
                 }
                 None
             };
+            // A linked rerun cannot carry ordinary asset tasks.
+            if ordinary_assets::present(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
             let supplied = ordinary_inputs::read(tx, &self.deployment, retained.as_ref())?;
             let snapshots = read_tasks_with_objects(tx, &self.deployment, None, retained.as_ref())?;
             if snapshots.len() != tasks.len() {

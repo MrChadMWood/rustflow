@@ -158,6 +158,14 @@ pub enum TaskState {
         worker: String,
         stage: ObjectFailure,
     },
+    /// An ordinary asset task's accepted materializations and check verdicts,
+    /// with the retained contract that names its authored keys and checks.
+    AssetSucceeded {
+        worker: String,
+        commit: String,
+        bundle: ResultBundle,
+        contract: flow_model::result_bundle::AssetOutputContract,
+    },
 }
 
 // Operations that cannot consume deferral use None. Passive inspection can
@@ -542,6 +550,22 @@ impl SqliteTaskStore {
             None
         };
         let loss_recovery = loss_recovery_graph(tx)?;
+        // Asset tasks join only a fresh, unconfigured scalar or object graph.
+        let asset_graph = super::ordinary_assets::present(tx)?;
+        if asset_graph
+            && (authored_deferral
+                || control
+                || deadlines
+                || loss_recovery
+                || configured.is_some()
+                || named_graph
+                || super::preview_once::graph(tx)?
+                || super::mapped_window_sink::present(tx)?
+                || objects.as_ref().is_some_and(|plan| plan.linked)
+                || super::preview_rerun_target::read_link(tx)?.is_some())
+        {
+            return Err(CommandError::Format);
+        }
         if super::preview_once::graph(tx)?
             && (authored_deferral
                 || control
@@ -643,12 +667,14 @@ impl SqliteTaskStore {
                 "SELECT i.run, i.revision, i.task, i.predecessors, i.state, t.state,
                         t.deadline, a.commit_id,
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
-                        i.definition = i.revision AND (i.output_contract IN (?2, ?3) OR i.named_only = 1) AND
+                        i.definition = i.revision AND (((i.output_contract IN (?2, ?3) OR i.named_only = 1) AND
                         (i.once_only = 1 OR (i.scope_count = 0 AND
                         NOT EXISTS (SELECT 1 FROM declared_write d
                             WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) AND
                         NOT EXISTS (SELECT 1 FROM write_reservation w
-                            WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)))) AND
+                            WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)))))
+                        OR (coalesce(substr(i.required_outputs, 1, ?6) = ?7, 0)
+                            AND i.once_only = 0 AND i.scope_count > 0)) AND
                         (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
                         t.dispatch_gate IS NULL AND
                         NOT EXISTS (SELECT 1 FROM attempt x WHERE
@@ -659,14 +685,17 @@ impl SqliteTaskStore {
                             WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
                         i.output_contract = ?3, i.placement, j.rule,
                         (i.once_only = 0 OR (i.scope_count > 0 AND i.retry_delay_ms IS NULL))
-                            AND i.required_outputs IS NULL AND i.capture_contract IS NULL
+                            AND (i.required_outputs IS NULL
+                                OR coalesce(substr(i.required_outputs, 1, ?6) = ?7, 0))
+                            AND i.capture_contract IS NULL
                             AND i.consumption_contract IS NULL AND i.protected_binding IS NULL
                             AND i.protected_consumption IS NULL AND i.gated_recipe IS NULL
                             AND i.combined_plan IS NULL,
                         i.deadline_at_ms,
                         a.bundle IS NOT NULL,
                         a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL,
-                        i.named_only, i.named_returns IS NOT NULL, i.retry_safe, i.origin_required
+                        i.named_only, i.named_returns IS NOT NULL, i.retry_safe, i.origin_required,
+                        coalesce(substr(i.required_outputs, 1, ?6) = ?7, 0)
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
@@ -684,6 +713,8 @@ impl SqliteTaskStore {
                     .map_or(artifact_contract.as_str(), |plan| plan.digest.as_str()),
                 configured.is_some(),
                 super::preview_once::REPEAT_RUN,
+                super::ordinary_assets::PIN_PREFIX.len() as i64,
+                super::ordinary_assets::PIN_PREFIX,
             ])?;
             let mut matched_expected = expected.is_none();
             let mut matched_binding = binding.is_none();
@@ -718,6 +749,12 @@ impl SqliteTaskStore {
                 if named {
                     super::named_returns::read_contract(tx, &id)?.ok_or(CommandError::Format)?;
                 }
+                let asset = row.get::<_, bool>(28)?;
+                let mut asset_contract = if asset {
+                    Some(super::ordinary_assets::read(tx, &id)?.ok_or(CommandError::Format)?)
+                } else {
+                    None
+                };
                 let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
                 let retry_safe: bool = row.get(26)?;
@@ -762,7 +799,8 @@ impl SqliteTaskStore {
                         return Err(CommandError::Format);
                     }
                 }
-                if *artifact_mode.get_or_insert(artifacts) != artifacts {
+                // Asset tasks pin their own contract outside the shared mode.
+                if !asset && *artifact_mode.get_or_insert(artifacts) != artifacts {
                     return Err(CommandError::Format);
                 }
                 let keys: String = row.get(3)?;
@@ -897,6 +935,39 @@ impl SqliteTaskStore {
                     ("claimed", Some("dispatch"), None, None)
                     | ("held" | "cancel_held", Some("held"), None, None)
                     | ("cancel_held", Some("retry_failed"), None, None) => TaskState::Held,
+                    ("accepted", Some("accepted"), Some(commit), _)
+                        if valid_key(&commit) && asset_contract.is_some() =>
+                    {
+                        let contract = asset_contract.take().ok_or(CommandError::Format)?;
+                        let receipt = lookup(tx, NAMESPACE, &commit)?
+                            .ok_or(CommandError::Format)?
+                            .completion;
+                        if receipt.fence.invocation != id || !row.get::<_, bool>(23)? {
+                            return Err(CommandError::Format);
+                        }
+                        let worker = receipt.fence.worker_incarnation;
+                        match receipt.status {
+                            OutcomeStatus::Succeeded => {
+                                let bundle = Self::read_bundle_at(tx, NAMESPACE, &commit)?
+                                    .ok_or(CommandError::Format)?;
+                                if bundle.outcome_digest() != receipt.outcome
+                                    || !contract.matches(&bundle, &commit)
+                                {
+                                    return Err(CommandError::Format);
+                                }
+                                TaskState::AssetSucceeded {
+                                    worker,
+                                    commit,
+                                    bundle,
+                                    contract,
+                                }
+                            }
+                            OutcomeStatus::Failed => {
+                                failure_state(worker, &receipt.outcome, objects.is_some())
+                                    .ok_or(CommandError::Format)?
+                            }
+                        }
+                    }
                     ("accepted", Some("accepted"), Some(commit), bytes) if valid_key(&commit) => {
                         if loss_recovery && !row.get::<_, bool>(23)? {
                             return Err(CommandError::Format);

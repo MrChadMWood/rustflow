@@ -118,6 +118,7 @@ pub(super) fn execute(
         requested_assets: None,
         completed_empty: false,
         empty_asset: None,
+        recorded_assets: None,
     };
     match child::run_renewed(child::Launch::Direct(python), &request, vec![stage], watch)? {
         AttemptReply::Succeeded(WireValue::Scalar(value)) => {

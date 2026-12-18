@@ -54,6 +54,29 @@ pub fn validate_named_preview_plan(
     validate_plan(tasks, false, Some(producer), None)
 }
 
+/// Ordinary plan whose asset tasks each pin their own materialization contract.
+/// `contracts` maps each asset task to its contract digest; every other task
+/// shares one plan-wide contract (scalar, local bytes, or object descriptors).
+/// The caller must bind each digest to its retained contract and write set.
+pub fn validate_asset_preview_plan(
+    tasks: &[PreviewSubmission<'_>],
+    contracts: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Rejection> {
+    if contracts.is_empty()
+        || !contracts
+            .keys()
+            .all(|task| tasks.iter().any(|t| &t.invocation.id.task == task))
+        || tasks.iter().any(|task| {
+            contracts
+                .get(&task.invocation.id.task)
+                .is_some_and(|digest| digest != &task.invocation.output_contract)
+        })
+    {
+        return Err(Rejection::Invalid);
+    }
+    validate_plan_with(tasks, false, None, None, contracts)
+}
+
 /// Structural validation for the unconfigured ordinary scalar route.
 /// The caller must check the reserved namespace and scalar output contract.
 pub fn validate_scalar_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
@@ -66,6 +89,22 @@ fn validate_plan(
     named_root: Option<&Invocation>,
     checkpoint_root: Option<&crate::native_task::InvocationId>,
 ) -> Result<(), Rejection> {
+    validate_plan_with(
+        tasks,
+        allow_loss_recovery,
+        named_root,
+        checkpoint_root,
+        &std::collections::BTreeMap::new(),
+    )
+}
+
+fn validate_plan_with(
+    tasks: &[PreviewSubmission<'_>],
+    allow_loss_recovery: bool,
+    named_root: Option<&Invocation>,
+    checkpoint_root: Option<&crate::native_task::InvocationId>,
+    own_contracts: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Rejection> {
     let Some(first) = tasks.first() else {
         return Err(Rejection::Invalid);
     };
@@ -74,10 +113,14 @@ fn validate_plan(
     }
 
     let pins = first.invocation;
+    let shared = tasks
+        .iter()
+        .find(|task| !own_contracts.contains_key(&task.invocation.id.task))
+        .map(|task| &task.invocation.output_contract);
     let output_contract = if named_root.is_some() {
         &tasks[1].invocation.output_contract
     } else {
-        &pins.output_contract
+        shared.unwrap_or(&pins.output_contract)
     };
     let mut seen = BTreeSet::new();
     for task in tasks {
@@ -90,7 +133,9 @@ fn validate_plan(
             || id.run != pins.id.run
             || id.revision != pins.id.revision
             || invocation.definition != id.revision
-            || (named_root != Some(invocation) && &invocation.output_contract != output_contract)
+            || (named_root != Some(invocation)
+                && !own_contracts.contains_key(&id.task)
+                && &invocation.output_contract != output_contract)
             || task.retry.is_some_and(|retry| !retry.is_valid())
             || task.predecessors.len() > seen.len()
             || !task.predecessors.windows(2).all(|pair| pair[0] < pair[1])
