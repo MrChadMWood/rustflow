@@ -65,8 +65,13 @@ a seeded orphan that does not change metadata), and the S3 identity/content
 checks with in-memory streams. The local SQLite bundle fixture also verifies
 atomic outcome acceptance and a fresh CAS read from the retained reference.
 The PostgreSQL [ordinary-result command](result-bundles.md) also exercises the
-trusted read boundary with a disposable MinIO transport. There is no production
-S3 adapter, power-loss test, resource fencing, or garbage collection here.
+trusted read boundary with a disposable MinIO transport. The installed
+PostgreSQL ordinary route has a runner-side S3 writer and exact-version reader
+([versioned S3 store](../runbooks/postgres-preview.md#share-managed-objects-through-a-versioned-s3-bucket)):
+it uploads, reads the returned version back and verifies it before fenced
+acceptance, and records `rustflow/pg-configured-s3/v1` as the object plan's
+storage tag. There is no power-loss test, resource fencing, or garbage
+collection here.
 This is not an R32-M1-03 exit result.
 
 ## Uninstalled Botocore provider core (R32-M2-01 slice)

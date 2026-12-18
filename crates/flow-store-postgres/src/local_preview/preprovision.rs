@@ -53,7 +53,12 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         inputs: &OrdinaryInputBindings,
     ) -> Result<Self, Error> {
-        let plan = ordinary_object::ObjectPlanPins::local_json(&expected, tasks, objects)?;
+        let plan = ordinary_object::ObjectPlanPins::local_json(
+            &expected,
+            tasks,
+            objects,
+            ManagedObjectStorage::LocalCas,
+        )?;
         let mut tx = transaction(&mut client)?;
         require_preview_server(&mut tx)?;
         // Drain native writers before reading pristine state; block new ones
@@ -68,6 +73,7 @@ impl PostgresTasks {
         Ok(Self {
             client: RefCell::new(client),
             deployment: expected,
+            object_storage: Default::default(),
         })
     }
 }
