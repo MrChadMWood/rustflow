@@ -1589,6 +1589,71 @@ pub(super) fn parse_checkpoint_reply(bytes: &[u8]) -> Result<AttemptReply> {
     parse_reply(bytes)
 }
 
+/// Optional worker report on a second line after the reply object. The
+/// instants are the worker's own wall clock, not the coordinator clock.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WireReport {
+    started_at_ms: i64,
+    finished_at_ms: i64,
+    #[serde(default)]
+    cpu_ms: Option<i64>,
+    #[serde(default)]
+    peak_rss_bytes: Option<i64>,
+    #[serde(default)]
+    error: Option<WireError>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct WireError {
+    #[serde(rename = "type")]
+    class: String,
+    message: String,
+}
+
+impl WireReport {
+    /// The stored report. Failure text is kept only for an attempt that did
+    /// not finish, and always passes the redaction rule first.
+    pub(super) fn attempt_report(&self, failed: bool) -> flow_model::native_lifecycle::AttemptReport {
+        flow_model::native_lifecycle::AttemptReport {
+            started_at_ms: Some(self.started_at_ms),
+            finished_at_ms: Some(self.finished_at_ms),
+            cpu_ms: self.cpu_ms,
+            peak_rss_bytes: self.peak_rss_bytes,
+            failure_message: self
+                .error
+                .as_ref()
+                .filter(|_| failed)
+                .map(|error| flow_model::native_lifecycle::redact_failure(&error.class, &error.message)),
+        }
+    }
+}
+
+thread_local! {
+    // The child exchange runs on its worker's thread; the runner takes the
+    // report after the attempt body returns.
+    static REPORT: std::cell::RefCell<Option<WireReport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Take the report of the last exchange on this thread, if any.
+pub(super) fn take_report() -> Option<WireReport> {
+    REPORT.with(|report| report.borrow_mut().take())
+}
+
+/// Split an optional report line from a reply. Compact reply JSON has no raw
+/// newline. A malformed report is dropped: telemetry never decides an outcome.
+pub(super) fn split_report(mut reply: Vec<u8>) -> Vec<u8> {
+    let report = reply.iter().position(|&byte| byte == b'\n').map(|at| {
+        let line = reply.split_off(at);
+        serde_json::from_slice::<Object<WireReport>>(&line[1..])
+            .ok()
+            .map(|Object(report)| report)
+    });
+    REPORT.with(|slot| *slot.borrow_mut() = report.flatten());
+    reply
+}
+
 /// A well-formed known failure is distinct from an uncertain exchange.
 pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
     if bytes.len() > MAX_REPLY_BYTES {

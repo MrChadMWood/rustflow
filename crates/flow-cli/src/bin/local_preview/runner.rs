@@ -355,6 +355,9 @@ enum Args {
     Inspect {
         backend: Backend,
     },
+    InspectAttempts {
+        backend: Backend,
+    },
     InspectPlacement {
         backend: Backend,
         invocation: InvocationId,
@@ -410,6 +413,7 @@ impl Args {
         let mut placement_epoch = None;
         let mut discover_placement = None;
         let mut cancel_run = false;
+        let mut inspect_attempts = false;
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => {
                 if args.peek().is_some_and(|flag| flag == "--retained") {
@@ -504,6 +508,10 @@ impl Args {
             }
             Some("cancel-run") => {
                 cancel_run = true;
+                (None, None)
+            }
+            Some("inspect-attempts") => {
+                inspect_attempts = true;
                 (None, None)
             }
             _ => return Err(Error::Usage),
@@ -637,6 +645,8 @@ impl Args {
             Ok(Self::DiscoverPlacement { backend, selector })
         } else if cancel_run {
             Ok(Self::CancelRun { backend })
+        } else if inspect_attempts {
+            Ok(Self::InspectAttempts { backend })
         } else {
             Ok(Self::Inspect { backend })
         }
@@ -1272,6 +1282,11 @@ fn command() -> Result<u8> {
                 Ok(0)
             }
         },
+        Args::InspectAttempts { backend } => {
+            let (lifecycle, tasks) = backend.lifecycle()?;
+            write_response(&lifecycle_report(lifecycle, &tasks))?;
+            Ok(0)
+        }
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
             report_inspection(
@@ -2607,7 +2622,9 @@ impl Workers {
 
     fn members(&self) -> Vec<Worker<'_>> {
         match self {
-            Self::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect(),
+            Self::Unconfigured(count) => (1..=*count)
+                .map(|index| Worker::Unconfigured(index, *count))
+                .collect(),
             Self::Configured(revision, members, offline_only, preference) => members
                 .iter()
                 .enumerate()
@@ -2636,13 +2653,14 @@ impl Worker<'_> {
     fn python<'p>(&'p self, default: &'p Path) -> &'p Path {
         match self {
             Self::Configured(_, member, ..) => member.python.as_deref().unwrap_or(default),
-            Self::Unconfigured(_) => default,
+            Self::Unconfigured(..) => default,
         }
     }
 }
 
 enum Worker<'a> {
-    Unconfigured(usize),
+    // One-based index and the worker count of the local process group.
+    Unconfigured(usize, usize),
     Configured(
         i64,
         &'a CohortMember,
@@ -3373,6 +3391,35 @@ where
         }
     }
 
+    fn register_worker_slot(&mut self, name: &str, index: usize, count: usize) -> Result<String> {
+        match self {
+            Self::Standard(store) => store.register_worker_slot(name, index, count),
+            Self::Postgres(worker) => worker.register_worker_slot(name, index, count),
+        }
+    }
+
+    /// Stage the worker-reported instants, usage and redacted failure for
+    /// the transaction that ends `fence`; never a separate round trip.
+    fn stage_attempt_report(&mut self, fence: &flow_model::native_task::Fence, result: &AttemptResult) {
+        let Some(wire) = wire::take_report() else {
+            return;
+        };
+        let report = wire.attempt_report(!matches!(result, AttemptResult::Finished(..)));
+        // Telemetry never changes the attempt outcome: an unusable report
+        // is dropped rather than recorded.
+        let _ = match self {
+            Self::Standard(store) => store.stage_attempt_report(&fence.attempt, report),
+            Self::Postgres(worker) => worker.stage_attempt_report(&fence.attempt, report),
+        };
+    }
+
+    fn clear_attempt_report(&mut self) {
+        match self {
+            Self::Standard(store) => store.clear_attempt_report(),
+            Self::Postgres(worker) => worker.clear_attempt_report(),
+        }
+    }
+
     fn local_preview_placement_revision(&mut self) -> Result<Option<i64>> {
         match self {
             Self::Standard(store) => store.local_preview_placement_revision(),
@@ -3571,9 +3618,9 @@ where
 {
     let no_exclusions = BTreeSet::new();
     let (revision, worker, eligible, offline_only, rank) = match worker {
-        Worker::Unconfigured(index) => (
+        Worker::Unconfigured(index, count) => (
             None,
-            store.register_worker(&format!("local-worker-{index}"))?,
+            store.register_worker_slot(&format!("local-worker-{index}"), index - 1, count)?,
             None,
             &no_exclusions,
             None,
@@ -3803,6 +3850,7 @@ where
                     );
                     Ok((result, artifact))
                 };
+                wire::take_report();
                 let prepared = match &store {
                     WorkerDb::Standard(_) => prepare_attempt(
                         control.as_mut(),
@@ -3815,7 +3863,10 @@ where
                         worker.supervise(&claim, started, entry.task.deadline_at_ms, stop, prepare)
                     }
                 };
-                match prepared {
+                if let Ok((result, _)) = &prepared {
+                    store.stage_attempt_report(&claim.fence, result);
+                }
+                let ended = match prepared {
                     Ok((AttemptResult::Deferred { delay_ms, bytes }, timing)) => {
                         store.defer(&claim.fence, delay_ms, &bytes, timing)
                     }
@@ -3850,7 +3901,10 @@ where
                         }
                     }
                     Err(error) => Err(error),
-                }
+                };
+                // A report not recorded with its attempt's end is not kept.
+                store.clear_attempt_report();
+                ended
             };
             if let Err(error) = result {
                 if postgres
@@ -5088,6 +5142,51 @@ fn report_inspection(
         cancellation: cancellation.map(RunCancellationReport::new),
     })?;
     Ok(all_succeeded)
+}
+
+/// Recorded lifecycle instants as JSON. A run is finished when no attempt is
+/// live and every task is terminal; its finish is its last recorded end.
+fn lifecycle_report(
+    lifecycle: flow_model::native_lifecycle::LifecycleSnapshot,
+    tasks: &[TaskSnapshot],
+) -> serde_json::Value {
+    let settled = tasks.iter().all(|row| {
+        !matches!(
+            row.state,
+            TaskState::Queued
+                | TaskState::InFlight
+                | TaskState::RetryWaiting { .. }
+                | TaskState::Deferred { .. }
+                | TaskState::Held
+        )
+    });
+    let runs: Vec<_> = lifecycle
+        .runs
+        .iter()
+        .map(|run| {
+            let finished = (settled && run.running_attempts == 0)
+                .then_some(run.last_ended_at_ms)
+                .flatten();
+            serde_json::json!({
+                "run": run.run,
+                "revision": run.revision,
+                "invocations": run.invocations,
+                "attempts": run.attempts,
+                "running_attempts": run.running_attempts,
+                "created_at_ms": run.created_at_ms,
+                "started_at_ms": run.started_at_ms,
+                "finished_at_ms": finished,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "version": 1,
+        "clock": "coordinator database milliseconds; report instants are worker-reported",
+        "read_at_ms": lifecycle.read_at_ms,
+        "runs": runs,
+        "workers": lifecycle.workers,
+        "attempts": lifecycle.attempts,
+    })
 }
 
 fn write_response(response: &impl Serialize) -> Result<()> {

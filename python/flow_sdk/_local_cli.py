@@ -757,6 +757,10 @@ def main(argv=None):
         "--retained", metavar="NAME", action="append",
         help="read one owner-provisioned retained named execution (Linux SQLite)",
     )
+    inspect_selection.add_argument(
+        "--attempts", action="store_true",
+        help="read recorded run, worker and attempt lifecycle instants instead of the task report",
+    )
     discover_placement = commands.add_parser(
         "discover-placement", help="find retained placement selectors for a configured ordinary task",
         allow_abbrev=False,
@@ -1551,7 +1555,11 @@ def main(argv=None):
                 max_attempts=options.max_attempts,
             )
         elif options.command == "inspect":
-            if options.retained is None:
+            if options.attempts and options.retained is None:
+                request = local._inspect_attempts_request(options.db, postgres=options.postgres)
+            elif options.attempts:
+                inspect.error("--attempts does not apply to a retained named execution")
+            elif options.retained is None:
                 request = local._inspect_request(options.db, postgres=options.postgres)
             elif len(options.retained) == 1:
                 request = ["inspect", "--retained", options.retained[0]], None

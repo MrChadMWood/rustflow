@@ -584,7 +584,13 @@ pub(super) fn exchange(
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
 ) -> Result<Vec<u8>> {
-    exchange_inner(launch, module, frame, stages, live, pipe_limit, None)
+    let reply = exchange_inner(launch, module, frame, stages, live, pipe_limit, None)?;
+    // Only the plain worker module appends its optional report line.
+    Ok(if module == "flow_sdk._local_worker" {
+        super::wire::split_report(reply)
+    } else {
+        reply
+    })
 }
 
 #[cfg(test)]

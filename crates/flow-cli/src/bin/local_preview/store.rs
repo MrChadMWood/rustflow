@@ -188,6 +188,13 @@ pub(super) trait PreviewStore: TaskCommands {
     ) -> Result<Receipt>;
     fn has_work(&self, offline_only: &BTreeSet<String>) -> Result<bool>;
     fn snapshot(&self) -> Result<Vec<TaskSnapshot>>;
+    fn register_worker_slot(&mut self, worker: &str, index: usize, count: usize) -> Result<String>;
+    fn stage_attempt_report(
+        &mut self,
+        attempt: &str,
+        report: flow_model::native_lifecycle::AttemptReport,
+    ) -> Result<()>;
+    fn clear_attempt_report(&mut self);
 }
 
 macro_rules! impl_preview_store {
@@ -199,6 +206,20 @@ macro_rules! impl_preview_store {
             const ORDINARY_RENEWAL: bool = $renewal;
 
             $($extra)*
+
+            fn register_worker_slot(&mut self, worker: &str, index: usize, count: usize) -> Result<String> {
+                <$store>::register_worker_slot(self, worker, index, count).map_err(Into::into)
+            }
+            fn stage_attempt_report(
+                &mut self,
+                attempt: &str,
+                report: flow_model::native_lifecycle::AttemptReport,
+            ) -> Result<()> {
+                <$store>::stage_attempt_report(self, attempt, report).map_err(Into::into)
+            }
+            fn clear_attempt_report(&mut self) {
+                <$store>::clear_attempt_report(self)
+            }
 
             fn submit_stock_named_dependencies(&mut self, producer: &Invocation, contract: &NamedReturnContract, dependencies: &NamedDependencies<'_>) -> Result<()> {
                 <$store>::submit_stock_named_dependencies(self, producer, contract, dependencies).map_err(Into::into)
@@ -595,6 +616,24 @@ impl Backend {
         } else {
             Error::PlacementInvocationMissing
         })
+    }
+
+    /// Recorded lifecycle instants and the task states, read-only.
+    pub(super) fn lifecycle(
+        &self,
+    ) -> Result<(flow_model::native_lifecycle::LifecycleSnapshot, Vec<TaskSnapshot>)> {
+        match self {
+            Self::Sqlite(db) => {
+                let store = open_sqlite_read_only(db)?;
+                Ok((store.lifecycle_snapshot()?, store.snapshot()?))
+            }
+            Self::Postgres => {
+                let mut client = SocketEndpoint::from_env()?.connect(true)?;
+                let lifecycle = PostgresTasks::inspect_lifecycle(&mut client)?;
+                let view = PostgresTasks::inspect_local_preview(&mut client)?;
+                Ok((lifecycle, view.tasks))
+            }
+        }
     }
 
     pub(super) fn snapshot(&self) -> Result<PreviewInspection> {

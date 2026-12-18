@@ -5,8 +5,10 @@ import ast
 import hashlib
 import io
 import os
+import resource
 import socket
 import sys
+import time
 import types
 from contextlib import ExitStack, contextmanager
 from importlib.machinery import SourceFileLoader
@@ -874,6 +876,7 @@ def _execute(
         return {"version": 1, "status": "resource_failed", "stage": exc.stage}
     except RetryTask as exc:
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
+            _REPORTED_FAILURE[0] = exc
             return {"version": 1, "status": "retryable"}
         raise
     if deferral is not None and type(value) is _FixtureDefer:
@@ -971,6 +974,61 @@ def _execute(
     return {"version": 1, "status": "failed"}
 
 
+# Bounds the optional report line: the native reply limit is 6 KiB in total.
+_REPLY_LIMIT = 6144
+_REPORT_MESSAGE_CHARS = 2048
+_REPORTED_FAILURE = [None]
+
+
+def _usage():
+    try:
+        own = resource.getrusage(resource.RUSAGE_SELF)
+        children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    except Exception:
+        return None
+    cpu = own.ru_utime + own.ru_stime + children.ru_utime + children.ru_stime
+    # Linux reports ru_maxrss in KiB.
+    return cpu, max(own.ru_maxrss, children.ru_maxrss) * 1024
+
+
+def _failure(exc, response):
+    if exc is None and response.get("status") == "failed":
+        return {"type": "flow.InvalidResult", "message": "the task result is not a supported local value"}
+    if exc is None:
+        return None
+    kind = type(exc)
+    name = kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+    try:
+        message = str(exc)
+    except Exception:
+        message = ""
+    # Native redaction bounds, masks and normalizes the text; no traceback.
+    return {"type": name, "message": message[:_REPORT_MESSAGE_CHARS] or name}
+
+
+def _report_line(data, started_ms, before, exc, response):
+    # Worker-clock instants and own process usage for this attempt body.
+    finished_ms = time.time_ns() // 1_000_000
+    report = {"started_at_ms": started_ms, "finished_at_ms": max(finished_ms, started_ms)}
+    after = _usage()
+    if before is not None and after is not None:
+        report["cpu_ms"] = max(0, round((after[0] - before[0]) * 1000))
+        report["peak_rss_bytes"] = after[1]
+    failure = _failure(exc, response) if type(response) is dict else None
+    for candidate in ([failure] if failure else []) + [None]:
+        if candidate is None:
+            report.pop("error", None)
+        else:
+            report["error"] = candidate
+        try:
+            line = b"\n" + _encode(report)
+        except Exception:
+            return b""
+        if len(data) + len(line) <= _REPLY_LIMIT:
+            return line
+    return b""
+
+
 def main(*, private_decoder=None):
     stages = _Stages()
     try:
@@ -1022,12 +1080,19 @@ def main(*, private_decoder=None):
         stages.close()
         os._exit(2)
 
+    # Only the plain worker module splits a report line from its reply.
+    reporting = private_decoder is None and not admitted_fixture and not deferral_fixture
+    started_ms = time.time_ns() // 1_000_000
+    before = _usage()
+    failure = None
     try:
         try:
             response = run()
         finally:
             stages.close()
-    except Exception:
+        failure = _REPORTED_FAILURE[0]
+    except Exception as exc:
+        failure = exc
         response = {"version": 1, "status": "failed"}
     except BaseException:
         # Process cancellation/system exit is not an ordinary task exception.
@@ -1036,6 +1101,11 @@ def main(*, private_decoder=None):
         if os.getpid() != owner:
             os._exit(2)
         data = _encode(response)
+        if reporting:
+            try:
+                data += _report_line(data, started_ms, before, failure, response)
+            except Exception:
+                pass
         if os.write(reply_fd, data) != len(data):
             os._exit(2)
     except BaseException:
