@@ -4,6 +4,9 @@ use super::{local_preview as preview, *};
 use flow_model::{Limits, identity::blob_digest, json::validate_canonical};
 
 const MAX_DELAY_MS: u32 = 60_000;
+/// Highest epoch a `RetrySafe` checkpoint root can reach: the first segment,
+/// its continuation and two re-entries from the same committed checkpoint.
+pub(super) const MAX_REENTRY_EPOCH: i64 = 4;
 const CHECKPOINT_LIMITS: Limits = Limits {
     bytes: 4096,
     depth: 16,
@@ -153,14 +156,52 @@ pub(super) fn placed_root(tx: &Connection) -> Result<Option<InvocationId>> {
     Ok(root)
 }
 
+/// The placed root that declared `RetrySafe`. Its declaration authorizes
+/// only re-entry from the committed checkpoint after a lost continuation.
+pub(super) fn reentry_root(tx: &Connection, stored: &StoredInvocation) -> Result<bool> {
+    Ok(stored.invocation.loss_policy == LossPolicy::RetrySafe
+        && placed_root(tx)?.as_ref() == Some(&stored.invocation.id))
+}
+
+/// Loss policy applied when a dispatched attempt of a deferral root expires.
+/// A first segment has no committed checkpoint and the last permitted epoch
+/// has no further re-entry, so both stay held even under `RetrySafe`.
+pub(super) fn expiry_policy(
+    tx: &Connection,
+    deployment: &Deployment,
+    stored: &StoredInvocation,
+) -> Result<LossPolicy> {
+    if !enabled(tx)? || stored.invocation.loss_policy != LossPolicy::RetrySafe {
+        return Ok(stored.invocation.loss_policy);
+    }
+    let bound = bound(tx, &stored.invocation.id)?;
+    let root = placed_root(tx)?.as_ref() == Some(&stored.invocation.id);
+    if !bound && !root {
+        return Ok(LossPolicy::RetrySafe);
+    }
+    if !root {
+        return Err(CommandError::Format);
+    }
+    if !(2..MAX_REENTRY_EPOCH).contains(&stored.epoch) || stored.state != "claimed" {
+        return Ok(LossPolicy::Hold);
+    }
+    // Re-validate the retained checkpoint and its closed prefix first.
+    read(tx, deployment, stored)?.ok_or(CommandError::Format)?;
+    Ok(LossPolicy::RetrySafe)
+}
+
 pub(super) fn replacement_ready(tx: &Connection, id: &InvocationId) -> Result<bool> {
     if !predecessors::object_graph(tx)? {
         return Ok(true);
     }
+    // Every re-entry needs a replacement newer than the latest attempt's.
     let original: i64 = tx.query_row(
-        "SELECT placement_revision FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, 1)",
+        "SELECT max(placement_revision) FROM attempt WHERE (run, revision, task) = (?1, ?2, ?3)",
         params![id.run, id.revision, id.task],
-        |row| row.get(0),
+        |row| {
+            row.get::<_, Option<i64>>(0)?
+                .ok_or(rusqlite::Error::InvalidQuery)
+        },
     )?;
     let (_, current) = super::preview_placement::mode(tx)?.ok_or(CommandError::Format)?;
     Ok(current > original)
@@ -355,7 +396,11 @@ fn plain_route(
         || id.run != preview::RUN
         || invocation.definition != id.revision
         || (objects.is_none() && invocation.output_contract != preview::output_contract())
-        || invocation.loss_policy != LossPolicy::Hold
+        || (invocation.loss_policy != LossPolicy::Hold
+            && (stored.retry.is_some()
+                || stored.deadline_at_ms.is_some()
+                || stored.placement.is_none()
+                || placed_root(tx)?.as_ref() != Some(id)))
         || stored.all_done
         || super::named_returns::local_graph(tx)?
         || super::preview_rerun_target::read_link(tx)?.is_some()
@@ -481,7 +526,12 @@ pub(super) fn read(
         || !valid_checkpoint(&checkpoint)
         || blob_digest(&checkpoint) != digest
         || !plain_route(tx, deployment, stored)?
-        || !(1..=i64::from(stored.retry.map_or(0, |p| p.max_retries)) + 2).contains(&stored.epoch)
+        || !(1..=if stored.invocation.loss_policy == LossPolicy::RetrySafe {
+            MAX_REENTRY_EPOCH
+        } else {
+            i64::from(stored.retry.map_or(0, |p| p.max_retries)) + 2
+        })
+            .contains(&stored.epoch)
     {
         return Err(CommandError::Format);
     }
@@ -621,6 +671,8 @@ pub(super) fn closed_prefix(
     if !(0..=4).contains(&through) {
         return Err(CommandError::Format);
     }
+    // Only a placed RetrySafe root re-enters after loss; plain_route binds it.
+    let reentry = deferred && stored.invocation.loss_policy == LossPolicy::RetrySafe;
     let mut stmt = tx.prepare(
         "SELECT a.epoch, a.state, a.deadline, f.failed_at_ms, f.eligible_at_ms,
                 EXISTS (SELECT 1 FROM accepted c WHERE
@@ -645,6 +697,15 @@ pub(super) fn closed_prefix(
             continue;
         }
         let lease: i64 = row.get(2)?;
+        if reentry {
+            // A lost continuation that expired. Its fence can never complete;
+            // the next segment is due once the lease that fenced it ended.
+            if state != "expired" || failed_at.is_some() || eligible.is_some() || lease <= 0 {
+                return Err(CommandError::Format);
+            }
+            eligible = Some(lease);
+            continue;
+        }
         if state != "retry_failed"
             || failed_at.is_none_or(|at| at >= lease)
             || eligible.is_none()

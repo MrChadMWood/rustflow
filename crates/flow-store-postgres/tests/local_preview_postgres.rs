@@ -3302,3 +3302,228 @@ fn preview_once_scopes_hold_on_loss_without_repeat() {
         Err(Error::Invariant)
     ));
 }
+
+#[cfg(target_os = "linux")]
+fn checkpoint_reentry_plan(url: &str) -> (PostgresTasks, Client, String, Invocation, Invocation) {
+    use std::collections::BTreeMap;
+
+    let admin = connect(url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let worker = call(store.register_worker("slot"));
+    let mut root = task("root");
+    root.loss_policy = LossPolicy::RetrySafe;
+    let child = task("child");
+    let parents = [root.id.task.clone()];
+    let submissions = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: &parents,
+            retry: None,
+        },
+    ];
+    // Only the checkpoint root may declare RetrySafe, and not with a cutoff.
+    let mut unsafe_child = child.clone();
+    unsafe_child.loss_policy = LossPolicy::RetrySafe;
+    assert!(
+        store
+            .submit_local_preview_deferral_plan(
+                &[
+                    submissions[0],
+                    PreviewSubmission {
+                        invocation: &unsafe_child,
+                        predecessors: &parents,
+                        retry: None,
+                    },
+                ],
+                &BTreeMap::new(),
+                &root.id,
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .submit_local_preview_deferral_plan(
+                &submissions,
+                &BTreeMap::from([("root".into(), i64::MAX / 2)]),
+                &root.id,
+            )
+            .is_err()
+    );
+    call(store.submit_local_preview_deferral_plan(&submissions, &BTreeMap::new(), &root.id));
+    (store, admin, worker, root, child)
+}
+
+#[cfg(target_os = "linux")]
+fn root_attempts(admin: &mut Client) -> Vec<(i64, String)> {
+    admin
+        .query(
+            "SELECT epoch, state FROM flow_native_v1.attempt WHERE task = 'root' ORDER BY epoch",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn checkpoint_root_reenters_after_lost_continuation() {
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_CHECKPOINT_REENTRY").unwrap();
+    let (mut store, mut admin, worker, root, child) = checkpoint_reentry_plan(&url);
+    let first = call(store.claim(&root.id, &worker, 60_000)).unwrap();
+    let ack = call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT));
+    thread::sleep(Duration::from_millis(10));
+    let mut lost = Vec::new();
+    for epoch in 2..=3 {
+        let (admitted, bytes) =
+            call(store.claim_deferred_ordinary_preview(&root.id, &worker, 1)).unwrap();
+        assert_eq!(
+            (admitted.fence.epoch, bytes.as_slice()),
+            (epoch, CHECKPOINT)
+        );
+        thread::sleep(Duration::from_millis(10));
+        // Never a cold start through the ordinary route.
+        assert!(call(store.claim(&root.id, &worker, 60_000)).is_none());
+        assert_eq!(call(store.recover_expired(&root.id)), Recovery::Ready);
+        assert!(matches!(
+            state(&call(store.local_preview_snapshot()), "root"),
+            TaskState::Deferred { eligible_at_ms } if *eligible_at_ms == admitted.lease_until_ms
+        ));
+        assert!(!call(store.ready(None, 64)).ready.contains(&root.id));
+        assert!(call(store.claim(&root.id, &worker, 60_000)).is_none());
+        // The fenced attempt can never publish or renew.
+        assert!(matches!(
+            store.renew(&admitted.fence, 60_000),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+        assert!(
+            store
+                .complete(&Completion {
+                    fence: admitted.fence.clone(),
+                    commit: format!("late-{epoch}"),
+                    status: OutcomeStatus::Failed,
+                    outcome: failed_outcome(),
+                })
+                .is_err()
+        );
+        lost.push(admitted.fence);
+    }
+    let (reentered, bytes) =
+        call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).unwrap();
+    assert_eq!((reentered.fence.epoch, bytes.as_slice()), (4, CHECKPOINT));
+    assert!(call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).is_none());
+    succeed(&mut store, reentered, ReturnValue::Integer(14));
+    for fence in &lost {
+        assert!(
+            store
+                .complete(&Completion {
+                    fence: fence.clone(),
+                    commit: "late-after".into(),
+                    status: OutcomeStatus::Failed,
+                    outcome: failed_outcome(),
+                })
+                .is_err()
+        );
+    }
+    assert_eq!(
+        root_attempts(&mut admin),
+        [
+            (1, "deferred".into()),
+            (2, "expired".into()),
+            (3, "expired".into()),
+            (4, "complete".into())
+        ]
+    );
+    let accepted: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.acceptance WHERE task = 'root'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(accepted, 1);
+    let deferral: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.ordinary_deferral WHERE checkpoint = $1",
+            &[&CHECKPOINT],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(deferral, 1);
+    assert_eq!(
+        call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT)),
+        ack
+    );
+    let dependent = call(store.claim(&child.id, &worker, 60_000)).unwrap();
+    assert_eq!(dependent.predecessors[0].task, "root");
+    let reopened = call(PostgresTasks::open_local_preview(connect(&url)));
+    assert!(matches!(
+        state(&call(reopened.local_preview_snapshot()), "root"),
+        TaskState::Succeeded { .. }
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires fresh disposable PostgreSQL databases"]
+fn checkpoint_reentry_holds_first_segment_and_last_epoch() {
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    // A first segment has no committed checkpoint: it is held.
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_CHECKPOINT_FIRST").unwrap();
+    let (mut store, mut admin, worker, root, _) = checkpoint_reentry_plan(&url);
+    call(store.claim(&root.id, &worker, 1)).unwrap();
+    thread::sleep(Duration::from_millis(10));
+    assert_eq!(call(store.recover_expired(&root.id)), Recovery::Held);
+    assert_eq!(root_attempts(&mut admin), [(1, "held".into())]);
+    assert!(matches!(
+        state(&call(store.local_preview_snapshot()), "root"),
+        TaskState::Held
+    ));
+    assert!(call(store.claim(&root.id, &worker, 60_000)).is_none());
+    assert!(call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).is_none());
+
+    // The last permitted re-entry is held for an operator.
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_CHECKPOINT_CEILING").unwrap();
+    let (mut store, mut admin, worker, root, _) = checkpoint_reentry_plan(&url);
+    let first = call(store.claim(&root.id, &worker, 60_000)).unwrap();
+    call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT));
+    thread::sleep(Duration::from_millis(10));
+    for epoch in 2..=4 {
+        let (admitted, _) =
+            call(store.claim_deferred_ordinary_preview(&root.id, &worker, 1)).unwrap();
+        assert_eq!(admitted.fence.epoch, epoch);
+        thread::sleep(Duration::from_millis(10));
+        let expected = if epoch < 4 {
+            Recovery::Ready
+        } else {
+            Recovery::Held
+        };
+        assert_eq!(call(store.recover_expired(&root.id)), expected);
+    }
+    assert!(matches!(
+        state(&call(store.local_preview_snapshot()), "root"),
+        TaskState::Held
+    ));
+    assert!(call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).is_none());
+    assert_eq!(
+        root_attempts(&mut admin),
+        [
+            (1, "deferred".into()),
+            (2, "expired".into()),
+            (3, "expired".into()),
+            (4, "held".into())
+        ]
+    );
+    assert!(matches!(
+        call(store.cancel(&root.id)),
+        Cancellation::HeldForRecovery
+    ));
+}

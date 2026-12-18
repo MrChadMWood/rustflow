@@ -329,6 +329,29 @@ impl ObjectRequirements {
     }
 }
 
+/// Whether a measured slot provides this derived label. Only a `project:`
+/// fact depends on the slot's environment: it is provided when every graph
+/// codec module pinned to that origin has exactly that origin in the slot's
+/// interpreter. An unmeasured slot (offline, or a test without a probe) keeps
+/// the declared facts; its runtime is compared when it registers.
+fn measured_project(graph: &Graph<'_>, probed: &Probed, slot: &str, label: &str) -> bool {
+    let (Some(origin), Some(measured)) = (
+        label.strip_prefix("project:"),
+        probed.codec_origins.get(slot),
+    ) else {
+        return true;
+    };
+    graph
+        .codec_origins
+        .iter()
+        .filter(|(_, pinned)| pinned == origin)
+        .all(|(module, _)| {
+            measured
+                .get(module)
+                .is_some_and(|found| found.as_deref() == Some(origin))
+        })
+}
+
 fn decoder(codec: &ObjectCodec) -> String {
     match (codec.id, codec.module.as_deref()) {
         (CodecId::Json, _) => format!("decoder:json-v{}", codec.version),
@@ -402,16 +425,25 @@ impl Config {
     /// Select and measure the interpreter of every online slot, in slot order.
     /// A slot without `python` uses the runner's interpreter. Offline profiles
     /// are not launched by this command and are not measured.
-    pub(super) fn probe(&self, default_python: &Path) -> Result<Probed> {
+    /// The same report pins each custom codec module of `graph` in that
+    /// interpreter without importing it.
+    pub(super) fn probe(&self, default_python: &Path, graph: &Graph<'_>) -> Result<Probed> {
+        let modules: Vec<&str> = graph
+            .codec_origins
+            .iter()
+            .map(|(module, _)| module.as_str())
+            .collect();
         let mut probed = Probed::default();
         for (slot, profile) in self.profiles.iter().filter(|(_, profile)| profile.online) {
             let python = profile
                 .python
                 .as_deref()
                 .map_or_else(|| default_python.to_owned(), PathBuf::from);
+            let observation = runtime_probe::observe(&python, slot, &modules)?;
+            probed.observed.insert(slot.clone(), observation.runtime);
             probed
-                .observed
-                .insert(slot.clone(), runtime_probe::observe(&python, slot)?);
+                .codec_origins
+                .insert(slot.clone(), observation.codec_origins);
             probed.pythons.insert(slot.clone(), python);
         }
         Ok(probed)
@@ -436,7 +468,12 @@ impl Config {
         reasons
     }
 
-    fn compile(&self, graph: &Graph<'_>, materialized: Option<&str>) -> Result<Compiled> {
+    fn compile(
+        &self,
+        graph: &Graph<'_>,
+        materialized: Option<&str>,
+        probed: &Probed,
+    ) -> Result<Compiled> {
         let online_count = self
             .profiles
             .values()
@@ -574,12 +611,23 @@ impl Config {
                                 })
                                 .cloned()
                                 .collect(),
-                            // Local slots share the verified runtime; a
-                            // profile can only withhold derived object facts.
+                            // Local slots share the verified artifact
+                            // access; a profile can only withhold derived
+                            // object facts, and a measured slot provides a
+                            // codec project only with its exact origin.
                             capabilities: profile
                                 .capabilities
                                 .iter()
-                                .chain(profile.object_access.as_ref().unwrap_or(&objects.local))
+                                .chain(
+                                    profile
+                                        .object_access
+                                        .as_ref()
+                                        .unwrap_or(&objects.local)
+                                        .iter()
+                                        .filter(|label| {
+                                            measured_project(graph, probed, slot, label)
+                                        }),
+                                )
                                 .cloned()
                                 .collect(),
                             allow: profile.allow.clone(),
@@ -882,7 +930,7 @@ impl Config {
         if self.expected_revision.is_some() || !valid_selector {
             return Err(Error::PlacementConfig);
         }
-        let compiled = self.compile(graph, None)?;
+        let compiled = self.compile(graph, None, probed)?;
         let candidates = compiled.candidates()?;
         let mut rows = Vec::new();
         let mut requirements = BTreeMap::new();
@@ -935,7 +983,8 @@ impl Config {
             return Err(Error::PlacementUnsupported);
         }
         let producer = entry.task.name.as_str();
-        let compiled = self.compile(graph, Some(producer))?;
+        // No slot selects another interpreter here (refused above).
+        let compiled = self.compile(graph, Some(producer), &Probed::default())?;
         let candidates = compiled.candidates()?;
         let [definition] = compiled.definitions.iter().collect::<Vec<_>>()[..] else {
             return Err(Error::PlacementConfig);
@@ -1024,7 +1073,7 @@ impl Config {
         {
             return Err(Error::PlacementRetentionUnsupported);
         }
-        let compiled = self.compile(graph, None)?;
+        let compiled = self.compile(graph, None, &probed)?;
         let candidates = compiled.candidates()?;
         let mut bindings = BTreeMap::new();
         let mut eligible = self
@@ -1156,6 +1205,7 @@ mod tests {
                 .iter()
                 .map(|(slot, python)| ((*slot).into(), measured(python)))
                 .collect(),
+            codec_origins: BTreeMap::new(),
         }
     }
 
@@ -1257,12 +1307,12 @@ mod tests {
             .find(|path| path.is_file());
         if let Some(python) = python {
             assert!(matches!(
-                runtime_probe::observe(python, "slot"),
+                runtime_probe::observe(python, "slot", &["pkg.codec"]),
                 Err(Error::PlacementRoutes(detail)) if detail.contains("slot slot")
             ));
         }
         assert!(matches!(
-            runtime_probe::observe(Path::new("relative/python"), "slot"),
+            runtime_probe::observe(Path::new("relative/python"), "slot", &[]),
             Err(Error::PlacementRoutes(_))
         ));
     }
@@ -1860,6 +1910,56 @@ mod tests {
             ]
         );
 
+        // A measured slot whose interpreter holds a different (or no) codec
+        // package does not provide the project fact: its custom work is
+        // explained and excluded before dispatch, and its other work runs.
+        let wrong = flow_model::identity::blob_digest(b"other codec version");
+        let pair = request(json!({"profiles": {"current": {}, "other": {}}}), true);
+        let graph = Graph::new(&pair).unwrap();
+        let config = pair.placement.as_ref().unwrap();
+        for other in [None, Some(wrong)] {
+            let mut cohort = probed(&[("current", "3.14.7"), ("other", "3.14.7")]);
+            for (slot, found) in [("current", Some(origin.clone())), ("other", other.clone())] {
+                cohort.codec_origins.insert(
+                    slot.into(),
+                    BTreeMap::from([("pkg.codec".to_owned(), found)]),
+                );
+            }
+            let rows = config
+                .explain_observed(&graph, Some("custom"), None, &cohort)
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(rows).unwrap(),
+                json!([
+                    {"task":"custom","worker":"current","online":true,"compatible":true,"reasons":[]},
+                    {"task":"custom","worker":"other","online":true,"compatible":false,
+                     "reasons":[{"code":"missing_capability","capability":project}]},
+                ]),
+                "{other:?}"
+            );
+            let prepared = config
+                .prepare_observed(&graph, Mode::Run, ObjectRoute::Placed, cohort)
+                .unwrap();
+            assert_eq!(
+                prepared.eligible["current"],
+                labels(&["after", "both", "custom", "pickled", "scalar"])
+            );
+            assert_eq!(
+                prepared.eligible["other"],
+                labels(&["after", "pickled", "scalar"])
+            );
+            assert!(
+                !prepared.snapshot.workers["other"]
+                    .capabilities
+                    .contains(&project)
+            );
+            assert!(
+                prepared.snapshot.workers["current"]
+                    .capabilities
+                    .contains(&project)
+            );
+        }
+
         // Without a compatible online peer, the consumer is impossible.
         let alone = request(
             json!({"profiles": {"limited": {"object_access": ["artifact:managed"]}}}),
@@ -2024,7 +2124,7 @@ mod tests {
             .placement
             .as_ref()
             .unwrap()
-            .compile(&graph, None)
+            .compile(&graph, None, &Probed::default())
             .unwrap();
         assert!(compiled.objects.tasks["producer"].is_empty());
 

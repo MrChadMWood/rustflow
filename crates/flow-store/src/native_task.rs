@@ -923,8 +923,9 @@ impl TaskCommands for SqliteTaskStore {
 
     fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery> {
         require(id.is_valid())?;
-        self.write(|tx, _| {
-            let Some(StoredInvocation { invocation, epoch, state, .. }) = read_invocation(tx, id)? else { return Ok(Recovery::NotExpired) };
+        self.write(|tx, _deployment| {
+            let Some(stored) = read_invocation(tx, id)? else { return Ok(Recovery::NotExpired) };
+            let (epoch, state) = (stored.epoch, stored.state.clone());
             if matches!(state.as_str(), "held" | "cancel_held" | "accepted") && hold::exclusion_released(tx, id)? {
                 return Ok(Recovery::ExclusionReleased);
             }
@@ -933,7 +934,11 @@ impl TaskCommands for SqliteTaskStore {
             let deadline: i64 = tx.query_row("SELECT deadline FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
                 params![id.run, id.revision, id.task, epoch], |r| r.get(0))?;
             if deadline > now(tx)? { return Ok(Recovery::NotExpired); }
-            retire_lost_attempt(tx, id, epoch, invocation.loss_policy)
+            #[cfg(target_os = "linux")]
+            let policy = ordinary_deferral::expiry_policy(tx, _deployment, &stored)?;
+            #[cfg(not(target_os = "linux"))]
+            let policy = stored.invocation.loss_policy;
+            retire_lost_attempt(tx, id, epoch, policy)
         })
     }
 

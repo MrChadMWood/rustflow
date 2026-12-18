@@ -1752,7 +1752,7 @@ fn command() -> Result<u8> {
                     } else {
                         placement::ObjectRoute::Placed
                     };
-                    let probed = config.probe(&python)?;
+                    let probed = config.probe(&python, &graph)?;
                     config.prepare_observed(&graph, mode, objects, probed)
                 })
                 .transpose()?;
@@ -1969,7 +1969,7 @@ fn explain(mut args: impl Iterator<Item = OsString>, input: impl Read) -> Result
     let config = plan.placement.as_ref().ok_or(Error::PlacementConfig)?;
     child::verify_declarations(&python, &plan)?;
     let graph = Graph::new(&plan)?;
-    let probed = config.probe(&python)?;
+    let probed = config.probe(&python, &graph)?;
     let matches = config.explain_observed(&graph, task.as_deref(), worker.as_deref(), &probed)?;
     #[derive(Serialize)]
     struct Explanation {

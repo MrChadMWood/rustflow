@@ -57,6 +57,11 @@ LOSS = """until = monotonic() + 4
         assert monotonic() < until
         sleep(0.01)
     Path("late_return.effect").write_bytes(b"once\\n")"""
+# The first continuation is lost inside its body; the re-entry completes.
+REENTRY = """if Path("lost.effect").exists():
+        return 42
+    Path("lost.effect").write_bytes(b"once\\n")
+    """ + LOSS
 
 
 def now_ms():
@@ -72,7 +77,7 @@ def wait_for(timestamp):
 
 class Case:
     def __init__(self, pg, db, *, delay=3000, budget=14000, continuation="pass",
-                 placed=False, yaml=False):
+                 placed=False, yaml=False, option=""):
         self.pg, self.db = pg, db
         self.cwd = pg.root / db
         self.cwd.mkdir()
@@ -81,8 +86,8 @@ class Case:
         self.manifest = self.cwd / "dag.yaml" if yaml else None
         self.cutoff = None if budget is None else now_ms() + budget
         source = (
-            SOURCE.replace("CUTOFF_OPTION", "" if self.cutoff is None else
-                           f", deadline_at_ms={self.cutoff}")
+            SOURCE.replace("CUTOFF_OPTION", ("" if self.cutoff is None else
+                           f", deadline_at_ms={self.cutoff}") + option)
             .replace("DELAY_MS", str(delay)).replace("CONTINUATION", continuation)
         )
         if self.manifest is not None:
@@ -317,6 +322,38 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
     assert pg.snapshot(waiting.db) == before
 
 
+def check_reentry(pg):
+    """A lost continuation of a retry-safe root re-enters its checkpoint once."""
+    case = Case(pg, "checkpoint_reentry", delay=3000, budget=None, continuation=REENTRY,
+                option=', loss_policy="retry_safe"')
+    assert case.call("run", 1)["z_independent"]["value"] is False
+    evidence, writer = case.deferred()
+    assert case.sql("SELECT retry_safe FROM flow_native_v1.invocation WHERE task='poll'") == "t"
+    wait_for(evidence[3])
+
+    def before_loss():
+        [first, active] = case.attempts()
+        assert first == writer and active[1] == 2 and active[4:] == ["active", None, None]
+
+    lose_runner(case.args("resume"), case.cwd, case.env, pg.flow, before_loss, held_task="poll")
+    [first, lost] = case.attempts()
+    assert first == writer and lost[1] == 2 and lost[4] == "active"
+    # The replacement waits out the lost lease, fences it and re-enters.
+    resumed = case.call("resume")
+    assert resumed["poll"]["value"] == 42 and resumed["dependent"]["value"] is None
+    first, expired, reentered = case.attempts()
+    assert first == writer and expired[:4] == lost[:4]
+    assert expired[4:] == ["expired", None, None]
+    assert reentered[1] == 3 and reentered[0] not in (writer[0], lost[0])
+    assert reentered[4:] == ["complete", None, None]
+    assert case.checkpoint() == evidence
+    assert case.sql("SELECT count(*) FROM flow_native_v1.acceptance WHERE task='poll'") == "1"
+    for name, count in (("first", 1), ("poll", 2), ("lost", 1), ("late_return", 1)):
+        assert (case.cwd / f"{name}.effect").read_bytes() == b"once\n" * count, name
+    assert case.call("resume") == resumed
+    assert case.attempts() == [first, expired, reentered]
+
+
 def race_placed_resume(case):
     # Hold the first continuation inside the claim transaction until both
     # independently attached workers are waiting on real PostgreSQL locks.
@@ -524,6 +561,8 @@ def main():
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     parser.add_argument("--placed", action="store_true", help="run only the configured checkpoint journey")
     parser.add_argument("--yaml", action="store_true", help="use ordinary YAML authoring")
+    parser.add_argument("--reentry", action="store_true",
+                        help="run only the retry-safe checkpoint re-entry after worker loss")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
@@ -533,13 +572,17 @@ def main():
         pg = Journey(Path(directory), Path(docker))
         pg.install(wheel)
         with pg.server(args.image) as version:
-            if args.placed:
+            if args.reentry:
+                check_reentry(pg)
+            elif args.placed:
                 check_placed(pg, yaml=args.yaml)
             else:
                 check_reopen(pg, yaml=args.yaml)
                 if not args.yaml:
                     check_committed_reply_loss(pg)
                 check_loss_cutoff_and_cancel(pg, yaml=args.yaml)
+                if not args.yaml:
+                    check_reentry(pg)
     print(f"PASS PostgreSQL {version} authored checkpoint: {wheel}")
 
 

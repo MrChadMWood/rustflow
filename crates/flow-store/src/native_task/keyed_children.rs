@@ -138,7 +138,7 @@ impl SqliteTaskStore {
             retry: None,
         };
         let (object_digest, object_bytes) =
-            ordinary_object::validate_request(&self.deployment, &[root], objects)?;
+            ordinary_object::validate_request(&self.deployment, &[root], objects, None)?;
         self.write(|tx, deployment| {
             local_preview::require_fresh(tx)?;
             super::ordinary_deferral::refuse_present(tx)?;

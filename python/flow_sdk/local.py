@@ -124,6 +124,9 @@ _ONCE_VALUE_ERROR = (
 )
 _ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
+_CHECKPOINT_REENTRY_SCOPE_ERROR = (
+    "loss_policy on a checkpoint task requires SQLite placement or scalar PostgreSQL run or resume"
+)
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
 _PLACED_OBJECT_SCOPE_ERROR = (
@@ -1116,7 +1119,9 @@ def _plan(
     if any("loss_policy" in options for options in tasks.values()) and (
         has_asset_declaration or any(
             not options.keys().isdisjoint(
-                ("deferral", "semantic_yield", "trigger_rule", "output_codec", "subsettable")
+                ("semantic_yield", "trigger_rule", "subsettable")
+                if _checkpoint_reentry(tasks.values())
+                else ("deferral", "semantic_yield", "trigger_rule", "output_codec", "subsettable")
             )
             for options in tasks.values()
         )
@@ -1894,6 +1899,19 @@ def _reject_loss_policy(tasks):
         raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
 
 
+def _checkpoint_reentry(tasks):
+    """Whether loss_policy appears only on the deferral root, without retry or deadline.
+
+    There it permits re-entry from the committed checkpoint after a lost
+    continuation, not a restart of the first segment.
+    """
+    opted = [entry for entry in tasks if "loss_policy" in entry]
+    return (
+        len(opted) == 1 and "deferral" in opted[0]
+        and "retry" not in opted[0] and "deadline_at_ms" not in opted[0]
+    )
+
+
 def _reject_deadlines(tasks, *, reason=None):
     if any("deadline_at_ms" in entry for entry in tasks):
         raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
@@ -2301,7 +2319,17 @@ def _execution_request(
         if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
             raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
         attempt_args = ["--max-attempts", "1"]
-    if not (unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)):
+    deferring = any("deferral" in entry for entry in plan["tasks"])
+    if deferring and _checkpoint_reentry(plan["tasks"]):
+        # Checkpoint re-entry needs a durably identified root: SQLite
+        # placement (scalar or custom-object consumer) or scalar PostgreSQL.
+        if not (placement is not None and not postgres) and not (
+            postgres and artifact_root is None
+        ):
+            raise ValueError(_CHECKPOINT_REENTRY_SCOPE_ERROR)
+    elif deferring or not (
+        unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)
+    ):
         _reject_loss_policy(plan["tasks"])
     if not (
         unconfigured_scalar_sqlite
@@ -3155,6 +3183,9 @@ def _report(
             or (running and not tasks)
         ):
             raise ValueError
+        # Passive PostgreSQL reads learn the run's object storage from the
+        # report itself; every object of one report uses the same storage.
+        object_backends = set()
         child_ids = set()
         if "keyed_children" in fields:
             from ._local_keyed import check_report
@@ -3234,9 +3265,16 @@ def _report(
                     raise ValueError
                 # Configured PostgreSQL object reports (with a placement
                 # revision) may carry trusted pickle or custom codecs.
+                s3 = s3_objects
+                if s3 is None:
+                    s3 = (type(obj) is dict and type(obj.get("artifact")) is dict
+                          and obj["artifact"].get("backend") == "s3")
+                    object_backends.add(s3)
+                    if len(object_backends) != 1:
+                        raise ValueError
                 codec = _check_object_reference(
                     obj, json_only=json_objects_only and "placement_revision" not in fields,
-                    s3=s3_objects,
+                    s3=s3,
                 )
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
@@ -3417,6 +3455,8 @@ def inspect(db=None, *, postgres=False):
         json_objects_only=postgres,
         allow_named=True,
         allow_keyed=not postgres,
+        # A configured PostgreSQL run may retain versioned S3 references.
+        s3_objects=None if postgres else False,
     )
 
 

@@ -183,6 +183,46 @@ def check_worker_origin(root, flow, python, env):
     print("PASS installed named worker origin (producer and consumer substitution, stale bytecode)")
 
 
+def check_plan_equality(root, flow, env):
+    """Python and YAML lower the named custom codec pair to one plan contract."""
+    root.mkdir()
+    decorated, yaml_dir = root / "python", root / "yaml"
+    decorated.mkdir()
+    yaml_dir.mkdir()
+    (decorated / "tasks.py").write_text(DECORATED, encoding="utf-8")
+    (yaml_dir / "tasks.py").write_text(SOURCE, encoding="utf-8")
+    manifest = yaml_dir / "dag.yaml"
+
+    def plans(yaml_text, python_text=DECORATED):
+        manifest.write_text(yaml_text, encoding="utf-8")
+        (decorated / "tasks.py").write_text(python_text, encoding="utf-8")
+        python_plan = json.loads(command("Python named custom plan",
+                                         [flow, "plan", "tasks.py"], decorated, env))
+        yaml_plan = json.loads(command("YAML named custom plan",
+                                       [flow, "plan", "tasks.py", "--yaml", manifest, "--json"],
+                                       yaml_dir, env))
+        return python_plan, yaml_plan
+
+    python_plan, yaml_plan = plans(MANIFEST)
+    producer = {task["name"]: task for task in python_plan["tasks"]}["producer"]
+    require(producer["named_outputs"] == {
+        "label": {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024},
+        "point": CUSTOM,
+    }, f"Python plan lost the named custom codec: {producer}")
+    require(python_plan == yaml_plan,
+            f"Python and YAML named custom plans differ: {python_plan} != {yaml_plan}")
+    # A different codec on either side yields a different contract.
+    changed = {**CUSTOM, "max_bytes": 2048}
+    _, yaml_changed = plans(MANIFEST.replace(json.dumps(CUSTOM), json.dumps(changed)))
+    require(yaml_changed != python_plan, "a changed YAML custom codec kept the Python plan")
+    python_changed, _ = plans(MANIFEST, DECORATED.replace(repr(CUSTOM), repr(changed)))
+    require(python_changed != yaml_plan and python_changed == yaml_changed,
+            "a changed Python custom codec did not match the equally changed YAML plan")
+    require(not list(root.rglob("*.probe")) and not list(root.rglob("*.effect")),
+            "planning imported the codec or ran a task body")
+    print("PASS installed Python/YAML named custom codec plan equality")
+
+
 def check(root, flow, python, env, *, yaml=False, failure=None):
     root.mkdir()
     cas = root / "cas"
@@ -327,6 +367,7 @@ def main():
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
         if not args.worker_origin_only:
+            check_plan_equality(root / "plan", flow, env)
             check(root / "python", flow, python, env)
             check(root / "yaml", flow, python, env, yaml=True)
             check(root / "encode", flow, python, env, failure="encode")

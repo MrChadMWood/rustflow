@@ -10,10 +10,46 @@ use flow_store::native_task::{
 };
 use std::collections::BTreeMap;
 
+/// Highest epoch of a retry-safe root: the first segment, its continuation
+/// and two re-entries from the same committed checkpoint.
+const MAX_REENTRY_EPOCH: i64 = 4;
+
 struct Retained {
     ack: DeferredOrdinary,
     delay_ms: u32,
     checkpoint: Vec<u8>,
+    /// The fenced lease of a lost continuation that is now due to re-enter.
+    reentry_at: Option<i64>,
+}
+
+/// A checkpoint root keeps the default hold, or declares `RetrySafe` to
+/// re-enter its committed checkpoint after a lost continuation.
+fn root_invocation(invocation: &flow_model::native_task::Invocation) -> bool {
+    let mut held = invocation.clone();
+    held.loss_policy = LossPolicy::Hold;
+    ordinary_retry::preview_invocation(&held)
+        && (invocation.loss_policy == LossPolicy::Hold
+            || invocation.output_contract == output_contract())
+}
+
+/// Loss policy applied when the root's dispatched attempt expires. A first
+/// segment has no committed checkpoint and the last permitted epoch has no
+/// further re-entry, so both stay held.
+pub(super) fn expiry_policy(invocation: &LockedInvocation) -> LossPolicy {
+    match invocation.invocation.loss_policy {
+        LossPolicy::RetrySafe if (2..MAX_REENTRY_EPOCH).contains(&invocation.epoch) => {
+            LossPolicy::RetrySafe
+        }
+        _ => LossPolicy::Hold,
+    }
+}
+
+/// The lost continuation's checkpoint is due to re-enter on a new fence.
+pub(super) fn reentry_ready(invocation: &LockedInvocation) -> bool {
+    invocation.checkpoint_v1
+        && invocation.invocation.loss_policy == LossPolicy::RetrySafe
+        && invocation.state == "ready"
+        && (2..MAX_REENTRY_EPOCH).contains(&invocation.epoch)
 }
 
 impl PostgresTasks {
@@ -69,7 +105,10 @@ pub(super) fn validate_plan(
     flow_model::preview_submission::validate_scalar_preview_plan(tasks)?;
     validate(
         tasks.iter().all(|task| {
-            ordinary_retry::preview_invocation(task.invocation)
+            (ordinary_retry::preview_invocation(task.invocation)
+                || (task.invocation.id == *root
+                    && root_invocation(task.invocation)
+                    && !deadlines.contains_key(&task.invocation.id.task)))
                 && task.invocation.output_contract == output_contract()
                 && task.retry.is_none()
         }) && tasks
@@ -175,10 +214,15 @@ pub(super) fn claimed_checkpoint(
 ) -> Result<Option<Vec<u8>>, Error> {
     let retained = read(tx, deployment, invocation)?.ok_or(Rejection::Conflict)?;
     let now = clock_ms(tx)?;
-    Ok((invocation.state == "deferral_waiting"
-        && now >= retained.ack.eligible_at_ms
-        && invocation.deadline_at_ms.is_none_or(|cutoff| now < cutoff))
-    .then_some(retained.checkpoint))
+    let due = if reentry_ready(invocation) {
+        retained.reentry_at.is_some_and(|at| now >= at)
+    } else {
+        invocation.state == "deferral_waiting" && now >= retained.ack.eligible_at_ms
+    };
+    Ok(
+        (due && invocation.deadline_at_ms.is_none_or(|cutoff| now < cutoff))
+            .then_some(retained.checkpoint),
+    )
 }
 
 // Either witness independently excludes a cold claim, including a corrupt cut
@@ -216,7 +260,7 @@ pub(super) fn wake(
     id: &InvocationId,
 ) -> Result<Option<i64>, Error> {
     let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
-    Ok(read(tx, deployment, &invocation)?.map(|r| r.ack.eligible_at_ms))
+    Ok(read(tx, deployment, &invocation)?.map(|r| r.reentry_at.unwrap_or(r.ack.eligible_at_ms)))
 }
 
 /// A retained checkpoint root is either settled after its accepted
@@ -249,8 +293,9 @@ pub(super) fn work(
     let retained = read(tx, deployment, &invocation)?;
     let now = clock_ms(tx)?;
     local_preview::snapshot_in(tx, deployment)?;
-    let continuation_due = invocation.state == "deferral_waiting"
-        && retained.is_some_and(|r| r.ack.eligible_at_ms <= now)
+    let reentry = reentry_ready(&invocation);
+    let continuation_due = (invocation.state == "deferral_waiting" || reentry)
+        && retained.is_some_and(|r| r.reentry_at.unwrap_or(r.ack.eligible_at_ms) <= now)
         && invocation.deadline_at_ms.is_none_or(|cutoff| now < cutoff);
     let ordinary = ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?.ready;
     // Even expired active rows need the native recovery sweep.
@@ -318,7 +363,9 @@ fn read(
     let head = placement::read_head_state(tx)?.preview_revision()?;
     if deployment.namespace != NAMESPACE
         || !invocation.ordinary
-        || !ordinary_retry::preview_invocation(&invocation.invocation)
+        || !root_invocation(&invocation.invocation)
+        || (invocation.invocation.loss_policy == LossPolicy::RetrySafe
+            && invocation.deadline_at_ms.is_some())
         || invocation.invocation.output_contract != output_contract()
         || !invocation.predecessors.is_empty()
         || invocation.retry.is_some()
@@ -357,7 +404,7 @@ fn read(
                 EXISTS (SELECT 1 FROM flow_native_v1.acceptance c WHERE c.attempt=a.id),
                 a.placement_revision, w.logical_id
          FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON a.worker=w.incarnation
-         WHERE (a.run,a.revision,a.task)=($1,$2,$3) ORDER BY a.epoch LIMIT 3",
+         WHERE (a.run,a.revision,a.task)=($1,$2,$3) ORDER BY a.epoch LIMIT 5",
         &params(id),
     )?;
     let evidence = tx.query_opt(
@@ -365,6 +412,14 @@ fn read(
          FROM flow_native_v1.ordinary_deferral WHERE (run,revision,task)=($1,$2,$3)",
         &params(id),
     )?;
+    // Only a retry-safe root has continuation epochs after the second; every
+    // continuation before the current one expired and was fenced.
+    let last = if invocation.invocation.loss_policy == LossPolicy::RetrySafe {
+        MAX_REENTRY_EPOCH
+    } else {
+        2
+    };
+    let reentry = last > 2 && (2..last).contains(&invocation.epoch);
     let expected_head = match (
         invocation.epoch,
         invocation.state.as_str(),
@@ -372,9 +427,13 @@ fn read(
     ) {
         (0, "ready" | "cancelled", false) => None,
         (1, "deferral_waiting" | "cancelled", true) => None,
-        (1, "active", false) | (2, "active", true) => Some("active"),
-        (1, "held" | "cancel_held", false) | (2, "held" | "cancel_held", true) => Some("held"),
-        (1, "complete", false) | (2, "complete", true) => Some("complete"),
+        (_, "ready" | "cancelled", true) if reentry => Some("expired"),
+        (1, "active", false) => Some("active"),
+        (1, "held" | "cancel_held", false) => Some("held"),
+        (1, "complete", false) => Some("complete"),
+        (epoch, "active", true) if (2..=last).contains(&epoch) => Some("active"),
+        (epoch, "held" | "cancel_held", true) if (2..=last).contains(&epoch) => Some("held"),
+        (epoch, "complete", true) if (2..=last).contains(&epoch) => Some("complete"),
         _ => return Err(Error::Invariant),
     };
     if attempts.len() as i64 != invocation.epoch {
@@ -384,6 +443,8 @@ fn read(
     for (index, attempt) in attempts.iter().enumerate() {
         let state = if index == 0 && evidence.is_some() {
             Some("deferred")
+        } else if (index as i64) + 1 < invocation.epoch {
+            Some("expired")
         } else {
             expected_head
         };
@@ -449,6 +510,16 @@ fn read(
     {
         return Err(Error::Invariant);
     }
+    // Each re-entry's lease starts after the lost lease it replaces.
+    let mut reentry_at = None;
+    for pair in attempts.windows(2).skip(1) {
+        if pair[1].try_get::<_, i64>(4)? <= pair[0].try_get::<_, i64>(4)? {
+            return Err(Error::Invariant);
+        }
+    }
+    if expected_head == Some("expired") && invocation.state == "ready" {
+        reentry_at = Some(attempts.last().ok_or(Error::Invariant)?.try_get(4)?);
+    }
     Ok(Some(Retained {
         ack: DeferredOrdinary {
             // The writer fence is history under its admitting incarnation:
@@ -467,5 +538,6 @@ fn read(
         },
         delay_ms,
         checkpoint,
+        reentry_at,
     }))
 }

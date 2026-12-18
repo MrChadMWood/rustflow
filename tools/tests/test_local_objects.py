@@ -300,6 +300,25 @@ class ObjectTests(unittest.TestCase):
                 local._check_artifact(bad, s3=True)
         with self.assertRaises(ValueError):
             local._check_artifact(s3_ref)
+        # Passive PostgreSQL inspection learns the run's storage from the
+        # report: all-S3 or all-local objects; never mixed, never on SQLite.
+        def row(ref):
+            return {"status": "succeeded", "worker": "local:1",
+                    "object": {"artifact": ref, "codec": {**_JSON, "id": "pickle"}}}
+        for refs, postgres, accepted in (
+            ((s3_ref, s3_ref), True, True), ((local_ref, local_ref), True, True),
+            ((s3_ref, local_ref), True, False), ((s3_ref,), False, False),
+        ):
+            tasks = {f"t{index}": row(ref) for index, ref in enumerate(refs)}
+            native = SimpleNamespace(returncode=0, stdout=local._encode(
+                {"version": 1, "tasks": tasks, "placement_revision": 2}))
+            with self.subTest(refs=refs, postgres=postgres), \
+                    patch.object(local, "_native", return_value=native):
+                if accepted:
+                    self.assertEqual(local.inspect(postgres=postgres)["tasks"], tasks)
+                else:
+                    with self.assertRaises(local.LocalCommandError):
+                        local.inspect(postgres=postgres) if postgres else local.inspect(self.db)
 
     def test_managed_task_classifies_only_its_declared_body_retry(self):
         source = _SOURCE.replace(

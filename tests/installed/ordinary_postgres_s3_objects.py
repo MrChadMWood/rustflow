@@ -362,7 +362,56 @@ def check_exchange(journey, a, b, minio, proxy, origin):
             and not (effects / "make_json.effect").exists(),
             "runner B reran a producer or consumed more than once")
     no_local_blobs(a.root, b.root)
+    check_passive_without_packages(journey, b, proxy, case, finished)
     return origin
+
+
+SDK_INSPECT = ("import json; from flow_sdk.local import inspect; "
+               "print(json.dumps(inspect(postgres=True)))")
+
+
+def check_passive_without_packages(journey, host, proxy, case, expected):
+    """Source-free PostgreSQL inspection never imports, decodes or reads the store.
+
+    The codec/model package is removed from the inspecting venv, the DAG
+    source is withheld and the object store relay refuses every request.
+    """
+    cwd = case.cwd(host)
+    probes = {path.name: path.read_bytes() for path in cwd.glob("*.probe")}
+    require(probes.get("decode.probe") == b"hit\n",
+            "the consumer did not decode the custom object exactly once")
+    before, counts = case.state(), dict(proxy.counts)
+    purelib = Path(journey.command("locate the fixture package", [
+        host.python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+    ], env=host.env(case.db)).strip())
+    package = purelib / PROJECT
+    offline = package.with_name(PROJECT + ".offline")
+    hidden = case.source.with_name(case.source.name + ".offline")
+    journey.command("the fixture package is importable before removal", [
+        host.python, "-I", "-c", f"import {PROJECT}",
+    ], cwd=host.root, env=host.env(case.db))
+    package.rename(offline)
+    case.source.rename(hidden)
+    proxy.mode = "down"
+    try:
+        journey.command("the fixture package is no longer importable", [
+            host.python, "-I", "-c", f"import {PROJECT}",
+        ], cwd=host.root, env=host.env(case.db), code=1)
+        for label, argv in (
+            ("CLI inspect without package, source or store", [host.flow, "inspect", "--postgres"]),
+            ("SDK inspect without package, source or store", [host.python, "-I", "-c", SDK_INSPECT]),
+        ):
+            report = json.loads(journey.command(f"{host.name}: {label}", argv, cwd=cwd,
+                                                env=host.env(case.db)))
+            require(report == expected, f"{label} changed the report: {report} != {expected}")
+    finally:
+        proxy.mode = "pass"
+        hidden.rename(case.source)
+        offline.rename(package)
+    require(case.state() == before, "passive PostgreSQL inspection changed native state")
+    require(dict(proxy.counts) == counts, "passive inspection contacted the object store")
+    require({path.name: path.read_bytes() for path in cwd.glob("*.probe")} == probes,
+            "passive inspection imported the model/codec or decoded an object")
 
 
 def check_faults(journey, a, minio, proxy):

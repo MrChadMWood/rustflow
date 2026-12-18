@@ -94,9 +94,16 @@ root; mixed named codecs, shared workers, and versioned S3 are outside this rout
   that may produce objects but must not decode them. Listing a label the graph
   does not require is invalid. A withheld label shows as `missing_capability`
   in `discover-placement` and `inspect-placement`; the slot takes no attempt
-  for that task and keeps running its compatible work. Derived labels describe
-  the declared codec and artifact setup; they do not verify that a worker can
-  import a pickle's classes.
+  for that task and keeps running its compatible work. The project label is
+  also measured per online slot: before registration the runner pins each
+  custom codec module in the slot's own interpreter (without importing it),
+  and a slot whose environment has a different version of the codec package,
+  or none, does not provide that `project:sha256:…` label. It is explained as
+  `missing_capability` and takes no attempt for the codec's producer or
+  consumers, while its other work runs. Derived labels otherwise describe the
+  declared codec and artifact setup; they do not verify that a worker can
+  import a pickle's classes. Pin an interpreter series with `runtime` (below)
+  when a trusted pickle depends on one.
 - A profile is online for this command unless it has `"online": false`. At most
   two profiles may be online; a configuration can list up to 32 total. Before
   opening a database for the command, the runner checks the complete DAG. If no

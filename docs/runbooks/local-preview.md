@@ -462,6 +462,14 @@ receipt again, on a new fence. The producer is not rerun. Source-free
 inspection needs neither the decoder nor the artifact root; passive copy
 refuses this graph.
 
+If a continuation's worker is lost, the consumer is held by default. With
+`deferral="checkpoint_v1", loss_policy="retry_safe"` on the consumer, a
+resume with a newer replacement policy waits out the lost lease, fences that
+attempt and
+[re-enters the same checkpoint](ordinary-resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
+with the input decoded from the original receipt on a new fence. The
+producer is not rerun and the consumer is accepted at most once.
+
 ### Pass one slot from two named outputs on SQLite
 
 An unconfigured local SQLite Python run can have one producer with two
@@ -1046,6 +1054,24 @@ task that declares no asset and records no write, an `all_done` join after a
 definitive branch failure, and a declared asset task through `flow
 materialize`. Each reaches ordinary success with that one command; no check,
 publication or approval command is involved.
+
+### Tested versions and support direction
+
+The support direction for the initial release is CPython 3.13 or newer and
+PostgreSQL 16 or newer, with ordinary unmodified dependencies. That direction
+is not a list of tested configurations. The installed object and placement
+journeys of acceptance case R32-A were last exercised on one Linux x86-64 host
+(glibc 2.43) with CPython 3.14.7 (producers and runners) and CPython 3.13.5 (a
+separately provisioned consumer slot from the matching `cp313` wheel), stock
+SQLite 3.53.3, the `postgres:16.4` image over a private Unix socket, MinIO
+`RELEASE.2024-08-17T01-24-54Z` with bucket versioning, and NumPy 2.5.2,
+pandas 3.0.5 and Polars 2.2.0 from the hash-locked scientific requirements.
+Workers ran as separate processes and virtual environments on that host, and
+in namespace-emulated hosts for the PostgreSQL/S3 lane; no physically separate
+hosts, other platforms or other database or interpreter versions were tested.
+Each journey prints its own version and isolation line (`MATRIX` for the
+separately provisioned worker lanes); the retained evidence for a cut is the
+authority for what that cut was tested with.
 
 ### Capture the installed environment
 

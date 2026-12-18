@@ -523,7 +523,10 @@ verifies every input needed by pending consumers before starting workers, and
 dispatch reads and verifies each input version again before decoding. The run
 records the storage choice in its object plan, so resuming with
 `--artifact-root` (or a run started with a local root with `--object-store`)
-is refused.
+is refused. Passive `flow inspect --postgres` and `inspect(postgres=True)` need
+neither the store configuration nor the bucket: they report the retained S3
+references (all objects of one run use the same storage) without importing
+the source or codec packages.
 
 Supported scope: fresh `run` and exact `resume` of an ordinary Python or YAML
 required-success graph, unconfigured built-in JSON v1 or, with `--placement`,
