@@ -251,8 +251,9 @@ python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" --rehearse native-post
   --out-dir "$QUALIFICATION_ROOT" --cargo-target-dir "$NATIVE_TARGET" --tmp-dir "$FIXTURE_SCRATCH"
 ```
 
-The three phases took about 2, 0.5 and 0.2 minutes of test time on a built
-target (see the rehearsal records for the exact cut).
+On an already built target the three phases took 264 s (127 cases), 26 s and
+13 s at `1d1d9e12`; the fresh servers and the two lease supervision tests are the
+largest shares.
 
 Use `--list` for the exact inventory: format, workspace Clippy, focused native
 tests (including the live PostgreSQL and exact S3 acceptance/restore tests),
