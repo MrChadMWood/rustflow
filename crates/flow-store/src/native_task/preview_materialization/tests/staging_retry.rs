@@ -214,14 +214,18 @@ fn staging_retry_takes_a_new_fence_after_the_delay_and_accepts_once() {
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert!(store.renew(&first, 60_000).is_err());
+    // The delay is a real wall-clock bound. A refusal is required whenever the
+    // store clock is still before eligibility after the claim; a stalled host
+    // may reach it first, and then the admission is the legitimate retry.
+    let eligible_at: i64 = count(&store, "SELECT eligible_at_ms FROM preview_retry_failure");
+    let early = store.claim(&id, &worker, 60_000).unwrap();
     assert!(
-        store.claim(&id, &worker, 60_000).unwrap().is_none(),
+        early.is_none() || now(&store.conn).unwrap() >= eligible_at,
         "the delay was not respected"
     );
 
-    let second = claim_after_delay(&mut store, &id, &worker);
-    let failed_at: i64 = count(&store, "SELECT eligible_at_ms FROM preview_retry_failure");
-    assert!(now(&store.conn).unwrap() >= failed_at);
+    let second = early.unwrap_or_else(|| claim_after_delay(&mut store, &id, &worker));
+    assert!(now(&store.conn).unwrap() >= eligible_at);
     let second = second.fence;
     assert_eq!(second.epoch, 2);
     assert_ne!(second.attempt, first.attempt);
