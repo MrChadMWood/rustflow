@@ -19,6 +19,15 @@ as the invoking user behind an owner-private socket): reconcile, a recorded
 deliberate repeat run by resume and adopted, a lost replacement reconciled,
 release without repeat, run cancellation after a recorded repeat, and rerun.
 
+The export scenarios seal each store's workspace catalog (`flow catalog
+export-workspace` on SQLite; `export-workspace-postgres` through a SELECT-only
+login on PostgreSQL) and compare the backend-neutral projection of the
+rustflow.read/2 generation (tests/installed/workspace_export.py): input route,
+counts, runs with their recorded plan budgets, invocations with their lineage
+edges, assets, materializations and check results. They cover recorded asset
+outputs beside object passing, a budgeted plan with DATA inputs and a
+control-only follower, and a standalone materialization.
+
 ``--concurrent-kill`` is PostgreSQL-specific: four installed processes, each
 with two workers, contend for one run, and one engine is killed while its
 workers hold claims (docs/runbooks/postgres-preview.md).
@@ -39,9 +48,11 @@ from pathlib import Path
 from time import monotonic, sleep, time_ns
 
 from local_preview import ROOT, require
+from ordinary_asset_run import PYTHON as ASSET_RUN
 from ordinary_objects import PROJECT, fixture_wheel
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
+from workspace_export import export_postgres, export_sqlite, projection
 
 PRELUDE = """\
 import os
@@ -326,6 +337,31 @@ def producer():
     return bytes(range(256)) * 4
 """
 
+# Recorded plan budgets with DATA inputs and a control-only follower.
+BUDGETED = PRELUDE + """
+budgets = {"task_ms": 120000, "exchange_ms": 2000, "staging_ms": 5000}
+
+
+@task
+def a_source():
+    return 5
+
+
+@task(inputs={"value": "a_source"})
+def b_transform(value):
+    return value * 2
+
+
+@task(inputs={"value": "b_transform", "base": "a_source"})
+def c_load(value, base):
+    return value + base
+
+
+@task(after=["c_load"])
+def d_sibling():
+    return True
+"""
+
 ONCE = PRELUDE + """
 
 @task(once={"asset": "warehouse:orders", "partition": "2026-11-29"})
@@ -404,7 +440,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # the store's own commit identities, so they differ between stores.
 # A worker incarnation is a SQLite hex token or a PostgreSQL UUID.
 VOLATILE_KEYS = {"eligible_at_ms", "incarnation", "commit", "attempt", "revision",
-                 "worker_incarnation"}
+                 "worker_incarnation", "materialization"}
 
 
 class Normalizer:
@@ -575,6 +611,9 @@ class Sqlite:
     def recovery(self, store, read=False):
         return [store.db]
 
+    def export(self, store, directory):
+        return export_sqlite(self.flow, store.cwd, self.journey.env, directory, store.db)
+
     def authority(self, store):
         result = subprocess.run(
             [self.flow, "recovery", "authority", store.db, "--json"], cwd=store.cwd,
@@ -624,6 +663,9 @@ class Postgres:
             FROM flow_native_v1.acceptance c JOIN flow_native_v1.attempt t ON t.id = c.attempt""")
                               or "[]")
         return attempts, accepted
+
+    def export(self, store, directory):
+        return export_postgres(self.journey, store.database, store.cwd, directory)
 
     def recovery(self, store, read=False):
         target = ["--postgres-socket", self.journey.socket, "5432", store.database, "postgres"]
@@ -889,6 +931,42 @@ def scenario_materialize(store):
                  expect=0)
     store.invoke("repeat", store.args("materialize", *cas), expect=(0, 1, 2))
     store.checkpoint("after materialize")
+
+
+def export_view(store, label):
+    """Export the store's workspace catalog and record its neutral projection."""
+    directory = store.cwd / f"catalog-{label}"
+    store.backend.export(store, directory)
+    view = projection(directory)
+    store.record(f"export {label}", 0, json.dumps(view).encode(), b"", 0)
+    return view
+
+
+def scenario_export_assets(store):
+    store.write(ASSET_RUN)
+    cas = ["--artifact-root", store.cas]
+    store.invoke("run", store.args("run", *cas, "--workers", "1"), expect=0)
+    view = export_view(store, "assets")
+    require(view["input_route"] == "ordinary_inputs", f"assets: {view['input_route']}")
+    require(sum(len(a["materializations"]) for a in view["assets"].values()) == 3,
+            f"assets: {view['assets']}")
+
+
+def scenario_export_budgets(store):
+    store.write(BUDGETED)
+    store.invoke("run", store.args("run", "--workers", "1"), expect=0)
+    view = export_view(store, "budgets")
+    [run] = view["runs"].values()
+    require(run["plan_budgets"] == {"task_ms": 120000, "exchange_ms": 2000, "staging_ms": 5000},
+            f"budgets: {run['plan_budgets']}")
+    require(run["tasks"]["c_load"]["inputs"]
+            and run["tasks"]["d_sibling"]["inputs"] == [], f"budgets: {run['tasks']}")
+
+
+def scenario_export_materialize(store):
+    store.write(MATERIALIZE)
+    store.invoke("materialize", store.args("materialize", "--artifact-root", store.cas), expect=0)
+    export_view(store, "materialize")
 
 
 def scenario_once(store):
@@ -1158,6 +1236,9 @@ SCENARIOS = {
     "once_resolution": scenario_once_resolution,
     "once_lost_replacement": scenario_once_lost_replacement,
     "once_cancel": scenario_once_cancel,
+    "export_assets": scenario_export_assets,
+    "export_budgets": scenario_export_budgets,
+    "export_materialize": scenario_export_materialize,
 }
 
 

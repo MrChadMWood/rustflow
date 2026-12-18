@@ -18,12 +18,15 @@ Checks, on SQLite or (with --postgres) disposable socket-only PostgreSQL 16:
   a check over an unproduced key all fail without recording coverage;
 - `record_assets` without an artifact root, or with a data consumer, is
   refused before any store change; resume after success reports the same;
-- on SQLite, the `rustflow.read/1` workspace export carries exactly the
-  recorded materializations and check results.
+- the workspace export (`flow catalog export-workspace` on SQLite,
+  `export-workspace-postgres` through a SELECT-only login on PostgreSQL)
+  carries exactly the recorded materializations with their bytes and the
+  reported and unreported check results, and names the DATA inputs.
 """
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import shutil
@@ -35,6 +38,7 @@ from contextlib import closing
 from pathlib import Path
 
 from local_preview import ROOT, command, require
+from workspace_export import export_postgres, export_sqlite, projection
 
 PYTHON = '''\
 from flow_sdk.local import AssetResult, task
@@ -239,6 +243,10 @@ class Sqlite:
     def invoke(self, label, argv, name, *, code=0, error=None):
         return command(label, argv, self.root / name, self.env, code=code, error=error)
 
+    def export(self, name, directory):
+        return export_sqlite(self.flow, self.root / name, self.env, directory,
+                             self.root / name / "store.sqlite")
+
     def declared_writes(self, name):
         db = self.root / name / "store.sqlite"
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
@@ -269,6 +277,9 @@ class Postgres:
             label, argv, cwd=self.root / name, env=self.journey.flow_env(f"r_{name}"),
             code=code, error=error,
         )
+
+    def export(self, name, directory):
+        return export_postgres(self.journey, f"r_{name}", self.root / name, directory)
 
     def declared_writes(self, name):
         return int(self.journey.sql(
@@ -317,8 +328,7 @@ def check_story(backend):
         inspected = json.loads(backend.invoke(f"{name} inspect", [flow, "inspect", *store], name))
         require(inspected == report, "source-free inspection differs from the run report")
         reports[name] = report
-        if isinstance(backend, Sqlite):
-            check_export(backend, name, ids)
+        check_export(backend, name, ids)
     require(normalized(reports["python"]) == normalized(reports["yaml"]),
             "Python and YAML record different coverage")
 
@@ -355,11 +365,7 @@ def check_story(backend):
 
 def check_export(backend, name, ids):
     directory = backend.root / name / "catalog"
-    directory.mkdir(mode=0o700)
-    backend.invoke("workspace export", [
-        backend.flow, "catalog", "export-workspace", directory,
-        backend.root / name / "store.sqlite",
-    ], name)
+    backend.export(name, directory)
     # rustflow.read/2 keeps bodies in gzip packs beside the plain root.
     text = "\n".join(
         [path.read_text(encoding="utf-8") for path in directory.rglob("*.json")]
@@ -372,6 +378,31 @@ def check_export(backend, name, ids):
     require(exported == ids, f"export materializations {sorted(exported)} != {sorted(ids)}")
     for verdict in ('"verdict":"fail"', '"verdict":"not_run"'):
         require(verdict in text.replace(" ", ""), f"export lacks check result {verdict}")
+    view = projection(directory)
+    require(view["input_route"] == "ordinary_inputs", f"input route {view['input_route']}")
+    [run] = view["runs"].values()
+    tasks = run["tasks"]
+    data = lambda task: [edge[:2] for edge in tasks[task]["inputs"]]  # noqa: E731
+    require(data("count") == data("publish") == [("load", "execution")],
+            f"DATA inputs are not exported: {tasks}")
+    require(tasks["done"]["inputs"] == [] and tasks["done"]["predecessors"]
+            == ["count", "publish", "regions"], "control-only edges are not DATA inputs")
+    produced = {
+        (task, version.removeprefix("sha256:"), size)
+        for asset in view["assets"].values()
+        for task, _, version, size in asset["materializations"]
+    }
+    expected = {
+        ("publish" if key.startswith("sales:daily") else "regions",
+         hashlib.sha256(data_bytes).hexdigest(), len(data_bytes))
+        for key, data_bytes in EXPECTED_BYTES.items()
+    }
+    require(produced == expected, f"exported coverage {sorted(produced)} != {sorted(expected)}")
+    require(tasks["publish"]["materializations"] == 2 and tasks["regions"]["materializations"] == 1
+            and tasks["load"]["materializations"] == 0, "object passing exported coverage")
+    verdicts = sorted(json.loads(c)["verdict"] for asset in view["assets"].values()
+                      for c in asset["check_results"])
+    require(verdicts == ["fail", "not_run"], f"exported check results {verdicts}")
 
 
 def install(root, wheel, env):

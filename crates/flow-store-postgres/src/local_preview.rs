@@ -1492,7 +1492,7 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_budgets(tx: &mut impl TransactionSql) -> Result<Option<PreviewBudgets>, Error> {
+pub(super) fn read_budgets(tx: &mut impl TransactionSql) -> Result<Option<PreviewBudgets>, Error> {
     let row = tx.query_one(
         "SELECT task_budget_ms, exchange_budget_ms, staging_budget_ms
          FROM flow_native_v1.local_preview_v1 WHERE singleton",

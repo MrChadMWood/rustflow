@@ -43,7 +43,11 @@ including their manual resolution: `reconcile-once`, a recorded `repeat-once`
 replacement run on resume and adopted on success, a lost replacement's
 reconciliation, `release-without-repeat`, run-wide cancellation after a
 recorded repeat, and `flow rerun` of unaffected tasks with once selections
-refused. These routes record identical outcomes on both stores; no compared
+refused. It also exports each store's workspace catalog after recorded asset
+outputs beside object passing, a budgeted plan with DATA inputs and a
+control-only follower, and a standalone materialization, and compares the
+exported runs, plan budgets, lineage edges, assets, materializations and check
+results. These routes record identical outcomes on both stores; no compared
 route has an intended difference.
 
 On both stores a lost body or a refused late completion leaves the fence to

@@ -1541,6 +1541,11 @@ placeholders. The scenarios cover:
   release that keeps the once admission, a run-wide cancellation refused
   after a recorded repeat, and a rerun that refuses once selections while an
   unrelated task reruns.
+- the workspace catalog export of recorded `flow run` asset outputs beside
+  object passing, of a budgeted plan with DATA inputs and a control-only
+  follower, and of a standalone materialization. On PostgreSQL the export runs
+  through a SELECT-only login. The comparison covers the exported runs, plan
+  budgets, lineage edges, assets, materializations and check results.
 
 An unconfigured scalar worker keeps its renewal and acceptance owners after a
 lost body whose renewals were acknowledged, or after a definitive stale
@@ -1598,9 +1603,12 @@ reads every accepted run of up to eight dedicated databases of one workspace
 materialization chain), each through its SELECT-only Unix-socket reader in one
 `REPEATABLE READ` read-only snapshot, and seals one static generation. Each
 profile has exactly `version`, `socket_dir`, `socket_owner_uid`, `port`,
-`database`, `reader_role`, `namespace` and `deployment_incarnation`. Lineage
-edges are the retained predecessor lists (`declared`, not proof of reads);
-accepted materializations are identified by native asset binding. The export
+`database`, `reader_role`, `namespace` and `deployment_incarnation`. Each
+source exports the same read model as its SQLite counterpart: named DATA
+inputs of a stock run, the materialization chain's supplied inputs and asset
+key, recorded asset outputs and check results of `flow run`, and recorded plan
+budgets. Lineage edges of other databases, such as operator-approved runs,
+are their retained predecessor lists (`declared`, not proof of reads). The export
 is the versioned `rustflow.read/2` read model, served with the RustFlow web
 app as its `index.html`. See
 the repository's `web/catalog/README.md` (section `from-one-postgresql-deployment`).
