@@ -370,6 +370,13 @@ pip_offline freeze
 "$venv_python" -E -s -B tests/installed/ordinary_scientific_objects.py --case "$case"
 ```
 
+For a development binding on the running interpreter's ABI,
+`python3 -B tests/installed/ordinary_scientific_objects.py --provision "$wheel" "$wheelhouse" --case numpy --case pandas --case polars [--placed]`
+performs the same offline venv creation, `--no-deps` wheel install, hash-locked
+install from the matching lock and `pip check` in a fresh venv per case, then
+runs that case there. It does not replace the reviewed-interpreter, clean
+checkout and wheel-manifest checks above.
+
 Retain the exact source revision, wheel/manifest and dependency hashes, actual
 interpreter and package versions, platform/timezone inputs and journey log per
 row. The fixture fails on missing dependencies. It is outside the maintained

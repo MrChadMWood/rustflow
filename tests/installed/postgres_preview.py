@@ -30,6 +30,8 @@ from preview_matrix import POSTGRES_IMAGE, check_postgres_version, expected_post
 DSN = "RUSTFLOW_POSTGRES_DSN"
 MIN_INT = -(2**63)
 MAX_INT = 2**63 - 1
+# Native renewal exchange budget of the local runner: LEASE_MS (35 s) / 7.
+RENEWAL_EXCHANGE_BUDGET_S = 5
 
 
 class Journey:
@@ -562,6 +564,13 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
             require(8 <= length <= 8192, "unexpected Unix-socket startup size")
             startup = _exact_bytes(client, length - 4)
             selected = f"application_name\0rustflow-{route}-{role}\0".encode() in startup
+            if not selected:
+                # Relay other sessions without an idle limit: the runner keeps
+                # its command, acceptance and readback sessions idle for a whole
+                # body, which can exceed the fault window. Cutting them would
+                # inject an unintended connection fault; they end at runner exit.
+                client.settimeout(None)
+                upstream.settimeout(None)
             upstream.sendall(header + startup)
 
             def requests():
@@ -696,7 +705,8 @@ def check_scalar_renewal_ack(journey):
     with _hold_worker_commit_ready(journey, "renewal") as (directory, ready, retired):
         env = journey.flow_env(db, address=f"host='{directory}'")
         run = [journey.flow, "run", source, "--postgres", "--workers", "1"]
-        with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE) as proc:
+        with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
             try:
                 wait_for((cwd / "body.entered").exists, proc, "producer entry", 8)
                 initial = journey.sql(db, sql).strip().split("|")
@@ -704,8 +714,14 @@ def check_scalar_renewal_ack(journey):
                 # A body result, even if it reaches the native reader while a
                 # renewal is in flight, cannot hand off after a lost ACK.
                 (cwd / "release").touch()
-                stdout, _ = proc.communicate(timeout=5)
+                # The runner must wait out its bounded renewal exchange budget
+                # (LEASE_MS / 7 = 5 s) before it can declare authority lost, so
+                # it exits about 5 s after the withheld ACK; allow a fixed
+                # margin for child teardown instead of racing the budget itself.
+                stdout, stderr = proc.communicate(timeout=RENEWAL_EXCHANGE_BUDGET_S + 5)
                 require(proc.returncode == 2 and not stdout, "unacknowledged renewal published a report")
+                require(b"local worker authority could not be confirmed" in stderr,
+                        f"unacknowledged renewal lost its precise diagnostic: {stderr!r}")
                 require(retired.wait(1), "renewal owner remained attached")
             finally:
                 if proc.poll() is None:

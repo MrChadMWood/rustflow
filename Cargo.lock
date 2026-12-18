@@ -295,7 +295,6 @@ dependencies = [
  "flow-store-postgres",
  "postgres",
  "rustix",
- "rustls",
  "serde",
  "serde_json",
  "tokio-postgres",

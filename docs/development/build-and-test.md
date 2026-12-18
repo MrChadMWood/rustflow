@@ -20,6 +20,50 @@ or dependency as a validation limit rather than changing the source pin to make
 a local check pass. Ordinary installation is an M2 product deliverable, not a
 claim established by this build procedure.
 
+## Web app
+
+The static web app in `web/app` (Preact, TypeScript, Vite) reads
+`rustflow.read/1` exports. Its built files are committed in `web/app/dist`
+(`app.html`, `app.js`, `app.css`, `app-layout.js`) and embedded in the `flow`
+binary, so building the wheel needs no Node.js and no network. `flow catalog
+export-workspace` and `export-workspace-postgres` write them beside the legacy
+reader (`index.html`); open `app.html` on the static server. The files have
+fixed names, a strict Content-Security-Policy and no CDN or runtime network
+access beyond same-origin GET requests for the export.
+
+Change the app and refresh the committed build with Node.js 20 or later:
+
+```sh
+cd web/app
+npm ci              # exact versions, verified against package-lock.json integrity hashes
+npm run typecheck
+npm run build       # writes dist/
+npm run check-dist  # a clean rebuild must reproduce dist/ byte for byte
+```
+
+`npm ci` fetches the pinned packages once; later runs can use
+`npm ci --offline` from the npm cache. Commit `dist/` with the source change;
+`check-dist` fails when they disagree. Third-party licenses of the bundled
+packages are in `web/app/THIRD_PARTY_NOTICES.md`.
+
+Browser journeys use Playwright for Python and its Chromium against a plain
+static server with RustFlow stopped:
+
+```sh
+node tools/fixture.ts demo /tmp/rf-demo          # schema-valid fixture export
+node tools/validate.ts /tmp/rf-demo --strict-reachability
+python3 tests/browser_test.py demo /tmp/rf-demo --evidence /tmp/rf-evidence
+python3 tests/browser_test.py real EXPORT_DIR --label sqlite --evidence /tmp/rf-evidence
+python3 tests/browser_test.py tamper EXPORT_DIR --evidence /tmp/rf-evidence
+node tools/fixture.ts large /tmp/rf-large         # about 3 GB
+python3 tests/browser_test.py perf /tmp/rf-large --evidence /tmp/rf-evidence
+```
+
+Each mode fails on a console error, a CSP violation, a failed, non-GET or
+cross-origin request, or a serious axe accessibility violation (light and dark
+themes). `real` runs on any export from `flow catalog export-workspace`, for
+example one kept from `web/catalog/workspace_browser_test.py`.
+
 ## Select tests
 
 ```sh

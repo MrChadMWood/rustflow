@@ -262,7 +262,11 @@ expiry, cross-schedule guards, reconciliation, release without repeat and
 restore validation. The installed fixture
 `schedule_operator scheduled_once::wheel_installed_scheduled_once_hold_survives_backfill_and_resolves`
 (`RF_M405_INSTALLED_FLOW`) runs the same case through the public `flow
-schedule` and `flow recovery` commands. It also checks that another
+schedule` and `flow recovery` commands. Its first held day is a real worker
+loss: the fixture SIGKILLs the `launch-task` process group after the body's
+effect. The day's own relaunch stays `DAILY_TASK_NOT_CLAIMABLE` while the
+killed claim's lease runs. After the lease expires, the relaunch is refused with
+`DAILY_TASK_ONCE_SCOPE_HELD` and nothing runs the body again. It also checks that another
 schedule's backfill is refused for the held day while its other day proceeds,
 and that reconciliation and release without repeat work. See
 [once scopes on a scheduled ordinary root](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).

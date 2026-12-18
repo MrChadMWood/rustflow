@@ -41,6 +41,24 @@ const FRONTEND: CatalogFrontend = CatalogFrontend {
     source_js: include_bytes!("../../../../web/catalog/source.js"),
     catalog_css: include_bytes!("../../../../web/catalog/catalog.css"),
 };
+/// The `rustflow.read/1` web app: the committed, reproducible build of
+/// `web/app` (see `web/app/tools/check-dist.ts`). It ships beside the legacy
+/// reader, only with read-model exports.
+const READ_APP: [(&str, &[u8]); 4] = [
+    (
+        "app.html",
+        include_bytes!("../../../../web/app/dist/app.html"),
+    ),
+    ("app.js", include_bytes!("../../../../web/app/dist/app.js")),
+    (
+        "app.css",
+        include_bytes!("../../../../web/app/dist/app.css"),
+    ),
+    (
+        "app-layout.js",
+        include_bytes!("../../../../web/app/dist/app-layout.js"),
+    ),
+];
 #[cfg(target_os = "linux")]
 pub(crate) mod capture_window;
 mod checked;
@@ -1200,7 +1218,13 @@ fn prepare_root(
         }
         sync_dir(&directory)?;
     }
-    for (name, bytes) in FRONTEND.files() {
+    let read_app: &[(&str, &[u8])] =
+        if root.get("schema").and_then(Value::as_str) == Some(catalog::READ_SCHEMA) {
+            &READ_APP
+        } else {
+            &[]
+        };
+    for (name, bytes) in FRONTEND.files().into_iter().chain(read_app.iter().copied()) {
         let path = destination.join(name);
         if path.exists() {
             // Do not replace the deployed reader in an existing view.

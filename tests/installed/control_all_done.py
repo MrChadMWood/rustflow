@@ -379,7 +379,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             source.write_text(dag, encoding="utf-8")
         finished = invoke("resume with exact source after eligibility", *resume, code=1)
     elif postgres and held:
-        require(not first.strip(), "unconfirmed PostgreSQL loss returned a run report")
+        # As on SQLite, a lost body whose renewals were acknowledged leaves its
+        # fence to expiry (Hold) and the run reports durable state with exit 2.
+        check_report(first, {**expected, "b_parent": HELD})
         retained = check_receipts(read_receipts, accepted)
         finished = invoke("resume lost Hold attempt", *resume, code=1)
     else:
