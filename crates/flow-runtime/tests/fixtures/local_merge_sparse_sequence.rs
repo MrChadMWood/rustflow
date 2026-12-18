@@ -1008,6 +1008,9 @@ enum DailyCase {
     Held,
     Failed,
     Repaired,
+    /// The predecessor is a once-only loader whose lost acknowledgement is
+    /// held until an explicit `reconcile-once`.
+    OnceReconciled,
 }
 
 struct DailyFixture {
@@ -1015,6 +1018,8 @@ struct DailyFixture {
     original: Option<DailyRoot>,
     repair: Option<DailyRoot>,
     unapproved: Option<DailyRoot>,
+    /// A provisioned, not yet woken second schedule of the same day and plan.
+    other: Option<PathBuf>,
     workspace: PathBuf,
 }
 
@@ -1062,9 +1067,15 @@ impl DailyFixture {
         let horizon = (0, 5 * 86_400);
         let plan = workspace.join("daily-plan.json");
         let inputs = workspace.join("daily-inputs.json");
+        let once = case == DailyCase::OnceReconciled;
+        let decorator = if once {
+            r#"@task(once={"asset": "warehouse:orders-validation", "partition": "day-occurrence.period"})"#
+        } else {
+            "@task"
+        };
         let source = r#"from flow_sdk.local import task
 
-@task
+DECORATOR
 def validate():
     from pathlib import Path
     from time import sleep
@@ -1077,16 +1088,21 @@ def validate():
     if mode == "fail":
         raise ValueError("invalid daily orders")
     return False
-"#;
+"#
+        .replace("DECORATOR", decorator);
+        let mut declared = json!({"name":"validate","inputs":{}});
+        if once {
+            declared["once"] = json!([{"asset":"warehouse:orders-validation","partition":"day-occurrence.period"}]);
+        }
         write_config(
             &plan,
-            &json!({"version":1,"source":source,"tasks":[{"name":"validate","inputs":{}}]}),
+            &json!({"version":1,"source":source,"tasks":[declared]}),
         );
         write_config(&inputs, &json!({}));
         for path in [&plan, &inputs] {
             assign_role(path, OPERATOR);
         }
-        let register = |trigger: &str, observed_utc| {
+        let provision = |trigger: &str, observed_utc| {
             let profile = workspace.join(format!("{trigger}.json"));
             let handoff = workspace.join(trigger);
             fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
@@ -1107,6 +1123,10 @@ def validate():
             let provisioned =
                 json_reply(daily_command("provision-task", &profile).output().unwrap());
             assert_eq!(provisioned["status"], "provisioned");
+            (profile, provisioned)
+        };
+        let register = |trigger: &str, observed_utc| {
+            let (profile, provisioned) = provision(trigger, observed_utc);
             let wake = json_reply(daily_command("wake-once", &profile).output().unwrap());
             let evaluation = wake["evaluation"]["id"].as_str().unwrap().to_owned();
             let root = if wake["status"] == "admitted" {
@@ -1152,6 +1172,7 @@ def validate():
             assert_eq!(cut, target_digest);
             root.unwrap()
         });
+        let other = once.then(|| provision("orders-daily-validation-other", 86_400).0);
         Self {
             policy: DailyPredecessorPolicy {
                 consumer_day: 2,
@@ -1164,7 +1185,9 @@ def validate():
                 on_unsatisfied: match case {
                     DailyCase::Missing => UnsatisfiedAction::Skip,
                     DailyCase::Held | DailyCase::Failed => UnsatisfiedAction::FailBeforeExecution,
-                    DailyCase::Repaired => UnsatisfiedAction::WaitForRepair,
+                    DailyCase::Repaired | DailyCase::OnceReconciled => {
+                        UnsatisfiedAction::WaitForRepair
+                    }
                 },
                 original: original_point,
                 repair: repair_point,
@@ -1172,6 +1195,7 @@ def validate():
             original,
             repair,
             unapproved,
+            other,
             workspace: workspace.into(),
         }
     }
@@ -1189,6 +1213,7 @@ pub(super) fn check_daily_policy(engine: &Path) {
         DailyCase::Held,
         DailyCase::Failed,
         DailyCase::Repaired,
+        DailyCase::OnceReconciled,
     ] {
         check_pair_with_policy(
             true,
@@ -2315,6 +2340,142 @@ fn check_pair_with_policy(
                 );
                 assert_eq!(fs::read(&dest).unwrap(), target);
             };
+            if case == DailyCase::OnceReconciled {
+                // The predecessor is a once-only loader. Its acknowledgement
+                // is lost while the body runs; the scoped hold survives lease
+                // loss, its own relaunch and another schedule's wake of the
+                // same day, and the merge waits until an explicit
+                // reconciliation records the original's confirmed result.
+                let loader = daily.original.as_ref().unwrap();
+                daily.mode("hold");
+                let mut child = loader
+                    .command("launch-task")
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let entered = daily.workspace.join("daily-entries");
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !entered.exists() {
+                    assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+                no_effect(head.revision);
+                let mut writer = SqliteTaskStore::open(&native).unwrap();
+                assert_eq!(
+                    writer.cancel(&loader.id).unwrap(),
+                    Cancellation::HeldForRecovery
+                );
+                drop(writer);
+                fs::write(daily.workspace.join("daily-release"), []).unwrap();
+                assert!(!child.wait_with_output().unwrap().status.success());
+                let held = loader.resolve();
+                assert_eq!(held["status"], "held", "{held}");
+                assert_eq!(held["hold"]["epoch"], 1);
+                assert_eq!(
+                    held["once"]["scopes"],
+                    json!([{"asset":"warehouse:orders-validation","partition":"day-1"}])
+                );
+                refused(
+                    loader.command("launch-task").output().unwrap(),
+                    "DAILY_TASK_ONCE_SCOPE_HELD",
+                );
+                let other = daily.other.as_ref().unwrap();
+                refused(
+                    daily_command("wake-once", other).output().unwrap(),
+                    "DAILY_TASK_ONCE_SCOPE_HELD",
+                );
+                assert!(
+                    store
+                        .lookup_trigger_run("orders-daily-validation-other", &loader.request)
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+                no_effect(head.revision);
+                assert_eq!(fs::read_to_string(&entered).unwrap(), "hold\n");
+
+                // The owner confirms the original effect without a repeat.
+                let deployment = store.deployment().clone();
+                let python = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_DAILY_PYTHON").unwrap());
+                let attempt = held["hold"]["attempt"].as_str().unwrap().to_owned();
+                let generation = held["hold"]["generation"].to_string();
+                let reconciled = json_reply(
+                    command_as(&python, &daily.workspace, Some(OPERATOR))
+                        .args([
+                            "-I",
+                            "-m",
+                            "flow_sdk._local_cli",
+                            "recovery",
+                            "reconcile-once",
+                        ])
+                        .arg(&native)
+                        .args([
+                            deployment.namespace.as_str(),
+                            deployment.incarnation.as_str(),
+                            loader.id.run.as_str(),
+                            loader.id.revision.as_str(),
+                            loader.id.task.as_str(),
+                            attempt.as_str(),
+                            generation.as_str(),
+                            "false",
+                            "operator:j",
+                            "validation-confirmed",
+                            "--json",
+                        ])
+                        .output()
+                        .unwrap(),
+                );
+                assert!(reconciled["data"].is_object(), "{reconciled}");
+                let accepted = loader.resolve();
+                assert_eq!(accepted["status"], "accepted", "{accepted}");
+                assert_eq!(accepted["returned"], false);
+                assert_eq!(accepted["once_resolution"]["actor"], "operator:j");
+                refused(
+                    loader.command("launch-task").output().unwrap(),
+                    "DAILY_TASK_NOT_CLAIMABLE",
+                );
+                // A fresh step of the other schedule drains its queue without
+                // a cursor pin and still refuses the retained day.
+                let mut step: Value = serde_json::from_slice(&fs::read(other).unwrap()).unwrap();
+                let handoff = daily.workspace.join("orders-daily-validation-other-step");
+                fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+                assign_role(&handoff, OPERATOR);
+                step["commands_dir"] = json!(handoff);
+                step["wake"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expected_cursor_revision");
+                let step_profile = daily
+                    .workspace
+                    .join("orders-daily-validation-other-step.json");
+                write_config(&step_profile, &step);
+                assign_role(&step_profile, OPERATOR);
+                refused(
+                    daily_command("wake-once", &step_profile).output().unwrap(),
+                    "DAILY_TASK_ONCE_SCOPE_RETAINED",
+                );
+
+                // The reconciled success satisfies the prior-day policy and
+                // the merge applies the sparse successor exactly once.
+                reader_config(&successor);
+                let server = ReceiptService::start(&merge, &root.0, &reader_path);
+                let admitted = json_reply(launch(&next_dispatch, 1));
+                assert_eq!(json_reply(server.finish())["status"], "served");
+                assert_eq!(admitted["status"], "admitted", "{admitted}");
+                assert_eq!(admitted["decision"]["disposition"], "satisfied");
+                let original = &admitted["decision"]["original"];
+                assert_eq!(original["evaluation"], daily.policy.original.evaluation);
+                assert_eq!(
+                    original["reason"]["receipt"],
+                    accepted["receipt"]["completion"]["commit"]
+                );
+                assert_eq!(original["reason"]["invocation"], json!(loader.id));
+                assert_eq!(original["reason"]["succeeded"], true);
+                assert_eq!(admitted["admission"]["invocation"], json!(successor.id));
+                assert_eq!(fs::read_to_string(&entered).unwrap(), "hold\n");
+                return;
+            }
             let original_receipt = if let Some(root) = &daily.original {
                 assert_eq!(
                     root.resolve(),
@@ -2381,7 +2542,7 @@ fn check_pair_with_policy(
                     DailyCase::Missing => "skipped",
                     DailyCase::Failed => "failed_before_execution",
                     DailyCase::Repaired => "wait_for_repair",
-                    DailyCase::Held => unreachable!(),
+                    DailyCase::Held | DailyCase::OnceReconciled => unreachable!(),
                 }
             );
             let original = &report["decision"]["original"];

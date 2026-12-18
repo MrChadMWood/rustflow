@@ -82,6 +82,10 @@ type AdmissionReader<'a> = dyn FnOnce(
     ) -> Result<Value, Error>
     + 'a;
 type LandingRegistry = fn(&RegisteredLanding, i64) -> Result<(), Error>;
+/// Ordinary-root refusal of one selected, not yet admitted request, checked
+/// immediately before its native admission.
+pub(crate) type AdmissionGuard<'a> =
+    dyn Fn(&SqliteTaskStore, &DailyCivilSchedule<'_>, &str) -> Result<(), Error> + 'a;
 
 /// Internal consumer of the same read-only, original handoff resolution.
 #[allow(dead_code, reason = "used by flow-local, not the legacy flow binary")]
@@ -90,7 +94,13 @@ pub(crate) fn with_retained_admission(
     ordinary_cut: Option<CatalogTaskCut>,
     read: Box<AdmissionReader<'_>>,
 ) -> Result<Value, Error> {
-    execute_operation(config, Operation::Resolve(Some(read)), ordinary_cut, None)
+    execute_operation(
+        config,
+        Operation::Resolve(Some(read)),
+        ordinary_cut,
+        None,
+        None,
+    )
 }
 
 #[allow(
@@ -98,13 +108,14 @@ pub(crate) fn with_retained_admission(
     reason = "the legacy flow binary has no ordinary root loader"
 )]
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
-    execute_with_cut(args, |_| Ok(None), None)
+    execute_with_cut(args, |_| Ok(None), None, None)
 }
 
 pub(crate) fn execute_with_cut(
     args: &[OsString],
     ordinary_cut: impl FnOnce(&Config) -> Result<Option<CatalogTaskCut>, Error>,
     landing_registry: Option<LandingRegistry>,
+    admission_guard: Option<&AdmissionGuard<'_>>,
 ) -> Result<Value, Error> {
     let (operation, path) = match args {
         [mode, path] if mode == "provision-empty" => (Operation::Provision { batch: false }, path),
@@ -185,7 +196,7 @@ pub(crate) fn execute_with_cut(
     } else {
         ordinary_cut(&config)?
     };
-    execute_operation(config, operation, cut, landing_registry)
+    execute_operation(config, operation, cut, landing_registry, admission_guard)
 }
 
 pub(crate) fn read_profile(path: &Path) -> Result<Config, Error> {
@@ -194,7 +205,7 @@ pub(crate) fn read_profile(path: &Path) -> Result<Config, Error> {
 
 #[allow(dead_code, reason = "used only by the stock flow-local binary")]
 pub(crate) fn provision_root(config: Config, cut: CatalogTaskCut) -> Result<Value, Error> {
-    execute_operation(config, Operation::ProvisionRoot, Some(cut), None)
+    execute_operation(config, Operation::ProvisionRoot, Some(cut), None, None)
 }
 
 /// Shared owner operation for direct and selection-scoped ordinary skips.
@@ -229,6 +240,7 @@ fn execute_operation(
     operation: Operation<'_>,
     ordinary_cut: Option<CatalogTaskCut>,
     landing_registry: Option<LandingRegistry>,
+    admission_guard: Option<&AdmissionGuard<'_>>,
 ) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake { .. });
     let evaluate_only = matches!(
@@ -533,6 +545,15 @@ fn execute_operation(
                     let admission = if let Some(typed) = &typed {
                         typed.admit(&mut files, &command, &mut store, &schedule, &mut meter)
                     } else {
+                        if config.ordinary_root.is_some() {
+                            // Never admit an occurrence that its own once
+                            // scopes already refuse; it could not claim.
+                            admission_guard.ok_or(INVALID)?(
+                                &store,
+                                &schedule,
+                                &occurrence.request.key,
+                            )?;
+                        }
                         files.admit(&command, &mut store, &schedule, &mut meter)
                     }
                     .map_err(wake_error)?;

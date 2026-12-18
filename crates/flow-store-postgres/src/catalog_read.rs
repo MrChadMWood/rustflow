@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 mod checked;
 mod ordered;
+#[cfg(target_os = "linux")]
+mod workspace;
 pub use ordered::{CatalogOrderedPoint, CatalogOrderedRead, CatalogOrderedSelection};
 
 const MAX: i64 = 64;

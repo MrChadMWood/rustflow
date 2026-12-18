@@ -357,7 +357,7 @@ def repeat_once(
 
 
 def reconcile_once(
-    native_db: str | os.PathLike[str],
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     *,
     namespace: str,
     incarnation: str,
@@ -373,12 +373,14 @@ def reconcile_once(
 ) -> dict[str, Any]:
     """Record the confirmed result of a held ordinary once-only task without running it.
 
-    ``native_db`` is the owner-private Linux SQLite path. ``value`` (None, a
+    ``native_db`` is the owner-private Linux SQLite path or a
+    ``PostgresRecoverySocket``. ``value`` (None, a
     bool or a 64-bit integer) becomes the task's accepted result and feeds
     downstream tasks on the next resume. The selector may name the original
     or its deliberate replacement. An exact replay returns the retained
     record. On OnceReconcileUnknown, inspect once_reconciliation_history.
     """
+    target = _target(native_db)
     if type(hold_generation) is not int or not 0 < hold_generation < 2**63:
         raise ValueError("INVALID_ARGUMENTS")
     if value is None:
@@ -393,7 +395,7 @@ def reconcile_once(
     authority = {"namespace": _recovery_key(namespace), "incarnation": _recovery_key(incarnation)}
     data = _protected_response(
         _recovery_path(native_executable), "reconcile-once",
-        [_recovery_path(native_db), *authority.values(), *invocation.values(), _recovery_key(attempt),
+        [*target, *authority.values(), *invocation.values(), _recovery_key(attempt),
          str(hold_generation), literal, _recovery_key(actor), _recovery_key(reason)],
     )
     if (
@@ -410,20 +412,24 @@ def reconcile_once(
 
 
 def once_reconciliation_history(
-    native_db: str | os.PathLike[str],
+    native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     run: str,
     revision: str,
     task: str,
     *,
+    namespace: str | None = None,
+    incarnation: str | None = None,
     native_executable: str | os.PathLike[str] = "flow",
 ) -> dict[str, Any] | None:
     """Read how a held ordinary once task was completed without re-execution.
 
     The record is an operator reconciliation, or the original's adoption of
-    its deliberate replacement's accepted result. It grants nothing.
+    its deliberate replacement's accepted result. It grants nothing. A
+    ``PostgresRecoverySocket`` also needs ``namespace`` and ``incarnation``.
     """
     return _history(
-        "once-reconciliation", native_db, run, revision, task, None, None, native_executable
+        "once-reconciliation", native_db, run, revision, task, namespace, incarnation,
+        native_executable,
     )
 
 

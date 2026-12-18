@@ -10,6 +10,7 @@ mod partial_physical;
 mod placed;
 mod restore_target;
 mod staging_retry;
+mod workspace_catalog;
 
 const ASSET: &str = "warehouse:preview/rows";
 const SIBLING: &str = "warehouse:preview/summary";

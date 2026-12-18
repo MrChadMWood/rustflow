@@ -62,6 +62,8 @@ mod dispatch_gate;
 mod non_start;
 mod once;
 mod once_recovery;
+mod preview_once;
+pub use preview_once::{OnceReconcileRequest, OnceReconciliationRecord};
 mod ordinary_deferral;
 mod ordinary_object;
 pub use ordinary_object::ManagedObjectStorage;
@@ -211,7 +213,7 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         // One simple query, in this order, inside the caller's transaction:
         // a failed statement still aborts the whole schema creation.
-        const SCHEMA: [&str; 13] = [
+        const SCHEMA: [&str; 14] = [
             include_str!("task_v1.sql"),
             include_str!("ordinary_object.sql"),
             include_str!("outbox.sql"),
@@ -225,6 +227,7 @@ impl PostgresTasks {
             include_str!("protected.sql"),
             include_str!("worker_checkpoint.sql"),
             include_str!("ordinary_deferral.sql"),
+            include_str!("preview_once.sql"),
         ];
         tx.batch_execute(&SCHEMA.join("\n"))?;
         tx.execute(
@@ -494,6 +497,7 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.once_guard') IS NOT NULL
                AND to_regclass('flow_native_v1.once_recovery') IS NOT NULL
                AND to_regclass('flow_native_v1.once_recovery_use') IS NOT NULL
+               AND to_regclass('flow_native_v1.once_reconciliation') IS NOT NULL
                AND to_regclass('flow_native_v1.invocation_gated_once_ready') IS NOT NULL
                AND to_regclass('flow_native_v1.dispatch_gate_seal') IS NOT NULL
                AND to_regclass('flow_native_v1.non_start_eligibility') IS NOT NULL

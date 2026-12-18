@@ -62,6 +62,11 @@ pub use catalog_read::{
     MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
 };
 #[cfg(target_os = "linux")]
+pub use catalog_read::{
+    CatalogWorkspaceEdge, CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceRun,
+    CatalogWorkspaceSource, MAX_WORKSPACE_RECEIPTS, MAX_WORKSPACE_RUNS,
+};
+#[cfg(target_os = "linux")]
 mod local_named_attempt;
 #[doc(hidden)]
 pub mod named_return_evidence;

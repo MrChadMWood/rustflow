@@ -61,7 +61,7 @@ pub enum MemberKind {
     ArchiveManifest,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PageKind {
     AssetIndex,
     RunIndex,
@@ -70,6 +70,12 @@ pub enum PageKind {
     ReceiptLineage,
     ObservedIndex,
     ObservedDetail,
+    /// Workspace catalog task entities (R32-M5-02).
+    TaskIndex,
+    TaskDetail,
+    /// A `rustflow.read/1` file (resource, page or derived) of the
+    /// versioned read model; its envelope names its own kind.
+    Read,
 }
 
 impl PageKind {
@@ -82,8 +88,34 @@ impl PageKind {
             Self::ReceiptLineage => ("receipt-lineage", "run"),
             Self::ObservedIndex => ("index", "observed"),
             Self::ObservedDetail => ("detail", "observed"),
+            Self::TaskIndex => ("index", "task"),
+            Self::TaskDetail => ("detail", "task"),
+            Self::Read => ("read", "read"),
         }
     }
+}
+
+/// Major schema tag of the versioned read model.
+pub const READ_SCHEMA: &str = "rustflow.read/1";
+
+/// Seal one read-model file. `body` carries `kind` and its payload; the
+/// schema tag and generation binding are added here.
+pub fn encode_read_file(generation: &str, mut body: Value) -> Result<(Vec<u8>, Value), Error> {
+    let invalid = Error("INVALID_CATALOG_PAGE");
+    let fields = body.as_object_mut().ok_or(invalid)?;
+    if !matches!(
+        fields.get("kind").and_then(Value::as_str),
+        Some("resource" | "page" | "derived")
+    ) || fields.contains_key("schema")
+        || fields.contains_key("generation")
+    {
+        return Err(invalid);
+    }
+    fields.insert("schema".into(), json!(READ_SCHEMA));
+    fields.insert("generation".into(), json!(generation));
+    let bytes = serde_json::to_vec(&body).map_err(|_| invalid)?;
+    let reference = member_reference(generation, MemberKind::Page, &bytes)?;
+    Ok((bytes, reference))
 }
 
 pub fn encode_page(
@@ -166,6 +198,20 @@ pub fn read_page(
     }
     let mut page: Value =
         serde_json::from_slice(&bytes).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+    if kind == PageKind::Read {
+        // Readers of the read model ignore unknown fields; the binding is strict.
+        let fields = page.as_object().ok_or(Error("INVALID_CATALOG_PAGE"))?;
+        if fields.get("schema") != Some(&json!(READ_SCHEMA))
+            || fields.get("generation") != Some(&json!(generation))
+            || !matches!(
+                fields.get("kind").and_then(Value::as_str),
+                Some("resource" | "page" | "derived")
+            )
+        {
+            return Err(Error("CATALOG_PAGE_BINDING"));
+        }
+        return Ok(page);
+    }
     let fields = page.as_object_mut().ok_or(Error("INVALID_CATALOG_PAGE"))?;
     exact_fields(fields, &["format", "generation", "type", "kind", "data"])?;
     let (page_type, entity_kind) = kind.wire();

@@ -322,7 +322,9 @@ the other ABI, or the full matrix.
 
 `tools/ordinary_placement_measurement.py` compares the configured one-worker,
 shared, affinity and owned-domain placement modes on the same installed wheel,
-with a skewed scalar DAG and a mid-run takeover. See
+over three skewed DAG shapes and five result workloads, with a mid-run takeover
+and a coordinator crash with retry-safe recovery. Its unit tests run with
+`python3 -m unittest tools.tests.test_ordinary_placement_measurement`. See
 `benchmarks/ordinary-placement-modes.md` for its oracle and measurement
 definitions.
 

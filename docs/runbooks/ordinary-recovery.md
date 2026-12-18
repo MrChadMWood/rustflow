@@ -138,7 +138,13 @@ stale attempt or generation, a failed task or a hold with a recorded
 deliberate repeat is `ONCE_RECONCILE_DENIED` without a record. After
 `ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY` read `once-reconciliation` before
 acting. The SDK equivalents are `reconcile_once` (raising
-`OnceReconcileUnknown`) and `once_reconciliation_history`.
+`OnceReconcileUnknown`) and `once_reconciliation_history`. On PostgreSQL
+replace `"$DB"` with `--postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE"`
+(an owner-private socket, as for
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat));
+the `once-reconciliation` read then also takes `"$NAMESPACE" "$INCARNATION"`
+before the invocation, and `flow resume dag.py --postgres` continues the run.
+The SDK functions take a `PostgresRecoverySocket` in place of the path.
 
 **Deliberately retry it.** Record one deliberate repeat with
 `flow recovery repeat-once` (next sections), naming the derived replacement
@@ -160,16 +166,14 @@ cannot be reconciled or repeated: accepted outcomes are immutable.
 The admission belongs to the database. A new `flow run` against the same
 database is refused, but a different database is a separate deployment and
 does not see the hold. Keep one authoritative database per protected target.
-The declaration requires an unconfigured scalar SQLite `run`, `resume` or
-`rerun`, or an unconfigured scalar PostgreSQL `run` or `resume`. On
-PostgreSQL the admission, hold on loss, refusal of an automatic repeat and
-exact resume comparison behave as on SQLite. The native PostgreSQL store
-releases such a hold's exclusion without repeat and keeps its once guards;
-the installed
-[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat)
-command is not separately verified for these holds. `reconcile-once`, running a recorded `repeat-once`
-replacement on `flow resume`, and `flow rerun` are SQLite-only; on
-PostgreSQL a held once task stays held. Configured placement, managed outputs, artifacts,
+The declaration requires an unconfigured scalar `run`, `resume` or `rerun`
+on SQLite or dedicated Unix-socket PostgreSQL. On PostgreSQL the admission,
+hold on loss, refusal of an automatic repeat, exact resume comparison,
+`reconcile-once`, a recorded `repeat-once` replacement run by `flow resume
+--postgres` and adopted on success, a lost replacement's reconciliation,
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat),
+run-wide cancellation and `flow rerun --postgres` of unaffected tasks behave
+as on SQLite, with the same denial codes and records. Configured placement, managed outputs, artifacts,
 named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.
@@ -207,12 +211,30 @@ the scopes and records the once admission, as on the unconfigured route.
   automatically, including by a new schedule or an edited plan. A
   `backfill-launch` checks this before admitting the selected day, so the
   selection can `backfill-skip` that day and continue with the other days.
-- `wake-once` admits an occurrence without reading the plan, so it cannot
-  check the scope first. If that occurrence's scope is already retained by
-  another root, `launch-task` refuses it, it stays admitted, and later
-  occurrences of that schedule wait behind it. No command settles such an
-  occurrence. When a schedule's days may overlap scopes that are already
-  retained, use a backfill selection instead; it checks before admitting.
+- `wake-once` makes the same check before it admits the selected occurrence
+  and refuses with `DAILY_TASK_ONCE_SCOPE_HELD` or
+  `DAILY_TASK_ONCE_SCOPE_RETAINED`. The wake's evaluation is still accepted;
+  nothing is admitted. The occurrence stays queued and later days of that
+  schedule wait behind it. Settle a retained scope with
+  `flow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`.
+  For a held scope, wait for its resolution first; every resolution leaves
+  the scope retained, so the occurrence is then skipped the same way.
+- Another root can still claim the scope after a wake admitted this
+  occurrence but before its `launch-task` claimed it. `launch-task` then
+  refuses with `DAILY_TASK_ONCE_SCOPE_RETAINED` (or `_HELD`), and the admitted
+  root keeps its schedule's later days waiting.
+  `flow schedule cancel-task PROFILE EVALUATION_ID REQUEST_KEY` settles it.
+  In one native transaction it checks that the root is bound to its resolved
+  scopes, was never claimed, and that another invocation retains an
+  overlapping scope, then cancels it before dispatch. It reports
+  `cancelled_before_dispatch` with `retained_by` (that invocation, its attempt
+  and `running`, `held`, `released_without_repeat` or `accepted`) and the
+  resolved `once.scopes`. A replay, and `resolve-task` afterwards, report the
+  same result; `launch-task` refuses with `DAILY_TASK_NOT_CLAIMABLE`. The
+  schedule then admits its next occurrence. Any other root, including one
+  with an open scope, one already claimed or held, and an accepted one, is
+  refused with `DAILY_TASK_NOT_CANCELLABLE` and is unchanged. `backfill-launch`
+  admits and claims in one command; `cancel-task` reads only wake handoffs.
 - `resolve-task` reports `held` with the hold's `attempt`, `epoch` and
   `generation`, the resolved `once.scopes`, and the derived
   `once.repeat_replacement` selector.
