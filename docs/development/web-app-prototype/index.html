@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustFlow — prototype</title>
+<link rel="stylesheet" href="styles.css">
+<script src="data.js" defer></script>
+<script src="export.js" defer></script>
+<script src="source.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="shell">
+  <nav class="rail" aria-label="Primary">
+    <a class="brand" href="#/" aria-label="RustFlow home">
+      <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M6 7h5c8 0 3 18 12 18h3M6 25h5c8 0 3-18 12-18h3" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="6" cy="7" r="3.6"/><circle cx="6" cy="25" r="3.6"/><circle cx="26" cy="7" r="3.6"/><circle cx="26" cy="25" r="3.6"/></svg>
+      <span>RustFlow</span>
+    </a>
+    <ul>
+      <li><a href="#/" data-nav="home"><i class="ico ico-home"></i><span>Overview</span></a></li>
+      <li><a href="#/catalog" data-nav="catalog"><i class="ico ico-catalog"></i><span>Catalog</span></a></li>
+      <li><a href="#/lineage" data-nav="lineage"><i class="ico ico-graph"></i><span>Lineage</span></a></li>
+      <li><a href="#/runs" data-nav="runs"><i class="ico ico-runs"></i><span>Runs</span></a></li>
+      <li><a href="#/cluster" data-nav="cluster"><i class="ico ico-cluster"></i><span>Cluster</span></a></li>
+      <li><a href="#/automation" data-nav="automation"><i class="ico ico-clock"></i><span>Automation</span></a></li>
+      <li><a href="#/recovery" data-nav="recovery"><i class="ico ico-lock"></i><span>Recovery</span><b class="count" id="hold-count"></b></a></li>
+    </ul>
+    <div class="rail-foot">
+      <a href="#/export" data-nav="export"><i class="ico ico-info"></i><span>Export</span></a>
+    </div>
+  </nav>
+  <div class="frame">
+    <header class="topbar">
+      <button class="search-trigger" id="open-palette" type="button" aria-haspopup="dialog">
+        <i class="ico ico-search"></i><span>Search assets, tasks, runs, workers…</span><kbd>/</kbd>
+      </button>
+      <div class="cut" id="cut" title="Everything on every page is as of this export cut"></div>
+      <label class="gaps-toggle" title="Outline every value the current export does not record (needs new recorded data)"><input type="checkbox" id="show-gaps"> Show data gaps</label>
+      <button class="icon-btn" id="theme" type="button" aria-label="Toggle dark theme"><i class="ico ico-theme"></i></button>
+    </header>
+    <main id="main" tabindex="-1"></main>
+  </div>
+</div>
+<dialog id="palette" aria-label="Search">
+  <div class="pal-box">
+    <div class="pal-input"><i class="ico ico-search"></i><input id="pal-q" placeholder="Search everything in this export" autocomplete="off" spellcheck="false" aria-controls="pal-list" aria-autocomplete="list"><kbd>esc</kbd></div>
+    <ul id="pal-list" role="listbox"></ul>
+    <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span>prefix <kbd>a:</kbd> assets <kbd>t:</kbd> tasks <kbd>r:</kbd> runs <kbd>w:</kbd> workers</span><span class="pal-scope">Searches the export's prebuilt index — no server</span></div>
+  </div>
+</dialog>
+<div id="tip" role="tooltip" hidden></div>
+</body>
+</html>
