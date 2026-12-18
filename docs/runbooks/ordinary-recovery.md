@@ -204,6 +204,12 @@ the scopes and records the once admission, as on the unconfigured route.
   automatically, including by a new schedule or an edited plan. A
   `backfill-launch` checks this before admitting the selected day, so the
   selection can `backfill-skip` that day and continue with the other days.
+- `wake-once` admits an occurrence without reading the plan, so it cannot
+  check the scope first. If that occurrence's scope is already retained by
+  another root, `launch-task` refuses it, it stays admitted, and later
+  occurrences of that schedule wait behind it. No command settles such an
+  occurrence. When a schedule's days may overlap scopes that are already
+  retained, use a backfill selection instead; it checks before admitting.
 - `resolve-task` reports `held` with the hold's `attempt`, `epoch` and
   `generation`, the resolved `once.scopes`, and the derived
   `once.repeat_replacement` selector.

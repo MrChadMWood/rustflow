@@ -252,7 +252,12 @@ It refuses the same root and a second schedule's root for that day, then runs
 exactly one recorded deliberate repeat that the original adopts. The store
 suite `cargo test -p flow-store --test scheduled_once` covers binding, lease
 expiry, cross-schedule guards, reconciliation, release without repeat and
-restore validation. See
+restore validation. The installed fixture
+`schedule_operator scheduled_once::wheel_installed_scheduled_once_hold_survives_backfill_and_resolves`
+(`RF_M405_INSTALLED_FLOW`) runs the same case through the public `flow
+schedule` and `flow recovery` commands. It also checks that another
+schedule's backfill is refused for the held day while its other day proceeds,
+and that reconciliation and release without repeat work. See
 [once scopes on a scheduled ordinary root](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
 
 ## Installed timer and ordinary root
