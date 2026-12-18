@@ -554,5 +554,16 @@ class PlacementMeasurementTests(unittest.TestCase):
                 measure.check_held_recovery(store, {**done, "tasks": {**done["tasks"], "h_c7": {"status": "failed"}}},
                                             values, 2, trace, shape)
 
+    def test_held_recoveries_are_summarized_apart_from_completed_samples(self):
+        row = {"treatment": "postgres/single+crash#chain", "placement_treatment": "postgres/single+crash",
+               "workload": "scalar", "shape": "chain", "backend": "postgres", "outcome": "held",
+               "crash": {"held_tasks": ["h_c4"], "held_with_prepared_completion": 1, "crash_to_end_ns": 35 * 10**9}}
+        summary = measure.summarize([row, {**row, "crash": {**row["crash"], "crash_to_end_ns": 36 * 10**9}}])
+        entry = summary["postgres/single+crash#chain"]
+        self.assertEqual(entry["samples"], 0)
+        self.assertEqual(entry["held_recovery"]["samples"], 2)
+        self.assertEqual(entry["held_recovery"]["held_with_prepared_completion"], 2)
+        self.assertEqual(entry["held_recovery"]["crash_to_end_ns"]["median"], 35.5 * 10**9)
+
 if __name__ == "__main__":
     unittest.main()

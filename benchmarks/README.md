@@ -16,11 +16,14 @@ The [installed scalar baseline](ordinary-scalar-durability.md) compares one
 identical three-task DAG on SQLite and dedicated-socket PostgreSQL 16.4,
 with synchronous local commit on both.
 
-The [installed placement comparison](ordinary-placement-modes.md) runs one
-skewed DAG under the one-worker, shared, affinity and owned-domain placement
-modes at equal durability, including a mid-run takeover for the shared and
-owned modes. Results are inline scalars or managed objects of 1 KiB or 1 MiB
-encoded with built-in JSON, trusted pickle or a packaged custom codec.
+The [installed placement comparison](ordinary-placement-modes.md) runs three
+skewed DAG shapes (layered, fan-out/fan-in and chain) under the one-worker,
+shared, affinity and owned-domain placement modes at equal durability, which it
+checks per sample. It includes a mid-run takeover for the shared and owned
+modes and a coordinator crash with retry-safe lease-expiry recovery, and
+reports queue age, fairness and cold/warm dispatch. Results are inline scalars
+or managed objects of 1 KiB or 1 MiB encoded with built-in JSON, trusted pickle
+or a packaged custom codec.
 
 ## Daily backfill: 1,000 historical partitions
 
