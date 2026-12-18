@@ -684,7 +684,8 @@ def check_scalar_renewal_ack(journey):
     with _hold_worker_commit_ready(journey, "renewal") as (directory, ready, retired):
         env = journey.flow_env(db, address=f"host='{directory}'")
         run = [journey.flow, "run", source, "--postgres", "--workers", "1"]
-        with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE) as proc:
+        with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
             try:
                 wait_for((cwd / "body.entered").exists, proc, "producer entry", 8)
                 initial = journey.sql(db, sql).strip().split("|")
@@ -696,8 +697,10 @@ def check_scalar_renewal_ack(journey):
                 # (LEASE_MS / 7 = 5 s) before it can declare authority lost, so
                 # it exits about 5 s after the withheld ACK; allow a fixed
                 # margin for child teardown instead of racing the budget itself.
-                stdout, _ = proc.communicate(timeout=RENEWAL_EXCHANGE_BUDGET_S + 5)
+                stdout, stderr = proc.communicate(timeout=RENEWAL_EXCHANGE_BUDGET_S + 5)
                 require(proc.returncode == 2 and not stdout, "unacknowledged renewal published a report")
+                require(b"local worker authority could not be confirmed" in stderr,
+                        f"unacknowledged renewal lost its precise diagnostic: {stderr!r}")
                 require(retired.wait(1), "renewal owner remained attached")
             finally:
                 if proc.poll() is None:
