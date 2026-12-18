@@ -1,5 +1,6 @@
 //! Control-only `all_done` joins and absolute task cutoffs in a fresh
-//! unconfigured runner-managed object graph on PostgreSQL.
+//! unconfigured runner-managed object graph on PostgreSQL, with classified
+//! retries on other tasks.
 #![cfg(all(target_os = "linux", feature = "unix-control"))]
 
 use std::{
@@ -17,6 +18,7 @@ use flow_model::{
         Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection, TaskCommands,
     },
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
+    ordinary_retry::RetryPolicy,
     preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
@@ -157,13 +159,14 @@ fn object_join_bootstraps_with_its_rules_and_settles_on_object_outcomes() {
     ];
     let rules = TerminalRules::from([("join".into(), TerminalRule::AllDone)]);
     let none = BTreeMap::new();
-    // Hook rules, rules with cutoffs and rules on a root create no state.
+    // Hook rules, cutoffs on absent tasks and rules on a root create no
+    // state.
     for (refused, deadlines) in [
         (
             TerminalRules::from([("join".into(), TerminalRule::OnFailure)]),
             none.clone(),
         ),
-        (rules.clone(), BTreeMap::from([("producer".into(), 1)])),
+        (rules.clone(), BTreeMap::from([("absent".into(), 1)])),
         (
             TerminalRules::from([("producer".into(), TerminalRule::AllDone)]),
             none.clone(),
@@ -381,4 +384,220 @@ fn object_cutoff_bounds_admission_lease_and_managed_acceptance() {
         .unwrap()
         .get(0);
     assert_eq!(accepted, 1);
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_OBJECT_SCHEDULE_RETRY")
+        .expect("fresh fixture config");
+    let json = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: 64,
+        module: None,
+    };
+    let objects = ObjectPlan {
+        outputs: ["capped", "failing", "producer"]
+            .into_iter()
+            .map(|name| (name.to_owned(), json.clone()))
+            .collect(),
+    };
+    let [capped, failing, late, producer, mut blocked, mut join] = tasks(
+        ["capped", "failing", "late", "producer", "blocked", "join"],
+        &objects,
+    );
+    let empty = input_bindings_digest(&BTreeMap::new()).unwrap();
+    blocked.inputs = empty.clone();
+    join.inputs = empty;
+    let blocked_parents = ["late".to_owned(), "producer".to_owned()];
+    let joined_parents = [
+        "capped".to_owned(),
+        "failing".to_owned(),
+        "producer".to_owned(),
+    ];
+    let mut graph = [&capped, &failing, &late, &producer, &blocked, &join].map(|invocation| {
+        PreviewSubmission {
+            invocation,
+            predecessors: match invocation.id.task.as_str() {
+                "blocked" => &blocked_parents,
+                "join" => &joined_parents,
+                _ => &[],
+            },
+            retry: None,
+        }
+    });
+    // The producer retries; the capped producer, the expired root and the
+    // join carry cutoffs.
+    graph[3].retry = Some(RetryPolicy {
+        max_retries: 2,
+        ..RetryPolicy::fixed(1)
+    });
+    let start = now_ms();
+    let future = start + 600_000;
+    let deadlines = BTreeMap::from([
+        ("capped".into(), future),
+        ("join".into(), future),
+        ("late".into(), 1),
+    ]);
+    let rules = TerminalRules::from([
+        ("blocked".into(), TerminalRule::AllDone),
+        ("join".into(), TerminalRule::AllDone),
+    ]);
+    // As on the scalar route, one task cannot both retry and carry a cutoff.
+    let mut both = deadlines.clone();
+    both.insert("producer".into(), future);
+    assert!(
+        PostgresTasks::initialize_local_object_schedule(
+            connect(&url),
+            ManagedObjectStorage::LocalCas,
+            &graph,
+            &objects,
+            None,
+            &rules,
+            &both,
+        )
+        .is_err()
+    );
+    let mut store = call(PostgresTasks::initialize_local_object_schedule(
+        connect(&url),
+        ManagedObjectStorage::LocalCas,
+        &graph,
+        &objects,
+        None,
+        &rules,
+        &deadlines,
+    ));
+    let scratch = Scratch::new("retry");
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let worker = call(store.register_worker("retry-worker"));
+
+    // Two classified failures spend the bounded budget; the third attempt
+    // commits its object atomically. A stale fence cannot accept.
+    let mut fences = Vec::new();
+    for epoch in 1..=2 {
+        let attempt = call(store.claim(&producer.id, &worker, 60_000)).unwrap();
+        assert_eq!(attempt.fence.epoch, epoch);
+        assert!(call(store.record_preview_retry(&attempt.fence)));
+        assert!(call(store.record_preview_retry(&attempt.fence)));
+        fences.push(attempt.fence);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let last = call(store.claim(&producer.id, &worker, 60_000)).unwrap();
+    assert_eq!(last.fence.epoch, 3);
+    assert!(accept_object(&mut store, &cas, fences[0].clone(), b"[0]").is_err());
+    let produced = call(accept_object(&mut store, &cas, last.fence, b"[3]"));
+    let bounded = call(store.claim(&capped.id, &worker, 600_000)).unwrap();
+    assert!(bounded.lease_until_ms <= future);
+    let capped_done = call(accept_object(&mut store, &cas, bounded.fence, b"[4]"));
+    let stage = call(store.claim(&failing.id, &worker, 60_000)).unwrap();
+    let failure = Completion {
+        fence: stage.fence,
+        commit: "object-decode-failure".into(),
+        status: OutcomeStatus::Failed,
+        outcome: ObjectFailure::Decode.digest(),
+    };
+    call(store.complete(&failure));
+
+    // A join after a past-cutoff parent never settles; the other settles on
+    // the cutoff-bearing object, the retried object and the stage failure,
+    // under its own cutoff.
+    assert!(call(store.claim(&late.id, &worker, 60_000)).is_none());
+    assert!(call(store.claim(&blocked.id, &worker, 60_000)).is_none());
+    let joined = call(store.claim(&join.id, &worker, 600_000)).unwrap();
+    assert!(joined.lease_until_ms <= future);
+    assert_eq!(
+        joined
+            .predecessors
+            .iter()
+            .map(|parent| (parent.task.as_str(), parent.commit.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("capped", capped_done.commit.as_str()),
+            ("failing", failure.commit.as_str()),
+            ("producer", produced.commit.as_str()),
+        ]
+    );
+    let scalar = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(true)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let done = Completion {
+        fence: joined.fence,
+        commit: "accepted-join".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: scalar.outcome_digest(),
+    };
+    call(store.complete_bundle(&done, &scalar));
+    assert!(!call(store.local_preview_has_work()));
+
+    let read = reader(&url);
+    let snapshot =
+        call(read.verify_local_object_schedule(&graph, &objects, None, &rules, &deadlines));
+    let mut no_retry = graph;
+    no_retry[3].retry = None;
+    let one_rule = TerminalRules::from([("join".into(), TerminalRule::AllDone)]);
+    let mut fewer = deadlines.clone();
+    fewer.remove("join");
+    for (graph, rules, deadlines) in [
+        (&no_retry, &rules, &deadlines),
+        (&graph, &one_rule, &deadlines),
+        (&graph, &rules, &fewer),
+    ] {
+        assert!(
+            read.verify_local_object_schedule(graph, &objects, None, rules, deadlines)
+                .is_err()
+        );
+    }
+    let states: BTreeMap<_, _> = snapshot
+        .iter()
+        .map(|task| (task.name.as_str(), &task.state))
+        .collect();
+    assert!(matches!(
+        states["late"],
+        TaskState::DeadlineExpired { deadline_at_ms: 1 }
+    ));
+    for name in ["capped", "producer"] {
+        assert!(matches!(states[name], TaskState::ObjectSucceeded { .. }));
+    }
+    assert!(matches!(
+        states["failing"],
+        TaskState::ObjectFailed {
+            stage: ObjectFailure::Decode,
+            ..
+        }
+    ));
+    assert!(matches!(states["join"], TaskState::Succeeded { .. }));
+    assert!(matches!(states["blocked"], TaskState::Queued));
+    let accepted = connect(&url)
+        .query(
+            "SELECT a.task, t.epoch, a.cutoff_accepted_at_ms IS NOT NULL
+             FROM flow_native_v1.acceptance a JOIN flow_native_v1.attempt t ON t.id = a.attempt
+             ORDER BY a.task",
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, String>(0),
+                row.get::<_, i64>(1),
+                row.get::<_, bool>(2),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        accepted,
+        [
+            ("capped".into(), 1, true),
+            ("failing".into(), 1, false),
+            ("join".into(), 1, true),
+            ("producer".into(), 3, false),
+        ]
+    );
 }

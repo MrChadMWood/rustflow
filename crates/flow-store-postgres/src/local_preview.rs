@@ -650,7 +650,9 @@ pub(super) fn claim_control(
             }
         || child.invocation.inputs != empty_control_input_pin()?
         || child.placement.is_some()
-        || child.deadline_at_ms.is_some()
+        // A join in an object graph may carry its own cutoff; the claim caps
+        // its lease and acceptance checks it like any other cutoff task.
+        || (child.deadline_at_ms.is_some() && objects.is_none())
         || child.checkpoint_v1
         || child.retry.is_some()
         || child.epoch != 0
@@ -1191,12 +1193,15 @@ fn read_tasks_at(
         {
             return Err(Error::Invariant);
         }
+        // Scalar join graphs carry no cutoffs; a runner-managed object graph
+        // may pin both.
         if control_graph
             && (artifacts
                 || checkpoint
                 || witness
                 || retry_safe
-                || row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some())
+                || (objects.is_none()
+                    && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
         {
             return Err(Error::Invariant);
         }
@@ -1211,7 +1216,7 @@ fn read_tasks_at(
         }
         if let Some(plan) = objects
             && (id.revision != plan.revision
-                || !plan.valid_attempt_history(head.is_some(), policy.is_some(), epoch)
+                || !plan.valid_attempt_history(head.is_some(), policy, epoch)
                 || (plan.runner_managed()
                     && head.is_some()
                     && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))

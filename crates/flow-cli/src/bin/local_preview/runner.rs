@@ -1686,19 +1686,23 @@ fn command() -> Result<u8> {
                         // Built-in JSON, trusted pickle or a pinned custom
                         // codec, configured or unconfigured.
                         || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
-                        || plan.has_extended_retry()
-                        || (plan.placement.is_none()
+                        // Placed graphs pin one fixed retry. The unconfigured
+                        // local CAS route pins the bounded retry budget; an
+                        // object store and a pre-provisioned launch take none.
+                        || (plan.has_extended_retry() && plan.placement.is_some())
+                        || ((object_store.is_some() || expected_incarnation.is_some())
+                            && plan.placement.is_none()
                             && plan.tasks.iter().any(|task| task.retry.is_some()))))
             {
                 return Err(Error::Contract);
             }
-            // A fresh unconfigured object graph keeps its managed storage
-            // with joins or cutoffs; wire validation pinned that route.
+            // An unconfigured object graph keeps its managed storage with
+            // joins and cutoffs, on run, bounded run and exact resume; wire
+            // validation pinned that route.
             let scheduled_objects = plan.has_objects()
                 && plan.placement.is_none()
                 && object_store.is_none()
-                && artifact_root.is_some()
-                && !stop_after_attempt;
+                && artifact_root.is_some();
             if (plan.has_all_done()
                 && (plan.placement.is_some()
                     || ((plan.artifacts || artifact_root.is_some()) && !scheduled_objects)

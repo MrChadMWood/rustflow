@@ -150,8 +150,9 @@ _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
     "PostgreSQL output_codec requires run/resume with --artifact-root and built-in JSON v1, "
-    "trusted pickle v1 or a packaged custom codec; the unconfigured route runs them without "
-    "retries, and placement also accepts only a fixed one-retry policy and no --max-attempts"
+    "trusted pickle v1 or a packaged custom codec; retries need a local artifact root "
+    "(not an object store), and placement also accepts only a fixed one-retry policy and no "
+    "--max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
@@ -407,13 +408,14 @@ def task(
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
     Omit it for no deadline. Deadlines are supported for unconfigured scalar
-    SQLite and dedicated PostgreSQL run or resume, and for a fresh
-    unconfigured managed-object plan with a private artifact root (no retry,
-    ``max_attempts``, placement or object store); no task in the plan may
-    declare assets or ``all_done``. PostgreSQL does not allow a deadline and
-    classified retry on the same task. On SQLite, a retry retains its original
-    eligibility and cannot run at or after the deadline. Work that expires
-    before admission reports ``deadline_expired``; an interrupted
+    SQLite and dedicated PostgreSQL run or resume, where no task in the plan
+    may declare assets or ``all_done``, and for an unconfigured managed-object
+    plan with a private artifact root on run, ``max_attempts`` run and resume,
+    where cutoffs, ``all_done`` joins and retries can share the plan (no
+    placement, object store or assets). PostgreSQL does not allow a deadline
+    and classified retry on the same task. On SQLite, a retry retains its
+    original eligibility and cannot run at or after the deadline. Work that
+    expires before admission reports ``deadline_expired``; an interrupted
     deadline-bound claim stays held.
 
     For explicit cooperative deferral, use literal ``deferral="checkpoint_v1"``
@@ -1356,7 +1358,12 @@ def _plan(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
         raise ValueError("ordinary hooks require a plan without asset declarations")
-    if has_asset_declaration or any("trigger_rule" in options for options in tasks.values()):
+    # Scalar plans keep joins and cutoffs apart; managed-object plans (which
+    # never declare assets) can pin both.
+    if has_asset_declaration or (
+        any("trigger_rule" in options for options in tasks.values())
+        and not _has_objects(tasks.values())
+    ):
         _reject_deadlines(
             tasks.values(), reason="plans with asset declarations or all_done are unsupported"
         )
@@ -2562,9 +2569,13 @@ def _execution_request(
             )
         elif object_postgres and not named:
             # Both local backends accept the same trusted codecs, configured
-            # or not; PostgreSQL object retry still requires placement.
+            # or not. Placed PostgreSQL objects take one fixed retry; the
+            # unconfigured local artifact root takes the bounded budget, an
+            # object store none.
             if any(
-                "retry" in entry and (not placed_objects or len(entry["retry"]) > 1)
+                "retry" in entry and (
+                    object_store or (placed_objects and len(entry["retry"]) > 1)
+                )
                 for entry in plan["tasks"]
             ):
                 raise ValueError(_PG_OBJECT_SCOPE_ERROR)
@@ -2594,20 +2605,20 @@ def _execution_request(
             and repair_source is None and placement is None)
     ):
         _reject_once(plan["tasks"])
-    # A fresh unconfigured managed-object graph on either local backend can
-    # add control-only all_done joins or absolute cutoffs (not both).
+    # An unconfigured managed-object graph on either local backend can add
+    # control-only all_done joins and absolute cutoffs, with retries and
+    # max_attempts, on run and exact resume.
     scheduled_objects = (
         objects and not named and placement is None and not object_store
         and command in ("run", "resume") and (unconfigured_object_sqlite or object_postgres)
     )
-    if scheduled_objects and max_attempts is not None and any(
-        "deadline_at_ms" in entry or "trigger_rule" in entry for entry in plan["tasks"]
-    ):
-        raise ValueError("max_attempts does not support all_done or deadline_at_ms")
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
             plan["tasks"],
-            extended_retry=(placed_objects and not object_postgres) or unconfigured_scalar_postgres,
+            extended_retry=(
+                (placed_objects and not object_postgres) or unconfigured_scalar_postgres
+                or scheduled_objects
+            ),
             scalar_postgres=unconfigured_scalar_postgres or scheduled_objects,
             allow_all_done=(
                 (unconfigured_scalar_postgres or scheduled_objects)
@@ -3642,10 +3653,10 @@ def run(
     YAML accepts the same explicit ``output_codec`` declarations as Python
     with a private artifact root. Pickle requires trusted code and storage and
     the same compatible Python and installed packages on SQLite run/resume.
-    Installed custom codecs require SQLite or configured placement.
-    Unconfigured PostgreSQL managed objects use built-in JSON v1.
-    ``deadline_at_ms`` and ``all_done`` (not both) require unconfigured
-    execution without retry; object plans cannot declare assets.
+    Installed custom codecs require a local backend with the compatible
+    installed package. ``deadline_at_ms`` and ``all_done`` require unconfigured
+    execution; scalar plans use one or the other, while managed-object plans
+    can combine them with retries and cannot declare assets.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful
@@ -3662,9 +3673,10 @@ def run(
     ``config=ConfigSnapshot(...)`` adds a JSON v1 ``configuration`` producer.
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
-    Unconfigured local Unix-socket PostgreSQL JSON runs do not support
-    retries or deadlines. With one worker, ``max_attempts=1`` stops after one
-    attempt on a fresh JSON object graph or a stock named JSON graph. This
+    Unconfigured local Unix-socket PostgreSQL object runs with a private
+    artifact root accept classified retries (not on a cutoff task), cutoffs
+    and ``all_done`` joins. With one worker, ``max_attempts=1`` stops after one
+    attempt on an object graph or a stock named JSON graph. This
     bound is per command and does not make an uncertain attempt retryable.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;

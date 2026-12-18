@@ -583,6 +583,23 @@ fn refuses_invalid_all_done_at_the_declaration() {
 }
 
 #[test]
+fn projects_all_done_with_deadlines_only_in_a_managed_object_graph() {
+    let source = format!(
+        "{HEADER}  seed: {{callable: tasks.seed, output_codec: json, deadline_at_ms: 42}}\n  join: {{callable: tasks.join, after: [seed], trigger_rule: all_done, deadline_at_ms: 43}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(report["tasks"][0]["trigger_rule"], "all_done");
+    assert_eq!(report["tasks"][0]["deadline_at_ms"], 43);
+    assert_eq!(report["tasks"][1]["deadline_at_ms"], 42);
+    assert_rejected(
+        &source.replace(", output_codec: json", ""),
+        "YAML_ALL_DONE_WITH_DEADLINE",
+        "/producers/join/deadline_at_ms",
+        "43",
+    );
+}
+
+#[test]
 fn refuses_richer_clauses_before_normalization_can_erase_them() {
     for field in [
         "aliases",

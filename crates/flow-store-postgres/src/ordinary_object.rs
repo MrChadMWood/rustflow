@@ -308,7 +308,8 @@ pub(super) struct ObjectPlanPins<'a, 'plan> {
 static NO_RULES: TerminalRules = TerminalRules::new();
 
 impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
-    /// A fresh unconfigured runner-managed graph with optional joins or cutoffs.
+    /// A fresh unconfigured runner-managed graph with optional joins, cutoffs
+    /// and classified retries.
     pub(super) fn scheduled(
         deployment: &'a Deployment,
         tasks: &'a [PreviewSubmission<'plan>],
@@ -325,7 +326,11 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             storage.into(),
             PlanRoute::Ordinary,
         )?;
-        validate(rules.is_empty() || deadlines.is_empty())?;
+        // As on the scalar route, a cutoff task does not also retry; joins,
+        // cutoffs and retries on other tasks share one plan.
+        validate(tasks.iter().all(|task| {
+            task.retry.is_none() || !deadlines.contains_key(&task.invocation.id.task)
+        }))?;
         if !rules.is_empty() {
             #[cfg(all(unix, feature = "unix-control"))]
             {
@@ -494,7 +499,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
                 tx,
                 task.invocation,
                 task.predecessors,
-                None,
+                task.retry,
                 None,
                 self.deadlines.get(&task.invocation.id.task).copied(),
             )?;
@@ -564,8 +569,12 @@ fn validate_request(
     validate(tasks.iter().all(|task| {
         task.invocation.id.run == RUN
             && task.invocation.output_contract == digest
-            && task.retry.is_none_or(|policy| {
-                storage.runner_managed() && route == PlanRoute::Placed && !policy.is_extended()
+            && task.retry.is_none_or(|policy| match route {
+                // The unconfigured local route pins the bounded budget and
+                // backoff, as the unconfigured scalar route does.
+                PlanRoute::Ordinary => storage == Storage::LocalCas,
+                PlanRoute::Placed => storage.runner_managed() && !policy.is_extended(),
+                PlanRoute::Linked => false,
             })
     }))?;
     validate(
@@ -760,15 +769,29 @@ impl RetainedPlan {
         self.storage == Storage::ConfiguredS3
     }
 
+    /// Placed runner-managed graphs pin one fixed retry; an unconfigured
+    /// local-CAS graph pins the bounded budget of the unconfigured route.
     pub(super) fn allows_retry(&self, placed: bool) -> bool {
-        self.runner_managed() && placed
+        if placed {
+            self.runner_managed()
+        } else {
+            self.storage == Storage::LocalCas
+        }
     }
 
-    pub(super) fn valid_attempt_history(&self, placed: bool, retry: bool, epoch: i64) -> bool {
-        if retry {
-            self.allows_retry(placed) && epoch <= 2
-        } else {
-            epoch <= 1
+    pub(super) fn valid_attempt_history(
+        &self,
+        placed: bool,
+        retry: Option<RetryPolicy>,
+        epoch: i64,
+    ) -> bool {
+        match retry {
+            Some(policy) => {
+                self.allows_retry(placed)
+                    && (!placed || !policy.is_extended())
+                    && epoch <= i64::from(policy.max_retries) + 1
+            }
+            None => epoch <= 1,
         }
     }
 
@@ -843,11 +866,7 @@ impl RetainedPlan {
                     && placement::read_head_state(tx)?
                         .preview_revision()?
                         .is_some())
-            || !self.valid_attempt_history(
-                locked.placement.is_some(),
-                locked.retry.is_some(),
-                locked.epoch,
-            )
+            || !self.valid_attempt_history(locked.placement.is_some(), locked.retry, locked.epoch)
             || (self.runner_managed()
                 && locked.deadline_at_ms.is_some()
                 && locked.placement.is_some())
@@ -1106,8 +1125,10 @@ mod tests {
             ),
             Err(Error::Rejected(Rejection::Invalid))
         ));
-        // Configured S3 storage has exactly the local route's retry rules,
-        // and each storage accepts only its own pinned output contract.
+        // Configured S3 storage has exactly the local route's placed retry
+        // rules, and each storage accepts only its own pinned output
+        // contract. Only the unconfigured local CAS route pins retries
+        // without placement, including the bounded budget.
         for (storage, other) in [
             (
                 ManagedObjectStorage::LocalCas,
@@ -1135,11 +1156,20 @@ mod tests {
             assert!(
                 ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, other).is_err()
             );
-            assert!(ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_err());
+            let local = storage == ManagedObjectStorage::LocalCas;
+            assert_eq!(
+                ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_ok(),
+                local
+            );
             tasks[0].retry.as_mut().unwrap().max_retries = 2;
             assert!(
                 ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_err()
             );
+            assert_eq!(
+                ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_ok(),
+                local
+            );
+            assert!(ObjectPlanPins::linked_local_json(&deployment, &tasks, &objects).is_err());
         }
     }
 }

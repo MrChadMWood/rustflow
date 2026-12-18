@@ -23,10 +23,15 @@ WHERE a.run = $1 AND a.revision = $2 AND a.task = ANY($3)
   AND i.protected_binding IS NULL AND i.required_outputs IS NULL AND i.capture_contract IS NULL
   AND i.consumption_contract IS NULL AND i.protected_consumption IS NULL
   AND NOT i.gated_dispatch AND NOT i.once_only AND NOT i.checkpoint_v1
-  AND i.deadline_at_ms IS NULL AND NOT i.named_only AND i.named_returns IS NULL
+  AND NOT i.named_only AND i.named_returns IS NULL
   AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
   AND NOT a.reconciled AND NOT a.captured AND NOT a.named_bundle
-  AND a.consumption IS NULL AND a.cutoff_accepted_at_ms IS NULL
+  AND a.consumption IS NULL
+  -- A cutoff parent (object graphs only) settles only on a result accepted
+  -- before its pinned cutoff, under a lease that never passed it.
+  AND CASE WHEN i.deadline_at_ms IS NULL THEN a.cutoff_accepted_at_ms IS NULL
+           ELSE a.cutoff_accepted_at_ms > 0 AND a.cutoff_accepted_at_ms < t.deadline_ms
+                AND t.deadline_ms <= i.deadline_at_ms END IS TRUE
   AND a.bundled = a.succeeded AND a.bundled = (a.bundle IS NOT NULL)
   AND (t.epoch = 1 OR (t.epoch BETWEEN 2 AND i.ordinary_retry_max + 1 AND EXISTS (
       SELECT 1 FROM flow_native_v1.attempt f

@@ -65,13 +65,14 @@ fn object_join_settles_on_object_success_and_object_stage_failure() {
     let none = BTreeMap::new();
 
     // Rules are validated before any state: a hook rule, a join with a
-    // retry or bound inputs, and joins combined with cutoffs are refused.
+    // retry or bound inputs, a rule on a root and a cutoff on an absent task
+    // are refused.
     for (rules, deadlines) in [
         (
             TerminalRules::from([("join".into(), TerminalRule::OnFailure)]),
             BTreeMap::new(),
         ),
-        (rules.clone(), BTreeMap::from([("producer".into(), 1)])),
+        (rules.clone(), BTreeMap::from([("absent".into(), 1)])),
         (
             TerminalRules::from([("producer".into(), TerminalRule::AllDone)]),
             BTreeMap::new(),
@@ -317,4 +318,197 @@ fn object_cutoff_bounds_admission_lease_and_managed_acceptance() {
         .query_row("SELECT count(*) FROM accepted", [], |row| row.get(0))
         .unwrap();
     assert_eq!(accepted, 1);
+}
+
+#[test]
+fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
+    let scratch = Scratch::new("object-join-cutoff-retry");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, local_preview::NAMESPACE).unwrap();
+    let cas = LocalArtifacts::initialize(scratch.path(), local_preview::NAMESPACE).unwrap();
+    let objects = two_codecs();
+    let [producer, failing, late, slow] =
+        ["producer", "failing", "late", "slow"].map(|name| task(name, &objects));
+    let [join, blocked] = ["join", "blocked"].map(|name| control_only(name, &objects));
+    let joined_parents = [failing.id.task.clone(), producer.id.task.clone()];
+    let blocked_parents = [late.id.task.clone(), producer.id.task.clone()];
+    let mut graph = [
+        submission(&failing, &[]),
+        submission(&late, &[]),
+        submission(&producer, &[]),
+        submission(&slow, &[]),
+        submission(&blocked, &blocked_parents),
+        submission(&join, &joined_parents),
+    ];
+    // The producer and the slow task retry; both carry their own cutoffs.
+    graph[2].retry = Some(RetryPolicy::fixed(1));
+    graph[3].retry = Some(RetryPolicy::fixed(60_000));
+    let start = now_ms();
+    let slow_cutoff = start + 1_500;
+    let deadlines = BTreeMap::from([
+        ("join".into(), start + 600_000),
+        ("late".into(), 1),
+        ("producer".into(), start + 600_000),
+        ("slow".into(), slow_cutoff),
+    ]);
+    let rules = TerminalRules::from([
+        ("blocked".into(), TerminalRule::AllDone),
+        ("join".into(), TerminalRule::AllDone),
+    ]);
+    store
+        .submit_local_object_schedule(&graph, &objects, None, None, &rules, &deadlines)
+        .unwrap();
+    let worker = store.register_worker("worker").unwrap();
+
+    // A classified failure of a cutoff-bearing producer schedules its retry;
+    // the retried attempt commits its object atomically under the cutoff.
+    let first = store
+        .claim(&producer.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    assert!(store.record_preview_retry(&first.fence).unwrap());
+    thread::sleep(Duration::from_millis(5));
+    let second = store
+        .claim(&producer.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.fence.epoch, 2);
+    assert!(second.lease_until_ms <= start + 600_000);
+    assert!(matches!(
+        accept_object(&mut store, &cas, &first.fence, b"stale"),
+        Err(CommandError::Rejected(_))
+    ));
+    let produced = accept_object(&mut store, &cas, &second.fence, b"object").unwrap();
+    let stage = store
+        .claim(&failing.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let failure = Completion {
+        fence: stage.fence,
+        commit: "object-decode-failure".into(),
+        status: OutcomeStatus::Failed,
+        outcome: ObjectFailure::Decode.digest(),
+    };
+    store.complete(&failure).unwrap();
+
+    // The join settles on the retried object and the stage failure, under
+    // its own cutoff. A join after a past-cutoff parent never settles.
+    assert!(
+        store
+            .claim(&blocked.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let joined = store
+        .claim(&join.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert!(joined.lease_until_ms <= start + 600_000);
+    assert_eq!(
+        joined
+            .predecessors
+            .iter()
+            .map(|parent| (parent.task.as_str(), parent.commit.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("failing", failure.commit.as_str()),
+            ("producer", produced.completion.commit.as_str()),
+        ]
+    );
+    let (done, bundle) = success(&joined.fence, ReturnValue::Null);
+    store.complete_bundle(&done, &bundle).unwrap();
+
+    // A retry whose eligibility falls after the cutoff is never admitted:
+    // the expiry is definitive and no further attempt can run.
+    let slow_first = store
+        .claim(&slow.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert!(slow_first.lease_until_ms <= slow_cutoff);
+    assert!(store.record_preview_retry(&slow_first.fence).unwrap());
+    while now_ms() <= slow_cutoff {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        store
+            .claim(&slow.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .local_preview_has_work_except(&Default::default())
+            .unwrap()
+    );
+
+    let read = SqliteTaskStore::open_read_only(&path).unwrap();
+    read.verify_local_object_schedule(&graph, &objects, None, &rules, &deadlines)
+        .unwrap();
+    let mut no_retry = graph;
+    no_retry[2].retry = None;
+    let one_rule = TerminalRules::from([("join".into(), TerminalRule::AllDone)]);
+    let mut fewer = deadlines.clone();
+    fewer.remove("join");
+    for (graph, rules, deadlines) in [
+        (&no_retry, &rules, &deadlines),
+        (&graph, &one_rule, &deadlines),
+        (&graph, &rules, &fewer),
+    ] {
+        assert!(matches!(
+            read.verify_local_object_schedule(graph, &objects, None, rules, deadlines),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    let states: BTreeMap<_, _> = read
+        .local_preview_snapshot()
+        .unwrap()
+        .into_iter()
+        .map(|task| (task.name, task.state))
+        .collect();
+    assert!(matches!(
+        states["late"],
+        local_preview::TaskState::DeadlineExpired { deadline_at_ms: 1 }
+    ));
+    assert!(matches!(
+        states["slow"],
+        local_preview::TaskState::DeadlineExpired { .. }
+    ));
+    assert!(matches!(
+        states["producer"],
+        local_preview::TaskState::ObjectSucceeded { .. }
+    ));
+    assert!(matches!(
+        states["failing"],
+        local_preview::TaskState::ObjectFailed {
+            stage: ObjectFailure::Decode,
+            ..
+        }
+    ));
+    assert!(matches!(
+        states["join"],
+        local_preview::TaskState::Succeeded { .. }
+    ));
+    assert!(matches!(
+        states["blocked"],
+        local_preview::TaskState::Queued
+    ));
+    let accepted: Vec<(String, i64, bool)> = store
+        .conn
+        .prepare(
+            "SELECT task, epoch, cutoff_accepted_at_ms IS NOT NULL FROM accepted ORDER BY task",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        accepted,
+        [
+            ("failing".into(), 1, false),
+            ("join".into(), 1, true),
+            ("producer".into(), 2, true),
+        ]
+    );
 }

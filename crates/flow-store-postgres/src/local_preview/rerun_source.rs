@@ -119,6 +119,11 @@ impl PostgresTasks {
                 return Err(Rejection::Conflict.into());
             }
             let retained = if let Some(objects) = objects {
+                // Object graphs with any classified retry are not linked
+                // sources, as on SQLite.
+                if tasks.iter().any(|task| task.retry.is_some()) {
+                    return Err(Rejection::Conflict.into());
+                }
                 let pins = ordinary_object::ObjectPlanPins::local_json(
                     &self.deployment,
                     tasks,
