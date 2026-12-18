@@ -572,3 +572,88 @@ fn deliberate_repeat_runs_one_fenced_replacement_and_the_original_adopts_it() {
     store.deactivate().unwrap();
     SqliteTaskStore::restore_inactive(&path, &scratch.0.join("restored")).unwrap();
 }
+
+#[test]
+fn never_claimed_root_refused_by_another_once_admission_cancels_before_dispatch() {
+    let scratch = scratch();
+    let path = scratch.0.join("native.sqlite");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let (calendar, cut) = (calendar(), cut());
+    let daily = register(&mut store, "daily-load", &calendar, &cut);
+    let other = register(&mut store, "daily-other", &calendar, &cut);
+    // The daily schedule admits day 0 before the other schedule's day 0
+    // claims the same scope and is accepted.
+    let day0 = daily.admitted(&mut store, 0);
+    let other0 = other.admitted(&mut store, 0);
+    store
+        .bind_scheduled_once(&other0, &writes(0, false))
+        .unwrap();
+    let fence = store
+        .claim(&other0.id, &worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    complete(&mut store, fence, 3);
+    let conflict = |result: Result<ScheduledOnceScope, CommandError>| {
+        assert!(
+            matches!(result, Err(CommandError::Rejected(Rejection::Conflict))),
+            "{result:?}"
+        );
+    };
+    // An unbound root cannot be cancelled on this route.
+    conflict(store.cancel_scheduled_once_conflict(&day0, &writes(0, false)));
+    store.bind_scheduled_once(&day0, &writes(0, false)).unwrap();
+    assert!(store.claim(&day0.id, &worker, 60_000).unwrap().is_none());
+    // The never-claimed root keeps its schedule's slot closed.
+    assert_eq!(daily.admit(&mut store, 1), ScheduleAdmission::Waiting);
+    // A scope set other than the bound declaration is refused.
+    conflict(store.cancel_scheduled_once_conflict(&day0, &writes(0, true)));
+    let mut crossed = day0.clone();
+    crossed.inputs = blob_digest(b"other inputs");
+    conflict(store.cancel_scheduled_once_conflict(&crossed, &writes(0, false)));
+    assert!(!store.scheduled_root_cancelled(&day0.id).unwrap());
+    let blocker = store
+        .cancel_scheduled_once_conflict(&day0, &writes(0, false))
+        .unwrap();
+    assert!(matches!(
+        &blocker,
+        ScheduledOnceScope::Retained { invocation, state: RetainedOnceState::Accepted, .. }
+            if invocation == &other0.id
+    ));
+    // Exact replay reports the same blocker; nothing can claim the root.
+    assert_eq!(
+        store
+            .cancel_scheduled_once_conflict(&day0, &writes(0, false))
+            .unwrap(),
+        blocker
+    );
+    assert!(store.scheduled_root_cancelled(&day0.id).unwrap());
+    assert!(store.claim(&day0.id, &worker, 60_000).unwrap().is_none());
+    let evidence = SqliteTaskStore::open_read_only(&path)
+        .unwrap()
+        .read_catalog_invocation(&day0.id)
+        .unwrap()
+        .unwrap();
+    assert!(evidence.accepted.is_none() && evidence.recovery_hold.is_none());
+    // The cancelled occurrence settles its slot; the next day is admitted
+    // and its open scope is not cancellable.
+    let day1 = daily.admitted(&mut store, 1);
+    store.bind_scheduled_once(&day1, &writes(1, false)).unwrap();
+    conflict(store.cancel_scheduled_once_conflict(&day1, &writes(1, false)));
+    let fence = store
+        .claim(&day1.id, &worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    // A root retaining its own scope, here held after a lost lease, is
+    // never cancelled through this route.
+    expire(&path, &fence, &mut store);
+    conflict(store.cancel_scheduled_once_conflict(&day1, &writes(1, false)));
+    assert_eq!(
+        retained(&store, &writes(1, false)),
+        (day1.id.clone(), RetainedOnceState::Held)
+    );
+    store.deactivate().unwrap();
+    SqliteTaskStore::restore_inactive(&path, &scratch.0.join("restored")).unwrap();
+}
