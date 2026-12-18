@@ -1,8 +1,9 @@
 -- Only the current ordinary acceptance and its ended dispatch can settle a parent.
--- Match the field order used by receipt(), with a bounded scalar bundle afterward.
+-- Match the field order used by receipt(), with a bounded scalar or object
+-- reference bundle afterward ($5 bytes).
 SELECT a.run, a.revision, a.task, t.worker, t.id, t.epoch,
        w.deployment, a.commit_id, a.succeeded, a.outcome,
-       CASE WHEN octet_length(a.bundle) <= 512 THEN a.bundle END, a.bundled
+       CASE WHEN octet_length(a.bundle) <= $5 THEN a.bundle END, a.bundled
 FROM flow_native_v1.acceptance a
 JOIN flow_native_v1.invocation i USING (run, revision, task)
 JOIN flow_native_v1.attempt t

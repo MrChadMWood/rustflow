@@ -111,6 +111,12 @@ SOCKET = (
     # Reopens the store the wake race left behind.
     keyed("schedule_occurrences_postgres", "schedule_restarts_replays_and_finishes_without_runnable_work",
           continues=True, SCHEDULE="schedule_wakes"),
+    keyed("ordinary_object_schedule_postgres",
+          "object_join_bootstraps_with_its_rules_and_settles_on_object_outcomes",
+          OBJECT_JOIN="object_join"),
+    keyed("ordinary_object_schedule_postgres",
+          "object_cutoff_bounds_admission_lease_and_managed_acceptance",
+          OBJECT_DEADLINE="object_deadline"),
     case("catalog_workspace_postgres", "workspace_source_reads_every_run_and_retained_predecessors_once"),
     keyed("lifecycle_postgres", "transitions_record_instants_hosts_failures_and_restore_checks", LIFECYCLE="lifecycle"),
     case("outbox_postgres", "outbox_commit_order_and_rollback"),

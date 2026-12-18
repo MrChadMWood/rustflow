@@ -137,10 +137,10 @@ class TypedConfig(unittest.TestCase):
             (SOURCE + "\ndef configuration():\n    return None\n", self.snapshot, "duplicate"),
             (SOURCE + "\nimport json as configuration\n", self.snapshot, "duplicate"),
             (SOURCE + "#" * (local._SOURCE_LIMIT - len(SOURCE)), self.snapshot, "64 KiB"),
-            (SOURCE + "\n@task(deadline_at_ms=1)\ndef later():\n    return None\n",
-             self.snapshot, "output_codec cannot share a plan"),
-            (SOURCE + '\n@task(after=["consume"], trigger_rule="all_done")\n'
-             "def later():\n    return None\n", self.snapshot, "output_codec cannot share a plan"),
+            (SOURCE + '\n@task(assets=["ns:later"])\ndef later():\n    return b""\n',
+             self.snapshot, "output_codec cannot share a plan with asset declarations"),
+            (SOURCE + '\n@task(after=["consume"], trigger_rule="on_failure")\n'
+             "def later():\n    return None\n", self.snapshot, "only the all_done trigger rule"),
             (SOURCE + '\n@task(deferral="checkpoint_v1")\n'
              "def poll(*, checkpoint):\n    return 1\n",
               self.snapshot, "deferral requires a supported scalar run or resume"),

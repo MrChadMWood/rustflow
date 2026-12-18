@@ -829,13 +829,13 @@ impl Plan {
                         } else {
                             plan.is_json_object_plan()
                         }))
-                    || plan.has_all_done()
-                    || plan.has_deadlines()
+                    || ((plan.has_all_done() || plan.has_deadlines())
+                        && !plan.is_scheduled_object_plan(ordinary_execution))
                     || (plan.repair_source.is_some() && !allow_object_repair)
                     || plan.tasks.iter().any(|task| !task.assets.is_empty())))
             || (plan.has_deadlines()
                 && (materialization
-                    || plan.artifacts
+                    || (plan.artifacts && !plan.has_objects())
                     || plan.placement.is_some()
                     || plan.has_all_done()
                     || (matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
@@ -1041,6 +1041,27 @@ impl Plan {
                 })
                 .collect(),
         })
+    }
+
+    /// A fresh unconfigured object graph on either local backend may add
+    /// control-only `all_done` joins or absolute task cutoffs (not both, as
+    /// on the scalar route).
+    /// Placement, linked and repaired revisions, named outputs, deferral
+    /// and asset declarations keep their own routes.
+    fn is_scheduled_object_plan(&self, ordinary: Option<OrdinaryExecution>) -> bool {
+        ordinary.is_some()
+            && self.placement.is_none()
+            && self.repair_source.is_none()
+            && self.keyed_child.is_none()
+            && !self.has_named()
+            && !self.has_deferral()
+            && !(self.has_all_done() && self.has_deadlines())
+            && self.tasks.iter().all(|task| {
+                task.assets.is_empty()
+                    && task.loss_policy.is_none()
+                    && task.once.is_none()
+                    && task.trigger_rule.is_none_or(|rule| !rule.is_hook())
+            })
     }
 
     pub fn has_deadlines(&self) -> bool {

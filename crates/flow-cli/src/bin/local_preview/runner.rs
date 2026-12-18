@@ -1670,10 +1670,16 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
+            // A fresh unconfigured object graph keeps its managed storage
+            // with joins or cutoffs; wire validation pinned that route.
+            let scheduled_objects = plan.has_objects()
+                && plan.placement.is_none()
+                && object_store.is_none()
+                && artifact_root.is_some()
+                && !stop_after_attempt;
             if (plan.has_all_done()
                 && (plan.placement.is_some()
-                    || plan.artifacts
-                    || artifact_root.is_some()
+                    || ((plan.artifacts || artifact_root.is_some()) && !scheduled_objects)
                     || (matches!(backend, Backend::Postgres)
                         && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
                 // An extended scalar budget runs on the unconfigured route of
@@ -1684,7 +1690,7 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
-            if plan.has_deadlines() && has_storage {
+            if plan.has_deadlines() && has_storage && !scheduled_objects {
                 return Err(Error::Contract);
             }
             if environment.is_some()
@@ -1881,6 +1887,35 @@ fn command() -> Result<u8> {
                             store
                         })
                     };
+                    // Terminal rules are pinned only while the original
+                    // incarnation is created: install a fresh scheduled
+                    // object graph in its bootstrap transaction.
+                    if matches!(mode, Mode::Run)
+                        && prepared.is_none()
+                        && let Some(objects) = graph
+                            .objects
+                            .as_ref()
+                            .filter(|_| graph.has_schedule() && object_store.is_none())
+                    {
+                        let store = PostgresTasks::initialize_local_object_schedule(
+                            endpoint.connect(false)?,
+                            flow_store_postgres::ManagedObjectStorage::LocalCas,
+                            &graph.submissions(),
+                            objects,
+                            None,
+                            &graph.terminal_rules(),
+                            &graph.deadlines(),
+                        )?;
+                        return run_postgres_bound(
+                            &endpoint,
+                            store,
+                            &python,
+                            Workers::Unconfigured(workers),
+                            &graph,
+                            None,
+                            cas.as_ref().map(OwnedObjectStore::view),
+                        );
+                    }
                     let placed_checkpoint = graph.deferral_root().is_some() && prepared.is_some();
                     run(
                         match mode {
@@ -3068,6 +3103,13 @@ impl<'a> Graph<'a> {
             entries,
             by_name,
         })
+    }
+
+    /// Whether the graph pins terminal rules or absolute task cutoffs.
+    fn has_schedule(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.task.trigger_rule.is_some() || entry.task.deadline_at_ms.is_some())
     }
 
     fn deadlines(&self) -> BTreeMap<String, i64> {
