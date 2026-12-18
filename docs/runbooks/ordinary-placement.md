@@ -704,12 +704,15 @@ placement; an already admitted attempt can still record its classified failure
 through its original fence. Configured PostgreSQL JSON supports only a single
 fixed-delay retry; configured SQLite JSON also supports extended policies.
 Settled SQLite JSON and trusted pickle placement support
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects);
+a validated copy whose remaining tasks were never dispatched can be
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut)
+and resumed with a replacement placement.
 [Source-free per-task cancellation](ordinary-cancel.md#configured-built-in-json-tasks)
 also applies to configured JSON on SQLite and dedicated local PostgreSQL;
 replacement preserves the cancellation.
 Other artifact modes, linked execution, activation of a copied configured
-run, and cross-host workers are outside configured placement.
+scalar run, and cross-host workers are outside configured placement.
 A configured run cannot be resumed without a placement configuration.
 [Ordinary unconfigured execution](ordinary-resume.md)
 retains its existing behavior.

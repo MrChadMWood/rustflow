@@ -180,6 +180,68 @@ fn activated_copy_refuses_live_source_authority() {
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
 #[test]
+#[ignore = "probe for the installed restore-activation fixture, after activating a JSON cut"]
+fn activated_object_copy_refuses_original_workers() {
+    use flow_model::native_task::{Deployment, InvocationId};
+    use flow_store_postgres::owned_control::Control;
+    use std::{path::Path, time::Instant};
+
+    let target = std::env::var("RUSTFLOW_TEST_P21_TARGET").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    // The original deployment, its registered workers, and one queued task
+    // that the activated copy has not yet dispatched.
+    let original: Deployment =
+        serde_json::from_str(&std::env::var("RUSTFLOW_TEST_P21_ORIGINAL").unwrap()).unwrap();
+    let workers: Vec<String> =
+        serde_json::from_str(&std::env::var("RUSTFLOW_TEST_P21_WORKERS").unwrap()).unwrap();
+    let queued: InvocationId =
+        serde_json::from_str(&std::env::var("RUSTFLOW_TEST_P21_QUEUED").unwrap()).unwrap();
+    assert!(!workers.is_empty());
+    let mut config: tokio_postgres::Config = target.parse().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let until = || Instant::now() + Duration::from_secs(5);
+
+    let status = || {
+        call(PostgresTasks::local_preview_recovery_status(&mut connect(
+            &target,
+        )))
+    };
+    let (fresh, active) = status();
+    assert!(active);
+    assert_eq!(fresh.namespace, original.namespace);
+    assert_ne!(fresh.incarnation, original.incarnation);
+    let before = {
+        let reader = call(PostgresTasks::attach(connect(&target), fresh.clone()));
+        call(reader.local_preview_snapshot())
+    };
+    assert!(matches!(
+        Control::attach(socket, &config, original.clone(), until()),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let mut control = call(Control::attach(socket, &config, fresh.clone(), until()));
+    for worker in &workers {
+        let claim = control.claim_ordinary(&queued, worker, 1_000, until());
+        assert!(
+            matches!(claim, Err(Error::Rejected(Rejection::Stale))),
+            "original worker {worker} claim: {claim:?}"
+        );
+    }
+    let reader = call(PostgresTasks::attach(connect(&target), fresh.clone()));
+    assert!(call(reader.local_preview_snapshot()) == before);
+    assert_eq!(status(), (fresh.clone(), true));
+    println!(
+        "Original workers refused on activated JSON copy: attach=Inactive claim=Stale; \
+         original={} target={} workers={} queued={}",
+        original.incarnation,
+        fresh.incarnation,
+        workers.len(),
+        queued.task,
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
 #[ignore = "probe for the installed live-backup fixture, before deliberate activation"]
 fn restored_live_backup_refuses_original_authority() {
     use flow_model::native_task::Fence;

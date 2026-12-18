@@ -95,8 +95,10 @@ def check_case(pg, *, repair):
     retained_data = blob(cas, initial_tasks["a"]["object"]["artifact"])
     control = blob(cas, initial_tasks["gate"]["object"]["artifact"])
     parent_cut = pg.snapshot(parent)
-    recover(parent, "status", code=2)
-    recover(parent, "deactivate", expected=identity(pg, parent)["incarnation"], code=2)
+    # The unlinked parent is a managed JSON cut with a recovery route
+    # (ordinary_restore_activation.py); it stays active for the rerun here.
+    require(recover(parent, "status") == identity(pg, parent), "parent status changed authority")
+    recover(parent, "deactivate", expected="stale", code=2)
     number.write_text("23")
     selection = [source, *storage, "--task", "b", "--include-downstream"]
     if repair:

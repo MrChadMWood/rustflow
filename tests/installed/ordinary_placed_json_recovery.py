@@ -173,8 +173,9 @@ def check(case):
     require(invoke("recovery-validate", target, incarnation=incarnation, cas=True) == inactive,
             "read-only validation failed")
     target.chmod(0o600)
-    invoke("recovery-activate", target, incarnation=incarnation, cas=True, code=2)
-    invoke("recovery-activate", incarnation=incarnation, cas=True, code=2)
+    # This copy stays passive; ordinary_restore_activation.py covers
+    # deliberate activation under a fresh incarnation.
+    invoke("recovery-activate", target, incarnation="stale", cas=True, code=2)
 
     for name, sql, trigger in (
         ("crossed-admission", "UPDATE attempt SET placement_revision=2 WHERE task='producer'", None),
@@ -182,7 +183,7 @@ def check(case):
         ("crossed-retry", "UPDATE preview_retry_failure SET eligible_at_ms=eligible_at_ms+1", None),
         ("crossed-object-pin", "UPDATE preview_object_plan SET digest='sha256:' || printf('%064d', 0)",
          "preview_object_plan_no_update"),
-        ("queued-leaf", f"UPDATE invocation SET state='ready' WHERE task='{CANCELLED}'", None),
+        ("dispatched-leaf", f"UPDATE invocation SET state='ready', epoch=1 WHERE task='{CANCELLED}'", None),
         ("wrong-cancelled-epoch", f"UPDATE invocation SET epoch=1 WHERE task='{CANCELLED}'", None),
     ):
         crossed = case.cwd / (name + ".sqlite")

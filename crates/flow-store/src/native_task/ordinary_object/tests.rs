@@ -763,10 +763,12 @@ fn object_failure_is_fixed_passive_and_graph_is_closed() {
         SqliteTaskStore::restore_inactive(&path, &target),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    assert!(matches!(
-        SqliteTaskStore::copy_local_preview(&path, &target, &store.deployment.incarnation, None),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
+    // The managed-object recovery route accepts only receipts committed by
+    // the installed preview (`local:<attempt>`); this native commit is not one.
+    assert!(
+        SqliteTaskStore::copy_local_preview(&path, &target, &store.deployment.incarnation, None)
+            .is_err()
+    );
     assert!(!target.exists());
     assert!(matches!(
         store.activate_restored(),

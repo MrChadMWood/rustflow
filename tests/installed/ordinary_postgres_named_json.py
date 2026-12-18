@@ -652,7 +652,9 @@ def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, fau
     assert json.loads(pg.command("SDK validate placed named copy", sdk, cwd=cwd,
                                  env=pg.flow_env(target))) == inactive
     invoke(target, "recovery-copy", *expected, *storage, code=2)  # No rekey of configured history.
-    invoke(target, "recovery-activate", *expected, *storage, code=2)
+    # This load stays passive; ordinary_restore_activation.py covers deliberate
+    # activation. A stale pin never activates it.
+    invoke(target, "recovery-activate", "--expect-incarnation", "stale", *storage, code=2)
     config_data = json.loads(config.read_bytes())
     config.write_text(json.dumps(config_data | {"expected_revision": report["placement_revision"]}))
     invoke(target, "resume", *authoring, *storage, "--placement", config, code=2)
@@ -694,7 +696,7 @@ def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, fau
         ]
         if report["tasks"]["a_left"]["status"] == "cancelled":
             mutations.extend([
-                ("pending", "UPDATE flow_native_v1.invocation SET state = 'ready' WHERE task = 'a_left'"),
+                ("dispatched", "UPDATE flow_native_v1.invocation SET state = 'ready', epoch = 1 WHERE task = 'a_left'"),
                 ("nonzero_cancellation", "UPDATE flow_native_v1.invocation SET epoch = 1 WHERE task = 'a_left'"),
             ])
         else:
@@ -756,9 +758,11 @@ def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None, inspect
     receipts = case.receipts()
     assert [row.split("|", 1)[0] for row in receipts] == ["consumer", "producer"]
     checkpoint = case.snapshot()
-    assert not case.cli("refuse deactivation with offline pending consumer", "recovery-deactivate",
-                        "--postgres", "--expect-incarnation", identity(case.journey, case.pg)["incarnation"],
-                        code=2)
+    # A never-dispatched consumer is a recoverable cut; status changes nothing.
+    status = json.loads(case.cli("recovery status with offline pending consumer",
+                                 "recovery-status", "--postgres"))
+    assert status["active"] and status["incarnation"] == identity(case.journey, case.pg)["incarnation"]
+    assert case.snapshot() == checkpoint
 
     discover = ("discover-placement", "a_left", "--postgres")
     paths = [case.source, case.manifest, config, case.cas]

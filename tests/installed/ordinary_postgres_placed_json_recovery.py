@@ -176,7 +176,7 @@ def check_copy(case):
             UPDATE flow_native_v1.preview_object_plan SET digest='sha256:'||repeat('0',64);
             ALTER TABLE flow_native_v1.preview_object_plan ENABLE TRIGGER protect_object_plan;
         """),
-        ("queued", f"UPDATE flow_native_v1.invocation SET state='ready' WHERE task='{CANCELLED}'"),
+        ("dispatched", f"UPDATE flow_native_v1.invocation SET state='ready', epoch=1 WHERE task='{CANCELLED}'"),
         ("cancelled_epoch", f"UPDATE flow_native_v1.invocation SET epoch=1 WHERE task='{CANCELLED}'"),
     ):
         crossed = "placed_crossed_" + suffix
@@ -188,7 +188,9 @@ def check_copy(case):
 
     for db in (case.name, target):
         require(not case.source.exists() and not case.policy.exists(), "original source was still available")
-        recovery(case, "activate", db, expected=incarnation, cas=True, code=2)
+        # Both stay passive here; ordinary_restore_activation.py covers
+        # deliberate activation. A stale pin never activates.
+        recovery(case, "activate", db, expected="stale", cas=True, code=2)
         report = journey.command("source-free retained outcomes", case.args("inspect"),
                                  cwd=case.cwd, env=journey.flow_env(db))
         require(json.loads(report) == completed and journey.snapshot(db) == snapshots[db]
