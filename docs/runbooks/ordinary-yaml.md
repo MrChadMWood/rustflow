@@ -406,7 +406,7 @@ dependent's YAML declaration and raise `RetryTask` in its Python body.
 The next attempt uses the replacement cohort and the same accepted input
 after the original eligibility time. Unknown outcomes remain held.
 Placed JSON on SQLite supports the existing bounded retry budget and
-backoff options; PostgreSQL permits one fixed-delay retry. Placed JSON does
+backoff options; placed PostgreSQL permits one fixed-delay retry. Placed JSON does
 not support `--max-attempts` or prospective `explain`.
 
 ### Run a control-only join after a definitive failure
@@ -514,8 +514,9 @@ This option does not apply to configured placement or linked reruns.
 
 ### Require manual recovery for a once-only scope
 
-On unconfigured scalar SQLite `run`, `resume` and `rerun`, declare the asset
-or partition a producer's effect covers:
+On unconfigured scalar SQLite `run`, `resume` and `rerun`, or unconfigured
+scalar PostgreSQL `run` and `resume`, declare the asset or partition a
+producer's effect covers:
 
 ```yaml
   load_orders:

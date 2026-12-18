@@ -2992,6 +2992,32 @@ fn preview_once_scopes_hold_on_loss_without_repeat() {
     call(open(&once, false));
     drop((launcher, commands, acceptance));
 
+    // The hold carries its scopes; release-without-repeat removes exclusion
+    // but keeps the once guards, so the task is never admitted again.
+    {
+        use flow_model::native_hold::{ExclusionReleaseSelection, HoldReason};
+        let mut owner = call(PostgresTasks::open_local_preview(connect(&url)));
+        let hold = call(owner.inspect_hold(&publish.id)).unwrap();
+        assert_eq!(hold.summary.reason, HoldReason::PriorDispatchUnresolved);
+        assert_eq!(hold.summary.attempt, lost.fence.attempt);
+        let key = |value: &str| StableKey::new(value).unwrap();
+        let selection = ExclusionReleaseSelection {
+            authority: owner.deployment().clone(),
+            invocation: publish.id.clone(),
+            attempt: key(&hold.summary.attempt),
+            hold_generation: hold.summary.generation,
+            actor: key("operator"),
+            reason: key("retire-without-repeat"),
+        };
+        let record = call(owner.release_without_repeat(&selection));
+        assert_eq!(call(owner.release_without_repeat(&selection)), record);
+        let worker = call(owner.register_worker("after-release"));
+        assert!(call(owner.claim_once(&publish.id, &worker, 30_000)).is_none());
+        let snapshot = call(owner.local_preview_snapshot());
+        assert!(matches!(state(&snapshot, "publish"), TaskState::Held));
+        assert!(!call(owner.local_preview_has_work()));
+    }
+
     // Inactive restore validates the guards against their single admission.
     call(PostgresTasks::stage_restore(&mut admin, &deployment));
     call(PostgresTasks::validate_restore(&mut admin, &deployment));

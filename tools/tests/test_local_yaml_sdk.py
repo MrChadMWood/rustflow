@@ -245,8 +245,9 @@ class LocalYamlSDK(unittest.TestCase):
             frame["source"],
         )
         for verb in ("run", "resume"):
-            with self.assertRaisesRegex(ValueError, "extended retry requires unconfigured scalar SQLite"):
-                local._run_request(self.source, None, 1, postgres=True, yaml=self.yaml, command=verb)
+            # Unconfigured scalar PostgreSQL pins the same extended policy.
+            _, frame = local._run_request(self.source, None, 1, postgres=True, yaml=self.yaml, command=verb)
+            self.assertEqual(json.loads(frame)["tasks"][0]["retry"], policy)
         self.project_retry({"delay_ms": 100})
         for postgres in (False, True):
             database = None if postgres else self.db
