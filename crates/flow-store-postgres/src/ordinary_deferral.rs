@@ -3,7 +3,7 @@
 use super::*;
 use flow_model::{identity::blob_digest, preview_submission::PreviewSubmission};
 #[cfg(all(unix, feature = "unix-control"))]
-use flow_store::native_task::local_preview::{DeferralWork, MAX_TASKS};
+use flow_store::native_task::local_preview::{DeferralWork, READY_PAGE};
 use flow_store::native_task::{
     DeferredOrdinary,
     local_preview::{NAMESPACE, output_contract, valid_authored_checkpoint},
@@ -247,7 +247,7 @@ pub(super) fn work(
     let continuation_due = invocation.state == "deferral_waiting"
         && retained.is_some_and(|r| r.ack.eligible_at_ms <= now)
         && invocation.deadline_at_ms.is_none_or(|cutoff| now < cutoff);
-    let ordinary = ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?.ready;
+    let ordinary = ready_page(tx, include_str!("ready.sql"), None, READY_PAGE)?.ready;
     // Even expired active rows need the native recovery sweep.
     let active: bool = tx
         .query_one(

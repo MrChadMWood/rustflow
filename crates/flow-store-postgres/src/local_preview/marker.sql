@@ -8,10 +8,21 @@ CREATE TABLE flow_native_v1.local_preview_v1 (
     -- per-task native decision in the same transaction.
     run_cancel_requested_ms bigint CONSTRAINT run_cancellation_intent
         CHECK (run_cancel_requested_ms IS NULL OR run_cancel_requested_ms > 0),
+    -- The plan's separately configured budgets (flow_model bounds),
+    -- recorded once after submission for source-free inspection.
+    task_budget_ms integer,
+    exchange_budget_ms integer,
+    staging_budget_ms integer,
+    CONSTRAINT plan_budgets CHECK (
+        (task_budget_ms IS NULL AND exchange_budget_ms IS NULL AND staging_budget_ms IS NULL)
+        OR (task_budget_ms BETWEEN 1000 AND 86400000
+            AND exchange_budget_ms BETWEEN 1000 AND 60000
+            AND staging_budget_ms BETWEEN 10 AND exchange_budget_ms * 6)
+    ),
     CONSTRAINT ordinary_inputs_pin CHECK (
         ordinary_inputs_sealed = (ordinary_input_bindings IS NOT NULL)
         AND (NOT ordinary_inputs_sealed OR
-            (NOT linked AND octet_length(ordinary_input_bindings) BETWEEN 1 AND 1048576))
+            (NOT linked AND octet_length(ordinary_input_bindings) BETWEEN 1 AND 16777216))
     )
 );
 
@@ -44,3 +55,18 @@ CREATE TRIGGER run_cancellation_immutable
 BEFORE UPDATE OF run_cancel_requested_ms
 ON flow_native_v1.local_preview_v1 FOR EACH ROW
 EXECUTE FUNCTION flow_native_v1.keep_run_cancellation();
+
+CREATE FUNCTION flow_native_v1.keep_plan_budgets() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF OLD.task_budget_ms IS NOT NULL THEN
+        RAISE EXCEPTION 'ordinary plan budgets are immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER plan_budgets_immutable
+BEFORE UPDATE OF task_budget_ms, exchange_budget_ms, staging_budget_ms
+ON flow_native_v1.local_preview_v1 FOR EACH ROW
+EXECUTE FUNCTION flow_native_v1.keep_plan_budgets();

@@ -144,16 +144,22 @@ pub(crate) fn run(
     let result = (|| {
         frame["claim"] = json!(claim);
         let bytes = serde_json::to_vec(&frame).map_err(|_| HELD)?;
-        let (response, timing) = lease::supervise(&mut control, claim, started, |watch| {
-            child::exchange(
-                child::Launch::PreparedMonthly { python, image, cwd },
-                "",
-                &bytes,
-                descriptors,
-                || Instant::now() < stop_at && watch.check().is_ok(),
-                None,
-            )
-        })
+        let (response, timing) = lease::supervise(
+            &mut control,
+            claim,
+            started,
+            flow_model::preview_submission::PreviewBudgets::DEFAULT,
+            |watch| {
+                child::exchange(
+                    child::Launch::PreparedMonthly { python, image, cwd },
+                    "",
+                    &bytes,
+                    descriptors,
+                    || Instant::now() < stop_at && watch.check().is_ok(),
+                    None,
+                )
+            },
+        )
         .map_err(|_| HELD)?;
         let boundary = response
             .iter()

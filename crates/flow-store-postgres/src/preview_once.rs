@@ -11,7 +11,7 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store::native_task::local_preview::{MAX_TASKS, NAMESPACE, RUN};
+use flow_store::native_task::local_preview::{NAMESPACE, ROUTE_TASKS, RUN};
 pub use flow_store::native_task::{
     ONCE_REPEAT_RUN as REPEAT_RUN, OnceReconcileRequest, OnceReconciliationRecord,
     once_replacement_id as replacement_id,
@@ -160,7 +160,7 @@ impl PostgresTasks {
                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.once_recovery_use u
                                    WHERE u.hold_generation = o.hold_generation)
                  ORDER BY o.hold_generation LIMIT $3",
-                &[&RUN, &REPEAT_RUN, &i64::from(MAX_TASKS)],
+                &[&RUN, &REPEAT_RUN, &i64::from(ROUTE_TASKS)],
             )?;
             let mut pending = Vec::with_capacity(rows.len());
             for row in &rows {

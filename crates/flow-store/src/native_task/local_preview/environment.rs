@@ -145,7 +145,7 @@ pub(in crate::native_task) fn read_with_graph(
     if singleton != 1
         || namespace != NAMESPACE
         || report.encode()? != json
-        || !(1..=MAX_TASKS).contains(&task_count)
+        || !(1..=MAX_PLAN_TASKS).contains(&task_count)
         || !valid_digest(revision)
     {
         return Err(CommandError::Format);

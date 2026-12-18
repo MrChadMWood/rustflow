@@ -68,6 +68,17 @@ __all__ = [
 ]
 
 _SOURCE_LIMIT = 64 * 1024
+# Ordinary plan sources and the host/native frames that carry a whole plan or
+# its report. Specialized routes keep _SOURCE_LIMIT natively.
+_PLAN_SOURCE_LIMIT = 8 * 1024 * 1024
+_FRAME_LIMIT = 64 * 1024 * 1024
+# Tasks per ordinary plan: RUSTFLOW_MAX_PLAN_TASKS (decimal, 1..100000) or
+# 10,000. The native runner applies the same limit and refuses, not truncates.
+_PLAN_TASKS_ENV = "RUSTFLOW_MAX_PLAN_TASKS"
+_PLAN_TASK_DEFAULT = 10_000
+_PLAN_TASK_CEILING = 100_000
+# Specialized routes (placement, named, repair selections, mappings) and
+# per-task bounds stay at 64.
 _TASK_LIMIT = 64
 _ASSETS_PER_TASK_LIMIT = 16
 _ASSET_LIMIT = 64
@@ -935,9 +946,52 @@ def _imports(node):
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
 
+def _plan_task_limit():
+    raw = os.environ.get(_PLAN_TASKS_ENV)
+    if raw is None:
+        return _PLAN_TASK_DEFAULT
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", raw) or int(raw) > _PLAN_TASK_CEILING:
+        raise ValueError(
+            f"PLAN_LIMIT_INVALID: {_PLAN_TASKS_ENV} must be a decimal task count "
+            f"from 1 to {_PLAN_TASK_CEILING}"
+        )
+    return int(raw)
+
+
+_BUDGET_KEYS = ("task_ms", "exchange_ms", "staging_ms")
+
+
+def _literal_budgets(value):
+    """A literal plan budget declaration with the native bounds."""
+    invalid = _declaration_error(
+        value,
+        "BUDGETS_INVALID: budgets must be a literal dict of integer task_ms "
+        "(1000..86400000), exchange_ms (1000..60000) and staging_ms "
+        "(10..six exchanges) milliseconds",
+    )
+    if not isinstance(value, ast.Dict) or len(value.keys) != len(_BUDGET_KEYS):
+        raise invalid
+    budgets = {}
+    for key, item in zip(value.keys, value.values):
+        if (
+            not isinstance(key, ast.Constant) or key.value not in _BUDGET_KEYS
+            or key.value in budgets
+            or not isinstance(item, ast.Constant) or type(item.value) is not int
+        ):
+            raise invalid
+        budgets[key.value] = item.value
+    if not (
+        1_000 <= budgets["task_ms"] <= 86_400_000
+        and 1_000 <= budgets["exchange_ms"] <= 60_000
+        and 10 <= budgets["staging_ms"] <= 6 * budgets["exchange_ms"]
+    ):
+        raise invalid
+    return {key: budgets[key] for key in _BUDGET_KEYS}
+
+
 def _parse_source(source):
-    if type(source) is not str or len(source.encode("utf-8")) > _SOURCE_LIMIT:
-        raise ValueError("local source must be UTF-8 text up to 64 KiB")
+    if type(source) is not str or len(source.encode("utf-8")) > _PLAN_SOURCE_LIMIT:
+        raise ValueError("local source must be UTF-8 text up to 8 MiB")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # Compile warnings may contain source text.
@@ -959,10 +1013,14 @@ def _parse_source(source):
 
 def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
-    allow_semantic_yield=False, declared_tasks=None,
+    allow_semantic_yield=False, declared_tasks=None, budgets_out=None,
 ):
-    """Validate the entire module and DAG without running any source code."""
+    """Validate the entire module and DAG without running any source code.
+
+    A module-level literal ``budgets`` dict is appended to ``budgets_out``.
+    """
     tree, code = _parse_source(source)
+    task_limit = _plan_task_limit()
     generators = {
         body.co_name for body in code.co_consts
         if isinstance(body, CodeType) and body.co_flags & CO_GENERATOR
@@ -999,6 +1057,14 @@ def _plan(
         ):
             infer_inputs = _literal_inference(node.value)
             names = ["infer_inputs"]
+        elif (
+            declared_tasks is None and isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "budgets"
+        ):
+            declared_budgets = _literal_budgets(node.value)
+            if budgets_out is not None:
+                budgets_out.append(declared_budgets)
+            names = ["budgets"]
         elif isinstance(node, ast.FunctionDef):
             functions.append(node)
             if node.name == "task":
@@ -1089,8 +1155,13 @@ def _plan(
                         node, "at most 64 declared assets are supported"
                     )
                 tasks[node.name] = options
-                if len(tasks) > _TASK_LIMIT:
-                    raise _declaration_error(node, "at most 64 tasks are supported")
+                if len(tasks) > task_limit:
+                    raise _declaration_error(
+                        node,
+                        f"PLAN_TOO_LARGE: the plan has more than {task_limit} tasks, the "
+                        f"configured limit; set {_PLAN_TASKS_ENV} (at most "
+                        f"{_PLAN_TASK_CEILING}) or split the plan",
+                    )
         else:
             raise _declaration_error(
                 node,
@@ -1202,14 +1273,21 @@ def _plan(
         dependencies[function.name] = data | control
     if _has_named(tasks.values()):
         _validate_named_graph(tasks)
-    ready = {name for name, upstream in dependencies.items() if not upstream}
+    # Kahn's algorithm: linear in tasks plus edges at the configured limit.
+    waiting = {name: len(upstream) for name, upstream in dependencies.items()}
+    successors = {}
+    for name, upstream in dependencies.items():
+        for parent in upstream:
+            successors.setdefault(parent, []).append(name)
+    ready = [name for name, count in waiting.items() if not count]
     while ready:
-        dependencies = {
-            name: upstream - ready
-            for name, upstream in dependencies.items()
-            if name not in ready
-        }
-        ready = {name for name, upstream in dependencies.items() if not upstream}
+        name = ready.pop()
+        del waiting[name]
+        for child in successors.get(name, ()):
+            waiting[child] -= 1
+            if not waiting[child]:
+                ready.append(child)
+    dependencies = waiting
     if dependencies:
         function = next(
             function for function in functions if function.name in dependencies
@@ -1254,8 +1332,8 @@ def _unique_object(pairs):
 
 
 def _decode(frame):
-    if len(frame) > _WIRE_LIMIT:
-        raise ValueError("local message exceeds 512 KiB")
+    if len(frame) > _FRAME_LIMIT:
+        raise ValueError("local message exceeds 64 MiB")
     return json.loads(frame.decode("utf-8"), object_pairs_hook=_unique_object)
 
 
@@ -1263,8 +1341,8 @@ def _encode(message):
     frame = json.dumps(
         message, ensure_ascii=False, separators=(",", ":"), allow_nan=False
     ).encode("utf-8")
-    if len(frame) > _WIRE_LIMIT:
-        raise ValueError("local message exceeds 512 KiB")
+    if len(frame) > _FRAME_LIMIT:
+        raise ValueError("local message exceeds 64 MiB")
     return frame
 
 
@@ -1288,7 +1366,7 @@ def _read_regular_file(path, limit, description):
 
 
 def _read_source(path):
-    data = _read_regular_file(path, _SOURCE_LIMIT, "local source")
+    data = _read_regular_file(path, _PLAN_SOURCE_LIMIT, "local source")
     try:
         return data.decode("utf-8")
     except UnicodeError:
@@ -2040,11 +2118,16 @@ def _execution_plan(
         from .local_config import _lower
 
         source = _lower(config, source)
+    budgets = []
     _, tasks = _plan(
         source, subset_parameter=subset_parameter, allow_assets=allow_assets,
         allow_deferral=allow_deferral, allow_semantic_yield=allow_semantic_yield,
+        budgets_out=budgets,
     )
-    return {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+    plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+    if budgets:
+        plan["budgets"] = budgets[0]
+    return plan
 
 
 def _python_args():

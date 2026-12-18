@@ -1,7 +1,10 @@
 //! One acknowledged lease at a time, for one dispatched ordinary attempt.
 
 use super::{Error, Result, child::LEASE_MS};
-use flow_model::native_task::{Admission, TaskCommands};
+use flow_model::{
+    native_task::{Admission, TaskCommands},
+    preview_submission::PreviewBudgets,
+};
 use std::{
     sync::{
         Mutex,
@@ -15,11 +18,17 @@ use std::{
 #[path = "lease/postgres.rs"]
 pub(super) mod postgres;
 
-const RENEW_EVERY: Duration = Duration::from_secs(10);
+const DEFAULT: PreviewBudgets = PreviewBudgets::DEFAULT;
+const RENEW_EVERY: Duration = Duration::from_millis(DEFAULT.renew_every_ms() as u64);
 // Independent of the child limit: a blocked staging syscall must not keep an
 // attempt alive indefinitely. This cannot preempt the syscall itself.
-const SUPERVISION_LIMIT: Duration = Duration::from_secs(12 * 60);
-pub(super) const STAGING_LIMIT: Duration = Duration::from_secs(30);
+const SUPERVISION_LIMIT: Duration = Duration::from_millis(DEFAULT.supervision_ms());
+pub(super) const STAGING_LIMIT: Duration = Duration::from_millis(DEFAULT.staging_ms as u64);
+const _: () = assert!(DEFAULT.lease_ms() == LEASE_MS);
+
+fn ms(value: u32) -> Duration {
+    Duration::from_millis(u64::from(value))
+}
 
 /// The upper bound for one control-store exchange (attach, poll, claim,
 /// renewal or one completion transaction), derived from the lease: one
@@ -52,6 +61,9 @@ pub(super) struct Window {
     local: Instant,
     until_ms: i64,
     stop_at: Instant,
+    // The plan's budgets: the requested lease, renewal schedule, the
+    // completion reserve (one exchange) and the final verification budget.
+    budgets: PreviewBudgets,
 }
 
 impl Window {
@@ -71,7 +83,17 @@ impl Window {
             local: stop_at.min(started + Duration::from_millis(u64::from(lease_ms))),
             until_ms,
             stop_at,
+            budgets: DEFAULT,
         }
+    }
+
+    /// The same window under a plan's configured budgets.
+    pub(super) fn budgeted(self, budgets: PreviewBudgets) -> Self {
+        Self { budgets, ..self }
+    }
+
+    pub(super) fn budgets(self) -> PreviewBudgets {
+        self.budgets
     }
 
     fn remaining(self) -> Duration {
@@ -108,10 +130,18 @@ impl Window {
     }
 
     fn renew(self, control: &mut impl TaskCommands, claim: &Admission) -> Result<Self> {
-        self.renew_with(|_| {
-            control
-                .renew(&claim.fence, LEASE_MS)
-                .map_err(|_| Error::LeaseLost)
+        let lease_ms = self.budgets.lease_ms();
+        let budget = ms(self.budgets.exchange_ms);
+        self.renew_with(|sent| {
+            control.renew(&claim.fence, lease_ms).map_err(|_| {
+                // The control store bounds its wait by the exchange budget
+                // (SQLite busy timeout); report that budget distinctly.
+                if sent.elapsed() >= budget {
+                    Error::ExchangeBudget
+                } else {
+                    Error::LeaseLost
+                }
+            })
         })
     }
 
@@ -122,7 +152,8 @@ impl Window {
         // Do not revive local permission if the last confirmed window ran out
         // while the next acknowledgement was outstanding.
         self.check()?;
-        let acknowledged = Self::new(started, until, self.stop_at);
+        let acknowledged = Self::for_claim(started, until, self.stop_at, self.budgets.lease_ms())
+            .budgeted(self.budgets);
         acknowledged.check()?;
         Ok(acknowledged)
     }
@@ -143,21 +174,35 @@ impl Window {
     }
 
     fn needs_completion_renewal(self, cutoff: Option<i64>, artifact: bool) -> bool {
+        let reserve = ms(self.budgets.exchange_ms);
         cutoff != Some(self.until_ms)
-            && self.remaining() < SQL_RESERVE + if artifact { STAGING_LIMIT } else { RENEW_EVERY }
+            && self.remaining()
+                < reserve
+                    + if artifact {
+                        ms(self.budgets.staging_ms)
+                    } else {
+                        ms(self.budgets.renew_every_ms())
+                    }
     }
 
     pub(super) fn verification_deadline(self) -> Instant {
-        Instant::now() + STAGING_LIMIT.min(self.remaining().saturating_sub(SQL_RESERVE))
+        let reserve = ms(self.budgets.exchange_ms);
+        Instant::now() + ms(self.budgets.staging_ms).min(self.remaining().saturating_sub(reserve))
     }
 }
 
 pub(super) struct Watch<'a> {
     window: Mutex<Result<Window>>,
     stop: Option<&'a AtomicBool>,
+    budgets: PreviewBudgets,
 }
 
 impl Watch<'_> {
+    /// The plan budgets this attempt runs under.
+    pub(super) fn budgets(&self) -> PreviewBudgets {
+        self.budgets
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         self.window()?.check()
     }
@@ -170,6 +215,7 @@ impl Watch<'_> {
         match *state {
             Ok(window) => Ok(window),
             Err(Error::LeaseRenewalStale) => Err(Error::LeaseRenewalStale),
+            Err(Error::ExchangeBudget) => Err(Error::ExchangeBudget),
             Err(_) => Err(Error::LeaseLost),
         }
     }
@@ -179,10 +225,13 @@ pub(super) fn supervise<T>(
     control: &mut (impl TaskCommands + Send),
     claim: &Admission,
     started: Instant,
+    budgets: PreviewBudgets,
     prepare: impl FnOnce(&Watch) -> Result<T>,
 ) -> Result<(T, Window)> {
+    let stop_at = started + Duration::from_millis(budgets.supervision_ms());
     supervise_with(
-        Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT),
+        Window::for_claim(started, claim.lease_until_ms, stop_at, budgets.lease_ms())
+            .budgeted(budgets),
         started,
         None,
         |window| window.renew(control, claim),
@@ -217,7 +266,9 @@ fn supervise_parts<T>(
     let watch = Watch {
         window: Mutex::new(Ok(initial)),
         stop,
+        budgets: initial.budgets,
     };
+    let renew_every = ms(initial.budgets.renew_every_ms());
     thread::scope(|scope| {
         // Drop the sender on unwind as well, so a panic cannot keep the scope
         // waiting on an idle renewer. Never hold the state lock across SQLite.
@@ -227,11 +278,11 @@ fn supervise_parts<T>(
             .spawn_scoped(scope, move || {
                 let mut window = initial;
                 // Schedule from before the claim, not after slow staging.
-                let mut next = started + RENEW_EVERY;
+                let mut next = started + renew_every;
                 while let Err(mpsc::RecvTimeoutError::Timeout) =
                     wake.recv_timeout(next.saturating_duration_since(Instant::now()))
                 {
-                    next = Instant::now() + RENEW_EVERY;
+                    next = Instant::now() + renew_every;
                     let updated = status.window().and_then(|_| renew(window));
                     let mut state = status.window.lock().expect("lease status lock");
                     match updated {
@@ -466,17 +517,23 @@ mod tests {
         assert_eq!(work.cancel(id).unwrap(), Cancellation::HeldForRecovery);
         // Only accelerate scheduling the first renewal, not the native clock.
         let started = Instant::now() - RENEW_EVERY;
-        let result = supervise(&mut control, &claim, started, |watch| {
-            let until = Instant::now() + Duration::from_secs(7);
-            while watch.check().is_ok() {
-                assert!(
-                    Instant::now() < until,
-                    "renewal did not observe cancellation"
-                );
-                thread::sleep(Duration::from_millis(5));
-            }
-            Ok(()) // even a successful late preparation must not be published
-        });
+        let result = supervise(
+            &mut control,
+            &claim,
+            started,
+            PreviewBudgets::DEFAULT,
+            |watch| {
+                let until = Instant::now() + Duration::from_secs(7);
+                while watch.check().is_ok() {
+                    assert!(
+                        Instant::now() < until,
+                        "renewal did not observe cancellation"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(()) // even a successful late preparation must not be published
+            },
+        );
         assert!(matches!(result, Err(Error::LeaseLost)));
         assert!(work.complete_bundle(&completion, &bundle).is_err());
         assert!(work.lookup(&completion.commit).unwrap().is_none());

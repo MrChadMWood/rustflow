@@ -2,7 +2,7 @@
 
 use super::{
     local_preview::{
-        MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, artifact_output_contract,
+        NAMESPACE, OrdinaryInputBindings, ROUTE_TASKS, RUN, artifact_output_contract,
         input_bindings_digest, output_contract, preview_value_artifact,
     },
     *,
@@ -275,7 +275,7 @@ impl PreviewRerun {
                 && valid_key(&self.parent.incarnation)
                 && valid_digest(&self.parent_revision)
                 && !self.tasks.is_empty()
-                && self.tasks.len() <= MAX_TASKS as usize,
+                && self.tasks.len() <= ROUTE_TASKS as usize,
         )?;
         let selected: BTreeSet<_> = self.tasks.iter().map(|task| task.name.as_str()).collect();
         require(selected.len() == self.tasks.len())?;
@@ -317,7 +317,7 @@ impl PreviewRerun {
             let tasks = repair.tasks();
             if let PreviewRepair::Multiple { .. } = repair {
                 require(
-                    (2..=MAX_TASKS as usize).contains(&tasks.len())
+                    (2..=ROUTE_TASKS as usize).contains(&tasks.len())
                         && tasks.windows(2).all(|pair| pair[0] < pair[1]),
                 )?;
             }
@@ -365,7 +365,7 @@ impl PreviewRerun {
                     && valid_digest(&task.source_inputs)
                     && task.retry.is_none_or(|policy| policy.is_valid())
                     && task.predecessors.len().saturating_add(task.retained.len())
-                        < MAX_TASKS as usize
+                        < ROUTE_TASKS as usize
                     && task.predecessors.windows(2).all(|pair| pair[0] < pair[1])
                     && task
                         .predecessors
@@ -384,7 +384,7 @@ impl PreviewRerun {
                 } else {
                     require(
                         commits.insert(&result.commit)
-                            && history.len() + selected.len() <= MAX_TASKS as usize,
+                            && history.len() + selected.len() <= ROUTE_TASKS as usize,
                     )?;
                     let returned = if self
                         .objects
@@ -909,7 +909,7 @@ mod tests {
     fn multiple_repair_requires_two_to_max_distinct_sorted_selected_members() {
         let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
         let task = plan.tasks[0].clone();
-        let names: Vec<_> = (0..MAX_TASKS).map(|i| format!("task_{i:02}")).collect();
+        let names: Vec<_> = (0..ROUTE_TASKS).map(|i| format!("task_{i:02}")).collect();
         plan.tasks = names
             .iter()
             .map(|name| PreviewRerunTask {

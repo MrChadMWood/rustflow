@@ -7,14 +7,14 @@ use flow_model::{
         valid_key,
     },
     ordinary_object::{AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
-    preview_submission::{PreviewSubmission, TerminalRule, TerminalRules},
+    preview_submission::{PreviewBudgets, PreviewSubmission, TerminalRule, TerminalRules},
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{
-    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
-    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
-    TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
+    MAX_ARTIFACT_BYTES, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings, PreviewAssetSelection,
+    PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, READY_PAGE, ROUTE_TASKS,
+    RUN, TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
 use flow_store::native_task::{PreviewOnceScopes, SqliteTaskStore};
@@ -112,6 +112,16 @@ use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 #[derive(Debug)]
 pub(crate) enum Error {
     Usage,
+    /// The plan has more tasks than the configured limit (the value).
+    PlanTooLarge(usize),
+    /// `RUSTFLOW_MAX_PLAN_TASKS` is not a decimal limit within the ceiling.
+    PlanLimitConfig,
+    /// A specialized-route plan exceeds that route's task bound.
+    RouteTooLarge,
+    /// Plan budgets are outside their validated bounds or relations.
+    BudgetsInvalid,
+    /// Configured budgets on a route that does not apply them.
+    BudgetsUnsupported,
     RetainedInspection(flow_model::Error),
     RetainedLaunch(flow_model::Error),
     AllMapping(flow_model::Error),
@@ -138,6 +148,10 @@ pub(crate) enum Error {
     CancelUnknown,
     Child,
     LeaseLost,
+    /// One renewal exchange did not finish within the plan's exchange budget.
+    ExchangeBudget,
+    /// The task process did not finish within the plan's task budget.
+    TaskBudget,
     LeaseRenewalStale,
     CompletionStale,
     CompletionUnknown,
@@ -209,6 +223,11 @@ impl Error {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
+            Self::PlanTooLarge(limit) => return format!("PLAN_TOO_LARGE: the plan has more than {limit} tasks, the configured limit; set RUSTFLOW_MAX_PLAN_TASKS (at most {}) or split the plan; nothing was written", flow_model::preview_submission::MAX_PLAN_TASKS).into(),
+            Self::PlanLimitConfig => return format!("PLAN_LIMIT_INVALID: RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer from 1 to {}; nothing was written", flow_model::preview_submission::MAX_PLAN_TASKS).into(),
+            Self::RouteTooLarge => return format!("PLAN_TOO_LARGE_FOR_ROUTE: placement, named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most {ROUTE_TASKS} tasks; nothing was written").into(),
+            Self::BudgetsInvalid => "BUDGETS_INVALID: task_ms must be 1000 to 86400000, exchange_ms 1000 to 60000, and staging_ms at least 1000 and at most six exchanges; nothing was written",
+            Self::BudgetsUnsupported => "BUDGETS_UNSUPPORTED: configured budgets apply to unconfigured ordinary run and resume on SQLite or dedicated PostgreSQL without placement, deferral, named returns or materialization; nothing was written",
             Self::KeyedExpansion(error) => return format!("keyed child expansion refused: {error}").into(),
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
@@ -239,6 +258,8 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::LeaseLost => "local worker authority could not be confirmed; inspect the retained task state",
+            Self::ExchangeBudget => "EXCHANGE_BUDGET_EXCEEDED: a lease renewal did not finish within the plan's exchange budget, so local worker authority could not be confirmed; the task process was stopped and the attempt stays held until recovery; inspect the retained task state",
+            Self::TaskBudget => "TASK_BUDGET_EXCEEDED: a task process ran past the plan's task budget and its process group was killed; the attempt stays held until recovery because its effects may have begun; inspect the retained task state",
             Self::LeaseRenewalStale => "local worker renewal refused by the native fence",
             Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
@@ -751,7 +772,7 @@ impl Args {
                 }
                 Some("--include-downstream") if !include_downstream => include_downstream = true,
                 Some("--include-upstream") if !include_upstream => include_upstream = true,
-                Some("--repair-task") if repair_tasks.len() < MAX_TASKS as usize => {
+                Some("--repair-task") if repair_tasks.len() < ROUTE_TASKS as usize => {
                     let task = value()?.into_string().map_err(|_| Error::RepairMismatch)?;
                     if !wire::identifier(&task) || !repair_tasks.insert(task) {
                         return Err(Error::RepairMismatch);
@@ -769,7 +790,7 @@ impl Args {
                     Some("2") => workers = Some(2),
                     _ => return Err(Error::Usage),
                 },
-                Some("--task") if selected.len() < MAX_TASKS as usize => {
+                Some("--task") if selected.len() < ROUTE_TASKS as usize => {
                     let name = value()?.into_string().map_err(|_| Error::Usage)?;
                     if !wire::identifier(&name) || !names.insert(name.clone()) {
                         return Err(Error::RerunSelection);
@@ -1295,6 +1316,7 @@ fn command() -> Result<u8> {
                 view.placement_revision,
                 view.keyed,
                 view.run_cancellation.as_ref(),
+                view.budgets,
             )?;
             Ok(0)
         }
@@ -2579,6 +2601,11 @@ where
                     }
                     (Mode::LinkedResume, _) => return Err(Error::Usage),
                 }
+                // Record configured budgets beside the verified plan before
+                // any claim; a resume replays the same record exactly.
+                if graph.budgets != PreviewBudgets::DEFAULT {
+                    store.record_budgets(&tasks[0].invocation.id.revision, graph.budgets)?;
+                }
             }
             if matches!(mode, Mode::Resume) && graph.deferral_root().is_none() {
                 let snapshot = store.snapshot()?;
@@ -2713,7 +2740,11 @@ where
         |worker, stop| {
             let store = open_worker(deployment)?;
             // Ordinary SQLite reserves one control connection before any claim.
+            // Its renewal exchanges wait at most the plan's exchange budget.
             let control = renewable.then(|| open_worker(deployment)).transpose()?;
+            if let Some(control) = &control {
+                control.bound_exchange(graph.budgets)?;
+            }
             let named = named_endpoint
                 .map(|endpoint| scalar_postgres::NamedAcceptance::attach(endpoint, deployment))
                 .transpose()?;
@@ -2848,6 +2879,9 @@ fn run_postgres_workers(
     link: Option<&PreviewRerun>,
     cas: Option<ObjectStore<'_>>,
 ) -> Result<u8> {
+    for worker in &mut cohort.workers {
+        worker.set_budgets(graph.budgets);
+    }
     // All sessions are attached before any native claim is issued, including
     // the independent readback and each worker's renewal/acceptance owners.
     let owned_workers = std::mem::take(&mut cohort.workers)
@@ -2874,7 +2908,10 @@ fn run_postgres_workers(
     ) {
         // An unacknowledged renewal or completion exchange leaves authority
         // or acceptance unconfirmed: report nothing and keep its precise error.
-        let unconfirmed = matches!(error, Error::LeaseLost | Error::CompletionUnknown);
+        let unconfirmed = matches!(
+            error,
+            Error::LeaseLost | Error::ExchangeBudget | Error::CompletionUnknown
+        );
         if cas.is_none()
             && (!uncertain(&error)
                 || (cohort.unconfigured_scalar()
@@ -2993,6 +3030,8 @@ struct Graph<'a> {
     keyed: Option<keyed::Work>,
     mapped_sink: Option<mapped::ordinary_window::PublicationPin>,
     stop_after_attempt: bool,
+    /// The plan's task, exchange and staging budgets (pinned by its revision).
+    budgets: PreviewBudgets,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
 }
@@ -3065,6 +3104,7 @@ impl<'a> Graph<'a> {
             keyed: None,
             mapped_sink: None,
             stop_after_attempt: false,
+            budgets: plan.budgets.unwrap_or_default(),
             entries,
             by_name,
         })
@@ -3230,6 +3270,10 @@ impl<'a> Graph<'a> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        // A linked rerun target records no plan budgets of its own.
+        if self.budgets != PreviewBudgets::DEFAULT {
+            return Err(Error::BudgetsUnsupported);
+        }
         Ok(Self {
             artifacts: self.artifacts,
             codec_origins: self.codec_origins,
@@ -3238,6 +3282,7 @@ impl<'a> Graph<'a> {
             keyed: None,
             mapped_sink: None,
             stop_after_attempt: false,
+            budgets: PreviewBudgets::DEFAULT,
             entries,
             by_name,
         })
@@ -3455,7 +3500,7 @@ where
 
     fn expired(&mut self) -> Result<Vec<InvocationId>> {
         match self {
-            Self::Standard(store) => Ok(store.expired(MAX_TASKS)?),
+            Self::Standard(store) => Ok(store.expired(READY_PAGE)?),
             Self::Postgres(worker) => worker.expired(),
         }
     }
@@ -3475,7 +3520,10 @@ where
         after: Option<&InvocationId>,
     ) -> Result<(Vec<InvocationId>, Option<InvocationId>)> {
         match self {
-            Self::Standard(store) => Ok((store.ready(None, MAX_TASKS)?.ready, None)),
+            Self::Standard(store) => {
+                let page = store.ready(after, READY_PAGE)?;
+                Ok((page.ready, page.next))
+            }
             Self::Postgres(worker) => {
                 let page = worker.ready(after)?;
                 Ok((page.ready, page.next))
@@ -3490,9 +3538,10 @@ where
         worker: &str,
         started: Instant,
         revision: Option<i64>,
+        budgets: PreviewBudgets,
     ) -> Result<Option<Admission>> {
         match self {
-            Self::Standard(store) => Ok(store.claim(id, worker, child::LEASE_MS)?),
+            Self::Standard(store) => Ok(store.claim(id, worker, budgets.lease_ms())?),
             Self::Postgres(store) => store.claim(
                 id,
                 entry.submission(),
@@ -3674,7 +3723,11 @@ where
         || deferral.is_some();
     let mut exchange_error = None;
     let mut seal = None;
+    // One bounded page per poll. After an attempt the same page window is
+    // read again; a window without ready work advances the cursor; a new
+    // sweep starts from the first key only after the current one ends.
     let mut ready_after = None;
+    let mut ran_in_sweep = false;
     loop {
         if store.retired()
             || named_acceptance.as_ref().is_some_and(|owned| owned.retired)
@@ -3698,7 +3751,7 @@ where
                 (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => (
                     store
                         .sqlite()?
-                        .local_named_ready(revision, MAX_TASKS)?
+                        .local_named_ready(revision, READY_PAGE)?
                         .ready,
                     None,
                 ),
@@ -3816,7 +3869,7 @@ where
                         .map(|claim| claim.map(|(claim, bytes)| (claim, Some(bytes))))
                 } else {
                     store
-                        .claim(&id, entry, &worker, started, revision)
+                        .claim(&id, entry, &worker, started, revision, graph.budgets)
                         .map(|claim| claim.map(|claim| (claim, None)))
                 };
                 let (claim, checkpoint) = match claimed {
@@ -3878,11 +3931,12 @@ where
                 };
                 wire::take_report();
                 let prepared = match &store {
-                    WorkerDb::Standard(_) => prepare_attempt(
+                    WorkerDb::Standard(_) => prepare_budgeted(
                         control.as_mut(),
                         &claim,
                         started,
                         entry.task.deadline_at_ms,
+                        graph.budgets,
                         prepare,
                     ),
                     WorkerDb::Postgres(worker) => {
@@ -3989,13 +4043,19 @@ where
             break; // consult native readiness again after every attempt
         }
         if ran {
-            // An attempt may have changed readiness behind the cursor.
-            ready_after = None;
+            // Read this page window again: an attempt may have made more of
+            // it ready. Work behind the cursor is found by the next sweep.
+            ran_in_sweep = true;
         } else {
             ready_after = next_ready;
             if ready_after.is_some() {
                 // An empty or filtered page may still have a scanned frontier.
                 // Exhaust the sweep before asking whether the cohort can drain.
+                continue;
+            }
+            if std::mem::take(&mut ran_in_sweep) {
+                // This sweep made progress; attempts may have readied work
+                // behind its cursor. Start the next sweep immediately.
                 continue;
             }
             let has_work = if let Some(pin) = &graph.mapped_sink {
@@ -4192,11 +4252,13 @@ impl Preparation<'_> {
     }
 
     fn staging_deadline(self) -> Instant {
-        let start = match self {
-            Self::Legacy(started) => started,
-            Self::Renewing(_) => Instant::now(),
-        };
-        start + lease::STAGING_LIMIT
+        match self {
+            Self::Legacy(started) => started + lease::STAGING_LIMIT,
+            // Each staging step has the plan's own staging budget.
+            Self::Renewing(watch) => {
+                Instant::now() + Duration::from_millis(u64::from(watch.budgets().staging_ms))
+            }
+        }
     }
 }
 
@@ -4207,10 +4269,30 @@ fn prepare_attempt<T>(
     cutoff: Option<i64>,
     prepare: impl FnOnce(Preparation<'_>) -> Result<(T, bool)>,
 ) -> Result<(T, Publication)> {
+    prepare_budgeted(
+        control,
+        claim,
+        started,
+        cutoff,
+        PreviewBudgets::DEFAULT,
+        prepare,
+    )
+}
+
+/// Prepare one attempt under the plan's task, exchange and staging budgets.
+fn prepare_budgeted<T>(
+    control: Option<&mut (impl TaskCommands + Send)>,
+    claim: &Admission,
+    started: Instant,
+    cutoff: Option<i64>,
+    budgets: PreviewBudgets,
+    prepare: impl FnOnce(Preparation<'_>) -> Result<(T, bool)>,
+) -> Result<(T, Publication)> {
     if let Some(control) = control {
-        let ((result, artifact), window) = lease::supervise(control, claim, started, |watch| {
-            prepare(Preparation::Renewing(watch))
-        })?;
+        let ((result, artifact), window) =
+            lease::supervise(control, claim, started, budgets, |watch| {
+                prepare(Preparation::Renewing(watch))
+            })?;
         let window = window.for_completion(control, claim, cutoff, artifact)?;
         Ok((result, Publication::Fenced(window)))
     } else {
@@ -4861,6 +4943,9 @@ struct Report {
     keyed_children: Option<KeyedChildInspection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancellation: Option<RunCancellationReport>,
+    /// The plan's recorded budgets, shown only when the plan configured them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budgets: Option<PreviewBudgets>,
 }
 
 #[derive(Serialize)]
@@ -5046,7 +5131,14 @@ fn report_with_keyed(
     placement_revision: Option<i64>,
     keyed_children: Option<KeyedChildInspection>,
 ) -> Result<bool> {
-    report_inspection(snapshot, link, placement_revision, keyed_children, None)
+    report_inspection(
+        snapshot,
+        link,
+        placement_revision,
+        keyed_children,
+        None,
+        None,
+    )
 }
 
 fn report_inspection(
@@ -5055,6 +5147,7 @@ fn report_inspection(
     placement_revision: Option<i64>,
     keyed_children: Option<KeyedChildInspection>,
     cancellation: Option<&RunCancellation>,
+    budgets: Option<PreviewBudgets>,
 ) -> Result<bool> {
     let mut tasks = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
@@ -5204,6 +5297,7 @@ fn report_inspection(
         placement_revision,
         keyed_children,
         cancellation: cancellation.map(RunCancellationReport::new),
+        budgets,
     })?;
     Ok(all_succeeded)
 }

@@ -83,7 +83,7 @@ fn cutoff_plan_rejects_omission_and_other_native_routes() {
             .is_err()
     );
     let worker = store.register_worker("worker").unwrap();
-    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
     assert!(!store.local_preview_has_work().unwrap());
     for task in [&root, &child] {
         assert!(
@@ -143,7 +143,7 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
         .submit_local_preview_plan_with_deadlines(&tasks, None, &[], &deadlines)
         .unwrap();
     let worker = store.register_worker("worker").unwrap();
-    assert_eq!(store.ready(None, MAX_TASKS).unwrap().ready.len(), 3);
+    assert_eq!(store.ready(None, READY_PAGE).unwrap().ready.len(), 3);
     let done_admission = claim(&mut store, &done, &worker);
     let live_admission = store.claim(&live.id, &worker, 1_000).unwrap().unwrap();
     let retry_admission = claim(&mut store, &retry, &worker);
@@ -217,7 +217,7 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
         done_result
     );
     assert!(store.record_preview_retry(&retry_admission.fence).unwrap());
-    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
     assert!(
         store
             .claim(&retry.id, &worker, MAX_LEASE_MS)
@@ -231,7 +231,7 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
         matches!(snapshots[2].state, TaskState::DeadlineExpired { deadline_at_ms } if deadline_at_ms == cutoff)
     );
     assert!(store.local_preview_has_work().unwrap()); // expire this dispatch to a durable hold
-    assert_eq!(store.expired(MAX_TASKS).unwrap(), vec![live.id.clone()]);
+    assert_eq!(store.expired(READY_PAGE).unwrap(), vec![live.id.clone()]);
     assert_eq!(store.recover_expired(&live.id).unwrap(), Recovery::Held);
     assert!(!store.local_preview_has_work().unwrap());
 

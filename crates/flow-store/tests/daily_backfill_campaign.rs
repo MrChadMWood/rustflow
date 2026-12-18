@@ -160,7 +160,7 @@ fn campaign_store_refuses_previous_ordinary_sqlite_format() {
     assert_eq!(
         raw.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
             .unwrap(),
-        102
+        105
     );
     raw.pragma_update(None, "user_version", 101).unwrap();
     drop(raw);

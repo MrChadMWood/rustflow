@@ -214,7 +214,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 72;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 102;
+const ORDINARY_FORMAT_VERSION: i32 = 105;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -393,6 +393,15 @@ impl SqliteTaskStore {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub const SUPPORTS_ORDINARY_DEFERRAL: bool = FORMAT_VERSION == ORDINARY_FORMAT_VERSION;
+
+    /// Bound how long one command on this connection waits for another
+    /// writer, for example a lease-renewal connection under a plan's exchange
+    /// budget. The default is five seconds.
+    #[doc(hidden)]
+    pub fn set_wait_bound(&self, bound: Duration) -> Result<()> {
+        require(!bound.is_zero() && bound <= Duration::from_secs(60))?;
+        Ok(self.conn.busy_timeout(bound)?)
+    }
 
     /// Create a fresh authority. Existing files are never adopted or overwritten.
     pub fn initialize(path: &Path, namespace: &str) -> Result<Self> {
@@ -866,7 +875,7 @@ impl TaskCommands for SqliteTaskStore {
         #[allow(unused_mut)]
         let mut page = ready_page(&self.conn, ORDINARY_READY_SQL, after, limit)?;
         // The ordinary index excludes once routes. A local once graph has at
-        // most MAX_TASKS invocations, so its first-admission candidates are
+        // most ROUTE_TASKS invocations, so its first-admission candidates are
         // added to the first sweep instead of changing the stored index.
         #[cfg(target_os = "linux")]
         if after.is_none() && self.deployment.namespace == local_preview::NAMESPACE {

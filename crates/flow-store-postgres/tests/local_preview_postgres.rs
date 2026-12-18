@@ -13,8 +13,8 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, PreviewRerunError, RUN, TaskSnapshot, TaskState, failed_outcome,
-    output_contract,
+    MAX_PLAN_TASKS, NAMESPACE, PreviewRerunError, READY_PAGE, RUN, TaskSnapshot, TaskState,
+    failed_outcome, output_contract,
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
@@ -439,7 +439,7 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
         Recovery::Ready
     );
     assert_eq!(
-        call(replacement.ready(None, MAX_TASKS)).ready,
+        call(replacement.ready(None, READY_PAGE)).ready,
         [retry_safe.id.clone()]
     );
 
@@ -1340,7 +1340,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
 
     // Model expiry between the runner's recovery scan and exit check without
     // depending on the wall clock or scheduler to hit the window.
-    assert!(call(first.expired(MAX_TASKS)).is_empty());
+    assert!(call(first.expired(READY_PAGE)).is_empty());
     admin
         .execute(
             "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE task = 'lost'",
@@ -1361,7 +1361,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         .unwrap()
         .get(0);
     assert_eq!(retained_state, "active");
-    assert_eq!(call(first.expired(MAX_TASKS)), vec![lost.id.clone()]);
+    assert_eq!(call(first.expired(READY_PAGE)), vec![lost.id.clone()]);
     assert_eq!(call(first.recover_expired(&lost.id)), Recovery::Held);
     assert!(call(first.claim(&lost.id, &one, 60_000)).is_none());
     assert!(!call(read.local_preview_has_work()));
@@ -1451,10 +1451,20 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         assert!(!call(read.local_preview_has_work()));
     }
 
+    // Past the whole-plan ceiling, a source-free read refuses rather than
+    // truncating. One submitted row is copied in bulk past the ceiling.
     let mut writer = call(PostgresTasks::open_local_preview(connect(url)));
-    for extra in 0..=MAX_TASKS - 5 {
-        call(writer.submit(&task(&format!("extra_{extra}"))));
-    }
+    call(writer.submit(&task("extra_0")));
+    admin
+        .execute(
+            "INSERT INTO flow_native_v1.invocation
+             SELECT (jsonb_populate_record(NULL::flow_native_v1.invocation,
+                     to_jsonb(i) || jsonb_build_object('task', 'bulk_' || g))).*
+             FROM flow_native_v1.invocation i, pg_catalog.generate_series(1, $1) g
+             WHERE i.task = 'extra_0'",
+            &[&i32::try_from(MAX_PLAN_TASKS).unwrap()],
+        )
+        .unwrap();
     assert!(matches!(
         read.local_preview_snapshot(),
         Err(Error::Invariant)

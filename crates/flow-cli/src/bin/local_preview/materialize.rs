@@ -585,7 +585,10 @@ where
     let (bundle, timing) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            if !matches!(error, Error::LeaseLost | Error::LeaseRenewalStale) {
+            if !matches!(
+                error,
+                Error::LeaseLost | Error::ExchangeBudget | Error::LeaseRenewalStale
+            ) {
                 store.hold_completed_empty(&claim.fence)?;
             }
             return Err(Error::Materialization);
@@ -905,7 +908,9 @@ where
     let (value, failure, timing) = match result {
         Ok((AttemptResult::Finished(value, None), timing)) => (Some(value), None, timing),
         Ok((AttemptResult::Failed(failure), timing)) => (None, failure, timing),
-        Err(Error::LeaseLost | Error::LeaseRenewalStale) => return Err(Error::Materialization),
+        Err(Error::LeaseLost | Error::ExchangeBudget | Error::LeaseRenewalStale) => {
+            return Err(Error::Materialization);
+        }
         _ => {
             store.cancel(&entry.invocation.id)?;
             return Err(Error::Materialization);
@@ -1374,7 +1379,12 @@ where
                 }
                 return Err(Error::MaterializationStaging);
             }
-            Err(Error::LeaseLost | Error::LeaseRenewalStale | Error::Materialization) => {
+            Err(
+                Error::LeaseLost
+                | Error::ExchangeBudget
+                | Error::LeaseRenewalStale
+                | Error::Materialization,
+            ) => {
                 return Err(Error::Materialization);
             }
             Err(error) => {

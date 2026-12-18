@@ -12,6 +12,7 @@ use std::{
 };
 
 mod placement;
+mod scale;
 
 fn task(name: &str) -> Invocation {
     let revision = blob_digest(b"named cancellation test graph");
@@ -153,7 +154,7 @@ fn preview_artifact_acceptance_enforces_contract_and_size_inside_the_fence() {
             Err(CommandError::Rejected(Rejection::Invalid))
         ));
         assert!(store.lookup(&request.commit).unwrap().is_none());
-        assert!(store.pending_outcomes(MAX_TASKS).unwrap().is_empty());
+        assert!(store.pending_outcomes(READY_PAGE).unwrap().is_empty());
         assert!(matches!(state(&store, "target"), TaskState::InFlight));
     }
 }
@@ -191,7 +192,7 @@ fn atomic_plan_rolls_back_when_a_later_insert_aborts() {
         Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "later insert deliberately aborted"
     ));
-    assert_eq!(reader.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    assert_eq!(reader.ready(None, READY_PAGE).unwrap().scanned, 0);
     assert!(matches!(
         reader.local_preview_snapshot(),
         Err(CommandError::Format)
@@ -218,7 +219,7 @@ fn atomic_plan_rolls_back_when_a_later_insert_aborts() {
             .unwrap();
     }
     assert_eq!(reader.local_preview_snapshot().unwrap().len(), 2);
-    assert_eq!(reader.ready(None, MAX_TASKS).unwrap().ready, [root.id]);
+    assert_eq!(reader.ready(None, READY_PAGE).unwrap().ready, [root.id]);
 }
 
 #[test]
@@ -286,7 +287,7 @@ fn atomic_plan_hides_partial_graph_and_serializes_competing_writers() {
         // Dropping the sender on unwind releases the hook before joining.
         let unlock = release;
         observed.recv_timeout(timeout).unwrap();
-        let ready = reader.ready(None, MAX_TASKS).unwrap();
+        let ready = reader.ready(None, READY_PAGE).unwrap();
         assert_eq!(ready.scanned, 0);
         assert!(ready.ready.is_empty());
         assert!(matches!(
@@ -308,7 +309,7 @@ fn atomic_plan_hides_partial_graph_and_serializes_competing_writers() {
     }
     assert_eq!(reader.local_preview_snapshot().unwrap().len(), 3);
     assert_eq!(
-        reader.ready(None, MAX_TASKS).unwrap().ready,
+        reader.ready(None, READY_PAGE).unwrap().ready,
         [independent.id.clone(), root.id.clone()]
     );
     assert_eq!(
@@ -316,7 +317,7 @@ fn atomic_plan_hides_partial_graph_and_serializes_competing_writers() {
         Cancellation::CancelledBeforeDispatch
     );
     assert_eq!(
-        reader.ready(None, MAX_TASKS).unwrap().ready,
+        reader.ready(None, READY_PAGE).unwrap().ready,
         std::slice::from_ref(&independent.id)
     );
 
@@ -367,7 +368,7 @@ fn atomic_plan_requires_preview_pins_and_unconfigured_empty_storage() {
         general.submit_local_preview_plan(&[root(&target)]),
         Err(CommandError::Rejected(Rejection::Invalid))
     ));
-    assert_eq!(general.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    assert_eq!(general.ready(None, READY_PAGE).unwrap().scanned, 0);
     general.submit(&target).unwrap();
 
     let mut store =
@@ -382,14 +383,14 @@ fn atomic_plan_requires_preview_pins_and_unconfigured_empty_storage() {
             Err(CommandError::Rejected(Rejection::Invalid))
         ));
     }
-    assert_eq!(store.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    assert_eq!(store.ready(None, READY_PAGE).unwrap().scanned, 0);
     store.submit(&other_run).unwrap();
     assert!(matches!(
         store.submit_local_preview_plan(&[root(&target)]),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert_eq!(
-        store.ready(None, MAX_TASKS).unwrap().ready,
+        store.ready(None, READY_PAGE).unwrap().ready,
         std::slice::from_ref(&other_run.id)
     );
 
@@ -404,7 +405,7 @@ fn atomic_plan_requires_preview_pins_and_unconfigured_empty_storage() {
         placed.submit_local_preview_plan(&[root(&target)]),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    assert_eq!(placed.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    assert_eq!(placed.ready(None, READY_PAGE).unwrap().scanned, 0);
 }
 
 #[test]
@@ -435,7 +436,7 @@ fn named_cancel_before_dispatch_is_passive_on_reopen_and_does_not_cascade() {
     }
     let worker = worker_store.register_worker("worker").unwrap();
     assert_eq!(
-        worker_store.ready(None, MAX_TASKS).unwrap().ready,
+        worker_store.ready(None, READY_PAGE).unwrap().ready,
         std::slice::from_ref(&other.id)
     );
     for id in [&root.id, &child.id] {
@@ -446,7 +447,12 @@ fn named_cancel_before_dispatch_is_passive_on_reopen_and_does_not_cascade() {
                 .is_none()
         );
     }
-    assert!(worker_store.pending_outcomes(MAX_TASKS).unwrap().is_empty());
+    assert!(
+        worker_store
+            .pending_outcomes(READY_PAGE)
+            .unwrap()
+            .is_empty()
+    );
     drop(control);
     drop(worker_store);
     let inspect = SqliteTaskStore::open_read_only(&path).unwrap();
@@ -505,7 +511,7 @@ fn named_cancel_and_bundle_acceptance_arbitrate_across_connections() {
         (Cancellation::HeldForRecovery, Err(CommandError::Rejected(Rejection::Stale))) => {
             assert!(matches!(state(&control, "target"), TaskState::Held));
             assert!(control.lookup(&request.commit).unwrap().is_none());
-            assert!(control.pending_outcomes(MAX_TASKS).unwrap().is_empty());
+            assert!(control.pending_outcomes(READY_PAGE).unwrap().is_empty());
         }
         actual => panic!("invalid arbitration: {actual:?}"),
     }
@@ -542,14 +548,14 @@ fn expiry_after_scan_keeps_runner_alive_until_hold_is_durable() {
         .claim(&target.id, &worker, MAX_LEASE_MS)
         .unwrap()
         .unwrap();
-    assert!(store.expired(MAX_TASKS).unwrap().is_empty());
+    assert!(store.expired(READY_PAGE).unwrap().is_empty());
     store
         .conn
         .execute("UPDATE attempt SET deadline = 1", [])
         .unwrap();
     assert!(store.local_preview_has_work().unwrap());
     assert_eq!(
-        store.expired(MAX_TASKS).unwrap().as_slice(),
+        store.expired(READY_PAGE).unwrap().as_slice(),
         std::slice::from_ref(&target.id)
     );
     assert_eq!(store.recover_expired(&target.id).unwrap(), Recovery::Held);
@@ -653,12 +659,17 @@ fn named_cancel_keeps_scheduled_retry_evidence_after_eligibility() {
     );
     assert!(
         worker_store
-            .ready(None, MAX_TASKS)
+            .ready(None, READY_PAGE)
             .unwrap()
             .ready
             .is_empty()
     );
-    assert!(worker_store.pending_outcomes(MAX_TASKS).unwrap().is_empty());
+    assert!(
+        worker_store
+            .pending_outcomes(READY_PAGE)
+            .unwrap()
+            .is_empty()
+    );
     let inspect = SqliteTaskStore::open_read_only(&path).unwrap();
     assert_eq!(evidence(&inspect), retained);
     assert!(matches!(state(&inspect, "target"), TaskState::Held));
@@ -701,10 +712,10 @@ fn named_cancel_refuses_non_preview_storage_and_protected_rows() {
         ));
     }
     assert_eq!(
-        store.ready_gated_once(None, MAX_TASKS).unwrap().ready,
+        store.ready_gated_once(None, READY_PAGE).unwrap().ready,
         [protected.id]
     );
-    assert_eq!(store.ready(None, MAX_TASKS).unwrap().ready, [target.id]);
+    assert_eq!(store.ready(None, READY_PAGE).unwrap().ready, [target.id]);
 }
 
 #[test]
@@ -726,7 +737,7 @@ fn named_cancel_refuses_multiple_revisions_and_requires_active_authority() {
         control.cancel_local_preview_task("target"),
         Err(CommandError::Format)
     ));
-    assert_eq!(store.ready(None, MAX_TASKS).unwrap().ready.len(), 2);
+    assert_eq!(store.ready(None, READY_PAGE).unwrap().ready.len(), 2);
     store.deactivate().unwrap();
     assert!(matches!(
         control.cancel_local_preview_task("target"),
@@ -852,7 +863,7 @@ fn check_run_cancellation(
     // Nothing of the cancelled run can start or be re-armed afterwards.
     assert!(
         worker_store
-            .ready(None, MAX_TASKS)
+            .ready(None, READY_PAGE)
             .unwrap()
             .ready
             .is_empty()
@@ -988,7 +999,7 @@ fn run_cancellation_before_any_dispatch_is_a_completed_cancellation() {
     let worker = worker_store.register_worker("worker").unwrap();
     assert!(
         worker_store
-            .ready(None, MAX_TASKS)
+            .ready(None, READY_PAGE)
             .unwrap()
             .ready
             .is_empty()
