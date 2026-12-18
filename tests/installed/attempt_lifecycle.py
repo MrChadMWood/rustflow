@@ -57,7 +57,7 @@ def now_ms():
     return time_ns() // 1_000_000
 
 
-def check_lifecycle(report, before, after):
+def check_lifecycle(report, before, after, eligible):
     require(
         set(report) == {"version", "clock", "read_at_ms", "runs", "workers", "attempts"}
         and report["version"] == 1,
@@ -118,9 +118,14 @@ def check_lifecycle(report, before, after):
     )
     require(up["report"]["failure_message"] is None, "success recorded failure text")
     require(first["ready_at_ms"] >= up["ended_at_ms"], "successor ready before predecessor end")
+    # The retried attempt became ready at its stored retry eligibility.
     require(
-        second["ready_at_ms"] >= first["ended_at_ms"] + DELAY_MS,
-        "retry ready before its eligibility",
+        second["ready_at_ms"] == eligible
+        # Eligibility is taken from the retry decision's own clock read,
+        # which precedes the recorded end within the same transaction.
+        and first["claimed_at_ms"] + DELAY_MS <= eligible <= first["ended_at_ms"] + DELAY_MS,
+        f"retry ready {second['ready_at_ms']} is not its eligibility {eligible} "
+        f"after claim {first['claimed_at_ms']} and end {first['ended_at_ms']}",
     )
     require(
         first["report"]["failure_message"]
@@ -173,7 +178,7 @@ def journey(cwd, flow, storage, invoke, snapshot):
     )
     report = json.loads(invoke("attempt inspect", [flow, "inspect", "--attempts", *storage]))
     require(snapshot() == retained, "attempt inspection wrote to the store")
-    check_lifecycle(report, before, after)
+    check_lifecycle(report, before, after, deadline)
     return report
 
 
