@@ -2662,7 +2662,9 @@ inconclusive lookup without authorizing another execution.
 The root task can declare `once=` scopes whose partition references the
 occurrence period. A lost launch then holds that occurrence's scope across
 relaunches, new schedules and backfills until an explicit `flow recovery`
-resolution. See
+resolution. `wake-once` does not admit an occurrence whose scope another root
+already holds or retains. `flow schedule cancel-task` settles an admitted
+occurrence that lost its scope to another root before it was claimed. See
 [once scopes on a scheduled ordinary root](ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
 
 For catch-up, provision the full range once using inclusive `first_day` and

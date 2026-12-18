@@ -1144,6 +1144,7 @@ def main(argv=None):
         ("resolve", "read exact results from the original handoff"),
         ("launch-task", "claim and execute the exact admitted ordinary root once"),
         ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
+        ("cancel-task", "cancel an admitted, never-claimed root whose once scope another run retains"),
         ("backfill-select", "seal exact retained ordinary or stock orders capture occurrences"),
         ("backfill-inspect", "read a sealed selection and its original occurrence results"),
         ("backfill-launch", "admit and launch one selected occurrence"),
@@ -1154,7 +1155,7 @@ def main(argv=None):
         operation.add_argument(
             "profile", metavar="PROFILE", help="absolute owner-private profile path"
         )
-        if verb in ("inspect", "launch-task", "resolve-task", "skip-task"):
+        if verb in ("inspect", "launch-task", "resolve-task", "cancel-task", "skip-task"):
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("request_key", metavar="REQUEST_KEY")
         elif verb in ("inspect-day", "inspect-hour"):
@@ -1615,7 +1616,9 @@ def main(argv=None):
             request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
-            if options.operation in ("inspect", "launch-task", "resolve-task", "skip-task"):
+            if options.operation in (
+                "inspect", "launch-task", "resolve-task", "cancel-task", "skip-task",
+            ):
                 args.extend((options.evaluation_id, options.request_key))
             elif options.operation in ("inspect-day", "inspect-hour"):
                 args.extend((options.evaluation_id, str(options.period)))
