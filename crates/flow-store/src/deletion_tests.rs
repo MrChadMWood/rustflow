@@ -1221,6 +1221,12 @@ fn retention_deletion_crash_child() {
 #[test]
 fn retention_deletion_process_kill_each_durable_boundary() {
     let p = profile();
+    // The parent's inspection snapshot stays open across a backup/restore
+    // round trip. Its reader lifetime is a real Instant bound unrelated to the
+    // kill boundaries, so widen only that reader's lifetime for a loaded host.
+    let mut reader = profile();
+    reader.payload["limits"]["reader_lifetime_ms"] =
+        crate::test_profiles::FIXTURE_READER_LIFETIME_MS.into();
     for phase in [
         "before-intent",
         "after-intent",
@@ -1270,7 +1276,7 @@ fn retention_deletion_process_kill_each_durable_boundary() {
         }
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        let snapshot = Snapshot::open(&path, &p).unwrap();
+        let snapshot = Snapshot::open(&path, &reader).unwrap();
         let state = snapshot.blob_availability(&digest).unwrap();
         let output = backup_composition::destination(&path, phase);
         let before = image(&path, &p);
