@@ -150,14 +150,18 @@ CREATE TABLE flow_native_v1.invocation (
         ))
     ),
     checkpoint_v1 boolean NOT NULL DEFAULT false,
-    CONSTRAINT invocation_checkpoint_placement_v2 CHECK (
+    -- A retry-safe checkpoint root re-enters its committed checkpoint after a
+    -- lost continuation: epochs 2 and 3 can expire to ready, up to epoch 4.
+    CONSTRAINT invocation_checkpoint_placement_v3 CHECK (
         (state <> 'deferral_waiting' OR (checkpoint_v1 AND epoch = 1))
         AND (NOT checkpoint_v1 OR (
             run = 'local-preview-v1' AND definition = revision
-            AND cardinality(predecessors) = 0 AND epoch <= 2
-            AND (epoch = 0 OR state <> 'ready')
+            AND cardinality(predecessors) = 0
+            AND epoch <= CASE WHEN retry_safe THEN 4 ELSE 2 END
+            AND (epoch = 0 OR state <> 'ready' OR (retry_safe AND epoch BETWEEN 2 AND 3))
+            AND (NOT retry_safe OR deadline_at_ms IS NULL)
             AND ordinary_retry_delay_ms IS NULL
-            AND NOT retry_safe AND scope_count = 0 AND NOT named_only AND named_returns IS NULL
+            AND scope_count = 0 AND NOT named_only AND named_returns IS NULL
             AND protected_binding IS NULL AND required_outputs IS NULL AND capture_contract IS NULL
             AND consumption_contract IS NULL AND protected_consumption IS NULL
             AND NOT gated_dispatch AND NOT once_only

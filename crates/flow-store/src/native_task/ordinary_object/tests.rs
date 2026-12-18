@@ -8,6 +8,7 @@ use flow_model::{
 };
 use std::{collections::BTreeMap, sync::mpsc, thread, time::Instant};
 
+mod checkpoint_reentry;
 mod process_loss;
 mod schedule;
 

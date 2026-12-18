@@ -3,7 +3,10 @@
 use super::{local_preview, *};
 use flow_model::{
     ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan},
-    preview_submission::{PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan},
+    preview_submission::{
+        PreviewSubmission, TerminalRule, TerminalRules, validate_checkpoint_preview_plan,
+        validate_preview_plan,
+    },
     result_bundle::ResultBundle,
 };
 use std::collections::BTreeMap;
@@ -75,7 +78,7 @@ impl SqliteTaskStore {
         rules: &TerminalRules,
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<()> {
-        let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        let (digest, bytes) = validate_request(&self.deployment, tasks, objects, None)?;
         validate_schedule(tasks, rules, deadlines)?;
         self.write(|tx, deployment| {
             local_preview::require_fresh(tx)?;
@@ -151,7 +154,7 @@ impl SqliteTaskStore {
         rules: &TerminalRules,
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<()> {
-        let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        let (digest, bytes) = validate_request(&self.deployment, tasks, objects, None)?;
         validate_schedule(tasks, rules, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
@@ -230,8 +233,12 @@ pub(super) fn validate_request(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
+    checkpoint_root: Option<&InvocationId>,
 ) -> Result<(String, Vec<u8>)> {
-    validate_preview_plan(tasks)?;
+    match checkpoint_root {
+        Some(root) => validate_checkpoint_preview_plan(tasks, root)?,
+        None => validate_preview_plan(tasks)?,
+    }
     require(deployment.namespace == local_preview::NAMESPACE && objects.is_valid())?;
     let digest = objects.digest();
     require(tasks.iter().all(|task| {
@@ -368,7 +375,8 @@ impl RetainedPlan {
             || id.revision != self.revision
             || stored.invocation.definition != self.revision
             || stored.invocation.output_contract != self.digest
-            || stored.invocation.loss_policy != LossPolicy::Hold
+            || (stored.invocation.loss_policy != LossPolicy::Hold
+                && !super::ordinary_deferral::reentry_root(conn, &stored)?)
             || stored.placement.is_some() != configured.is_some()
             || configured.is_some_and(|(installed, _)| {
                 !self.supports_placement() || installed.graph_revision != self.revision

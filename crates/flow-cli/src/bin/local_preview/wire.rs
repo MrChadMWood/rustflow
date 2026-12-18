@@ -808,6 +808,7 @@ impl Plan {
             || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
             || (plan.tasks.iter().any(|task| task.loss_policy.is_some())
+                && !plan.checkpoint_reentry(ordinary_execution)
                 && (ordinary_execution.is_none()
                     || plan.artifacts
                     || (plan.placement.is_some()
@@ -922,14 +923,33 @@ impl Plan {
             || opted_in.next().is_some()
             || self.has_all_done()
             || self.repair_source.is_some()
-            || self
-                .tasks
-                .iter()
-                .any(|task| !task.assets.is_empty() || task.loss_policy.is_some())
+            || self.tasks.iter().any(|task| {
+                !task.assets.is_empty()
+                    || (task.loss_policy.is_some() && !self.checkpoint_reentry(ordinary))
+            })
         {
             return Err(Error::Contract);
         }
         Ok(())
+    }
+
+    /// `loss_policy` on the deferral root permits only re-entry from its
+    /// committed checkpoint after a lost continuation: placed SQLite (scalar
+    /// root or custom-object consumer) or PostgreSQL, with no classified
+    /// retry or deadline. No other task in the plan may declare it.
+    fn checkpoint_reentry(&self, ordinary: Option<OrdinaryExecution>) -> bool {
+        let mut opted_in = self.tasks.iter().filter(|task| task.loss_policy.is_some());
+        let (Some(root), None) = (opted_in.next(), opted_in.next()) else {
+            return false;
+        };
+        root.deferral.is_some()
+            && root.retry.is_none()
+            && root.deadline_at_ms.is_none()
+            && match ordinary {
+                Some(OrdinaryExecution::Sqlite) => self.placement.is_some(),
+                Some(OrdinaryExecution::Postgres) => !self.artifacts,
+                None => false,
+            }
     }
 
     pub fn has_deferral(&self) -> bool {
@@ -2350,6 +2370,62 @@ mod tests {
         assert!(parse_checkpoint_reply(
             br#"{"version":1,"status":"deferred","delay_ms":100,"checkpoint_hex":"7b7d","value":42}"#
         ).is_err());
+    }
+
+    #[test]
+    fn checkpoint_reentry_is_only_the_deferral_roots_loss_policy() {
+        let object = serde_json::json!({
+            "version": 1, "source": "...", "artifacts": true,
+            "codec_origins": [["pkg.codec", blob_digest(b"origin")]],
+            "placement": {"profiles": {"local": {}}},
+            "tasks": [
+                {"name": "producer", "inputs": {}, "output_codec": {
+                    "id": "custom", "module": "pkg.codec", "version": 1, "max_bytes": 1024
+                }},
+                {"name": "consumer", "inputs": {"value": "producer"},
+                 "deferral": "checkpoint_v1", "loss_policy": "retry_safe"}
+            ],
+        });
+        let bytes = |plan: &serde_json::Value| serde_json::to_vec(plan).unwrap();
+        assert!(Plan::read_ordinary_sqlite(&bytes(&object)[..]).is_ok());
+        assert!(Plan::read_ordinary_postgres(&bytes(&object)[..]).is_err());
+        let mut producer = object.clone();
+        producer["tasks"][0]["loss_policy"] = serde_json::json!("retry_safe");
+        assert!(Plan::read_ordinary_sqlite(&bytes(&producer)[..]).is_err());
+        let mut unplaced = object.clone();
+        unplaced.as_object_mut().unwrap().remove("placement");
+        assert!(Plan::read_ordinary_sqlite(&bytes(&unplaced)[..]).is_err());
+
+        let scalar = serde_json::json!({
+            "version": 1, "source": "...",
+            "tasks": [
+                {"name": "root", "inputs": {}, "deferral": "checkpoint_v1",
+                 "loss_policy": "retry_safe"},
+                {"name": "child", "inputs": {}, "after": ["root"]}
+            ],
+        });
+        // PostgreSQL scalar roots re-enter without placement; SQLite requires
+        // configured placement.
+        assert!(Plan::read_ordinary_postgres(&bytes(&scalar)[..]).is_ok());
+        assert!(Plan::read_ordinary_sqlite(&bytes(&scalar)[..]).is_err());
+        assert!(Plan::read(&bytes(&scalar)[..]).is_err());
+        let mut placed = scalar.clone();
+        placed["placement"] = serde_json::json!({"profiles": {"local": {}}});
+        assert!(Plan::read_ordinary_sqlite(&bytes(&placed)[..]).is_ok());
+        for (task, field, value) in [
+            (0, "retry", serde_json::json!({"delay_ms": 10})),
+            (
+                0,
+                "deadline_at_ms",
+                serde_json::json!(4_000_000_000_000_i64),
+            ),
+            (1, "loss_policy", serde_json::json!("retry_safe")),
+        ] {
+            let mut refused = placed.clone();
+            refused["tasks"][task][field] = value;
+            assert!(Plan::read_ordinary_sqlite(&bytes(&refused)[..]).is_err());
+            assert!(Plan::read_ordinary_postgres(&bytes(&refused)[..]).is_err());
+        }
     }
 
     #[test]
