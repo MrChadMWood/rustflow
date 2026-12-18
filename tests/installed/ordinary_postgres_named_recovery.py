@@ -102,16 +102,14 @@ def check_unsettled(case, *, fanout=False):
     source = case.pg
     active = identity(pg, source)
     old = active["incarnation"]
-    retained = pg.snapshot(source)
-    recover(case, "deactivate", source, old, code=2)
-    assert pg.snapshot(source) == retained
+    # A never-dispatched consumer is a recoverable cut (restored and activated
+    # by ordinary_restore_activation.py), so the source can be fenced.
+    assert recover(case, "deactivate", source, old) == {**active, "active": False}
     target = f"{source}_copy"
     pg.sql("postgres", f"CREATE DATABASE {target}")
     copy_postgres(pg, source, target)
-    # Negative fixture: simulate a forced inactive partial dump and then a
-    # held consumer with no acceptance. Neither is an operator procedure.
-    pg.sql(target, "UPDATE flow_native_v1.deployment SET active = false")
-    recover(case, "copy", target, old, cas=True, code=2)
+    # Negative fixture: a held consumer with no acceptance is not an
+    # operator procedure and must refuse.
     pg.sql(target, """
         INSERT INTO flow_native_v1.attempt (id, run, revision, task, epoch, worker, deadline_ms, state)
           SELECT 'fixture-held', i.run, i.revision, i.task, 1, a.worker, a.deadline_ms, 'held'
@@ -154,7 +152,7 @@ def check_copy(case, *, fanout=False):
 
     recover(case, "copy", target, old, code=2)
     recover(case, "copy", target, "stale", cas=True, code=2)
-    recover(case, "activate", target, old, cas=True, code=2)
+    recover(case, "activate", target, "stale", cas=True, code=2)
     assert retained_rows(pg, target) == original
     for output in completed["tasks"]["producer"]["named_outputs"].values():
         ref = output["artifact"]
@@ -245,7 +243,9 @@ def check_copy(case, *, fanout=False):
     assert all(after[key] == original[key] for key in original.keys() - identities)
     recover(case, "copy", target, old, cas=True, code=2)
     recover(case, "copy", target, fresh, cas=True, code=2)
-    recover(case, "activate", target, fresh, cas=True, code=2)
+    # The staged copy stays passive here; ordinary_restore_activation.py
+    # covers its deliberate activation.
+    recover(case, "activate", target, "stale", cas=True, code=2)
     recover(case, "validate", target, old, cas=True, code=2)
     assert recover(case, "validate", target, fresh, cas=True) == final
     assert not pg.command("inactive resume", [pg.flow, "resume", *case.execution],

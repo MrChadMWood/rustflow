@@ -383,7 +383,9 @@ or a decoder that fails during execution
 records a `decode` failure before the consumer body runs. The accepted
 producer receipt and bytes remain authoritative.
 Settled configured SQLite built-in objects, including pickle, support
-[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
+[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects),
+and a copy whose remaining tasks were never dispatched can be
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 
 Configured managed object runs do not include `--max-attempts`, legacy byte
 artifacts, prospective object `explain`, linked execution, or shared storage.
@@ -493,8 +495,10 @@ Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
 explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-outputs)
 uses the same format and requires both exact original authoring files on resume.
-For built-in pairs, after the producer and all consumers succeed, SQLite supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
+For built-in pairs, after the producer succeeds and each consumer has succeeded
+or was never dispatched, SQLite supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 A pair containing a custom codec supports unconfigured SQLite run, exact
@@ -506,8 +510,10 @@ database for `run` and the same trusted local artifact root. Use one or two
 scalar consumers and set both slots to JSON v1; the example above can keep
 both consumers with `values` set to `[19, 23]`. PostgreSQL supports the same
 producer-only stop, selected-byte resume checks, exact named-slot repair, and
-metadata-only `inspect`. After every task succeeds, a pair or fanout supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json).
+metadata-only `inspect`. After the producer succeeds and each consumer has
+succeeded or was never dispatched, a pair or fanout supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json)
+and [deliberate activation](ordinary-recovery.md#activate-a-restored-json-object-cut).
 Placement, linked selection, and shared workers or storage are outside this
 PostgreSQL route.
 

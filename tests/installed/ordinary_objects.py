@@ -919,12 +919,22 @@ def check_offline_placed_object(
             epochs = conn.execute("SELECT task, epoch FROM invocation ORDER BY task").fetchall()
         require(epochs == [("consumer", 0), ("producer", 1)], "wrong retained epochs")
     if codec == "pickle":
+        # A never-dispatched consumer behind an accepted producer is a
+        # recoverable cut (ordinary_restore_activation.py restores and
+        # activates one). Reading its status changes nothing.
+        # PostgreSQL has no recovery route for trusted pickle.
         authority, *_ = facts(case.db)
-        require_placed_refusal(
-            case, "pending pickle work is not settled",
-            [case.flow, "recovery-deactivate", *target, "--expect-incarnation", authority["incarnation"]],
-            b"no usable recovery-deactivate report",
-        )
+        if postgres is not None:
+            require_placed_refusal(
+                case, "pending pickle work has no PostgreSQL recovery route",
+                [case.flow, "recovery-deactivate", *target, "--expect-incarnation", authority["incarnation"]],
+                b"no usable recovery-deactivate report",
+            )
+        else:
+            status = case.invoke("recovery status of the pending pickle cut",
+                                 [case.flow, "recovery-status", *target])
+            require(status["incarnation"] == authority["incarnation"] and status["active"],
+                    "status of the pending pickle cut changed authority")
         require(placed_native_facts(case, postgres) == before, "pending recovery changed native evidence")
     case.bodies(consumed=False)
 
@@ -1358,7 +1368,13 @@ def check_passive_placed_pickle_copy(case, report, blob, policy, package):
         require(dump(target) == retained, "copy changed exact codec, receipt or admission history")
         copied = db_snapshot(target, ignore_empty_wal=True)
         require(recover("validate", target, cas=True) == inactive, "exact inactive copy did not validate")
-        recover("activate", target, cas=True, refused=True)
+        # This copy stays passive; ordinary_restore_activation.py covers
+        # deliberate activation. A stale pin never activates it.
+        require_placed_refusal(case, "refuse stale activation pin",
+                               [case.flow, "recovery-activate", "--db", target, "--expect-incarnation",
+                                "stale", "--artifact-root", case.cas],
+                               b"no usable recovery-activate report")
+        require(db_snapshot(target, ignore_empty_wal=True) == copied, "refused activation changed the copy")
 
         crossed_db = case.cwd / "crossed-admission.sqlite"
         with (closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as reader,

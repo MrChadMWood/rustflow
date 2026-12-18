@@ -476,8 +476,10 @@ placement file. It does not change SQL history or overwrite occupied corrupt
 bytes. Restore and passive copy support configured built-in JSON only; they
 refuse pickle and custom objects. Settled configured JSON also supports
 [passive validation of an offline database load](ordinary-recovery.md#passive-validation-of-configured-postgresql-json).
-This configured route excludes activation of a loaded database, linked
-execution, and shared storage other than the versioned S3 store below.
+A validated load can be
+[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-json-object-cut)
+to run its never-dispatched tasks. This configured route excludes linked
+execution and shared storage other than the versioned S3 store below.
 
 ## Share managed objects through a versioned S3 bucket
 
