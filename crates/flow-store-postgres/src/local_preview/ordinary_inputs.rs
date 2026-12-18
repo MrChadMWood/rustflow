@@ -4,7 +4,8 @@ use super::*;
 use flow_store::native_task::local_preview::{OrdinaryInputBindings, input_bindings_digest};
 use serde::{Deserialize, Serialize};
 
-const MAX_BYTES: i32 = 1_048_576;
+// Canonical bindings of every task at the plan ceiling with short names.
+const MAX_BYTES: i32 = 16 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +117,7 @@ fn validate_bindings(
         .is_some();
     validate(
         !bindings.is_empty()
-            && bindings.len() <= MAX_TASKS as usize
+            && bindings.len() <= MAX_PLAN_TASKS as usize
             && valid_digest(revision)
             && deployment.namespace == NAMESPACE
             && (!placed || objects.is_some())
@@ -130,7 +131,7 @@ fn validate_bindings(
          FROM flow_native_v1.invocation
          -- A derived once replacement reuses its original's bound inputs.
          WHERE run <> 'local-preview-repeat-v1' LIMIT $1",
-        &[&i64::from(MAX_TASKS + 1), &placed],
+        &[&i64::from(MAX_PLAN_TASKS + 1), &placed],
     )?;
     validate(rows.len() == bindings.len())?;
     for row in rows {

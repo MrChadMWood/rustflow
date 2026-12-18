@@ -7,7 +7,7 @@ use flow_model::{
     identity::{blob_digest, canonical},
     native_task::MAX_PREDECESSORS,
 };
-use flow_store::native_task::local_preview::MAX_TASKS;
+use flow_store::native_task::local_preview::ROUTE_TASKS;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -17,8 +17,8 @@ use std::{
 
 const INVALID: Error = Error("INVALID_ORDINARY_ALL_MAPPING");
 const BINDING: Error = Error("ORDINARY_ALL_MAPPING_BINDING_MISMATCH");
-const MAX_MEMBERS: usize = if MAX_PREDECESSORS as u32 >= MAX_TASKS {
-    MAX_TASKS as usize - 1
+const MAX_MEMBERS: usize = if MAX_PREDECESSORS as u32 >= ROUTE_TASKS {
+    ROUTE_TASKS as usize - 1
 } else {
     MAX_PREDECESSORS
 };

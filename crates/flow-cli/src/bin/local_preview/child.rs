@@ -30,7 +30,6 @@ pub(super) const LEASE_MARGIN_MS: u32 = 5_000;
 const TICK: Duration = Duration::from_millis(5);
 const WORKER_MODULE: &str = "flow_sdk._local_worker";
 const PIPE_LIMIT: Duration = Duration::from_secs(5);
-const CHILD_LIMIT: Duration = Duration::from_secs(10 * 60);
 const REAP_GRACE: Duration = Duration::from_millis(100);
 pub(super) const MAX_STAGE_INPUTS: usize = 64;
 const MAX_STAGE_FDS: usize = MAX_STAGE_INPUTS + 1;
@@ -267,14 +266,24 @@ pub(super) fn run_renewed(
     stages: Vec<OwnedFd>,
     lease: &super::lease::Watch,
 ) -> Result<AttemptReply> {
-    let supervised_until = Instant::now() + CHILD_LIMIT;
-    run_with(
+    // The plan's task budget, separate from the renewed lease and exchange.
+    let budget = Duration::from_millis(u64::from(lease.budgets().task_ms));
+    let supervised_until = Instant::now() + budget;
+    let result = run_with(
         launch,
         request,
         stages,
         || Instant::now() < supervised_until && lease.check().is_ok(),
         Some(PIPE_LIMIT),
-    )
+    );
+    match result {
+        // The exchange ended because the task budget elapsed while the lease
+        // was still held: the process group was killed by the exchange.
+        Err(Error::Child) if Instant::now() >= supervised_until && lease.check().is_ok() => {
+            Err(Error::TaskBudget)
+        }
+        result => result,
+    }
 }
 
 /// Fixed provider work cutoff. Never permits direct task execution under the

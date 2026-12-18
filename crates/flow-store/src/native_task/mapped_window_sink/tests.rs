@@ -141,7 +141,7 @@ fn exact_day_claim_and_verified_bytes_publish_only_on_the_original_fence() {
     assert_eq!(counts(&reader), (4, 1, true, 0, 0));
 
     let worker = writer.register_worker("fixture").unwrap();
-    let ready = || reader.ready(None, MAX_TASKS).unwrap().ready;
+    let ready = || reader.ready(None, READY_PAGE).unwrap().ready;
     assert_eq!(ready().len(), 3);
     let mut root_completions = Vec::new();
     for (n, root) in plan.roots.iter().enumerate() {

@@ -61,8 +61,12 @@ cancellation, or a blocked parent cannot satisfy it. Use `flow resume
 dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
 original source and database. Success-only consumers stay blocked by failed
 parents, and the run still reports incomplete if any task failed. This route
-excludes YAML, placement, artifacts, linked execution, ancestry projection
-and passive restore.
+excludes YAML, placement, linked execution, ancestry projection
+and passive restore. A fresh unconfigured `flow run --artifact-root DIR`
+DAG of built-in JSON `output_codec` tasks can also declare such a join: an
+accepted object or a definitive body or object stage failure settles each
+parent, and `flow run` installs the plan and its rules in the same fresh
+installation transaction.
 
 The native store pins `all_done` during the schema owner's fresh local
 installation transaction. The `preview_all_done` relation is empty for other
@@ -84,6 +88,7 @@ To verify this control-join route against a composed wheel:
 
 ```sh
 TMPDIR=/tmp/opencode python3 -B tests/installed/control_all_done.py "$wheel" --postgres --image postgres:16.4
+TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_object_schedule.py "$wheel" --postgres --image postgres:16.4
 ```
 
 [Authored checkpoint deferral](ordinary-resume.md#resume-an-authored-checkpoint)
@@ -271,8 +276,11 @@ lease remain separate. Resume the original database for execution.
 [Settled cutoff graphs can be deactivated and validated on an offline copy](ordinary-recovery.md#passive-validation-of-settled-scalar-cutoffs);
 activation of that copy is refused.
 
-Configured scalar runs, unconfigured JSON, linked runs, and materialization
-retain their separate execution limits.
+A fresh unconfigured built-in JSON object DAG run with `--artifact-root`
+pins the same cutoffs, applying them to managed object acceptance as well. It
+cannot combine cutoffs with `all_done`, retry, placement or an object store.
+Configured scalar runs, linked runs, and materialization retain their separate
+execution limits.
 
 ## Run several approved runs in one database
 

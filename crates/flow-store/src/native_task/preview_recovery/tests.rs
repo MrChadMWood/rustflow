@@ -740,3 +740,193 @@ fn activated_sqlite_copy_refuses_original_workers() {
         queued.task,
     );
 }
+
+/// A backup taken while a checkpoint continuation waits restores inactive,
+/// validates, and activates under a new incarnation. The ended writer keeps
+/// its original fence as history; the continuation is claimed afresh by a
+/// worker of the new incarnation and runs exactly once.
+#[test]
+fn waiting_checkpoint_cut_activates_and_refences_its_continuation() {
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    let scratch = Scratch::new("preview-recovery-waiting-checkpoint");
+    let source = scratch.path().join("source");
+    let target = scratch.path().join("target");
+    let again = scratch.path().join("again");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let old = store.deployment().clone();
+    let root = task("root");
+    let independent = task("independent");
+    let child = task("child");
+    let keys = [root.id.task.clone()];
+    let plan = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &independent,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: &keys,
+            retry: None,
+        },
+    ];
+    store.submit_local_preview_plan(&plan).unwrap();
+    let original = store.register_worker("original").unwrap();
+    let writer = claim(&mut store, &root, &original);
+    let value = bundle(ReturnValue::Bool(false));
+    let fence = claim(&mut store, &independent, &original);
+    let side = Completion {
+        commit: format!("local:{}", fence.attempt),
+        fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: value.outcome_digest(),
+    };
+    store.complete_bundle(&side, &value).unwrap();
+    let ack = store
+        .defer_ordinary_preview(&writer, 1_500, CHECKPOINT)
+        .unwrap();
+    assert_eq!(ack.writer, writer);
+
+    // Waiting (not yet due): status, fence and an inactive staged copy.
+    assert_eq!(
+        store.local_preview_recovery_status().unwrap(),
+        (old.clone(), true)
+    );
+    assert_eq!(
+        store.deactivate_local_preview(&old.incarnation).unwrap(),
+        old
+    );
+    let staged =
+        SqliteTaskStore::copy_local_preview(&source, &target, &old.incarnation, None).unwrap();
+    assert_ne!(staged.incarnation, old.incarnation);
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    assert_eq!(
+        copy.validate_local_preview_restore(&staged.incarnation, None)
+            .unwrap(),
+        staged
+    );
+    assert!(
+        copy.validate_local_preview_restore(&old.incarnation, None)
+            .is_err()
+    );
+    assert!(matches!(
+        copy.claim_deferred_ordinary_preview(&root.id, &original, MAX_LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert!(
+        copy.activate_local_preview_restore(&old.incarnation, None)
+            .is_err()
+    );
+    let active = copy
+        .activate_local_preview_restore(&staged.incarnation, None)
+        .unwrap();
+    assert!(active != old && active != staged);
+    // Activation did not hold the waiting continuation.
+    let held: bool = copy
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM invocation WHERE state = 'held')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!held);
+
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    assert_eq!(copy.deployment(), &active);
+    // The ended writer stays attributed to the incarnation that admitted it.
+    let retained = copy.lookup_ordinary_deferral(&root.id).unwrap().unwrap();
+    assert_eq!(retained, ack);
+    assert_eq!(retained.writer.deployment, old);
+    // No old fencing identity regains authority on the activated copy.
+    assert!(matches!(
+        copy.defer_ordinary_preview(&writer, 1_500, CHECKPOINT),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        copy.claim_deferred_ordinary_preview(&root.id, &original, MAX_LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let fresh = copy.register_worker("fresh").unwrap();
+    let stop = std::time::Instant::now() + Duration::from_secs(10);
+    let (continuation, bytes) = loop {
+        if let Some(claimed) = copy
+            .claim_deferred_ordinary_preview(&root.id, &fresh, MAX_LEASE_MS)
+            .unwrap()
+        {
+            break claimed;
+        }
+        assert!(std::time::Instant::now() < stop, "continuation never due");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(bytes, CHECKPOINT);
+    assert_eq!(continuation.fence.epoch, 2);
+    assert_eq!(continuation.fence.deployment, active);
+    assert_ne!(continuation.fence.attempt, writer.attempt);
+    let answer = bundle(ReturnValue::Integer(42));
+    copy.complete_bundle(
+        &Completion {
+            fence: continuation.fence.clone(),
+            commit: format!("local:{}", continuation.fence.attempt),
+            status: OutcomeStatus::Succeeded,
+            outcome: answer.outcome_digest(),
+        },
+        &answer,
+    )
+    .unwrap();
+    assert!(
+        copy.claim_deferred_ordinary_preview(&root.id, &fresh, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let fence = claim(&mut copy, &child, &fresh);
+    let done = Completion {
+        commit: format!("local:{}", fence.attempt),
+        fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: value.outcome_digest(),
+    };
+    copy.complete_bundle(&done, &value).unwrap();
+    // The settled, activated copy can be fenced and restored again; the copy
+    // keeps the current identity and activates under another fresh one.
+    assert_eq!(
+        copy.deactivate_local_preview(&active.incarnation).unwrap(),
+        active
+    );
+    assert_eq!(
+        SqliteTaskStore::copy_local_preview(&target, &again, &active.incarnation, None).unwrap(),
+        active
+    );
+    let mut second = SqliteTaskStore::open(&again).unwrap();
+    let last = second
+        .activate_local_preview_restore(&active.incarnation, None)
+        .unwrap();
+    assert!(last != active && last != old && last != staged);
+    let second = SqliteTaskStore::open(&again).unwrap();
+    assert_eq!(
+        second.lookup_ordinary_deferral(&root.id).unwrap().unwrap(),
+        ack
+    );
+    let attempts: Vec<(i64, String)> = second
+        .conn
+        .prepare("SELECT epoch, deployment FROM attempt WHERE task = 'root' ORDER BY epoch")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        attempts,
+        [
+            (1, old.incarnation.clone()),
+            (2, active.incarnation.clone())
+        ]
+    );
+    // The fenced source is unchanged and still inactive.
+    assert_eq!(store.local_preview_recovery_status().unwrap(), (old, false));
+}

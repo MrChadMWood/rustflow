@@ -35,10 +35,16 @@ SELECT ($2::boolean OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy
        WHERE i.task !~ '^[a-zA-Z_][a-zA-Z0-9_]{0,63}$'
           OR (i.epoch > 1
               AND NOT (i.ordinary_retry_delay_ms IS NOT NULL AND i.epoch <= i.ordinary_retry_max + 1)
-              AND NOT ($3::boolean AND i.checkpoint_v1 AND i.epoch = 2))
+              -- A checkpoint continuation, or a retry-safe root's re-entries.
+              AND NOT ($3::boolean AND i.checkpoint_v1
+                       AND (i.epoch = 2 OR (i.retry_safe AND i.epoch <= 4))))
           OR array_ndims(i.predecessors) > 1 OR array_lower(i.predecessors, 1) <> 1
           OR (NOT $1::boolean AND i.state = 'active'))
    AND NOT EXISTS (
        SELECT 1 FROM flow_native_v1.attempt a
-       WHERE a.state = 'expired' OR (NOT $1::boolean AND a.state = 'active')
+       WHERE (a.state = 'expired' AND NOT ($3::boolean AND EXISTS (
+                  SELECT 1 FROM flow_native_v1.invocation r
+                  WHERE (r.run, r.revision, r.task) = (a.run, a.revision, a.task)
+                    AND r.checkpoint_v1 AND r.retry_safe)))
+          OR (NOT $1::boolean AND a.state = 'active')
           OR (a.state = 'retry_scheduled' AND a.retry_recorded_ms >= a.deadline_ms))

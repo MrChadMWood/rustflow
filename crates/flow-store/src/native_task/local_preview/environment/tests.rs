@@ -102,7 +102,7 @@ fn report_insert_failure_rolls_back_plan_and_exact_resume_keeps_original() {
         Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message))))
             if message == "report insert deliberately aborted"
     ));
-    assert_eq!(reader.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    assert_eq!(reader.ready(None, READY_PAGE).unwrap().scanned, 0);
     assert_eq!(reader.local_preview_environment().unwrap(), None);
     writer
         .conn
@@ -112,7 +112,7 @@ fn report_insert_failure_rolls_back_plan_and_exact_resume_keeps_original() {
         .submit_local_preview_plan_with_environment(&tasks, &one)
         .unwrap();
     assert_eq!(
-        reader.ready(None, MAX_TASKS).unwrap().ready,
+        reader.ready(None, READY_PAGE).unwrap().ready,
         std::slice::from_ref(&invocation.id)
     );
     let worker = writer.register_worker("first").unwrap();

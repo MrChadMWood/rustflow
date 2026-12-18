@@ -1,5 +1,6 @@
 //! Ordinary-preview projection and exact-name cancellation over native invocations.
 
+mod budgets;
 pub(super) mod environment;
 pub use environment::PreviewEnvironment;
 
@@ -22,7 +23,18 @@ use std::collections::{BTreeMap, BTreeSet};
 // Reserved per-file namespace; each fresh database has its own incarnation.
 pub const NAMESPACE: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
 pub const RUN: &str = "local-preview-v1";
-pub const MAX_TASKS: u32 = 64;
+/// Hard ceiling on the tasks of one retained ordinary plan. It bounds the
+/// whole-plan reads (inspection, resume verification and run cancellation);
+/// readiness and dispatch page through [`READY_PAGE`] candidates instead.
+pub const MAX_PLAN_TASKS: u32 = flow_model::preview_submission::MAX_PLAN_TASKS as u32;
+/// Candidates examined by one readiness query. A poll holds at most one page;
+/// a sweep advances by the page cursor until it ends.
+pub const READY_PAGE: u32 = flow_model::native_task::MAX_DISCOVERY_PAGE;
+/// Task bound of the specialized preview routes (worker placement, named
+/// returns, authored deferral, once-only scopes, keyed children, mapped
+/// windows and linked rerun selections). These routes read, stage or verify
+/// their whole graph per attempt and are not measured beyond this size.
+pub const ROUTE_TASKS: u32 = 64;
 /// One canonical keyword-to-producer map per invocation in an ordinary plan.
 pub type OrdinaryInputBindings = BTreeMap<String, BTreeMap<String, String>>;
 /// Maximum size of a returned byte value (not its encoded reference).
@@ -160,6 +172,22 @@ pub(super) struct PreviewRead {
     pub(super) stock_named: Option<super::ordinary_inputs::StockNamed>,
 }
 
+/// Route flags of one retained preview, read without its task rows.
+pub(super) struct PreviewRoute {
+    expected: Option<InvocationId>,
+    binding: Option<(InvocationId, super::ordinary_deferral::Retained)>,
+    authored_deferral: bool,
+    configured: Option<super::preview_placement::Installed>,
+    control: bool,
+    deadlines: bool,
+    objects: Option<ordinary_object::RetainedPlan>,
+    object_checkpoint: bool,
+    named_graph: bool,
+    stock_named: Option<super::ordinary_inputs::StockNamed>,
+    loss_recovery: bool,
+    placed_root: Option<InvocationId>,
+}
+
 #[doc(hidden)]
 pub struct DeferralWork {
     pub ordinary: Vec<InvocationId>,
@@ -208,7 +236,7 @@ impl SqliteTaskStore {
             }
             _ => false,
         };
-        let ordinary = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, None)?.ready;
+        let ordinary = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, READY_PAGE, None)?.ready;
         let has_work = continuation_due || !ordinary.is_empty() || has_dispatch(&tx)?;
         tx.commit()?;
         Ok(DeferralWork {
@@ -264,14 +292,30 @@ impl SqliteTaskStore {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        Self::read_local_preview(&tx)?;
-        let mut page =
-            ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, private_revision)?;
-        if private_revision.is_none() {
-            page.ready.extend(super::preview_once::ready(&tx)?);
+        // Route-level integrity only: the per-task rows are verified by the
+        // ready query, claim and acceptance that use them, and by the
+        // whole-plan read of the final report. A poll holds one page at a time.
+        Self::read_preview_route(&tx, None)?;
+        let covered = |ready: &[InvocationId]| ready.iter().any(|id| !uncovered.contains(&id.task));
+        let mut active = has_dispatch(&tx)?;
+        if !active && private_revision.is_none() {
+            active = covered(&super::preview_once::ready(&tx)?);
         }
-        let active =
-            page.ready.iter().any(|id| !uncovered.contains(&id.task)) || has_dispatch(&tx)?;
+        let mut after = None;
+        while !active {
+            let page = ready_page_scoped(
+                &tx,
+                ORDINARY_READY_SQL,
+                after.as_ref(),
+                READY_PAGE,
+                private_revision,
+            )?;
+            active = covered(&page.ready);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
         tx.commit()?;
         Ok(active)
     }
@@ -447,11 +491,12 @@ impl SqliteTaskStore {
         Ok((read.revision, read.tasks, read.deferred))
     }
 
-    pub(super) fn read_preview_with_inputs(
+    /// Route-level checks of the retained preview, without reading its task
+    /// rows: one bounded set of singleton and flag reads per call.
+    pub(super) fn read_preview_route(
         tx: &Connection,
         deferral_scope: DeferralScope<'_>,
-        at: i64,
-    ) -> Result<PreviewRead> {
+    ) -> Result<PreviewRoute> {
         super::keyed_children::attachment(tx)?;
         let (expected, binding) = match deferral_scope {
             None => {
@@ -475,10 +520,8 @@ impl SqliteTaskStore {
         }) {
             return Err(CommandError::Format);
         }
-        let expected = expected.or(placed_root.as_ref());
+        let expected = expected.or(placed_root.as_ref()).cloned();
         let authored_deferral = expected.is_some() || binding.is_some();
-        let contract = output_contract();
-        let artifact_contract = artifact_output_contract();
         let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
         let control = predecessors::control_graph(tx)?;
         let deadlines = predecessors::deadline_graph(tx)?;
@@ -535,8 +578,10 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
+        // Joins and cutoffs share only a fresh unconfigured object graph.
         if objects.as_ref().is_some_and(|plan| {
-            control || deadlines || (configured.is_some() && !plan.supports_placement())
+            ((control || deadlines) && (plan.linked || configured.is_some()))
+                || (configured.is_some() && !plan.supports_placement())
         }) {
             return Err(CommandError::Format);
         }
@@ -547,6 +592,44 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
+        Ok(PreviewRoute {
+            expected,
+            binding,
+            authored_deferral,
+            configured,
+            control,
+            deadlines,
+            objects,
+            object_checkpoint,
+            named_graph,
+            stock_named,
+            loss_recovery,
+            placed_root,
+        })
+    }
+
+    pub(super) fn read_preview_with_inputs(
+        tx: &Connection,
+        deferral_scope: DeferralScope<'_>,
+        at: i64,
+    ) -> Result<PreviewRead> {
+        let PreviewRoute {
+            expected,
+            binding,
+            authored_deferral,
+            configured,
+            control,
+            deadlines,
+            objects,
+            object_checkpoint,
+            named_graph,
+            stock_named,
+            loss_recovery,
+            placed_root,
+        } = Self::read_preview_route(tx, deferral_scope)?;
+        let expected = expected.as_ref();
+        let contract = output_contract();
+        let artifact_contract = artifact_output_contract();
         let mut revision = None;
         let mut artifact_mode = None;
         let mut tasks = Vec::new();
@@ -587,7 +670,7 @@ impl SqliteTaskStore {
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
             let mut rows = stmt.query(params![
-                MAX_TASKS + 1,
+                MAX_PLAN_TASKS + 1,
                 objects
                     .as_ref()
                     .map_or(contract.as_str(), |plan| plan.digest.as_str()),
@@ -608,7 +691,7 @@ impl SqliteTaskStore {
                 let (deferred, wake) = (retained.is_some(), retained.and_then(|r| r.next_wake));
                 matched_binding |= deferred;
                 matched_expected |= expected == Some(&id);
-                if tasks.len() >= MAX_TASKS as usize
+                if tasks.len() >= MAX_PLAN_TASKS as usize
                     || !id.is_valid()
                     || id.run != RUN
                     || !valid_digest(&id.revision)
@@ -633,7 +716,10 @@ impl SqliteTaskStore {
                 let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
                 let retry_safe: bool = row.get(26)?;
+                // Only the placed checkpoint root may re-enter after loss.
+                let reentry = retry_safe && placed_root.as_ref() == Some(&id);
                 if (retry_safe
+                    && !reentry
                     && (!loss_recovery
                         || retry.is_some()
                         || row.get::<_, Option<i64>>(21)?.is_some()))
@@ -700,12 +786,18 @@ impl SqliteTaskStore {
                 let commit: Option<String> = row.get(7)?;
                 let bytes: Option<Vec<u8>> = row.get(8)?;
                 let epoch: i64 = row.get(10)?;
-                if retry_safe {
+                if retry_safe && !reentry {
                     validate_loss_prefix(tx, &id, epoch, at)?;
                 }
-                if (!retry_safe
-                    && epoch
-                        > i64::from(retry.map_or(0, |p| p.max_retries)) + 1 + i64::from(deferred))
+                if (reentry
+                    && (retry.is_some()
+                        || epoch > super::ordinary_deferral::MAX_REENTRY_EPOCH
+                        || (epoch > 1 && !deferred)))
+                    || (!retry_safe
+                        && epoch
+                            > i64::from(retry.map_or(0, |p| p.max_retries))
+                                + 1
+                                + i64::from(deferred))
                     || (authored_deferral
                         && (artifacts
                             || !row.get::<_, bool>(20)?
@@ -746,8 +838,20 @@ impl SqliteTaskStore {
                 };
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
                     ("ready", None, None, None) if epoch == 0 => pending(),
-                    ("ready", Some("expired"), None, None) if retry_safe => pending(),
+                    // A lost continuation of the placed RetrySafe root: the
+                    // next segment re-enters the same committed checkpoint.
+                    ("ready", Some("expired"), None, None) if reentry && deferred => expired
+                        .map_or(
+                            TaskState::Deferred {
+                                eligible_at_ms: wake.ok_or(CommandError::Format)?,
+                            },
+                            |deadline_at_ms| TaskState::DeadlineExpired { deadline_at_ms },
+                        ),
+                    ("ready", Some("expired"), None, None) if retry_safe && !reentry => pending(),
                     ("cancelled", None, None, None) if epoch == 0 => TaskState::Cancelled,
+                    ("cancelled", Some("expired"), None, None) if reentry && deferred => {
+                        TaskState::Cancelled
+                    }
                     ("cancelled", Some("deferred" | "retry_failed"), None, None) if deferred => {
                         TaskState::Cancelled
                     }
@@ -770,8 +874,19 @@ impl SqliteTaskStore {
                     {
                         TaskState::InFlight
                     }
-                    ("claimed", Some("dispatch"), None, None) if retry_safe => pending(),
-                    ("held" | "cancel_held", Some("expired"), None, None) if retry_safe => {
+                    ("claimed", Some("dispatch"), None, None)
+                        if reentry
+                            && epoch < super::ordinary_deferral::MAX_REENTRY_EPOCH
+                            && epoch > 1 =>
+                    {
+                        pending()
+                    }
+                    ("claimed", Some("dispatch"), None, None) if retry_safe && !reentry => {
+                        pending()
+                    }
+                    ("held" | "cancel_held", Some("expired"), None, None)
+                        if retry_safe && !reentry =>
+                    {
                         TaskState::Held
                     }
                     ("claimed", Some("dispatch"), None, None)
@@ -911,7 +1026,7 @@ impl SqliteTaskStore {
         if control {
             let count: u32 = tx.query_row(
                 "SELECT count(*) FROM (SELECT 1 FROM preview_all_done LIMIT ?1)",
-                [MAX_TASKS + 1],
+                [MAX_PLAN_TASKS + 1],
                 |r| r.get(0),
             )?;
             if tasks
@@ -962,10 +1077,19 @@ impl SqliteTaskStore {
     }
 }
 
+/// An unconfigured graph whose tasks may run again after loss. The placed
+/// checkpoint root's `RetrySafe` declaration only permits re-entry from its
+/// committed checkpoint and does not make its graph a loss-recovery graph.
 pub(super) fn loss_recovery_graph(tx: &Connection) -> Result<bool> {
+    let root = if super::ordinary_deferral::enabled(tx)? {
+        "AND NOT EXISTS (SELECT 1 FROM placed_deferral_root r
+             WHERE (r.run, r.revision, r.task) = (i.run, i.revision, i.task))"
+    } else {
+        ""
+    };
     Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND retry_safe = 1)
-            AND EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?2)",
+        &format!("SELECT EXISTS (SELECT 1 FROM invocation i WHERE i.run = ?1 AND i.retry_safe = 1 {root})
+            AND EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?2)"),
         params![RUN, NAMESPACE],
         |row| row.get(0),
     )?)
@@ -1036,23 +1160,15 @@ fn has_dispatch(tx: &Connection) -> Result<bool> {
 fn validate_closed_graph(tasks: &[TaskSnapshot]) -> Result<()> {
     // Row order is by key, not topological order. Reject missing parents and
     // cycles without consulting source or treating blocked work as failed.
-    let mut visited = std::collections::BTreeSet::new();
-    while visited.len() < tasks.len() {
-        let before = visited.len();
-        for task in tasks {
-            if task
-                .predecessors
-                .iter()
-                .all(|key| visited.contains(key.as_str()))
-            {
-                visited.insert(task.name.as_str());
-            }
-        }
-        if visited.len() == before {
-            return Err(CommandError::Format);
-        }
+    // Linear in tasks plus edges, so whole-plan reads stay bounded at scale.
+    let edges = tasks
+        .iter()
+        .map(|task| (task.name.as_str(), task.predecessors.as_slice()));
+    if flow_model::preview_submission::closed_acyclic(edges) {
+        Ok(())
+    } else {
+        Err(CommandError::Format)
     }
-    Ok(())
 }
 
 pub(super) fn require_fresh(tx: &Connection) -> Result<()> {

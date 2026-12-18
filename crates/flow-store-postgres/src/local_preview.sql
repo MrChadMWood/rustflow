@@ -21,11 +21,13 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                                          ELSE i.output_contract = $6 END
         AND (NOT i.retry_safe OR (
             $8::boolean AND i.output_contract = $1 AND i.deadline_at_ms IS NULL
-            AND i.ordinary_retry_delay_ms IS NULL AND NOT i.checkpoint_v1
+            AND i.ordinary_retry_delay_ms IS NULL
             AND NOT i.named_only AND i.named_returns IS NULL
-            AND (SELECT count(*) FROM flow_native_v1.attempt p
+            -- A checkpoint root's deferred first epoch and expired
+            -- continuations are validated with its retained checkpoint.
+            AND (i.checkpoint_v1 OR (SELECT count(*) FROM flow_native_v1.attempt p
                  WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
-                   AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0)))
+                   AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0))))
         -- A declared once-only task is ungated, Hold, unplaced, without
         -- retry, cutoff or checkpoint, and declares only complete asset scopes.
         AND CASE WHEN i.once_only THEN
@@ -51,11 +53,12 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
             JOIN flow_native_v1.worker w ON w.incarnation = h.worker
             WHERE (h.run, h.revision, h.task) = (i.run, i.revision, i.task)
             AND (h.epoch > i.epoch
-                 -- A configured attempt that completed, or scheduled its
-                 -- retry, under an earlier incarnation before a deliberate
-                 -- restore activation stays attributed to that incarnation.
-                 OR ((i.retry_safe OR h.state = 'active'
-                      OR ($4::bigint IS NOT NULL AND h.state NOT IN ('complete', 'retry_scheduled')))
+                 -- A configured attempt that completed, deferred, or scheduled
+                 -- its retry, under an earlier incarnation before a deliberate
+                 -- restore activation stays attributed to that incarnation, as
+                 -- do a retry-safe checkpoint root's ended attempts.
+                 OR (((i.retry_safe AND NOT i.checkpoint_v1) OR h.state = 'active'
+                      OR ($4::bigint IS NOT NULL AND h.state NOT IN ('complete', 'retry_scheduled', 'deferred')))
                      AND w.deployment <> $3::text)
                  OR (i.retry_safe AND h.state = 'expired'
                      AND (h.deadline_ms > $9::bigint

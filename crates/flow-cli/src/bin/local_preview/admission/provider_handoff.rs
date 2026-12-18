@@ -288,8 +288,16 @@ mod tests {
                 "{case}"
             );
             drop(peer);
-            assert_eq!(witness.read(&mut [0]).unwrap(), 0, "{case}");
-            assert_eq!(other_witness.read(&mut [0]).unwrap(), 0, "{case}");
+            // Every sent or retained right is closed. A concurrent test's
+            // fork may hold an inherited copy until its exec, so wait for EOF
+            // with a bound instead of requiring it immediately.
+            for witness in [&mut witness, &mut other_witness] {
+                witness.set_nonblocking(false).unwrap();
+                witness
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                assert_eq!(witness.read(&mut [0]).unwrap(), 0, "{case}");
+            }
             assert_eq!(provider.pending.get(), Some(80));
             drop((provider, local));
             assert!(

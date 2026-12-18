@@ -29,6 +29,7 @@ enum BeginPreparationProbe {
     Capture,
     Reached(usize),
     Delay(std::time::Duration),
+    ExpireReader,
 }
 #[cfg(test)]
 thread_local! {
@@ -51,6 +52,13 @@ pub(super) fn delay_begin_preparation(duration: std::time::Duration) {
     BEGIN_PREPARATION_PROBE
         .with(|probe| *probe.borrow_mut() = Some(BeginPreparationProbe::Delay(duration)));
 }
+/// Expire the caller's active read operation exactly at the prepared boundary
+/// through the native test clock, independent of host scheduling.
+#[cfg(test)]
+pub(super) fn expire_reader_at_begin_preparation() {
+    BEGIN_PREPARATION_PROBE
+        .with(|probe| *probe.borrow_mut() = Some(BeginPreparationProbe::ExpireReader));
+}
 
 #[cfg(test)]
 fn begin_preparation_probe(c: &Connection) -> Result<(), Error> {
@@ -62,6 +70,14 @@ fn begin_preparation_probe(c: &Connection) -> Result<(), Error> {
                 *probe.borrow_mut() = Some(BeginPreparationProbe::Reached(remaining))
             });
             Err(Error("SOURCE_BEGIN_PREPARATION_PROBE"))
+        }
+        Some(BeginPreparationProbe::ExpireReader) => {
+            read_operation::advance_clock_to_deadline_for_test(c);
+            let remaining = read_operation::remaining_work(c);
+            BEGIN_PREPARATION_PROBE.with(|probe| {
+                *probe.borrow_mut() = Some(BeginPreparationProbe::Reached(remaining))
+            });
+            Ok(())
         }
         Some(BeginPreparationProbe::Delay(duration)) => {
             std::thread::sleep(duration);

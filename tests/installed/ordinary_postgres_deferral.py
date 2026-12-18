@@ -18,6 +18,14 @@ from preview_matrix import POSTGRES_IMAGE
 
 
 CHECKPOINT_HEX = b'{"cursor":7}'.hex()
+# A withheld acknowledgement is abandoned only after one control exchange
+# budget: lease/7, 5 s for the 35 s lease (lease.rs `exchange_budget`). The
+# writer then reads its exact deferral back and the run ends shortly after.
+EXCHANGE_BUDGET_S = 5
+# The placed journey's early replacement must resume before the checkpoint is
+# due. Its original 6 s delay assumed lost-ACK detection within the former
+# 0.9 s budget; keep that margin on top of the lease-derived budget.
+PLACED_DELAY_MS = 6000 + EXCHANGE_BUDGET_S * 1000
 SOURCE = """
 from pathlib import Path
 from time import monotonic, sleep
@@ -49,6 +57,11 @@ LOSS = """until = monotonic() + 4
         assert monotonic() < until
         sleep(0.01)
     Path("late_return.effect").write_bytes(b"once\\n")"""
+# The first continuation is lost inside its body; the re-entry completes.
+REENTRY = """if Path("lost.effect").exists():
+        return 42
+    Path("lost.effect").write_bytes(b"once\\n")
+    """ + LOSS
 
 
 def now_ms():
@@ -64,7 +77,7 @@ def wait_for(timestamp):
 
 class Case:
     def __init__(self, pg, db, *, delay=3000, budget=14000, continuation="pass",
-                 placed=False, yaml=False):
+                 placed=False, yaml=False, option=""):
         self.pg, self.db = pg, db
         self.cwd = pg.root / db
         self.cwd.mkdir()
@@ -73,8 +86,8 @@ class Case:
         self.manifest = self.cwd / "dag.yaml" if yaml else None
         self.cutoff = None if budget is None else now_ms() + budget
         source = (
-            SOURCE.replace("CUTOFF_OPTION", "" if self.cutoff is None else
-                           f", deadline_at_ms={self.cutoff}")
+            SOURCE.replace("CUTOFF_OPTION", ("" if self.cutoff is None else
+                           f", deadline_at_ms={self.cutoff}") + option)
             .replace("DELAY_MS", str(delay)).replace("CONTINUATION", continuation)
         )
         if self.manifest is not None:
@@ -181,8 +194,8 @@ def check_reopen(pg, *, yaml=False):
     assert first["dependent"] == {"status": "pending"}
     assert first["z_independent"]["value"] is False
     native_before = pg.snapshot(case.db)
-    old = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
-    case.recovery("deactivate", old, code=2)
+    # Deactivating a waiting cut is allowed and is exercised, with its copy,
+    # validation and activation, by ordinary_checkpoint_restore.py.
     hidden = case.source.with_suffix(".hidden")
     case.source.rename(hidden)
     assert case.call("inspect") == first
@@ -201,7 +214,6 @@ def check_reopen(pg, *, yaml=False):
         case.manifest.write_text(manifest)
     assert pg.snapshot(case.db) == native_before
     wait_for(evidence[3])
-    case.recovery("deactivate", old, code=2)
     with ThreadPoolExecutor(max_workers=2) as contenders:
         reports = list(contenders.map(lambda _: case.call("resume"), range(2)))
     assert reports[0] == reports[1]
@@ -225,11 +237,29 @@ def check_reopen(pg, *, yaml=False):
     check_passive_copy(case, reports[0])
 
 
+def lost_ack_run(case, code):
+    """Run with the writer's deferral ACK withheld; bound how long detection takes."""
+    withheld = []
+    with _hold_worker_commit_ready(case.pg, "acceptance",
+                                   before_reply=lambda: withheld.append(monotonic())) as (
+            directory, ready, retired):
+        start = monotonic()
+        report = case.call("run", code, env=case.pg.flow_env(case.db, address=f"host='{directory}'"))
+        ended = monotonic()
+        require(ready.is_set() and retired.wait(1), "original deferral ACK was not lost")
+    detection, total = ended - withheld[0], ended - start
+    print(f"lost deferral ACK: run {total:.2f} s, {detection:.2f} s after the withheld reply",
+          flush=True)
+    # The writer waits out one exchange budget, not a lease or a fixed sleep.
+    require(EXCHANGE_BUDGET_S - 0.5 <= detection < EXCHANGE_BUDGET_S + 2.5,
+            f"lost-ACK detection took {detection:.2f} s, not one {EXCHANGE_BUDGET_S} s exchange budget")
+    require(total < EXCHANGE_BUDGET_S + 3.5, f"the lost-ACK run took {total:.2f} s")
+    return report
+
+
 def check_committed_reply_loss(pg):
     case = Case(pg, "checkpoint_ack_loss", delay=1200, budget=None)
-    with _hold_worker_commit_ready(pg, "acceptance") as (directory, ready, retired):
-        case.call("run", 2, env=pg.flow_env(case.db, address=f"host='{directory}'"))
-        require(ready.is_set() and retired.wait(1), "original deferral ACK was not lost")
+    lost_ack_run(case, 2)
     evidence, writer = case.deferred()
     assert (case.cwd / "first.effect").read_bytes() == b"once\n"
     wait_for(evidence[3])
@@ -292,6 +322,41 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
     assert pg.snapshot(waiting.db) == before
 
 
+def check_reentry(pg):
+    """A lost continuation of a retry-safe root re-enters its checkpoint once."""
+    case = Case(pg, "checkpoint_reentry", delay=3000, budget=None, continuation=REENTRY,
+                option=', loss_policy="retry_safe"')
+    assert case.call("run", 1)["z_independent"]["value"] is False
+    evidence, writer = case.deferred()
+    assert case.sql("SELECT retry_safe FROM flow_native_v1.invocation WHERE task='poll'") == "t"
+    wait_for(evidence[3])
+
+    def before_loss():
+        [first, active] = case.attempts()
+        assert first == writer and active[1] == 2 and active[4:] == ["active", None, None]
+
+    lose_runner(case.args("resume"), case.cwd, case.env, pg.flow, before_loss, held_task="poll")
+    [first, lost] = case.attempts()
+    assert first == writer and lost[1] == 2 and lost[4] == "active"
+    # The replacement waits out the lost lease, fences it and re-enters.
+    resumed = case.call("resume")
+    assert resumed["poll"]["value"] == 42 and resumed["dependent"]["value"] is None
+    first, expired, reentered = case.attempts()
+    assert first == writer and expired[:4] == lost[:4]
+    assert expired[4:] == ["expired", None, None]
+    assert reentered[1] == 3 and reentered[0] not in (writer[0], lost[0])
+    assert reentered[4:] == ["complete", None, None]
+    assert case.checkpoint() == evidence
+    assert case.sql("SELECT count(*) FROM flow_native_v1.acceptance WHERE task='poll'") == "1"
+    for name, count in (("first", 1), ("poll", 2), ("lost", 1), ("late_return", 1)):
+        assert (case.cwd / f"{name}.effect").read_bytes() == b"once\n" * count, name
+    assert case.call("resume") == resumed
+    assert case.attempts() == [first, expired, reentered]
+    # The re-entered history, with its expired continuation, restores and
+    # activates under a new incarnation like any settled checkpoint cut.
+    check_passive_copy(case, resumed)
+
+
 def race_placed_resume(case):
     # Hold the first continuation inside the claim transaction until both
     # independently attached workers are waiting on real PostgreSQL locks.
@@ -342,10 +407,7 @@ def race_placed_resume(case):
 
 
 def check_placed(pg, *, yaml=False):
-    # The early replacement below must resume before the checkpoint comes due.
-    # The original run with its lost acknowledgement takes about six seconds
-    # here, so a six-second delay could expire first; leave ample margin.
-    case = Case(pg, "checkpoint_placed", delay=20000, budget=None, placed=True, yaml=yaml)
+    case = Case(pg, "checkpoint_placed", delay=PLACED_DELAY_MS, budget=None, placed=True, yaml=yaml)
 
     def place(*slots, expected=None):
         policy = {"profiles": {name: {"capabilities": ["checkpoint"]} for name in slots},
@@ -363,14 +425,13 @@ def check_placed(pg, *, yaml=False):
         """))
 
     place("original")
-    with _hold_worker_commit_ready(pg, "acceptance") as (directory, ready, retired):
-        initial = case.call("run", 1, env=pg.flow_env(case.db, address=f"host='{directory}'"))
-        require(ready.is_set() and retired.wait(1), "original deferral ACK was not lost")
+    initial = lost_ack_run(case, 1)
     evidence, writer = case.deferred()
     assert initial["poll"] == {"status": "deferred", "eligible_at_ms": evidence[3]}
     assert admissions() == [[1, 1, "original"]]
     assert not case.sql("SELECT 1 FROM flow_native_v1.acceptance WHERE task='poll'")
-    assert now_ms() < evidence[3]
+    require(evidence[3] - now_ms() >= 2000,
+            f"only {evidence[3] - now_ms()} ms remain before the checkpoint is due")
 
     place("early", expected=1)
     early = case.call("resume", 1)
@@ -466,18 +527,35 @@ def check_passive_copy(case, report):
     assert case.recovery("validate", fresh, db=target) == case.recovery("status", db=target)
     case.recovery("validate", old, db=target, code=2)
     pg.sql("postgres", f"ALTER DATABASE {target} RESET default_transaction_read_only")
-    case.recovery("activate", fresh, db=target, code=2)
     case.recovery("copy", fresh, db=target, code=2)
     assert not case.recovery("status", db=target)["active"]
     assert retained(target) == native
 
-    pg.sql(target, """
-        ALTER TABLE flow_native_v1.ordinary_deferral DISABLE TRIGGER protect_checkpoint_bytes;
-        UPDATE flow_native_v1.ordinary_deferral SET checkpoint = '\\x7b7d';
-        ALTER TABLE flow_native_v1.ordinary_deferral ENABLE TRIGGER protect_checkpoint_bytes;
-    """)
+    def checkpoint(value):
+        pg.sql(target, f"""
+            ALTER TABLE flow_native_v1.ordinary_deferral DISABLE TRIGGER protect_checkpoint_bytes;
+            UPDATE flow_native_v1.ordinary_deferral SET checkpoint = '\\x{value}';
+            ALTER TABLE flow_native_v1.ordinary_deferral ENABLE TRIGGER protect_checkpoint_bytes;
+        """)
+
+    checkpoint(b"{}".hex())
     case.call("inspect", 2, env=pg.flow_env(target))
     case.recovery("validate", fresh, db=target, code=2)
+    case.recovery("activate", fresh, db=target, code=2)
+    checkpoint(CHECKPOINT_HEX)
+    assert retained(target) == native
+    if case.cutoff is not None:
+        # Restore never renews an absolute cutoff: the copy stays passive.
+        case.recovery("activate", fresh, db=target, code=2)
+        assert not case.recovery("status", db=target)["active"]
+        return
+    # A settled scalar checkpoint cut activates under a new incarnation
+    # and has nothing left to run.
+    activated = case.recovery("activate", fresh, db=target)
+    assert activated["active"] and activated["incarnation"] not in (old, fresh)
+    case.recovery("validate", old, db=target, code=2)
+    assert case.call("inspect", env=pg.flow_env(target)) == report
+    assert retained(target) == native
 
 
 def main():
@@ -486,6 +564,8 @@ def main():
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     parser.add_argument("--placed", action="store_true", help="run only the configured checkpoint journey")
     parser.add_argument("--yaml", action="store_true", help="use ordinary YAML authoring")
+    parser.add_argument("--reentry", action="store_true",
+                        help="run only the retry-safe checkpoint re-entry after worker loss")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
@@ -495,13 +575,17 @@ def main():
         pg = Journey(Path(directory), Path(docker))
         pg.install(wheel)
         with pg.server(args.image) as version:
-            if args.placed:
+            if args.reentry:
+                check_reentry(pg)
+            elif args.placed:
                 check_placed(pg, yaml=args.yaml)
             else:
                 check_reopen(pg, yaml=args.yaml)
                 if not args.yaml:
                     check_committed_reply_loss(pg)
                 check_loss_cutoff_and_cancel(pg, yaml=args.yaml)
+                if not args.yaml:
+                    check_reentry(pg)
     print(f"PASS PostgreSQL {version} authored checkpoint: {wheel}")
 
 

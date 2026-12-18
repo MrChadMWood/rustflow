@@ -6,7 +6,7 @@ use flow_model::{
         RunCancellation, TaskCommands,
     },
     ordinary_object::{AttemptFailure, ObjectPlan},
-    preview_submission::{PreviewSubmission, TerminalRules},
+    preview_submission::{PreviewBudgets, PreviewSubmission, TerminalRules},
     result_bundle::{NamedReturnContract, ResultBundle},
 };
 use flow_store::{
@@ -53,6 +53,19 @@ pub(super) trait PreviewStore: TaskCommands {
 
     fn sqlite(&self) -> Result<&SqliteTaskStore> {
         Err(Error::Contract)
+    }
+    /// Record the plan's configured budgets once, before any claim.
+    fn record_budgets(&mut self, revision: &str, budgets: PreviewBudgets) -> Result<()>;
+
+    /// Bound one renewal exchange of a SQLite control connection by the
+    /// plan's exchange budget. Other backends bound their own exchanges.
+    fn bound_exchange(&self, budgets: PreviewBudgets) -> Result<()> {
+        match self.sqlite() {
+            Ok(store) => {
+                Ok(store.set_wait_bound(Duration::from_millis(u64::from(budgets.exchange_ms)))?)
+            }
+            Err(_) => Ok(()),
+        }
     }
     fn sqlite_mut(&mut self) -> Result<&mut SqliteTaskStore> {
         Err(Error::Contract)
@@ -312,6 +325,11 @@ macro_rules! impl_preview_store {
             fn local_preview_placement_revision(&self) -> Result<Option<i64>> {
                 <$store>::local_preview_placement_revision(self).map_err(Into::into)
             }
+
+            fn record_budgets(&mut self, revision: &str, budgets: PreviewBudgets) -> Result<()> {
+                <$store>::record_local_preview_budgets(self, revision, budgets)
+                    .map_err(|_| Error::ResumeMismatch)
+            }
             fn submit_local_preview_plan(
                 &mut self,
                 tasks: &[PreviewSubmission<'_>],
@@ -400,7 +418,7 @@ fn submit_sqlite(
 ) -> Result<()> {
     if let Some(objects) = objects {
         return store
-            .submit_local_object_plan_with_inputs(tasks, objects, environment, inputs)
+            .submit_local_object_schedule(tasks, objects, environment, inputs, rules, deadlines)
             .map_err(Into::into);
     }
     store
@@ -417,7 +435,7 @@ fn verify_sqlite(
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
     if let Some(objects) = objects {
-        store.verify_local_object_plan_with_inputs(tasks, objects, inputs)?;
+        store.verify_local_object_schedule(tasks, objects, inputs, rules, deadlines)?;
     } else {
         store.verify_local_preview_rules(tasks, rules, deadlines, inputs)?;
     }
@@ -433,13 +451,15 @@ fn submit_postgres(
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<()> {
+    if let Some(objects) = objects
+        && environment.is_none()
+    {
+        return store
+            .submit_local_object_schedule(tasks, objects, inputs, rules, deadlines)
+            .map_err(Into::into);
+    }
     if environment.is_some() || !rules.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
-    }
-    if let Some(objects) = objects {
-        return store
-            .submit_local_json_plan_with_inputs(tasks, objects, inputs)
-            .map_err(Into::into);
     }
     store
         .submit_local_preview_plan_with_inputs(tasks, inputs)
@@ -454,13 +474,13 @@ fn verify_postgres(
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
+    if let Some(objects) = objects {
+        return Ok(Some(store.verify_local_object_schedule(
+            tasks, objects, inputs, rules, deadlines,
+        )?));
+    }
     if !rules.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
-    }
-    if let Some(objects) = objects {
-        return Ok(Some(
-            store.verify_local_json_plan_with_inputs(tasks, objects, inputs)?,
-        ));
     }
     store.verify_local_preview_plan_with_inputs(tasks, inputs)?;
     Ok(None)
@@ -543,6 +563,8 @@ pub(super) struct PreviewInspection {
     pub placement_revision: Option<i64>,
     pub keyed: Option<flow_store::native_task::keyed_children::KeyedChildInspection>,
     pub run_cancellation: Option<RunCancellation>,
+    /// The plan's recorded task, exchange and staging budgets, if configured.
+    pub budgets: Option<PreviewBudgets>,
 }
 
 impl Backend {
@@ -658,6 +680,7 @@ impl Backend {
                         placement_revision: None,
                         keyed: Some(keyed),
                         run_cancellation: None,
+                        budgets: None,
                     });
                 }
                 Ok(PreviewInspection {
@@ -666,6 +689,7 @@ impl Backend {
                     placement_revision: store.local_preview_placement_revision()?,
                     keyed: None,
                     run_cancellation: store.local_preview_run_cancellation()?,
+                    budgets: store.local_preview_budgets()?,
                 })
             }
             Self::Postgres => {
@@ -691,6 +715,7 @@ impl Backend {
                     placement_revision: view.placement_revision,
                     keyed: None,
                     run_cancellation: view.run_cancellation,
+                    budgets: view.budgets,
                 })
             }
         }

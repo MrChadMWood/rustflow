@@ -13,7 +13,9 @@ use flow_model::{
         ScopedOutputSlot,
     },
 };
-use local_preview::{MAX_TASKS, NAMESPACE, RUN, input_bindings_digest, require_fresh};
+use local_preview::{
+    NAMESPACE, READY_PAGE, ROUTE_TASKS, RUN, input_bindings_digest, require_fresh,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -252,7 +254,7 @@ impl MappedWindowSink {
                 && valid_digest(&self.window_pin)
                 && self.exact_input_pin.as_deref().is_none_or(valid_digest)
                 && valid_key(&self.sink)
-                && self.inputs.len() < MAX_TASKS as usize
+                && self.inputs.len() < ROUTE_TASKS as usize
                 && self.inputs.len() <= flow_model::native_task::MAX_PREDECESSORS
                 && !self.inputs.is_empty()
                 && self.inputs.keys().all(|name| valid_key(name))
@@ -623,7 +625,7 @@ impl Prepared {
         require(preview_retry::unconfigured_route(tx)?)?;
         require(tx.query_row(
             "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT ?2)",
-            params![self.roots.len() as i64 + 1, MAX_TASKS + 1],
+            params![self.roots.len() as i64 + 1, ROUTE_TASKS + 1],
             |row| row.get(0),
         )?)?;
         for root in &self.roots {
@@ -1136,7 +1138,7 @@ impl SqliteTaskStore {
             [],
             |row| row.get(0),
         )?;
-        let page = ready_page(&tx, ORDINARY_READY_SQL, None, MAX_TASKS)?;
+        let page = ready_page(&tx, ORDINARY_READY_SQL, None, READY_PAGE)?;
         let ready = if !active && page.ready == std::slice::from_ref(&plan.sink.id) {
             plan.data_receipts(&tx, &self.deployment)?.is_some()
         } else {

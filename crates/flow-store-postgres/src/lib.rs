@@ -578,7 +578,7 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'ordinary_retry_max', 'ordinary_retry_exponential', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
                AND 6 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_placement_v2') AND contype = 'c' AND convalidated)",
+                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_placement_v3') AND contype = 'c' AND convalidated)",
             &[],
         )?
         .get(0);
@@ -896,7 +896,7 @@ fn read_invocation(
         &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
                 protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
                 ordinary_retry_max, ordinary_retry_exponential,
-                NOT retry_safe AND scope_count = 0 AND protected_binding IS NULL
+                (NOT retry_safe OR checkpoint_v1) AND scope_count = 0 AND protected_binding IS NULL
                 AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only,
                 deadline_at_ms, checkpoint_v1, {control}
@@ -1195,7 +1195,14 @@ fn recover_expired_in(
     if clock_ms(tx)? < cap_lease(attempt.deadline, invocation.deadline_at_ms) {
         return Ok(Recovery::NotExpired);
     }
-    let (state, attempt_state, recovery) = match invocation.invocation.loss_policy {
+    // A retry-safe checkpoint root re-enters only from its committed
+    // checkpoint: a lost first segment or last permitted epoch stays held.
+    let policy = if invocation.checkpoint_v1 {
+        ordinary_deferral::expiry_policy(&invocation)
+    } else {
+        invocation.invocation.loss_policy
+    };
+    let (state, attempt_state, recovery) = match policy {
         LossPolicy::RetrySafe if attempt.preview_completion.is_none() => {
             ("ready", "expired", Recovery::Ready)
         }

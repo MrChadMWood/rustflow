@@ -20,14 +20,20 @@ from control_dag import (
     storage_for,
     with_import_probe,
 )
+from failure_retention import (
+    FAILURE_EXCEPTION,
+    check_attempt_failures,
+    check_sqlite_retention,
+    failure_message,
+)
 from local_preview import NO_VALUE, ROOT, check_report, require
 from ordinary_cancel import check_ack
 from ordinary_retry import now_ms, pending, wait_until_eligible
-from postgres_preview import DSN, Journey
+from postgres_preview import DSN, Journey, check_postgres_failure_retention
 
 JOIN = 'after=["b_parent", "a_parent"], trigger_rule="all_done"'
-SECRET = "G1_SENTINEL_EXCEPTION_81C2E9"  # Already guarded by the shared probes.
-FAIL = f'raise ValueError("{SECRET}")'
+# Only its redacted form may be retained, as the attempt failure message.
+FAIL = f'raise ValueError("{FAILURE_EXCEPTION}")'
 RETRY = "raise RetryTask()"
 UNSUPPORTED = "all_done execution requires unconfigured scalar run or resume"
 SDK = """\
@@ -245,6 +251,11 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             label, command, cwd=cwd, env=env, code=code, error=error
         )
 
+    # Definitive ValueError attempts keep the redacted exception text only.
+    failures = {"a_parent": "ValueError"} if a_fails else {}
+    if name == "definitive_failure":
+        failures["b_parent"] = "ValueError"
+
     def reopen(report):
         before = snapshot()
         data = "\n".join(before).encode() if postgres else b"".join(before.values())
@@ -252,6 +263,17 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             require(
                 token.encode() not in data,
                 "source or diagnostics leaked into retained run files",
+            )
+        if postgres:
+            check_postgres_failure_retention(journey, db, cwd, env, failures, before)
+        else:
+            counts = check_attempt_failures(
+                invoke("attempt inspect", "inspect", "--attempts", *storage), failures
+            )
+            require(
+                check_sqlite_retention(db, {failure_message("ValueError")})
+                == sum(counts.values()),
+                "the failure message was not retained exactly once per attempt",
             )
         source.unlink()
         if yaml:

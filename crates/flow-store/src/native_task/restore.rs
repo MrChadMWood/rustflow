@@ -241,9 +241,20 @@ fn activate_with_incarnation(
         "UPDATE attempt SET state = 'held' WHERE state = 'dispatch'",
         [],
     )?;
+    // A continuation whose first segment ended with a retained checkpoint is
+    // not uncertain: the ended writer keeps its old fence as history, and the
+    // continuation is claimed afresh under the new incarnation. So is a
+    // retry-safe re-entry after a lost continuation whose lease expired.
     tx.execute(
         "UPDATE invocation SET state = 'held' WHERE state = 'claimed'
-            OR (state = 'ready' AND epoch > 0 AND retry_delay_ms IS NULL)",
+            OR (state = 'ready' AND epoch > 0 AND retry_delay_ms IS NULL
+                AND NOT EXISTS (SELECT 1 FROM attempt a
+                    WHERE (a.run, a.revision, a.task, a.epoch)
+                        = (invocation.run, invocation.revision, invocation.task, invocation.epoch)
+                      AND (a.state = 'deferred' OR (a.state = 'expired' AND EXISTS (
+                          SELECT 1 FROM ordinary_deferral d
+                          WHERE (d.run, d.revision, d.task)
+                              = (invocation.run, invocation.revision, invocation.task))))))",
         [],
     )?;
     tx.execute(

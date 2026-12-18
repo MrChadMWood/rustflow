@@ -91,17 +91,23 @@ fn historical_coverage_meter_fixture() -> (Scratch, PathBuf, Value) {
 
 #[test]
 fn repair_member_evidence_joins_at_one_cut_and_inherits_budget() {
-    let p = flow_model::profile::parse(
+    let mut p = flow_model::profile::parse(
         include_bytes!("../../../../profiles/candidates/prepared-python-linux-dx008.json"),
         true,
     )
     .unwrap();
+    p.payload["limits"]["reader_lifetime_ms"] =
+        crate::test_profiles::FIXTURE_READER_LIFETIME_MS.into();
     let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../tests/fixtures/store/workflow-members-one-dx008-completeness-meter/manifest.json",
     );
     let (_scratch, path, manifest) = coverage_meter_fixture(&manifest_path, None);
-    // The checked-in store is bound to the unchanged candidate identity and its
-    // stored profile record, so its 1024 ms reader lifetime cannot be raised.
+    // The checked-in store is bound to the unchanged candidate identity, so it
+    // cannot use a re-identified `test_profiles` profile. Its wall-clock reader
+    // lifetime is raised in this profile value only (same identity): one
+    // unoptimized repair_member_evidence observation alone can exceed the
+    // shipped 1024 ms on a loaded host, and this test asserts work, coverage
+    // and the one-cut join, not elapsed time.
     // The store has no writer, so every reader observes the same cut. Give each
     // independent observation its own finite reader lease: time spent verifying
     // an earlier observation must not exhaust a later one on a loaded host.

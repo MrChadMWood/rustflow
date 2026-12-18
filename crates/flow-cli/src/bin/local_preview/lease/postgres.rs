@@ -2,7 +2,10 @@
 
 use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, exchange_budget, supervise_parts};
 use crate::runner::{admission::LocalAdmission, child::LEASE_MS};
-use flow_model::native_task::{Admission, Deployment, Rejection};
+use flow_model::{
+    native_task::{Admission, Deployment, Rejection},
+    preview_submission::PreviewBudgets,
+};
 use flow_store_postgres::{Error as PgError, owned_control::Control};
 use std::{
     path::Path,
@@ -189,6 +192,38 @@ impl ReservedControl {
         prepare: impl FnOnce(&Watch) -> Result<T>,
     ) -> Result<(T, Window)> {
         let initial = self.initial_window(claim, started, first_lease_ms);
+        self.supervise_window(claim, started, initial, stop, prepare)
+    }
+
+    /// Supervise one attempt under a plan's configured budgets: its lease,
+    /// renewal schedule, exchange bound and supervision limit.
+    pub(in crate::runner) fn supervise_budgeted<T>(
+        &mut self,
+        claim: &Admission,
+        started: Instant,
+        budgets: PreviewBudgets,
+        stop: Option<&AtomicBool>,
+        prepare: impl FnOnce(&Watch) -> Result<T>,
+    ) -> Result<(T, Window)> {
+        let limit = started + Duration::from_millis(budgets.supervision_ms());
+        let initial = Window::for_claim(
+            started,
+            claim.lease_until_ms,
+            self.cutoff.map_or(limit, |cutoff| cutoff.min(limit)),
+            budgets.lease_ms(),
+        )
+        .budgeted(budgets);
+        self.supervise_window(claim, started, initial, stop, prepare)
+    }
+
+    fn supervise_window<T>(
+        &mut self,
+        claim: &Admission,
+        started: Instant,
+        initial: Window,
+        stop: Option<&AtomicBool>,
+        prepare: impl FnOnce(&Watch) -> Result<T>,
+    ) -> Result<(T, Window)> {
         let mut control = self.control.take().ok_or(Error::LeaseLost)?;
         // The shared loop joins after signalling stop. Only an in-flight
         // exchange can delay that join; it uses this absolute deadline and
@@ -237,12 +272,16 @@ impl ReservedControl {
 }
 
 fn renew(control: &mut Control, claim: &Admission, window: Window) -> Result<Window> {
+    let budgets = window.budgets();
+    let budget = Duration::from_millis(u64::from(budgets.exchange_ms));
     window.renew_with(|sent| {
-        let until = sent + EXCHANGE_BUDGET.min(window.remaining_at(sent));
+        let until = sent + budget.min(window.remaining_at(sent));
         control
-            .renew(&claim.fence, LEASE_MS, until)
+            .renew(&claim.fence, budgets.lease_ms(), until)
             .map_err(|error| match error {
                 PgError::Rejected(Rejection::Stale) => Error::LeaseRenewalStale,
+                // The exchange itself, not the lease window, ran out.
+                _ if sent.elapsed() >= budget => Error::ExchangeBudget,
                 _ => Error::LeaseLost,
             })
     })

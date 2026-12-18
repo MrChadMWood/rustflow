@@ -7,7 +7,14 @@ use crate::{
     ordinary_retry::RetryPolicy,
 };
 
-const MAX_TASKS: usize = 64;
+/// Hard ceiling on the tasks of one ordinary plan. It protects the whole-plan
+/// transactions (atomic submission, resume verification, run cancellation and
+/// source-free inspection), which read or write every task at once. Readiness
+/// and dispatch never depend on it: they page through bounded candidate sets.
+pub const MAX_PLAN_TASKS: usize = 100_000;
+/// Default configured task limit of one ordinary plan. A deployment may set any
+/// limit from 1 to [`MAX_PLAN_TASKS`]; a larger plan is refused at submission.
+pub const DEFAULT_PLAN_TASKS: usize = 10_000;
 
 /// One ordinary invocation and its immutable predecessor and retry declarations.
 #[derive(Debug, Clone, Copy)]
@@ -22,7 +29,17 @@ pub struct PreviewSubmission<'a> {
 /// The store must verify its preview authority, reserved run and output
 /// contract, and absence of existing invocations in the submission transaction.
 pub fn validate_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, false, None)
+    validate_plan(tasks, false, None, None)
+}
+
+/// A checkpoint root may declare `RetrySafe` without a classified retry: it
+/// authorizes only re-entry from its committed checkpoint after a lost
+/// continuation. Every other task must keep the default hold.
+pub fn validate_checkpoint_preview_plan(
+    tasks: &[PreviewSubmission<'_>],
+    root: &crate::native_task::InvocationId,
+) -> Result<(), Rejection> {
+    validate_plan(tasks, false, None, Some(root))
 }
 
 /// The named root has a separate output contract. Callers must authenticate the
@@ -34,24 +51,25 @@ pub fn validate_named_preview_plan(
     if tasks.len() < 2 || tasks[0].invocation != producer {
         return Err(Rejection::Invalid);
     }
-    validate_plan(tasks, false, Some(producer))
+    validate_plan(tasks, false, Some(producer), None)
 }
 
 /// Structural validation for the unconfigured ordinary scalar route.
 /// The caller must check the reserved namespace and scalar output contract.
 pub fn validate_scalar_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, true, None)
+    validate_plan(tasks, true, None, None)
 }
 
 fn validate_plan(
     tasks: &[PreviewSubmission<'_>],
     allow_loss_recovery: bool,
     named_root: Option<&Invocation>,
+    checkpoint_root: Option<&crate::native_task::InvocationId>,
 ) -> Result<(), Rejection> {
     let Some(first) = tasks.first() else {
         return Err(Rejection::Invalid);
     };
-    if tasks.len() > MAX_TASKS {
+    if tasks.len() > MAX_PLAN_TASKS {
         return Err(Rejection::Invalid);
     }
 
@@ -67,7 +85,8 @@ fn validate_plan(
         let id = &invocation.id;
         if !invocation.is_valid()
             || (invocation.loss_policy == LossPolicy::RetrySafe
-                && (!allow_loss_recovery || task.retry.is_some()))
+                && ((!allow_loss_recovery && checkpoint_root != Some(id))
+                    || task.retry.is_some()))
             || id.run != pins.id.run
             || id.revision != pins.id.revision
             || invocation.definition != id.revision
@@ -87,6 +106,122 @@ fn validate_plan(
     }
     Ok(())
 }
+/// Separately configured execution budgets of one ordinary plan, recorded with
+/// the plan so resume, restore and source-free inspection see the same values.
+///
+/// * `task_ms` bounds waiting for one attempt's task process (import, codec
+///   hooks and the body). It is the maximum task duration of an attempt.
+/// * `exchange_ms` bounds one control-store exchange (claim, renewal or one
+///   completion transaction). The claim lease is derived from it as seven
+///   exchanges and renewal is scheduled every two exchanges, so a renewal sent
+///   on schedule is answered or abandoned while the lease it extends is live.
+/// * `staging_ms` bounds runner-side input staging, output installation and
+///   final artifact verification, each separately. Final verification is not
+///   renewed concurrently, so it must fit in one fresh lease after reserving
+///   one exchange for the completion transaction: at most six exchanges.
+///
+/// No budget is derived from another one except the lease, and a fixed lease or
+/// exchange never limits task duration: renewal keeps the attempt alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewBudgets {
+    pub task_ms: u32,
+    pub exchange_ms: u32,
+    pub staging_ms: u32,
+}
+
+impl PreviewBudgets {
+    pub const DEFAULT: Self = Self {
+        task_ms: 600_000,
+        exchange_ms: 5_000,
+        staging_ms: 30_000,
+    };
+    pub const MIN_TASK_MS: u32 = 1_000;
+    /// One day; a longer task needs another execution route.
+    pub const MAX_TASK_MS: u32 = 86_400_000;
+    pub const MIN_EXCHANGE_MS: u32 = 1_000;
+    /// One minute, which derives a seven-minute claim lease.
+    pub const MAX_EXCHANGE_MS: u32 = 60_000;
+    /// Small enough to bound one in-memory object copy; larger payloads
+    /// need a larger staging budget.
+    pub const MIN_STAGING_MS: u32 = 10;
+    /// Leases are this many exchanges.
+    pub const LEASE_EXCHANGES: u32 = 7;
+    /// Renewal is scheduled this many exchanges after the previous one.
+    pub const RENEW_EXCHANGES: u32 = 2;
+
+    pub const fn is_valid(self) -> bool {
+        self.task_ms >= Self::MIN_TASK_MS
+            && self.task_ms <= Self::MAX_TASK_MS
+            && self.exchange_ms >= Self::MIN_EXCHANGE_MS
+            && self.exchange_ms <= Self::MAX_EXCHANGE_MS
+            && self.staging_ms >= Self::MIN_STAGING_MS
+            && self.staging_ms <= (Self::LEASE_EXCHANGES - 1) * self.exchange_ms
+    }
+
+    /// The claim lease requested and renewed for every attempt of the plan.
+    pub const fn lease_ms(self) -> u32 {
+        Self::LEASE_EXCHANGES * self.exchange_ms
+    }
+
+    /// Delay between renewal exchanges while an attempt runs.
+    pub const fn renew_every_ms(self) -> u32 {
+        Self::RENEW_EXCHANGES * self.exchange_ms
+    }
+
+    /// Renewal stops this long after claim start even if a staging syscall
+    /// is stuck: the task budget plus four staging budgets (input staging,
+    /// output installation, final verification and a margin).
+    pub const fn supervision_ms(self) -> u64 {
+        self.task_ms as u64 + 4 * self.staging_ms as u64
+    }
+}
+
+impl Default for PreviewBudgets {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Whether named tasks form a closed acyclic graph: every predecessor names a
+/// task in the set and no cycle exists. Linear in tasks plus edges, so the
+/// check stays usable at [`MAX_PLAN_TASKS`] regardless of task order or depth.
+pub fn closed_acyclic<'a>(tasks: impl IntoIterator<Item = (&'a str, &'a [String])>) -> bool {
+    use std::collections::BTreeMap;
+    let tasks: Vec<_> = tasks.into_iter().collect();
+    let index: BTreeMap<&str, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| (*name, i))
+        .collect();
+    if index.len() != tasks.len() {
+        return false;
+    }
+    let mut waiting = vec![0usize; tasks.len()];
+    let mut successors = vec![Vec::new(); tasks.len()];
+    for (i, (_, predecessors)) in tasks.iter().enumerate() {
+        for predecessor in predecessors.iter() {
+            let Some(&p) = index.get(predecessor.as_str()) else {
+                return false;
+            };
+            waiting[i] += 1;
+            successors[p].push(i);
+        }
+    }
+    let mut ready: Vec<usize> = (0..tasks.len()).filter(|&i| waiting[i] == 0).collect();
+    let mut visited = 0;
+    while let Some(i) = ready.pop() {
+        visited += 1;
+        for &s in &successors[i] {
+            waiting[s] -= 1;
+            if waiting[s] == 0 {
+                ready.push(s);
+            }
+        }
+    }
+    visited == tasks.len()
+}
+
 /// Bounded scalar-preview gate, not a general workflow trigger rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,7 +292,7 @@ pub fn is_approved_run(run: &str) -> bool {
 /// plan rules, an approved run, no classified retry, Hold or retry-safe loss.
 /// The caller checks the scalar output contract and the stored invocations.
 pub fn validate_approved_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, true, None)?;
+    validate_plan(tasks, true, None, None)?;
     if !is_approved_run(&tasks[0].invocation.id.run)
         || tasks.iter().any(|task| task.retry.is_some())
     {
@@ -217,6 +352,117 @@ pub fn approved_plan_pins(tasks: &[PreviewSubmission<'_>]) -> Result<String, Rej
     )
     .map_err(|_| Rejection::Invalid)?;
     Ok(crate::identity::blob_digest(&bytes))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::PreviewBudgets as B;
+
+    #[test]
+    fn default_budgets_keep_the_preview_lease_derivation() {
+        let d = B::DEFAULT;
+        assert!(d.is_valid());
+        assert_eq!((d.lease_ms(), d.renew_every_ms()), (35_000, 10_000));
+        assert_eq!(d.supervision_ms(), 12 * 60 * 1000);
+        for budgets in [
+            B {
+                task_ms: 1_000,
+                exchange_ms: 1_000,
+                staging_ms: 1_000,
+            },
+            B {
+                task_ms: B::MAX_TASK_MS,
+                exchange_ms: 60_000,
+                staging_ms: 360_000,
+            },
+            B {
+                task_ms: 2_000,
+                exchange_ms: 2_000,
+                staging_ms: 12_000,
+            },
+        ] {
+            assert!(budgets.is_valid(), "{budgets:?}");
+            // Renewal plus its exchange fits in the lease, and a completion
+            // renewal, its exchange and the reserved completion exchange fit.
+            let (lease, renew, x) = (
+                budgets.lease_ms(),
+                budgets.renew_every_ms(),
+                budgets.exchange_ms,
+            );
+            assert!(renew + x < lease && x + renew + x <= lease);
+            assert!(budgets.staging_ms + x <= lease);
+        }
+        for budgets in [
+            B { task_ms: 999, ..d },
+            B {
+                task_ms: B::MAX_TASK_MS + 1,
+                ..d
+            },
+            B {
+                exchange_ms: 999,
+                ..d
+            },
+            B {
+                exchange_ms: 60_001,
+                ..d
+            },
+            B { staging_ms: 9, ..d },
+            B {
+                staging_ms: 30_001,
+                ..d
+            },
+        ] {
+            assert!(!budgets.is_valid(), "{budgets:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod graph_tests {
+    use super::closed_acyclic;
+
+    #[test]
+    fn closed_acyclic_is_linear_for_deep_reverse_chains() {
+        // Reverse key order makes the naive fixed-point scan quadratic.
+        let names: Vec<String> = (0..MAX).map(|i| format!("t{:06}", MAX - i)).collect();
+        let preds: Vec<Vec<String>> = (0..MAX)
+            .map(|i| {
+                if i == 0 {
+                    vec![]
+                } else {
+                    vec![names[i - 1].clone()]
+                }
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        assert!(closed_acyclic(
+            names
+                .iter()
+                .map(String::as_str)
+                .zip(preds.iter().map(Vec::as_slice))
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let mut cyclic = preds.clone();
+        cyclic[0] = vec![names[MAX - 1].clone()];
+        assert!(!closed_acyclic(
+            names
+                .iter()
+                .map(String::as_str)
+                .zip(cyclic.iter().map(Vec::as_slice))
+        ));
+        let mut open = preds;
+        open[3] = vec!["missing".into()];
+        assert!(!closed_acyclic(
+            names
+                .iter()
+                .map(String::as_str)
+                .zip(open.iter().map(Vec::as_slice))
+        ));
+        let duplicate = [("a", &[][..]), ("a", &[][..])];
+        assert!(!closed_acyclic(duplicate));
+    }
+
+    const MAX: usize = super::MAX_PLAN_TASKS;
 }
 
 #[cfg(test)]

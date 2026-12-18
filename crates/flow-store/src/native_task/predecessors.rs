@@ -112,6 +112,19 @@ pub(super) fn terminal(
     if tasks.is_empty() || canonical_predecessors(id, &tasks).as_deref() != Some(&tasks) {
         return Err(CommandError::Format);
     }
+    // In a fresh object graph every invocation pins the retained descriptor
+    // digest. A parent settles on its exact accepted object or scalar return,
+    // or on a definitive scalar or object stage failure.
+    let objects = super::ordinary_object::read(tx)?;
+    if objects
+        .as_ref()
+        .is_some_and(|plan| !plan.supports_placement() || plan.revision != id.revision)
+    {
+        return Err(CommandError::Format);
+    }
+    let contract = objects
+        .as_ref()
+        .map_or_else(local_preview::output_contract, |plan| plan.digest.clone());
     let mut query = tx.prepare(
         "SELECT a.task, a.commit_id, a.digest, a.succeeded,
                 CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
@@ -126,12 +139,7 @@ pub(super) fn terminal(
            AND a.reconciled = 0 AND a.captured = 0 AND a.consumption IS NULL
          ORDER BY a.task",
     )?;
-    let mut rows = query.query(params![
-        id.run,
-        id.revision,
-        keys,
-        local_preview::output_contract()
-    ])?;
+    let mut rows = query.query(params![id.run, id.revision, keys, contract])?;
     let mut evidence = Vec::with_capacity(tasks.len());
     let mut successes = 0;
     let mut parents = tasks.iter().peekable();
@@ -157,20 +165,36 @@ pub(super) fn terminal(
             return Err(CommandError::Format);
         }
         let succeeded = match (row.get::<_, bool>(3)?, row.get::<_, bool>(5)?) {
-            (true, true)
-                if bundle::decode_retained_bundle(
+            (true, true) => {
+                let bundle = bundle::decode_retained_bundle(
                     row.get_ref(4)?
                         .as_blob()
                         .map_err(|_| CommandError::Format)?,
                     true,
                     &outcome,
                     local_preview::NAMESPACE,
-                )?
-                .is_inline_ordinary() =>
-            {
+                )?;
+                let valid = match &objects {
+                    Some(plan) => super::ordinary_object::matches_success(
+                        &bundle,
+                        plan.objects.outputs.get(&task),
+                    ),
+                    None => bundle.is_inline_ordinary(),
+                };
+                if !valid {
+                    return Err(CommandError::Format);
+                }
                 true
             }
-            (false, false) if local_preview::matches_scalar_failure(&outcome) => false,
+            (false, false)
+                if if objects.is_some() {
+                    super::ordinary_object::matches_failure(&outcome)
+                } else {
+                    local_preview::matches_scalar_failure(&outcome)
+                } =>
+            {
+                false
+            }
             _ => return Err(CommandError::Format),
         };
         successes += usize::from(succeeded);

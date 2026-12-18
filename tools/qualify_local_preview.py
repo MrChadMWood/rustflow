@@ -460,6 +460,8 @@ JOURNEYS = (
             journey("ordinary_sensor_atomic", "--exact-cut", name="ordinary-sensor-exact-cut"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             postgres("control_all_done"),
+            journey("ordinary_object_schedule"),
+            postgres("ordinary_object_schedule"),
             journey("ordinary_hooks"),
             postgres("ordinary_hooks"),
             journey("ordinary_resources"),

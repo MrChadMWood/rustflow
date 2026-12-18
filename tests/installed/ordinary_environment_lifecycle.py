@@ -1,18 +1,29 @@
-"""Variable-duration, object and graph-size lifecycle for the ordinary environment.
+"""Variable-duration, object, graph-size and budget lifecycle for the ordinary environment.
 
 Every graph runs through the ordinary installed `flow run`/`flow resume` on
 local SQLite, first from one venv and then, after that venv is retired, from a
 separately installed venv at another path. Tasks have deliberately different
-durations. One useful task runs well beyond the fixed 35 s claim lease, the
+durations. One useful task runs well beyond the default 35 s claim lease, the
 5 s control-store exchange budget and the 30 s runner staging budget; it keeps
 its original attempt and fence while the native lease is renewed, and its
 trusted pickle result is staged and accepted afterwards. Python objects pass
 between tasks without manual serialization. The per-object `max_bytes` budget,
-an explicit absolute task deadline and the fixed lease/exchange/staging and
-child-wait budgets are separate: each refusal names its own stage and leaves
-the other work accepted. A fan-out graph and a deep object chain use the
-largest graph the preview plan accepts (64 tasks); one more task is refused
-before any state is written.
+an explicit absolute task deadline and the default lease/exchange/staging and
+task budgets are separate: each refusal names its own stage and leaves the
+other work accepted.
+
+A 2,000-task fan/chain graph (fan-out, a reverse-named chain, and joins at the
+64-upstream per-task bound) runs to completion with exact join values, exact
+inspect and an idempotent resume. Plans above the configured or default
+limit, and an invalid limit, are refused before any state is written.
+
+A plan's separately configured budgets each end with their documented
+outcome: a task over `task_ms` is killed and held (TASK_BUDGET_EXCEEDED), a
+renewal that cannot finish within `exchange_ms` holds the attempt
+(EXCHANGE_BUDGET_EXCEEDED), and object installation over `staging_ms` is an
+accepted failure at `output_write`. Invalid budgets are refused. Inspect, also
+on a restored store, shows the recorded budgets. With `--postgres` the large
+graph and the task and exchange budgets run on socket-only PostgreSQL 16.
 """
 
 import hashlib
@@ -34,9 +45,10 @@ LEASE_MS = 35_000
 EXCHANGE_MS = 5_000
 STAGING_MS = 30_000
 CONTROL_FRAME = 512 * 1024
-PLAN_TASKS = 64
+LARGE_TASKS = 2_000
+DEFAULT_PLAN_TASKS = 10_000
 LONG_SECONDS = 40
-SCALE_BOUND_SECONDS = 240
+SCALE_BOUND_SECONDS = 900
 
 SPIN = '''\
 from pathlib import Path
@@ -348,118 +360,439 @@ def check_deadlines(root, installs):
     require(native(db) == retained, "inspection changed native state or reset a deadline")
     check_effects(cwd, effects)
 
-    # Deadlines are not part of the managed-object route: refused before state.
-    refused = root / "object-deadline"
-    refused.mkdir()
-    (refused / "cas").mkdir(mode=0o700)
-    (refused / "dag.py").write_text(OBJECT_DEADLINE.format(cutoff=start + 600_000),
+    # A fresh unconfigured managed-object graph pins the same cutoff: the
+    # producer's object is accepted before it and its consumer reads it.
+    objects = root / "object-deadline"
+    objects.mkdir()
+    (objects / "cas").mkdir(mode=0o700)
+    (objects / "dag.py").write_text(OBJECT_DEADLINE.format(cutoff=start + 600_000),
                                     encoding="utf-8")
-    out = command("object deadline refuses", [
-        flow_b, "run", refused / "dag.py", "--db", refused / "run.sqlite",
-        "--artifact-root", refused / "cas",
-    ], refused, env_b, code=2)
-    require(not out.strip() and not list(refused.glob("run.sqlite*"))
-            and not list((refused / "cas").iterdir()),
-            "refused object deadline wrote state or a report")
+    object_db = objects / "run.sqlite"
+    report = json.loads(command("object deadline runs", [
+        flow_b, "run", objects / "dag.py", "--db", object_db,
+        "--artifact-root", objects / "cas",
+    ], objects, env_b))
+    require(report["tasks"]["consumer"].get("value") == 1
+            and report["tasks"]["producer"]["object"]["codec"]["id"] == "json",
+            f"object deadline graph did not pass its object: {report}")
+    _, accepted, pins, _ = native(object_db)
+    require(pins == [("consumer", None), ("producer", start + 600_000)],
+            f"unexpected object deadline pins: {pins}")
+    require(len(accepted) == 2, "object deadline graph did not accept both tasks")
     return {"renewed_deadlines": len(seen), "cap_ms_after_start": capped - start}
 
 
-def fanout_source(count):
-    lines = [
-        "from time import sleep", "from flow_sdk.local import task", "",
-        "@task(output_codec='json')", "def seed():",
-        "    return {'base': 2**53 + 1, 'pad': 'x' * 600000}", "",
-    ]
-    names = [f"m{i:02d}" for i in range(count - 2)]
-    for i, name in enumerate(names):
-        codec = ("'json'", "'pickle'", None)[i % 3]
-        options = f", output_codec={codec}" if codec else ""
-        value = ("{'i': %d, 'v': value['base'] + %d}" % (i, i),
-                 "(%d, frozenset({value['base'] + %d}))" % (i, i),
-                 "value['base'] + %d" % i)[i % 3]
-        lines += [f"@task(inputs={{'value': 'seed'}}{options})", f"def {name}(value):",
-                  "    assert len(value['pad']) == 600000",
-                  f"    sleep({(i % 7) * 0.05})", f"    return {value}", ""]
-    checks = []
-    for i, name in enumerate(names):
-        expected = ("{'i': %d, 'v': 2**53 + 1 + %d}" % (i, i),
-                    "(%d, frozenset({2**53 + 1 + %d}))" % (i, i),
-                    "2**53 + 1 + %d" % i)[i % 3]
-        checks.append(f"    assert {name} == {expected}")
-    inputs = ", ".join(f"'{name}': '{name}'" for name in names)
-    lines += [f"@task(inputs={{{inputs}}})", f"def join({', '.join(names)}):", *checks,
-              f"    return {len(names)}", ""]
+def large_source(total, budgets=None):
+    """A root, a scalar fan-out, a reverse-named chain and fan-in joins.
+
+    Every join has the per-task maximum of 64 upstreams (63 fan members and the
+    chain tail). The chain's successors sort before their predecessors, so a
+    readiness sweep that restarted from the first key would be quadratic.
+    """
+    chain = total // 5
+    joins = 8
+    fan = total - 1 - chain - joins
+    lines = ["from flow_sdk.local import task", ""]
+    if budgets is not None:
+        lines += [f"budgets = {budgets!r}", ""]
+    lines += ["@task", "def r():", "    return 1", ""]
+    for i in range(fan):
+        lines += [f"@task(inputs={{'value': 'r'}})", f"def f{i:05d}(value):",
+                  f"    return value + {i}", ""]
+    previous = "r"
+    for i in reversed(range(chain)):
+        lines += [f"@task(inputs={{'value': '{previous}'}})", f"def c{i:05d}(value):",
+                  "    return value + 1", ""]
+        previous = f"c{i:05d}"
+    expected = {}
+    for j in range(joins):
+        members = [f"f{i:05d}" for i in range(j * 64, j * 64 + 63)]
+        bindings = {f"p{k}": name for k, name in enumerate(members)}
+        bindings["tail"] = previous
+        params = ", ".join(bindings)
+        lines += [f"@task(inputs={bindings!r})", f"def j{j}({params}):",
+                  f"    return {' + '.join(bindings)}", ""]
+        expected[f"j{j}"] = sum(1 + int(name[1:]) for name in members) + 1 + chain
+    return "\n".join(lines), expected
+
+
+def fanout_only(count):
+    lines = ["from flow_sdk.local import task", ""]
+    for i in range(count):
+        lines += ["@task", f"def t{i:06d}():", "    return 1", ""]
     return "\n".join(lines)
 
 
-def chain_source(count):
-    lines = ["from flow_sdk.local import task", "",
-             "@task(output_codec='pickle')", "def c00():",
-             "    return (0, frozenset({0}), b'\\x00' * 4096)", ""]
-    for i in range(1, count):
-        lines += [f"@task(inputs={{'value': 'c{i - 1:02d}'}}, output_codec='pickle')",
-                  f"def c{i:02d}(value):",
-                  f"    assert value[0] == {i - 1} and value[1] == frozenset(range({i}))",
-                  f"    return ({i}, value[1] | {{{i}}}, value[2])", ""]
-    return "\n".join(lines)
+def long_command(label, args, cwd, env, timeout=SCALE_BOUND_SECONDS):
+    """Like local_preview.command, with a bound sized for the large graph."""
+    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True,
+                            timeout=timeout, check=False)
+    require(result.returncode == 0,
+            f"{label}: expected exit 0, got {result.returncode}\nstderr: {result.stderr}")
+    return result.stdout
 
 
-def check_scale(root, installs):
-    """The largest accepted graphs: a 64-task fan-out/fan-in and a 64-deep chain."""
-    _, (flow, env), _ = installs
-    measured = {}
-    for name, source_text, sink, value in (
-        ("fanout", fanout_source(PLAN_TASKS), "join", PLAN_TASKS - 2),
-        ("chain", chain_source(PLAN_TASKS), f"c{PLAN_TASKS - 1:02d}", None),
-    ):
-        cwd = root / f"scale-{name}"
-        cwd.mkdir()
-        cas = cwd / "cas"
-        cas.mkdir(mode=0o700)
-        source, db = cwd / "dag.py", cwd / "run.sqlite"
-        source.write_text(source_text, encoding="utf-8")
-        storage = ["--db", db, "--artifact-root", cas]
-        start = monotonic()
-        report = json.loads(command(f"{name} graph run", [
-            flow, "run", source, *storage, "--workers", "2"], cwd, env))
-        elapsed = monotonic() - start
-        tasks = report["tasks"]
-        require(len(tasks) == PLAN_TASKS
-                and all(row["status"] == "succeeded" for row in tasks.values()),
-                f"{name}: not every task succeeded")
-        if value is not None:
-            require(tasks[sink]["value"] == value, f"{name}: wrong sink value")
-        else:
-            check_blob(tasks[sink], "pickle", cas)
-        require(elapsed < SCALE_BOUND_SECONDS, f"{name}: took {elapsed:.1f}s")
-        attempts, accepted, _, declared = native(db)
-        require(len(attempts) == len(accepted) == PLAN_TASKS
-                and all(epoch == 1 for _, _, epoch, _ in attempts) and declared == 0,
-                f"{name}: expected one accepted first attempt per task")
-        retained, stored = native(db), blobs(cas)
-        again = json.loads(command(f"{name} exact resume", [flow, "resume", source, *storage],
-                                   cwd, env))
-        require(again == report and native(db) == retained and blobs(cas) == stored,
-                f"{name}: exact resume repeated work or changed state")
-        measured[name] = {"tasks": PLAN_TASKS, "elapsed_s": round(elapsed, 1),
-                          "objects": len(stored)}
+def check_large(label, run, inspect, resume, retained, total, expected, bound):
+    """One large fan/chain graph: all accepted, joins exact, resume idempotent."""
+    start = monotonic()
+    report = json.loads(run())
+    elapsed = monotonic() - start
+    tasks = report["tasks"]
+    require(len(tasks) == total
+            and all(row["status"] == "succeeded" for row in tasks.values()),
+            f"{label}: not every task succeeded")
+    for name, value in expected.items():
+        require(tasks[name]["value"] == value, f"{label}: wrong join value for {name}")
+    require(elapsed < bound, f"{label}: took {elapsed:.1f}s")
+    before = retained()
+    require(json.loads(inspect()) == report, f"{label}: inspect differs from the run")
+    again = json.loads(resume())
+    require(again == report and retained() == before,
+            f"{label}: exact resume repeated work or changed state")
+    return {"tasks": total, "elapsed_s": round(elapsed, 1)}
 
-    # One more than the preview plan ceiling is refused before any state.
-    cwd = root / "scale-over"
+
+def check_refusals(cwd, flow, env, source_text):
+    """Over-limit plans and invalid limits are refused before any state."""
     cwd.mkdir()
     (cwd / "cas").mkdir(mode=0o700)
     source = cwd / "dag.py"
-    source.write_text(fanout_source(PLAN_TASKS + 1), encoding="utf-8")
-    for label, args in (("plan", [flow, "plan", source]),
-                        ("run", [flow, "run", source, "--db", cwd / "run.sqlite",
-                                 "--artifact-root", cwd / "cas"])):
-        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True,
-                                timeout=60)
+    source.write_text(source_text, encoding="utf-8")
+    total = source_text.count("@task")
+    small = {**env, "RUSTFLOW_MAX_PLAN_TASKS": str(total - 1)}
+    cases = [
+        ("configured plan", [flow, "plan", source], small,
+         f"PLAN_TOO_LARGE: the plan has more than {total - 1} tasks, the configured limit"),
+        ("configured run", [flow, "run", source, "--db", cwd / "run.sqlite"], small,
+         f"PLAN_TOO_LARGE: the plan has more than {total - 1} tasks, the configured limit"),
+        ("invalid limit", [flow, "run", source, "--db", cwd / "run.sqlite"],
+         {**env, "RUSTFLOW_MAX_PLAN_TASKS": "100001"}, "PLAN_LIMIT_INVALID"),
+    ]
+    over = cwd / "over.py"
+    over.write_text(fanout_only(DEFAULT_PLAN_TASKS + 1), encoding="utf-8")
+    cases.append(("default run", [flow, "run", over, "--db", cwd / "run.sqlite"], env,
+                  f"PLAN_TOO_LARGE: the plan has more than {DEFAULT_PLAN_TASKS} tasks"))
+    for label, args, case_env, message in cases:
+        result = subprocess.run(args, cwd=cwd, env=case_env, capture_output=True, text=True,
+                                timeout=300)
         require(result.returncode == 2 and not result.stdout.strip()
-                and f"at most {PLAN_TASKS} tasks are supported" in result.stderr,
+                and message in result.stderr,
                 f"{label}: oversized graph was not refused precisely: {result.stderr}")
     require(not list(cwd.glob("run.sqlite*")) and not list((cwd / "cas").iterdir()),
             "oversized graph refusal wrote state")
+    # Exactly at the configured limit the same plan is accepted by the planner.
+    exact = {**env, "RUSTFLOW_MAX_PLAN_TASKS": str(total)}
+    long_command("plan at the configured limit", [flow, "plan", source], cwd, exact)
+    return {"refused_above": total - 1, "default_limit": DEFAULT_PLAN_TASKS}
+
+
+def check_scale(root, installs):
+    """A large fan/chain graph far beyond the specialized-route size on SQLite."""
+    _, (flow, env), _ = installs
+    source_text, expected = large_source(LARGE_TASKS)
+    cwd = root / "scale"
+    cwd.mkdir()
+    source, db = cwd / "dag.py", cwd / "run.sqlite"
+    source.write_text(source_text, encoding="utf-8")
+    storage = ["--db", db]
+    measured = check_large(
+        "sqlite large graph",
+        lambda: long_command("large graph run", [flow, "run", source, *storage,
+                                                 "--workers", "2"], cwd, env),
+        lambda: long_command("large graph inspect", [flow, "inspect", *storage], cwd, env),
+        lambda: long_command("large graph resume", [flow, "resume", source, *storage],
+                             cwd, env),
+        lambda: native(db),
+        LARGE_TASKS, expected, SCALE_BOUND_SECONDS,
+    )
+    attempts, accepted, _, _ = native(db)
+    require(len(attempts) == len(accepted) == LARGE_TASKS
+            and all(epoch == 1 for _, _, epoch, _ in attempts),
+            "large graph: expected one accepted first attempt per task")
+    measured["refusals"] = check_refusals(root / "scale-over", flow, env, source_text)
+    return measured
+
+
+BUDGET_TASKS = """\
+from pathlib import Path
+from time import sleep
+
+from flow_sdk.local import task
+
+budgets = %r
+
+
+@task
+def quick():
+    return 7
+
+
+@task(after=["quick"])
+def slow():
+    Path("slow.entered").touch()
+    sleep(%d)
+    return 1
+"""
+
+STAGING_TASKS = """\
+from flow_sdk.local import task
+
+budgets = %r
+
+
+@task
+def small():
+    return 1
+
+
+@task(after=["small"], output_codec={"id": "pickle", "max_bytes": 67108864})
+def large():
+    return b"x" * (16 * 1024 * 1024)
+"""
+
+
+def held_report(out):
+    """A budget error exits 2; a route that still reports shows the task held."""
+    if not out.strip():
+        return True
+    tasks = json.loads(out)["tasks"]
+    return tasks["quick"]["status"] == "succeeded" and tasks["slow"]["status"] == "held"
+
+
+def wait_for(path, proc, seconds=60):
+    until = monotonic() + seconds
+    while not path.exists():
+        require(proc.poll() is None and monotonic() < until, f"{path.name} never appeared")
+        sleep(0.02)
+
+
+def budget_run(args, cwd, env, hold=None):
+    """Run a budget plan; ``hold`` runs while ``slow`` is executing."""
+    start = monotonic()
+    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        try:
+            if hold is not None:
+                wait_for(cwd / "slow.entered", proc)
+                hold()
+            stdout, stderr = proc.communicate(timeout=180)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    return proc.returncode, stdout.decode(), stderr.decode(), monotonic() - start
+
+
+def hold_sqlite_writer(db, seconds):
+    """Hold the SQLite write lock so one renewal exchange cannot complete."""
+    def hold():
+        with closing(sqlite3.connect(db, timeout=10, isolation_level=None)) as con:
+            con.execute("BEGIN IMMEDIATE")
+            sleep(seconds)
+            con.execute("ROLLBACK")
+    return hold
+
+
+def check_budget_outcomes(label, cwd, flow, env, storage, inspect, hold_exchange):
+    """Task, exchange and staging budgets each end with their documented outcome."""
+    measured = {}
+    # Task budget: the process group is killed and the attempt is held.
+    task_budget = {"task_ms": 2_000, "exchange_ms": 1_000, "staging_ms": 1_000}
+    case = cwd / "task-budget"
+    case.mkdir()
+    source = case / "dag.py"
+    source.write_text(BUDGET_TASKS % (task_budget, 60), encoding="utf-8")
+    code, out, err, elapsed = budget_run([flow, "run", source, *storage(case)], case, env)
+    require(code == 2 and held_report(out) and "TASK_BUDGET_EXCEEDED" in err and elapsed < 30,
+            f"{label} task budget: exit {code} after {elapsed:.1f}s: {err} stdout={out}")
+    view = json.loads(inspect(case))
+    require(view["tasks"]["quick"]["status"] == "succeeded"
+            and view["tasks"]["slow"]["status"] == "held"
+            and view["budgets"] == task_budget,
+            f"{label} task budget: unexpected retained state {view}")
+    measured["task_s"] = round(elapsed, 1)
+
+    # Exchange budget: one renewal cannot finish while a writer holds the store.
+    exchange_budget = {"task_ms": 60_000, "exchange_ms": 1_000, "staging_ms": 1_000}
+    case = cwd / "exchange-budget"
+    case.mkdir()
+    source = case / "dag.py"
+    source.write_text(BUDGET_TASKS % (exchange_budget, 20), encoding="utf-8")
+    code, out, err, elapsed = budget_run([flow, "run", source, *storage(case)], case, env,
+                                         hold=hold_exchange(case))
+    require(code == 2 and held_report(out) and "EXCHANGE_BUDGET_EXCEEDED" in err and elapsed < 60,
+            f"{label} exchange budget: exit {code} after {elapsed:.1f}s: {err}")
+    view = json.loads(inspect(case))
+    require(view["tasks"]["quick"]["status"] == "succeeded"
+            and view["tasks"]["slow"]["status"] in ("held", "pending")
+            and view["budgets"] == exchange_budget,
+            f"{label} exchange budget: unexpected retained state {view}")
+    measured["exchange_s"] = round(elapsed, 1)
+
+    # Invalid budgets are refused before any state is written.
+    case = cwd / "invalid-budget"
+    case.mkdir()
+    source = case / "dag.py"
+    source.write_text(BUDGET_TASKS % ({"task_ms": 60_000, "exchange_ms": 1_000,
+                                       "staging_ms": 7_000}, 1), encoding="utf-8")
+    result = subprocess.run([flow, "run", source, *storage(case)], cwd=case, env=env,
+                            capture_output=True, text=True, timeout=60)
+    require(result.returncode == 2 and "BUDGETS_INVALID" in result.stderr
+            and not result.stdout.strip(),
+            f"{label} invalid budgets were not refused: {result.stderr}")
+    return measured
+
+
+def check_staging_budget(cwd, flow, env, storage, inspect):
+    """Staging budget: object installation over budget is an accepted failure."""
+    staging_budget = {"task_ms": 60_000, "exchange_ms": 5_000, "staging_ms": 10}
+    cwd.mkdir()
+    source = cwd / "dag.py"
+    source.write_text(STAGING_TASKS % (staging_budget,), encoding="utf-8")
+    code, out, err, elapsed = budget_run([flow, "run", source, *storage(cwd)], cwd, env)
+    report = json.loads(out)
+    require(code == 1 and report["tasks"]["small"]["status"] == "succeeded"
+            and report["tasks"]["large"]["status"] == "failed"
+            and report["tasks"]["large"].get("stage") == "output_write",
+            f"staging budget: exit {code}: {out} {err}")
+    view = json.loads(inspect(cwd))
+    require(view["budgets"] == staging_budget and view["tasks"] == report["tasks"],
+            f"staging budget: unexpected retained state {view}")
+    return {"staging_s": round(elapsed, 1), "stage": "output_write"}
+
+
+def check_sqlite_budgets(root, installs):
+    _, (flow, env), _ = installs
+    cwd = root / "budgets"
+    cwd.mkdir()
+
+    def storage(case):
+        # Scalar plans; only the managed-object staging case adds a CAS root.
+        if case.name != "staging-budget":
+            return ["--db", case / "run.sqlite"]
+        cas = case / "cas"
+        cas.mkdir(mode=0o700, exist_ok=True)
+        return ["--db", case / "run.sqlite", "--artifact-root", cas]
+
+    def inspect(case):
+        return command("budget inspect", [flow, "inspect", "--db", case / "run.sqlite"],
+                       case, env)
+
+    measured = check_budget_outcomes(
+        "sqlite", cwd, flow, env, storage, inspect,
+        lambda case: hold_sqlite_writer(case / "run.sqlite", 4))
+    measured.update(check_staging_budget(cwd / "staging-budget", flow, env, storage, inspect))
+    # A copied (restored) store shows the same recorded budgets without source.
+    restored = cwd / "restored"
+    restored.mkdir()
+    with closing(sqlite3.connect(cwd / "task-budget/run.sqlite")) as live, \
+            closing(sqlite3.connect(restored / "run.sqlite")) as copy:
+        live.backup(copy)
+    view = json.loads(inspect(restored))
+    require(view["budgets"] == {"task_ms": 2_000, "exchange_ms": 1_000, "staging_ms": 1_000},
+            f"restored store lost its budgets: {view}")
+    return measured
+
+
+def run_postgres(root, wheel, image):
+    """The large graph and the task/exchange budgets on socket-only PostgreSQL 16."""
+    import shutil
+
+    from postgres_preview import Journey
+
+    docker = shutil.which("docker")
+    require(docker is not None, "Docker with a cached PostgreSQL 16 image is required")
+    journey = Journey(root, Path(docker).resolve())
+    journey.install(wheel)
+    measured = {}
+    with journey.server(image):
+        version = journey.sql("postgres", "SHOW server_version").strip()
+        source_text, expected = large_source(LARGE_TASKS)
+        cwd = root / "pg-scale"
+        cwd.mkdir()
+        source = cwd / "dag.py"
+        source.write_text(source_text, encoding="utf-8")
+        journey.sql("postgres", "CREATE DATABASE scale")
+        env = journey.flow_env("scale")
+
+        def call(label, *args, timeout=SCALE_BOUND_SECONDS):
+            return journey.command(label, [journey.flow, *args], cwd=cwd, env=env,
+                                   timeout=timeout)
+
+        measured["scale"] = check_large(
+            "postgres large graph",
+            lambda: call("large graph run", "run", source, "--postgres", "--workers", "2"),
+            lambda: call("large graph inspect", "inspect", "--postgres"),
+            lambda: call("large graph resume", "resume", source, "--postgres"),
+            lambda: journey.sql("scale", "SELECT count(*), max(epoch) FROM flow_native_v1.attempt"),
+            LARGE_TASKS, expected, SCALE_BOUND_SECONDS,
+        )
+        require(journey.sql("scale", "SELECT count(*), max(epoch) FROM flow_native_v1.attempt")
+                .strip() == f"{LARGE_TASKS}|1", "postgres large graph: extra attempts")
+
+        counter = iter(range(100))
+        databases = {}
+
+        def storage(case):
+            if case not in databases:
+                databases[case] = f"budget_{next(counter)}"
+                journey.sql("postgres", f"CREATE DATABASE {databases[case]}")
+            return ["--postgres"]
+
+        def env_for(case):
+            return journey.flow_env(databases[case])
+
+        def inspect(case):
+            return journey.command("budget inspect", [journey.flow, "inspect", "--postgres"],
+                                   cwd=case, env=env_for(case))
+
+        def hold_row(case):
+            def hold():
+                journey.sql(databases[case],
+                            "BEGIN; SELECT 1 FROM flow_native_v1.attempt WHERE task = 'slow' "
+                            "FOR UPDATE; SELECT pg_sleep(4); COMMIT;")
+            return hold
+
+        budgets = root / "pg-budgets"
+        budgets.mkdir()
+        flow = journey.flow
+        measured["budgets"] = check_budget_outcomes_postgres(
+            budgets, flow, storage, env_for, inspect, hold_row)
+        # A copy of the stopped database shows the recorded budgets.
+        task_db = databases[budgets / "task-budget"]
+        journey.sql("postgres", f"CREATE DATABASE restored TEMPLATE {task_db}")
+        view = json.loads(journey.command(
+            "restored inspect", [flow, "inspect", "--postgres"], cwd=budgets,
+            env=journey.flow_env("restored")))
+        require(view["budgets"] == {"task_ms": 2_000, "exchange_ms": 1_000,
+                                    "staging_ms": 1_000},
+                f"copied PostgreSQL store lost its budgets: {view}")
+    return version, measured
+
+
+def check_budget_outcomes_postgres(cwd, flow, storage, env_for, inspect, hold_row):
+    measured = {}
+    for name, budgets, seconds, hold, marker, statuses in (
+        ("task-budget", {"task_ms": 2_000, "exchange_ms": 1_000, "staging_ms": 1_000}, 60,
+         None, "TASK_BUDGET_EXCEEDED", ("held",)),
+        ("exchange-budget", {"task_ms": 60_000, "exchange_ms": 1_000, "staging_ms": 1_000}, 20,
+         hold_row, "EXCHANGE_BUDGET_EXCEEDED", ("held", "pending")),
+    ):
+        case = cwd / name
+        case.mkdir()
+        source = case / "dag.py"
+        source.write_text(BUDGET_TASKS % (budgets, seconds), encoding="utf-8")
+        args = [flow, "run", source, *storage(case)]
+        code, out, err, elapsed = budget_run(args, case, env_for(case),
+                                             hold=hold(case) if hold else None)
+        require(code == 2 and held_report(out) and marker in err and elapsed < 60,
+                f"postgres {name}: exit {code} after {elapsed:.1f}s: {err}")
+        view = json.loads(inspect(case))
+        require(view["tasks"]["quick"]["status"] == "succeeded"
+                and view["tasks"]["slow"]["status"] in statuses
+                and view["budgets"] == budgets,
+                f"postgres {name}: unexpected retained state {view}")
+        measured[name] = round(elapsed, 1)
     return measured
 
 
@@ -500,4 +833,5 @@ def run(root, wheel):
     measured = {"deadlines": check_deadlines(root, deadline_installs)}
     measured["objects"] = check_objects(root, deadline_installs)
     measured["scale"] = check_scale(root, deadline_installs)
+    measured["budgets"] = check_sqlite_budgets(root, deadline_installs)
     return versions, measured

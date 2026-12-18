@@ -38,6 +38,14 @@ fn failed(fence: &Fence) -> Completion {
     }
 }
 
+/// Whether the store clock is still before `eligible_at_ms`. A before-delay
+/// observation is exact only if this still holds after it was taken: the
+/// delay is a real wall-clock bound, and a stalled host can legitimately
+/// reach it mid-check. Past it, the observation is inconclusive, not wrong.
+fn before_delay(store: &SqliteTaskStore, eligible_at_ms: i64) -> bool {
+    now(&store.conn).unwrap() < eligible_at_ms
+}
+
 fn eligible(store: &SqliteTaskStore, name: &str) -> i64 {
     let row = store
         .local_preview_snapshot()
@@ -331,7 +339,7 @@ fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work
     };
     store.complete_bundle(&b_success, &value).unwrap();
     assert_eq!(
-        store.ready(None, MAX_TASKS).unwrap().ready,
+        store.ready(None, READY_PAGE).unwrap().ready,
         std::slice::from_ref(&join.id)
     );
     assert!(store.local_preview_has_work().unwrap());
@@ -470,7 +478,7 @@ fn all_done_does_not_admit_from_retry_wait_hold_cancel_or_blocked_work() {
         }
         assert!(
             !store
-                .ready(None, MAX_TASKS)
+                .ready(None, READY_PAGE)
                 .unwrap()
                 .ready
                 .contains(&join.id),
@@ -551,7 +559,7 @@ fn ordinary_hooks_wait_for_all_parents_and_pin_each_accepted_receipt() {
         } else {
             store.complete(&parent_result).unwrap();
         }
-        assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
         for hook in [&success, &failure] {
             assert!(
                 store
@@ -572,7 +580,7 @@ fn ordinary_hooks_wait_for_all_parents_and_pin_each_accepted_receipt() {
             (&failure, &success)
         };
         assert_eq!(
-            store.ready(None, MAX_TASKS).unwrap().ready,
+            store.ready(None, READY_PAGE).unwrap().ready,
             std::slice::from_ref(&chosen.id)
         );
         assert!(
@@ -605,7 +613,7 @@ fn ordinary_hooks_wait_for_all_parents_and_pin_each_accepted_receipt() {
         store
             .verify_local_preview_rules(&plan, &rules, &deadlines, None)
             .unwrap();
-        assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
         for result in [parent_result, sibling_result, hook_result] {
             assert_eq!(
                 store.lookup(&result.commit).unwrap().unwrap().completion,
@@ -657,7 +665,7 @@ fn cancelling_a_scheduled_retry_retains_evidence_without_arming_it() {
         );
         thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
     assert!(
         store
             .claim(&task.id, &worker, MAX_LEASE_MS)
@@ -754,33 +762,46 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert_eq!(eligible(&store, "child"), deadline);
-    assert!(!store.local_preview_has_work().unwrap());
-    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
-    assert!(
-        store
-            .claim(&child.id, &worker, MAX_LEASE_MS)
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        store.recover_expired(&child.id).unwrap(),
-        Recovery::NotExpired
-    );
+    let has_work = store.local_preview_has_work().unwrap();
+    let ready = store.ready(None, READY_PAGE).unwrap().ready;
+    if before_delay(&store, deadline) {
+        assert!(!has_work);
+        assert!(ready.is_empty());
+    }
+    // An early claim is attempted only with a clear lead. If a stalled host
+    // still lets it reach eligibility, its admission is legitimate and simply
+    // takes the place of the contested claim below.
+    let mut early = None;
+    if now(&store.conn).unwrap() + 250 < deadline {
+        early = store.claim(&child.id, &worker, MAX_LEASE_MS).unwrap();
+        assert!(
+            early.is_none() || !before_delay(&store, deadline),
+            "the delay was not respected"
+        );
+    }
+    if early.is_none() {
+        assert_eq!(
+            store.recover_expired(&child.id).unwrap(),
+            Recovery::NotExpired
+        );
+    }
 
     let wait_until = Instant::now() + Duration::from_secs(5);
     while now(&store.conn).unwrap() < deadline {
         assert!(Instant::now() < wait_until);
         thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(
-        eligible(&store, "child"),
-        deadline,
-        "due does not mean claimed"
-    );
-    assert_eq!(
-        store.ready(None, MAX_TASKS).unwrap().ready,
-        std::slice::from_ref(&child.id)
-    );
+    if early.is_none() {
+        assert_eq!(
+            eligible(&store, "child"),
+            deadline,
+            "due does not mean claimed"
+        );
+        assert_eq!(
+            store.ready(None, READY_PAGE).unwrap().ready,
+            std::slice::from_ref(&child.id)
+        );
+    }
     let mut peer = SqliteTaskStore::open(&path).unwrap();
     let peer_worker = peer.register_worker("second").unwrap();
     let start = Barrier::new(2);
@@ -794,8 +815,15 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
         let a = store.claim(id, &worker, MAX_LEASE_MS).unwrap();
         (a, claimant.join().unwrap())
     });
-    assert_ne!(a.is_some(), b.is_some());
-    let second = a.or(b).unwrap();
+    // Exactly one admission across the early claim and both claimants.
+    assert_eq!(
+        [early.is_some(), a.is_some(), b.is_some()]
+            .into_iter()
+            .filter(|claimed| *claimed)
+            .count(),
+        1
+    );
+    let second = early.or(a).or(b).unwrap();
     assert_eq!(second.fence.epoch, 2);
     assert_eq!(second.predecessors, first.predecessors);
     assert!(store.record_preview_retry(&first.fence).unwrap());
@@ -808,7 +836,7 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
             .unwrap()
             .is_none()
     );
-    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
     assert!(!store.local_preview_has_work().unwrap());
     assert!(
         store
@@ -999,7 +1027,7 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
                 .unwrap()
                 .is_none()
         );
-        assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
         if index == 1 {
             store.deactivate().unwrap();
             // The second epoch must validate independently of the first.
@@ -1057,16 +1085,16 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
             thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(
-            store.ready(None, MAX_TASKS).unwrap().ready,
+            store.ready(None, READY_PAGE).unwrap().ready,
             std::slice::from_ref(&task.id)
         );
     }
     let last = claim(&mut store, &task, &worker);
     assert_eq!(last.fence.epoch, 4);
     assert!(!store.record_preview_retry(&last.fence).unwrap());
-    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
     store.complete(&failed(&last.fence)).unwrap();
-    assert_eq!(store.ready(None, MAX_TASKS).unwrap().ready, [join.id]);
+    assert_eq!(store.ready(None, READY_PAGE).unwrap().ready, [join.id]);
     assert!(
         fences
             .iter()

@@ -20,7 +20,7 @@ pub(super) const SCHEMA: &str = include_str!("keyed_children.sql");
 // original marker; a keyed file requires both this marker and the attachment.
 pub(super) const VERSION: i32 = (1 << 16) | FORMAT_VERSION;
 pub(super) const TASK_PREFIX: &str = "map-v1:";
-const MAX_ROWS: usize = local_preview::MAX_TASKS as usize - 1;
+const MAX_ROWS: usize = local_preview::ROUTE_TASKS as usize - 1;
 const KEY_BYTES: usize = 256;
 pub const MAX_KEYED_CHILD_BYTES: usize = 1024 * 1024;
 const LIMITS: Limits = Limits {
@@ -138,7 +138,7 @@ impl SqliteTaskStore {
             retry: None,
         };
         let (object_digest, object_bytes) =
-            ordinary_object::validate_request(&self.deployment, &[root], objects)?;
+            ordinary_object::validate_request(&self.deployment, &[root], objects, None)?;
         self.write(|tx, deployment| {
             local_preview::require_fresh(tx)?;
             super::ordinary_deferral::refuse_present(tx)?;
@@ -660,7 +660,7 @@ impl Source {
             .optional()?;
         let invocations: u32 = tx.query_row(
             "SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT ?1)",
-            [local_preview::MAX_TASKS + 1],
+            [local_preview::ROUTE_TASKS + 1],
             |row| row.get(0),
         )?;
         let Some((commit, digest, count)) = retained else {

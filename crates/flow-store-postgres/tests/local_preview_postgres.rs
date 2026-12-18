@@ -13,8 +13,8 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, PreviewRerunError, RUN, TaskSnapshot, TaskState, failed_outcome,
-    output_contract,
+    MAX_PLAN_TASKS, NAMESPACE, PreviewRerunError, READY_PAGE, RUN, TaskSnapshot, TaskState,
+    failed_outcome, output_contract,
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
@@ -439,7 +439,7 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
         Recovery::Ready
     );
     assert_eq!(
-        call(replacement.ready(None, MAX_TASKS)).ready,
+        call(replacement.ready(None, READY_PAGE)).ready,
         [retry_safe.id.clone()]
     );
 
@@ -689,6 +689,210 @@ fn owned_exchange_round_trips_and_format_reverification() {
         "{steady} {reverified} {again}"
     );
     assert_eq!(accepted(&mut admin), retained);
+}
+
+/// A cut taken while a checkpoint continuation waits deactivates, stages a
+/// passive identity, validates and activates under a fresh incarnation. The
+/// ended writer keeps its original fence as history; only a worker of the
+/// new incarnation claims the continuation, once. An absolute cutoff keeps
+/// the same waiting cut passive.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn waiting_checkpoint_cut_activates_and_refences_its_continuation() {
+    use std::collections::BTreeMap;
+
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_WAITING_CHECKPOINT").unwrap();
+    let mut admin = connect(&url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&url)));
+    let old = store.deployment().clone();
+    let [root, independent, child] = ["root", "independent", "child"].map(task);
+    let keys = [root.id.task.clone()];
+    let plan = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &independent,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: &keys,
+            retry: None,
+        },
+    ];
+    call(store.submit_local_preview_deferral_plan(&plan, &BTreeMap::new(), &root.id));
+    let original = call(store.register_worker("original"));
+    let writer = call(store.claim(&root.id, &original, 60_000))
+        .unwrap()
+        .fence;
+    let side = call(store.claim(&independent.id, &original, 60_000)).unwrap();
+    succeed(&mut store, side, ReturnValue::Bool(false));
+    let ack = call(store.defer_ordinary_preview(&writer, 1_500, CHECKPOINT));
+    assert_eq!(ack.writer, writer);
+
+    // The waiting cut has status, fences and stages a passive identity.
+    assert_eq!(
+        call(PostgresTasks::local_preview_recovery_status(&mut admin)),
+        (old.clone(), true)
+    );
+    assert_eq!(
+        call(PostgresTasks::deactivate_local_preview(
+            &mut admin,
+            &old.incarnation
+        )),
+        old
+    );
+    let staged = call(PostgresTasks::stage_local_preview_copy(
+        &mut admin,
+        &old.incarnation,
+        None,
+    ));
+    assert_ne!(staged.incarnation, old.incarnation);
+    assert_eq!(
+        call(PostgresTasks::validate_local_preview_restore(
+            &mut admin,
+            &staged.incarnation,
+            None
+        )),
+        staged
+    );
+    assert!(
+        PostgresTasks::activate_local_preview_restore(&mut admin, &old.incarnation, None).is_err()
+    );
+    let active = call(PostgresTasks::activate_local_preview_restore(
+        &mut admin,
+        &staged.incarnation,
+        None,
+    ));
+    assert!(active != old && active != staged);
+    assert!(matches!(
+        store.claim_deferred_ordinary_preview(&root.id, &original, 60_000),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+
+    let mut copy = call(PostgresTasks::open_local_preview(connect(&url)));
+    assert_eq!(copy.deployment(), &active);
+    // The writer's own fence and the original worker are history only.
+    assert!(matches!(
+        copy.defer_ordinary_preview(&writer, 1_500, CHECKPOINT),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        copy.claim_deferred_ordinary_preview(&root.id, &original, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let fresh = call(copy.register_worker("fresh"));
+    let stop = std::time::Instant::now() + Duration::from_secs(10);
+    let (continued, bytes) = loop {
+        if let Some(claimed) = call(copy.claim_deferred_ordinary_preview(&root.id, &fresh, 60_000))
+        {
+            break claimed;
+        }
+        assert!(std::time::Instant::now() < stop, "continuation never due");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(bytes, CHECKPOINT);
+    assert_eq!(continued.fence.epoch, 2);
+    assert_eq!(continued.fence.deployment, active);
+    assert_ne!(continued.fence.attempt, writer.attempt);
+    succeed(&mut copy, continued, ReturnValue::Integer(42));
+    assert!(call(copy.claim_deferred_ordinary_preview(&root.id, &fresh, 60_000)).is_none());
+    let dependent = call(copy.claim(&child.id, &fresh, 60_000)).unwrap();
+    succeed(&mut copy, dependent, ReturnValue::Bool(false));
+    let attributed: Vec<(i64, String)> = admin
+        .query(
+            "SELECT a.epoch, w.deployment FROM flow_native_v1.attempt a
+             JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+             WHERE a.task = 'root' ORDER BY a.epoch",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        attributed,
+        [
+            (1, old.incarnation.clone()),
+            (2, active.incarnation.clone())
+        ]
+    );
+
+    // The settled multi-incarnation cut is fenced and activated again.
+    assert_eq!(
+        call(PostgresTasks::deactivate_local_preview(
+            &mut admin,
+            &active.incarnation
+        )),
+        active
+    );
+    assert_eq!(
+        call(PostgresTasks::validate_local_preview_restore(
+            &mut admin,
+            &active.incarnation,
+            None
+        )),
+        active
+    );
+    let again = call(PostgresTasks::activate_local_preview_restore(
+        &mut admin,
+        &active.incarnation,
+        None,
+    ));
+    assert!(again != active && again != staged && again != old);
+    let reopened = call(PostgresTasks::open_local_preview(connect(&url)));
+    assert!(matches!(
+        state(&call(reopened.local_preview_snapshot()), "root"),
+        TaskState::Succeeded { .. }
+    ));
+    let attempts: i64 = admin
+        .query_one("SELECT count(*) FROM flow_native_v1.attempt", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(attempts, 4);
+
+    // An absolute cutoff keeps a waiting cut passive.
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_WAITING_CHECKPOINT_CUTOFF").unwrap();
+    let mut admin = connect(&url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&url)));
+    let old = store.deployment().clone();
+    let cutoff: i64 = admin
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 60000",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    call(store.submit_local_preview_deferral_plan(
+        &plan,
+        &BTreeMap::from([("root".into(), cutoff)]),
+        &root.id,
+    ));
+    let worker = call(store.register_worker("original"));
+    let writer = call(store.claim(&root.id, &worker, 60_000)).unwrap().fence;
+    call(store.defer_ordinary_preview(&writer, 1_500, CHECKPOINT));
+    call(PostgresTasks::deactivate_local_preview(
+        &mut admin,
+        &old.incarnation,
+    ));
+    call(PostgresTasks::validate_local_preview_restore(
+        &mut admin,
+        &old.incarnation,
+        None,
+    ));
+    assert!(matches!(
+        PostgresTasks::activate_local_preview_restore(&mut admin, &old.incarnation, None),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert_eq!(
+        call(PostgresTasks::local_preview_recovery_status(&mut admin)),
+        (old, false)
+    );
 }
 
 #[test]
@@ -1340,7 +1544,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
 
     // Model expiry between the runner's recovery scan and exit check without
     // depending on the wall clock or scheduler to hit the window.
-    assert!(call(first.expired(MAX_TASKS)).is_empty());
+    assert!(call(first.expired(READY_PAGE)).is_empty());
     admin
         .execute(
             "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE task = 'lost'",
@@ -1361,7 +1565,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         .unwrap()
         .get(0);
     assert_eq!(retained_state, "active");
-    assert_eq!(call(first.expired(MAX_TASKS)), vec![lost.id.clone()]);
+    assert_eq!(call(first.expired(READY_PAGE)), vec![lost.id.clone()]);
     assert_eq!(call(first.recover_expired(&lost.id)), Recovery::Held);
     assert!(call(first.claim(&lost.id, &one, 60_000)).is_none());
     assert!(!call(read.local_preview_has_work()));
@@ -1451,10 +1655,20 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         assert!(!call(read.local_preview_has_work()));
     }
 
+    // Past the whole-plan ceiling, a source-free read refuses rather than
+    // truncating. One submitted row is copied in bulk past the ceiling.
     let mut writer = call(PostgresTasks::open_local_preview(connect(url)));
-    for extra in 0..=MAX_TASKS - 5 {
-        call(writer.submit(&task(&format!("extra_{extra}"))));
-    }
+    call(writer.submit(&task("extra_0")));
+    admin
+        .execute(
+            "INSERT INTO flow_native_v1.invocation
+             SELECT (jsonb_populate_record(NULL::flow_native_v1.invocation,
+                     to_jsonb(i) || jsonb_build_object('task', 'bulk_' || g))).*
+             FROM flow_native_v1.invocation i, pg_catalog.generate_series(1, $1) g
+             WHERE i.task = 'extra_0'",
+            &[&i32::try_from(MAX_PLAN_TASKS).unwrap()],
+        )
+        .unwrap();
     assert!(matches!(
         read.local_preview_snapshot(),
         Err(Error::Invariant)
@@ -3096,5 +3310,491 @@ fn preview_once_scopes_hold_on_loss_without_repeat() {
     assert!(matches!(
         PostgresTasks::validate_restore(&mut admin, &deployment),
         Err(Error::Invariant)
+    ));
+}
+
+#[cfg(target_os = "linux")]
+fn checkpoint_reentry_plan(url: &str) -> (PostgresTasks, Client, String, Invocation, Invocation) {
+    use std::collections::BTreeMap;
+
+    let admin = connect(url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let worker = call(store.register_worker("slot"));
+    let mut root = task("root");
+    root.loss_policy = LossPolicy::RetrySafe;
+    let child = task("child");
+    let parents = [root.id.task.clone()];
+    let submissions = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: &parents,
+            retry: None,
+        },
+    ];
+    // Only the checkpoint root may declare RetrySafe, and not with a cutoff.
+    let mut unsafe_child = child.clone();
+    unsafe_child.loss_policy = LossPolicy::RetrySafe;
+    assert!(
+        store
+            .submit_local_preview_deferral_plan(
+                &[
+                    submissions[0],
+                    PreviewSubmission {
+                        invocation: &unsafe_child,
+                        predecessors: &parents,
+                        retry: None,
+                    },
+                ],
+                &BTreeMap::new(),
+                &root.id,
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .submit_local_preview_deferral_plan(
+                &submissions,
+                &BTreeMap::from([("root".into(), i64::MAX / 2)]),
+                &root.id,
+            )
+            .is_err()
+    );
+    call(store.submit_local_preview_deferral_plan(&submissions, &BTreeMap::new(), &root.id));
+    (store, admin, worker, root, child)
+}
+
+#[cfg(target_os = "linux")]
+fn root_attempts(admin: &mut Client) -> Vec<(i64, String)> {
+    admin
+        .query(
+            "SELECT epoch, state FROM flow_native_v1.attempt WHERE task = 'root' ORDER BY epoch",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn checkpoint_root_reenters_after_lost_continuation() {
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_CHECKPOINT_REENTRY").unwrap();
+    let (mut store, mut admin, worker, root, child) = checkpoint_reentry_plan(&url);
+    let first = call(store.claim(&root.id, &worker, 60_000)).unwrap();
+    let ack = call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT));
+    thread::sleep(Duration::from_millis(10));
+    let mut lost = Vec::new();
+    for epoch in 2..=3 {
+        let (admitted, bytes) =
+            call(store.claim_deferred_ordinary_preview(&root.id, &worker, 1)).unwrap();
+        assert_eq!(
+            (admitted.fence.epoch, bytes.as_slice()),
+            (epoch, CHECKPOINT)
+        );
+        thread::sleep(Duration::from_millis(10));
+        // Never a cold start through the ordinary route.
+        assert!(call(store.claim(&root.id, &worker, 60_000)).is_none());
+        assert_eq!(call(store.recover_expired(&root.id)), Recovery::Ready);
+        assert!(matches!(
+            state(&call(store.local_preview_snapshot()), "root"),
+            TaskState::Deferred { eligible_at_ms } if *eligible_at_ms == admitted.lease_until_ms
+        ));
+        assert!(!call(store.ready(None, 64)).ready.contains(&root.id));
+        assert!(call(store.claim(&root.id, &worker, 60_000)).is_none());
+        // The fenced attempt can never publish or renew.
+        assert!(matches!(
+            store.renew(&admitted.fence, 60_000),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+        assert!(
+            store
+                .complete(&Completion {
+                    fence: admitted.fence.clone(),
+                    commit: format!("late-{epoch}"),
+                    status: OutcomeStatus::Failed,
+                    outcome: failed_outcome(),
+                })
+                .is_err()
+        );
+        lost.push(admitted.fence);
+    }
+    let (reentered, bytes) =
+        call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).unwrap();
+    assert_eq!((reentered.fence.epoch, bytes.as_slice()), (4, CHECKPOINT));
+    assert!(call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).is_none());
+    succeed(&mut store, reentered, ReturnValue::Integer(14));
+    for fence in &lost {
+        assert!(
+            store
+                .complete(&Completion {
+                    fence: fence.clone(),
+                    commit: "late-after".into(),
+                    status: OutcomeStatus::Failed,
+                    outcome: failed_outcome(),
+                })
+                .is_err()
+        );
+    }
+    assert_eq!(
+        root_attempts(&mut admin),
+        [
+            (1, "deferred".into()),
+            (2, "expired".into()),
+            (3, "expired".into()),
+            (4, "complete".into())
+        ]
+    );
+    let accepted: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.acceptance WHERE task = 'root'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(accepted, 1);
+    let deferral: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.ordinary_deferral WHERE checkpoint = $1",
+            &[&CHECKPOINT],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(deferral, 1);
+    assert_eq!(
+        call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT)),
+        ack
+    );
+    let dependent = call(store.claim(&child.id, &worker, 60_000)).unwrap();
+    assert_eq!(dependent.predecessors[0].task, "root");
+    let reopened = call(PostgresTasks::open_local_preview(connect(&url)));
+    assert!(matches!(
+        state(&call(reopened.local_preview_snapshot()), "root"),
+        TaskState::Succeeded { .. }
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires fresh disposable PostgreSQL databases"]
+fn checkpoint_reentry_holds_first_segment_and_last_epoch() {
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    // A first segment has no committed checkpoint: it is held.
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_CHECKPOINT_FIRST").unwrap();
+    let (mut store, mut admin, worker, root, _) = checkpoint_reentry_plan(&url);
+    call(store.claim(&root.id, &worker, 1)).unwrap();
+    thread::sleep(Duration::from_millis(10));
+    assert_eq!(call(store.recover_expired(&root.id)), Recovery::Held);
+    assert_eq!(root_attempts(&mut admin), [(1, "held".into())]);
+    assert!(matches!(
+        state(&call(store.local_preview_snapshot()), "root"),
+        TaskState::Held
+    ));
+    assert!(call(store.claim(&root.id, &worker, 60_000)).is_none());
+    assert!(call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).is_none());
+
+    // The last permitted re-entry is held for an operator.
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_CHECKPOINT_CEILING").unwrap();
+    let (mut store, mut admin, worker, root, _) = checkpoint_reentry_plan(&url);
+    let first = call(store.claim(&root.id, &worker, 60_000)).unwrap();
+    call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT));
+    thread::sleep(Duration::from_millis(10));
+    for epoch in 2..=4 {
+        let (admitted, _) =
+            call(store.claim_deferred_ordinary_preview(&root.id, &worker, 1)).unwrap();
+        assert_eq!(admitted.fence.epoch, epoch);
+        thread::sleep(Duration::from_millis(10));
+        let expected = if epoch < 4 {
+            Recovery::Ready
+        } else {
+            Recovery::Held
+        };
+        assert_eq!(call(store.recover_expired(&root.id)), expected);
+    }
+    assert!(matches!(
+        state(&call(store.local_preview_snapshot()), "root"),
+        TaskState::Held
+    ));
+    assert!(call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).is_none());
+    assert_eq!(
+        root_attempts(&mut admin),
+        [
+            (1, "deferred".into()),
+            (2, "expired".into()),
+            (3, "expired".into()),
+            (4, "held".into())
+        ]
+    );
+    assert!(matches!(
+        call(store.cancel(&root.id)),
+        Cancellation::HeldForRecovery
+    ));
+}
+
+/// A plan at the documented default limit on PostgreSQL: one whole-plan
+/// submission, paged readiness with at most one page per poll, a linear
+/// number of polls for a reverse-named chain, exact verification and
+/// source-free inspection, and recorded plan budgets.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn local_preview_ten_thousand_task_plan_pages_and_records_budgets() {
+    use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, PreviewBudgets};
+    use std::time::Instant;
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_SCALE").expect("fresh fixture");
+    let total = DEFAULT_PLAN_TASKS;
+    // Root, fan, reverse-named chain behind the fan, joins at 64 upstreams.
+    let chain = total / 5;
+    let joins = 8;
+    let fan = total - 1 - chain - joins;
+    let mut plan: Vec<(String, Vec<String>)> = vec![("r".into(), vec![])];
+    for i in 0..fan {
+        plan.push((format!("f{i:06}"), vec!["r".into()]));
+    }
+    let mut previous = "r".to_string();
+    for i in (0..chain).rev() {
+        let name = format!("c{i:06}");
+        plan.push((name.clone(), vec![previous]));
+        previous = name;
+    }
+    for j in 0..joins {
+        let mut predecessors: Vec<String> =
+            (j * 64..j * 64 + 63).map(|i| format!("f{i:06}")).collect();
+        predecessors.push(previous.clone());
+        predecessors.sort();
+        plan.push((format!("j{j:02}"), predecessors));
+    }
+    let invocations: Vec<_> = plan.iter().map(|(name, _)| task(name)).collect();
+    let submissions: Vec<_> = invocations
+        .iter()
+        .zip(&plan)
+        .map(|(invocation, (_, predecessors))| PreviewSubmission {
+            invocation,
+            predecessors,
+            retry: None,
+        })
+        .collect();
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let started = Instant::now();
+    call(store.submit_local_preview_plan(&submissions));
+    let submit = started.elapsed();
+    let worker = call(store.register_worker("scale"));
+
+    let started = Instant::now();
+    let (mut after, mut done, mut polls, mut ran) = (None::<InvocationId>, 0, 0, false);
+    while done < total {
+        let page = call(store.ready(after.as_ref(), READY_PAGE));
+        polls += 1;
+        assert!(page.scanned <= READY_PAGE && page.ready.len() <= READY_PAGE as usize);
+        if let Some(id) = page.ready.first() {
+            let admitted = call(store.claim(id, &worker, 600_000)).unwrap();
+            succeed(&mut store, admitted, ReturnValue::Integer(1));
+            done += 1;
+            ran = true;
+            continue;
+        }
+        after = page.next;
+        if after.is_none() {
+            assert!(std::mem::take(&mut ran), "a sweep found no ready work");
+        }
+    }
+    let run = started.elapsed();
+    assert!(polls < 4 * total, "polls {polls} show a quadratic sweep");
+    assert!(!call(store.local_preview_has_work()));
+    call(store.verify_local_preview_plan(&submissions));
+    let started = Instant::now();
+    let snapshot = call(store.local_preview_snapshot());
+    let inspect = started.elapsed();
+    assert_eq!(snapshot.len(), total);
+    assert!(
+        snapshot
+            .iter()
+            .all(|row| matches!(row.state, TaskState::Succeeded { .. }))
+    );
+
+    // Budgets: recorded once beside the plan, replayed exactly, immutable.
+    let revision = &invocations[0].id.revision;
+    let budgets = PreviewBudgets {
+        task_ms: 120_000,
+        exchange_ms: 2_000,
+        staging_ms: 5_000,
+    };
+    assert_eq!(call(store.local_preview_budgets()), None);
+    call(store.record_local_preview_budgets(revision, budgets));
+    call(store.record_local_preview_budgets(revision, budgets));
+    assert!(matches!(
+        store.record_local_preview_budgets(
+            revision,
+            PreviewBudgets {
+                task_ms: 1_000,
+                ..budgets
+            }
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let view = call(PostgresTasks::inspect_local_preview(&mut connect(url)));
+    assert_eq!(view.budgets, Some(budgets));
+    assert!(
+        connect(url)
+            .execute(
+                "UPDATE flow_native_v1.local_preview_v1 SET task_budget_ms = 2000",
+                &[]
+            )
+            .is_err()
+    );
+    eprintln!(
+        "scale postgres: tasks={total} submit={submit:?} run={run:?} polls={polls} inspect={inspect:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn fence_stage_validate_activate(admin: &mut Client, old: &Deployment) -> Deployment {
+    assert_eq!(
+        call(PostgresTasks::deactivate_local_preview(
+            admin,
+            &old.incarnation
+        )),
+        *old
+    );
+    let staged = call(PostgresTasks::stage_local_preview_copy(
+        admin,
+        &old.incarnation,
+        None,
+    ));
+    assert_ne!(staged.incarnation, old.incarnation);
+    assert_eq!(
+        call(PostgresTasks::validate_local_preview_restore(
+            admin,
+            &staged.incarnation,
+            None
+        )),
+        staged
+    );
+    let active = call(PostgresTasks::activate_local_preview_restore(
+        admin,
+        &staged.incarnation,
+        None,
+    ));
+    assert!(active != *old && active != staged);
+    active
+}
+
+#[cfg(target_os = "linux")]
+fn root_attempt_owners(admin: &mut Client) -> Vec<(i64, String, String)> {
+    admin
+        .query(
+            "SELECT a.epoch, a.state, w.deployment FROM flow_native_v1.attempt a
+             JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+             WHERE a.task = 'root' ORDER BY a.epoch",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect()
+}
+
+/// Re-entered checkpoint histories restore: a settled one whose middle
+/// continuation expired, and one waiting to re-enter after a lost
+/// continuation. Activation re-fences the re-entry under the new
+/// incarnation; neither the writer nor the lost fence regains authority.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires fresh disposable PostgreSQL databases"]
+fn reentered_checkpoint_cuts_restore_and_activate() {
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    // Settled: deferred, expired, complete.
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_REENTRY_SETTLED_RESTORE").unwrap();
+    let (mut store, mut admin, worker, root, child) = checkpoint_reentry_plan(&url);
+    let old = store.deployment().clone();
+    let first = call(store.claim(&root.id, &worker, 60_000)).unwrap();
+    call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT));
+    thread::sleep(Duration::from_millis(10));
+    call(store.claim_deferred_ordinary_preview(&root.id, &worker, 1)).unwrap();
+    thread::sleep(Duration::from_millis(10));
+    assert_eq!(call(store.recover_expired(&root.id)), Recovery::Ready);
+    let (reentered, _) =
+        call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000)).unwrap();
+    assert_eq!(reentered.fence.epoch, 3);
+    succeed(&mut store, reentered, ReturnValue::Integer(14));
+    let dependent = call(store.claim(&child.id, &worker, 60_000)).unwrap();
+    succeed(&mut store, dependent, ReturnValue::Integer(15));
+    let active = fence_stage_validate_activate(&mut admin, &old);
+    let copy = call(PostgresTasks::open_local_preview(connect(&url)));
+    assert_eq!(copy.deployment(), &active);
+    assert!(matches!(
+        state(&call(copy.local_preview_snapshot()), "root"),
+        TaskState::Succeeded { .. }
+    ));
+    assert_eq!(
+        root_attempt_owners(&mut admin),
+        [
+            (1, "deferred".into(), old.incarnation.clone()),
+            (2, "expired".into(), old.incarnation.clone()),
+            (3, "complete".into(), old.incarnation.clone()),
+        ]
+    );
+    drop((store, copy));
+
+    // Waiting to re-enter after the first continuation was lost.
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_REENTRY_WAITING_RESTORE").unwrap();
+    let (mut store, mut admin, worker, root, child) = checkpoint_reentry_plan(&url);
+    let old = store.deployment().clone();
+    let first = call(store.claim(&root.id, &worker, 60_000)).unwrap();
+    call(store.defer_ordinary_preview(&first.fence, 1, CHECKPOINT));
+    thread::sleep(Duration::from_millis(10));
+    let (lost, _) = call(store.claim_deferred_ordinary_preview(&root.id, &worker, 1)).unwrap();
+    thread::sleep(Duration::from_millis(10));
+    assert_eq!(call(store.recover_expired(&root.id)), Recovery::Ready);
+    let active = fence_stage_validate_activate(&mut admin, &old);
+    let mut copy = call(PostgresTasks::open_local_preview(connect(&url)));
+    assert!(matches!(
+        state(&call(copy.local_preview_snapshot()), "root"),
+        TaskState::Deferred { eligible_at_ms } if *eligible_at_ms == lost.lease_until_ms
+    ));
+    // No earlier fence or worker regains authority on the activated cut.
+    assert!(
+        copy.complete(&Completion {
+            fence: lost.fence.clone(),
+            commit: "late".into(),
+            status: OutcomeStatus::Failed,
+            outcome: failed_outcome(),
+        })
+        .is_err()
+    );
+    assert!(matches!(
+        copy.defer_ordinary_preview(&first.fence, 1, CHECKPOINT),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        copy.claim_deferred_ordinary_preview(&root.id, &worker, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let fresh = call(copy.register_worker("fresh"));
+    let (next, bytes) =
+        call(copy.claim_deferred_ordinary_preview(&root.id, &fresh, 60_000)).unwrap();
+    assert_eq!((next.fence.epoch, bytes.as_slice()), (3, CHECKPOINT));
+    assert_eq!(next.fence.deployment, active);
+    succeed(&mut copy, next, ReturnValue::Integer(14));
+    assert!(call(copy.claim_deferred_ordinary_preview(&root.id, &fresh, 60_000)).is_none());
+    let dependent = call(copy.claim(&child.id, &fresh, 60_000)).unwrap();
+    succeed(&mut copy, dependent, ReturnValue::Integer(15));
+    assert_eq!(
+        root_attempt_owners(&mut admin),
+        [
+            (1, "deferred".into(), old.incarnation.clone()),
+            (2, "expired".into(), old.incarnation.clone()),
+            (3, "complete".into(), active.incarnation.clone()),
+        ]
+    );
+    assert!(matches!(
+        store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000),
+        Err(Error::Rejected(Rejection::Inactive))
     ));
 }

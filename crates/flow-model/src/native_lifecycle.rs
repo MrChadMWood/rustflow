@@ -175,8 +175,8 @@ const AUTH_SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
 
 /// The bounded failure-message rule for D5 (no logs, no tracebacks).
 ///
-/// 1. The class is kept only as a dotted identifier of at most 128 bytes,
-///    otherwise `Error`. The message is cut to `MAX_FAILURE_INPUT_BYTES`.
+/// 1. The class is kept only as a dotted identifier of at most 128 bytes
+///    with no credential-shaped run (see step 3), otherwise `Error`. The message is cut to `MAX_FAILURE_INPUT_BYTES`.
 /// 2. Control, line-break and invisible formatting characters become spaces,
 ///    runs of whitespace collapse, and the ends are trimmed. A multi-line
 ///    traceback therefore cannot survive as structure.
@@ -193,14 +193,16 @@ const AUTH_SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
 /// 4. The result is `Class: message`, cut on a character boundary to
 ///    `MAX_FAILURE_MESSAGE_BYTES` with a ` [truncated]` marker.
 ///
-/// The worker additionally masks literal values of its own secret-named
-/// environment variables before sending text. The rule is idempotent.
+/// The worker sends only the exception class and `str(exc)`, never a
+/// traceback, source, path or output stream. The rule is idempotent.
 pub fn redact_failure(class: &str, message: &str) -> String {
     let class = if !class.is_empty()
         && class.len() <= 128
         && class
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        // A dynamically created class can be named after a credential.
+        && redact_tokens(class) == class
     {
         class
     } else {
@@ -516,6 +518,15 @@ mod tests {
             "ValueError: bad value 3"
         );
         assert_eq!(redact_failure("<lambda>", "x"), "Error: x");
+        // A class named after a credential is not kept.
+        for class in [
+            "G1KEY7c4e9a2f1b8d6e3a5c0f9b2d4e7a1c8f3b6",
+            "pkg.AKIAIOSFODNN7EXAMPLE",
+        ] {
+            let text = redact_failure(class, "x");
+            assert_eq!(text, "Error: x");
+            assert_eq!(redact_failure("Error", &text["Error: ".len()..]), text);
+        }
     }
 
     #[test]

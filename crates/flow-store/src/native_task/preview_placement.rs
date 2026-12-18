@@ -5,12 +5,15 @@ use super::{
     local_preview::{NAMESPACE, OrdinaryInputBindings, TaskSnapshot, output_contract},
     ordinary_inputs::StockNamed,
     preview_rerun_target::read_link,
-    preview_retry::{validate_request, verify_pins},
+    preview_retry::{validate_checkpoint_request, validate_request, verify_pins},
     *,
 };
 use flow_model::{
     ordinary_object::ObjectPlan,
-    preview_submission::{PreviewSubmission, validate_named_preview_plan, validate_preview_plan},
+    preview_submission::{
+        PreviewSubmission, validate_checkpoint_preview_plan, validate_named_preview_plan,
+        validate_preview_plan,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -116,7 +119,7 @@ impl SqliteTaskStore {
         objects: &ObjectPlan,
         consumer: Option<&InvocationId>,
     ) -> Result<Vec<TaskSnapshot>> {
-        let pins = object_pins(&self.deployment, tasks, objects, None)?;
+        let pins = object_pins(&self.deployment, tasks, objects, None, consumer)?;
         let placements = encode_bindings(tasks, bindings)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
@@ -144,7 +147,7 @@ impl SqliteTaskStore {
         objects: &ObjectPlan,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(i64, BTreeMap<String, String>)> {
-        let pins = object_pins(&self.deployment, tasks, objects, inputs)?;
+        let pins = object_pins(&self.deployment, tasks, objects, inputs, None)?;
         self.configure_preview(
             tasks,
             bindings,
@@ -179,7 +182,13 @@ impl SqliteTaskStore {
                     .iter()
                     .any(|task| &task.invocation.id == consumer && task.retry.is_none()),
         )?;
-        let pins = object_pins(&self.deployment, tasks, objects, Some(bindings_by_task))?;
+        let pins = object_pins(
+            &self.deployment,
+            tasks,
+            objects,
+            Some(bindings_by_task),
+            Some(consumer),
+        )?;
         self.configure_preview(
             tasks,
             bindings,
@@ -249,6 +258,8 @@ impl SqliteTaskStore {
         };
         if let Some(((producer, _, _), _)) = &named {
             validate_named_preview_plan(tasks, producer)?;
+        } else if let Some(root) = root {
+            validate_checkpoint_preview_plan(tasks, root)?;
         } else {
             validate_preview_plan(tasks)?;
         }
@@ -266,7 +277,11 @@ impl SqliteTaskStore {
         if objects.is_none() && named.is_none() {
             let contract = output_contract();
             for task in tasks {
-                validate_request(&self.deployment, task.invocation, task.retry)?;
+                if root == Some(&task.invocation.id) {
+                    validate_checkpoint_request(&self.deployment, task.invocation, task.retry)?;
+                } else {
+                    validate_request(&self.deployment, task.invocation, task.retry)?;
+                }
                 require(task.invocation.output_contract == contract)?;
             }
         }
@@ -340,17 +355,21 @@ impl SqliteTaskStore {
                     plan.pin(tx)?;
                     Self::read_local_preview(tx)?;
                 }
-                if let Some((pins, _)) = objects {
-                    super::ordinary_inputs::pin(tx, graph_revision, pins.inputs)?;
-                }
                 if let Some(root) = root {
                     if !super::ordinary_deferral::enabled(tx)? {
                         return Err(CommandError::Format);
                     }
+                    // Bind the root first: its RetrySafe declaration permits
+                    // only checkpoint re-entry and does not close input pins.
                     tx.execute(
                         "INSERT INTO placed_deferral_root VALUES (1, ?1, ?2, ?3)",
                         params![root.run, root.revision, root.task],
                     )?;
+                }
+                if let Some((pins, _)) = objects {
+                    super::ordinary_inputs::pin(tx, graph_revision, pins.inputs)?;
+                }
+                if let Some(root) = root {
                     Self::read_preview(tx, Some((deployment, Some(root))), now(tx)?)?;
                 }
             }
@@ -381,8 +400,10 @@ fn object_pins<'a>(
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
     inputs: Option<&'a OrdinaryInputBindings>,
+    checkpoint_root: Option<&InvocationId>,
 ) -> Result<ObjectPins<'a>> {
-    let (digest, bytes) = ordinary_object::validate_request(deployment, tasks, objects)?;
+    let (digest, bytes) =
+        ordinary_object::validate_request(deployment, tasks, objects, checkpoint_root)?;
     Ok(ObjectPins {
         digest,
         bytes,

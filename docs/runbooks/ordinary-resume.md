@@ -169,7 +169,9 @@ Python example releases the dependent with value `43`.
 The corresponding SDK calls are `flow_sdk.local.run`, `inspect`, and `resume`.
 
 Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 ms.
-Only the first dispatch may defer. SQLite classified retries after deferral
+Only the first dispatch may defer. A lost continuation is held by default;
+to [re-enter the committed checkpoint](#re-enter-a-checkpoint-after-losing-its-continuation)
+instead, declare `loss_policy="retry_safe"` on the checkpoint root. SQLite classified retries after deferral
 keep the same checkpoint and use their own eligibility times. The dedicated
 PostgreSQL checkpoint route requires a scalar DAG without classified retry
 or RetrySafe, typed configuration, or an artifact store. Cancellation can
@@ -185,9 +187,10 @@ original placement revision. A due continuation needs a fresh native attempt
 under the currently accepted placement policy. Uncertain loss holds the
 continuation. On SQLite, deferral does not charge the one fixed retry available
 on the configured route. Absolute `deadline_at_ms` and extended retry remain
-unconfigured-only for scalar tasks. A run with its one continuation accepted
-and all other work settled can be [copied for passive inspection](ordinary-recovery.md#passive-copy-of-a-settled-scalar-checkpoint).
-Waiting, live, held and incomplete checkpoint histories do not qualify.
+unconfigured-only for scalar tasks. A run whose continuation is accepted or
+still waiting, with all other work settled or queued, can be
+[copied and, without an absolute cutoff, activated](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
+Live, held, cancelled and incomplete checkpoint histories do not qualify.
 
 If the SQLite run report was lost, use `flow inspect --db ...` to check
 the retained status before choosing what to do next. A `deferred` result
@@ -202,6 +205,39 @@ inconclusive and cannot authorize replay: an unresolved attempt holds on
 expiry, while a confirmed checkpoint grants no dispatch without a new due
 claim by a currently eligible worker.
 
+### Re-enter a checkpoint after losing its continuation
+
+By default, an expired continuation is held for an operator; it never starts
+the task from the beginning. If the code after the checkpoint is safe to run
+again from the same checkpoint, declare it on the root:
+
+```python
+@task(deferral="checkpoint_v1", loss_policy="retry_safe")
+def poll(*, checkpoint):
+    ...
+```
+
+After a continuation's lease expires, the next resume fences the lost attempt
+as `expired` and re-enters the same committed checkpoint bytes, and any
+decoded object inputs from their original receipts, on a new epoch and fence.
+This route is for Python-authored tasks. The lost
+attempt can no longer renew, defer or publish, and the task is accepted at most
+once. Expiry does not stop the old process or undo its effects.
+
+This contract covers only the continuation. A first segment lost before it
+committed a checkpoint stays held. At most two re-entries follow the first
+continuation (epoch 4); a later loss is held. The declaration cannot be
+combined with `retry` or `deadline_at_ms`, and no other task in the plan may
+declare `loss_policy`. It is supported on SQLite with
+[configured placement](ordinary-placement.md#activate-placement), for a scalar
+root or a configured custom-object checkpoint consumer, and on a scalar
+dedicated PostgreSQL root. Each configured object re-entry needs a
+replacement placement revision. Unconfigured SQLite checkpoints and
+PostgreSQL object checkpoints refuse the declaration. A scalar history with
+re-entered continuations can be
+[copied, validated and activated](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
+like any other checkpoint cut, on both stores.
+
 ## Verify the exact wheel
 
 From the matching checkout, pass the composed wheel from outside the checkout:
@@ -211,6 +247,7 @@ python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --placed
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --yaml --placed
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --reentry
 ```
 
 Both invocations install offline in fresh venvs and run outside the checkout.

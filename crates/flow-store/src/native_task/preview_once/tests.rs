@@ -8,6 +8,11 @@ use flow_model::{
 };
 use std::{thread, time::Duration};
 
+/// A lease that must outlive the work under test. Leases are wall-clock
+/// bounds; only claims meant to be lost use a short lease and then sleep past
+/// it, which stays deterministic on a loaded host.
+const LIVE_LEASE_MS: u32 = flow_model::native_task::MAX_LEASE_MS;
+
 fn invocation(revision: &str, task: &str) -> Invocation {
     let revision = blob_digest(revision.as_bytes());
     Invocation {
@@ -175,9 +180,12 @@ fn lost_once_scope_is_held_and_never_dispatched_again_while_independent_scopes_r
     );
 
     let worker = store.register_worker("worker").unwrap();
-    let ready = store.ready(None, MAX_TASKS).unwrap().ready;
+    let ready = store.ready(None, READY_PAGE).unwrap().ready;
     assert!(ready.contains(&seed.id) && ready.contains(&other.id) && !ready.contains(&held.id));
-    let first = store.claim(&seed.id, &worker, 50).unwrap().unwrap();
+    let first = store
+        .claim(&seed.id, &worker, LIVE_LEASE_MS)
+        .unwrap()
+        .unwrap();
     success(&mut store, &first.fence);
     let admitted = store.claim(&held.id, &worker, 50).unwrap().unwrap();
     assert_eq!(admitted.fence.epoch, 1);
@@ -187,7 +195,7 @@ fn lost_once_scope_is_held_and_never_dispatched_again_while_independent_scopes_r
     assert_eq!(state(&store, "protected"), "held");
     assert!(
         !store
-            .ready(None, MAX_TASKS)
+            .ready(None, READY_PAGE)
             .unwrap()
             .ready
             .contains(&held.id)
@@ -201,7 +209,10 @@ fn lost_once_scope_is_held_and_never_dispatched_again_while_independent_scopes_r
     assert_eq!(hold.summary.attempt, admitted.fence.attempt);
     assert_eq!(hold.writes, once["protected"]);
     // The independent partition still runs once, then keeps its admission.
-    let independent = store.claim(&other.id, &worker, 1_000).unwrap().unwrap();
+    let independent = store
+        .claim(&other.id, &worker, LIVE_LEASE_MS)
+        .unwrap()
+        .unwrap();
     success(&mut store, &independent.fence);
     assert_eq!(state(&store, "other_day"), "succeeded");
     assert_eq!(state(&store, "downstream"), "queued");
@@ -262,7 +273,10 @@ fn classified_failure_of_a_once_scope_is_terminal_and_keeps_the_scope_reserved()
         .submit_local_preview_once_plan(&plan, None, None, &once)
         .unwrap();
     let worker = store.register_worker("worker").unwrap();
-    let admitted = store.claim(&task.id, &worker, 1_000).unwrap().unwrap();
+    let admitted = store
+        .claim(&task.id, &worker, LIVE_LEASE_MS)
+        .unwrap()
+        .unwrap();
     // A classified retry request is refused for the once scope.
     assert!(!store.record_preview_retry(&admitted.fence).unwrap());
     store
@@ -340,7 +354,10 @@ mod resolution {
             .submit_local_preview_once_plan(&plan, None, None, &once)
             .unwrap();
         let worker = store.register_worker("worker").unwrap();
-        let first = store.claim(&seed.id, &worker, 1_000).unwrap().unwrap();
+        let first = store
+            .claim(&seed.id, &worker, LIVE_LEASE_MS)
+            .unwrap()
+            .unwrap();
         success(&mut store, &first.fence);
         store.claim(&held.id, &worker, 50).unwrap().unwrap();
         thread::sleep(Duration::from_millis(80));
@@ -508,11 +525,11 @@ mod resolution {
         );
         verify(&graph);
         // Downstream reads the reconciled result through ordinary readiness.
-        let ready = graph.store.ready(None, MAX_TASKS).unwrap().ready;
+        let ready = graph.store.ready(None, READY_PAGE).unwrap().ready;
         assert_eq!(ready, vec![graph.child.id.clone()]);
         let child = graph
             .store
-            .claim(&graph.child.id, &graph.worker, 1_000)
+            .claim(&graph.child.id, &graph.worker, LIVE_LEASE_MS)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -577,7 +594,14 @@ mod resolution {
         // Recording grants nothing: the hold stays, nothing is ready, and a
         // reconciliation cannot race the recorded decision.
         assert!(graph.store.inspect_hold(&held).unwrap().is_some());
-        assert!(graph.store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        assert!(
+            graph
+                .store
+                .ready(None, READY_PAGE)
+                .unwrap()
+                .ready
+                .is_empty()
+        );
         assert!(matches!(
             graph
                 .store
@@ -648,7 +672,7 @@ mod resolution {
         );
         let child = graph
             .store
-            .claim(&graph.child.id, &graph.worker, 1_000)
+            .claim(&graph.child.id, &graph.worker, LIVE_LEASE_MS)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -761,7 +785,10 @@ mod resolution {
             .submit_local_preview_once_plan(&plan, None, None, &once)
             .unwrap();
         let worker = store.register_worker("worker").unwrap();
-        let admitted = store.claim(&task.id, &worker, 1_000).unwrap().unwrap();
+        let admitted = store
+            .claim(&task.id, &worker, LIVE_LEASE_MS)
+            .unwrap()
+            .unwrap();
         store
             .complete(&Completion {
                 fence: admitted.fence.clone(),

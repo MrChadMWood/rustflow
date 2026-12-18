@@ -2,13 +2,13 @@
 
 use super::*;
 use flow_model::preview_submission::{
-    PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan,
+    PreviewBudgets, PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan,
 };
 use flow_store::native_task::PreviewOnceScopes;
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState,
-    artifact_output_contract, failure_state, input_bindings_digest, matches_scalar_failure,
-    output_contract, preview_artifact,
+    MAX_PLAN_TASKS, NAMESPACE, OrdinaryInputBindings, READY_PAGE, ROUTE_TASKS, RUN, TaskSnapshot,
+    TaskState, artifact_output_contract, failure_state, input_bindings_digest,
+    matches_scalar_failure, output_contract, preview_artifact,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,6 +41,8 @@ pub struct PreviewInspection {
     pub object_plan: Option<flow_model::ordinary_object::ObjectPlan>,
     /// The durable run-wide cancellation intent and each task's resolution.
     pub run_cancellation: Option<RunCancellation>,
+    /// The plan's recorded task, exchange and staging budgets, if configured.
+    pub budgets: Option<PreviewBudgets>,
 }
 
 impl PostgresTasks {
@@ -92,6 +94,7 @@ impl PostgresTasks {
             placement_revision: placement::read_head(&mut tx)?,
             object_plan: objects.map(|plan| plan.objects),
             run_cancellation: read_run_cancellation(&mut tx)?,
+            budgets: read_budgets(&mut tx)?,
         };
         tx.commit()?;
         Ok(view)
@@ -246,9 +249,9 @@ impl PostgresTasks {
             let rows = tx.query(
                 "SELECT run, revision, task FROM flow_native_v1.invocation
                  ORDER BY run, revision, task LIMIT $1",
-                &[&i64::from(MAX_TASKS + 1)],
+                &[&i64::from(MAX_PLAN_TASKS + 1)],
             )?;
-            if rows.is_empty() || rows.len() > MAX_TASKS as usize {
+            if rows.is_empty() || rows.len() > MAX_PLAN_TASKS as usize {
                 return Err(Rejection::Conflict.into());
             }
             let mut locked = Vec::with_capacity(rows.len());
@@ -303,6 +306,59 @@ impl PostgresTasks {
             }
             Ok(RunCancellation { tasks })
         })
+    }
+
+    /// Record the submitted plan's budgets once for source-free inspection.
+    /// The plan revision already pins them; an exact replay is accepted and
+    /// a different value is a conflict.
+    pub fn record_local_preview_budgets(
+        &mut self,
+        revision: &str,
+        budgets: PreviewBudgets,
+    ) -> Result<(), Error> {
+        if !budgets.is_valid() {
+            return Err(Rejection::Invalid.into());
+        }
+        self.command(|tx| {
+            require_preview(tx, &self.deployment)?;
+            let submitted: bool = tx
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation
+                     WHERE run = $1 AND revision = $2)",
+                    &[&RUN, &revision],
+                )?
+                .try_get(0)?;
+            if !submitted {
+                return Err(Rejection::Conflict.into());
+            }
+            let row = tx.query_one(
+                "SELECT task_budget_ms, exchange_budget_ms, staging_budget_ms
+                 FROM flow_native_v1.local_preview_v1 WHERE singleton FOR UPDATE",
+                &[],
+            )?;
+            match budgets_from(&row)? {
+                Some(stored) if stored == budgets => Ok(()),
+                Some(_) => Err(Rejection::Conflict.into()),
+                None => {
+                    let value = |ms: u32| i32::try_from(ms).map_err(|_| Error::Invariant);
+                    tx.execute(
+                        "UPDATE flow_native_v1.local_preview_v1 SET task_budget_ms = $1,
+                             exchange_budget_ms = $2, staging_budget_ms = $3 WHERE singleton",
+                        &[
+                            &value(budgets.task_ms)?,
+                            &value(budgets.exchange_ms)?,
+                            &value(budgets.staging_ms)?,
+                        ],
+                    )?;
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    /// The recorded plan budgets, if the plan configured any.
+    pub fn local_preview_budgets(&self) -> Result<Option<PreviewBudgets>, Error> {
+        self.inspect_preview(|tx| read_budgets(tx))
     }
 
     /// Work is natively ready or has a dispatch still active in native state,
@@ -387,6 +443,15 @@ pub(super) fn submit_plan_in(
     })?;
     let revision = &tasks[0].invocation.id.revision;
     ordinary_inputs::pin(tx, deployment, revision, inputs)?;
+    insert_terminal_rules(tx, revision, rules)
+}
+
+/// Install immutable terminal rules after every invocation of the fresh plan.
+pub(super) fn insert_terminal_rules(
+    tx: &mut impl TransactionSql,
+    revision: &str,
+    rules: &TerminalRules,
+) -> Result<(), Error> {
     if !rules.is_empty() {
         let (names, codes): (Vec<_>, Vec<_>) = rules
             .iter()
@@ -395,7 +460,7 @@ pub(super) fn submit_plan_in(
         if tx.execute(
             "INSERT INTO flow_native_v1.preview_all_done (run, revision, task, rule)
              SELECT $1, $2, task, rule FROM unnest($3::text[], $4::integer[]) AS p(task, rule)",
-            &[&RUN, revision, &names, &codes],
+            &[&RUN, &revision, &names, &codes],
         )? != rules.len() as u64
         {
             return Err(Error::Invariant);
@@ -564,17 +629,31 @@ pub(super) fn claim_control(
 ) -> Result<Option<Vec<PredecessorEvidence>>, Error> {
     require_preview_socket(tx)?;
     require_unlinked_preview(tx, deployment)?;
+    let objects = ordinary_object::read(tx, deployment)?;
+    let invocation = &child.invocation;
     if head.preview_revision()?.is_some()
         || !child.ordinary
-        || !ordinary_retry::preview_invocation(&child.invocation)
-        || child.invocation.output_contract != output_contract()
+        || !(if objects.is_some() {
+            invocation.is_valid()
+                && invocation.id.run == RUN
+                && invocation.id.revision == invocation.definition
+                && invocation.loss_policy == LossPolicy::Hold
+        } else {
+            ordinary_retry::preview_invocation(invocation)
+        })
+        || child.invocation.output_contract
+            != match &objects {
+                // Only a fresh unconfigured runner-managed object graph.
+                Some(plan) if plan.runner_managed() => plan.digest.clone(),
+                Some(_) => return Err(Rejection::Conflict.into()),
+                None => output_contract(),
+            }
         || child.invocation.inputs != empty_control_input_pin()?
         || child.placement.is_some()
         || child.deadline_at_ms.is_some()
         || child.checkpoint_v1
         || child.retry.is_some()
         || child.epoch != 0
-        || ordinary_object::exists(tx)?
         || stock_named::present(tx)?
     {
         return Err(Rejection::Conflict.into());
@@ -639,7 +718,11 @@ pub(super) fn has_work_in(
     deployment: &Deployment,
     uncovered: &BTreeSet<String>,
 ) -> Result<bool, Error> {
-    read_tasks(tx, deployment, None)?;
+    // Route-level integrity only: the per-task rows are verified by the
+    // ready query, claim and acceptance that use them, and by the whole-plan
+    // read of the final report. A poll holds one candidate page at a time.
+    let objects = ordinary_object::read(tx, deployment)?;
+    check_route(tx, deployment, objects.as_ref())?;
     // Keep another sweep available if a dispatch expires after the expiry scan.
     let active = tx
         .query_one(
@@ -647,13 +730,19 @@ pub(super) fn has_work_in(
             &[],
         )?
         .try_get(0)?;
-    if active
-        || ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?
-            .ready
-            .iter()
-            .any(|id| !uncovered.contains(&id.task))
-    {
+    if active {
         return Ok(true);
+    }
+    let mut after = None;
+    loop {
+        let page = ready_page(tx, include_str!("ready.sql"), after.as_ref(), READY_PAGE)?;
+        if page.ready.iter().any(|id| !uncovered.contains(&id.task)) {
+            return Ok(true);
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
     }
     // Only a poll without ordinary work pays for the once-only candidates.
     Ok(once_ready(tx)?
@@ -663,7 +752,7 @@ pub(super) fn has_work_in(
 
 /// Ready declared once-only preview tasks, outside the ordinary ready index.
 pub(super) fn once_ready(tx: &mut impl TransactionSql) -> Result<Vec<InvocationId>, Error> {
-    Ok(ready_page(tx, include_str!("ready_once.sql"), None, MAX_TASKS)?.ready)
+    Ok(ready_page(tx, include_str!("ready_once.sql"), None, ROUTE_TASKS)?.ready)
 }
 
 pub(super) fn snapshot_in(
@@ -702,6 +791,19 @@ pub(super) fn prepare_fresh_plan(
 
 pub(super) fn has_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(rerun_target::read_link(tx)?.is_some())
+}
+
+/// Ordinary loss recovery outside a checkpoint root. A retry-safe checkpoint
+/// root only re-enters its committed checkpoint; its own reader validates the
+/// declaration and expired prefix, so a recovery copy may retain it.
+fn has_ordinary_loss_recovery(tx: &mut impl TransactionSql) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation
+                WHERE retry_safe AND NOT checkpoint_v1)",
+            &[],
+        )?
+        .try_get(0)?)
 }
 
 fn has_loss_recovery(tx: &mut impl TransactionSql) -> Result<bool, Error> {
@@ -903,13 +1005,29 @@ pub(super) fn read_tasks_with_objects(
     read_tasks_at(tx, deployment, required, objects, now)
 }
 
-fn read_tasks_at(
+struct Route {
+    head: Option<i64>,
+    named: Option<stock_named::Retained>,
+    linked: bool,
+    control_graph: bool,
+    scalar: bool,
+    empty_control_inputs: Option<String>,
+}
+
+/// Route-level checks of the retained preview without reading task rows.
+fn check_route(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
-    required: Option<&InvocationId>,
     objects: Option<&ordinary_object::RetainedPlan>,
-    now: i64,
-) -> Result<Vec<TaskSnapshot>, Error> {
+) -> Result<(), Error> {
+    read_route(tx, deployment, objects).map(drop)
+}
+
+fn read_route(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    objects: Option<&ordinary_object::RetainedPlan>,
+) -> Result<Route, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
     let linked = rerun_target::check_link_presence(tx)?;
     let named = stock_named::read_execution(tx, deployment)?;
@@ -923,25 +1041,54 @@ fn read_tasks_at(
         // can justify the full source descriptor on this selected graph.
         rerun_target::read_validated_link(tx)?.ok_or(Error::Invariant)?;
     }
-    let contract = output_contract();
-    let artifact_contract = artifact_output_contract();
     let scalar = objects.is_none() && named.is_none() && !linked;
     let control_graph = predecessors::has_controls(tx)?;
     let empty_control_inputs = if control_graph {
         require_preview_socket(tx)?;
         require_active_snapshot(tx)?;
-        if head.is_some() || !scalar {
+        if head.is_some()
+            || linked
+            || named.is_some()
+            || objects.is_some_and(|plan| !plan.runner_managed())
+        {
             return Err(Error::UnsupportedFormat);
         }
         Some(empty_control_input_pin()?)
     } else {
         None
     };
+    Ok(Route {
+        head,
+        named,
+        linked,
+        control_graph,
+        scalar,
+        empty_control_inputs,
+    })
+}
+
+fn read_tasks_at(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    required: Option<&InvocationId>,
+    objects: Option<&ordinary_object::RetainedPlan>,
+    now: i64,
+) -> Result<Vec<TaskSnapshot>, Error> {
+    let Route {
+        head,
+        named,
+        linked,
+        control_graph,
+        scalar,
+        empty_control_inputs,
+    } = read_route(tx, deployment, objects)?;
+    let contract = output_contract();
+    let artifact_contract = artifact_output_contract();
     let rows = tx.query(
         include_str!("local_preview.sql"),
         &[
             &contract,
-            &i64::from(MAX_TASKS + 1),
+            &i64::from(MAX_PLAN_TASKS + 1),
             &deployment.incarnation,
             &head,
             &artifact_contract,
@@ -952,7 +1099,7 @@ fn read_tasks_at(
             &named.as_ref().map(stock_named::Retained::producer_name),
         ],
     )?;
-    if rows.len() > MAX_TASKS as usize || (head.is_some() && rows.is_empty()) {
+    if rows.len() > MAX_PLAN_TASKS as usize || (head.is_some() && rows.is_empty()) {
         return Err(Error::Invariant);
     }
     let mut revision = None;
@@ -1028,6 +1175,7 @@ fn read_tasks_at(
             && (id.revision != plan.revision
                 || !plan.valid_attempt_history(head.is_some(), policy.is_some(), epoch)
                 || (plan.runner_managed()
+                    && head.is_some()
                     && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
         {
             return Err(Error::Invariant);
@@ -1071,7 +1219,19 @@ fn read_tasks_at(
                 TaskState::DeadlineExpired { deadline_at_ms }
             }
             (0, "ready", None, None) => TaskState::Queued,
-            (_, "ready", Some("expired"), None) if retry_safe => TaskState::Queued,
+            // A lost continuation of a retry-safe checkpoint root waits to
+            // re-enter its committed checkpoint.
+            (2..=3, "ready", Some("expired"), None) if retry_safe && checkpoint => {
+                TaskState::Deferred {
+                    eligible_at_ms: wake.ok_or(Error::Invariant)?,
+                }
+            }
+            (2..=3, "cancelled", Some("expired"), None)
+                if retry_safe && checkpoint && wake.is_some() =>
+            {
+                TaskState::Cancelled
+            }
+            (_, "ready", Some("expired"), None) if retry_safe && !checkpoint => TaskState::Queued,
             (0, "cancelled", None, None) => TaskState::Cancelled,
             (1, "cancelled", Some("deferred"), None) if wake.is_some() => TaskState::Cancelled,
             (1, "deferral_waiting", Some("deferred"), None)
@@ -1098,8 +1258,17 @@ fn read_tasks_at(
             {
                 TaskState::InFlight
             }
-            (_, "active", Some("active"), None) if retry_safe && !has_prepared => TaskState::Queued,
-            (_, "held" | "cancel_held", Some("expired"), None) if retry_safe => TaskState::Held,
+            (2..=3, "active", Some("active"), None)
+                if retry_safe && checkpoint && !has_prepared =>
+            {
+                TaskState::Queued
+            }
+            (_, "active", Some("active"), None) if retry_safe && !checkpoint && !has_prepared => {
+                TaskState::Queued
+            }
+            (_, "held" | "cancel_held", Some("expired"), None) if retry_safe && !checkpoint => {
+                TaskState::Held
+            }
             (_, "active", Some("active"), None)
             | (_, "held" | "cancel_held", Some("held"), None)
                 if attempted =>
@@ -1243,7 +1412,7 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
                 TaskState::Succeeded { .. }
                 | TaskState::ObjectSucceeded { .. }
                 | TaskState::StockNamedSucceeded { .. } => successes += 1,
-                TaskState::Failed { .. } => failures += 1,
+                TaskState::Failed { .. } | TaskState::ObjectFailed { .. } => failures += 1,
                 _ => (),
             }
         }
@@ -1274,6 +1443,36 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
     Ok(())
 }
 
+fn read_budgets(tx: &mut impl TransactionSql) -> Result<Option<PreviewBudgets>, Error> {
+    let row = tx.query_one(
+        "SELECT task_budget_ms, exchange_budget_ms, staging_budget_ms
+         FROM flow_native_v1.local_preview_v1 WHERE singleton",
+        &[],
+    )?;
+    budgets_from(&row)
+}
+
+fn budgets_from(row: &Row) -> Result<Option<PreviewBudgets>, Error> {
+    let value = |index: usize| -> Result<Option<u32>, Error> {
+        row.try_get::<_, Option<i32>>(index)?
+            .map(|ms| u32::try_from(ms).map_err(|_| Error::Invariant))
+            .transpose()
+    };
+    match (value(0)?, value(1)?, value(2)?) {
+        (None, None, None) => Ok(None),
+        (Some(task_ms), Some(exchange_ms), Some(staging_ms)) => {
+            let budgets = PreviewBudgets {
+                task_ms,
+                exchange_ms,
+                staging_ms,
+            };
+            validate(budgets.is_valid())?;
+            Ok(Some(budgets))
+        }
+        _ => Err(Error::Invariant),
+    }
+}
+
 /// Read the durable run-wide intent with each task's retained resolution.
 fn read_run_cancellation(tx: &mut impl TransactionSql) -> Result<Option<RunCancellation>, Error> {
     if tx
@@ -1289,9 +1488,9 @@ fn read_run_cancellation(tx: &mut impl TransactionSql) -> Result<Option<RunCance
     let rows = tx.query(
         "SELECT run, revision, task, state FROM flow_native_v1.invocation
          WHERE run = $1 ORDER BY revision, task LIMIT $2",
-        &[&RUN, &i64::from(MAX_TASKS + 1)],
+        &[&RUN, &i64::from(MAX_PLAN_TASKS + 1)],
     )?;
-    if rows.is_empty() || rows.len() > MAX_TASKS as usize {
+    if rows.is_empty() || rows.len() > MAX_PLAN_TASKS as usize {
         return Err(Error::Invariant);
     }
     let mut tasks = BTreeMap::new();

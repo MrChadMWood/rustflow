@@ -81,9 +81,24 @@ pub(super) fn terminal(
     if tasks.is_empty() || canonical_predecessors(id, tasks).as_deref() != Some(tasks) {
         return Err(Error::Invariant);
     }
+    // A fresh unconfigured runner-managed object graph pins its retained
+    // descriptor digest on every invocation. Its parents settle on an exact
+    // accepted object or scalar return, or a definitive scalar or object
+    // stage failure; the scalar route keeps inline evidence only.
+    let objects = ordinary_object::read_for_namespace(tx, NAMESPACE)?;
+    if objects
+        .as_ref()
+        .is_some_and(|plan| !plan.runner_managed() || plan.revision != id.revision)
+    {
+        return Err(Error::Invariant);
+    }
+    let (contract, limit) = match &objects {
+        Some(plan) => (plan.digest.clone(), ordinary_object::MAX_BUNDLE_BYTES),
+        None => (output_contract(), 512),
+    };
     let rows = tx.query(
         include_str!("control_predecessors.sql"),
-        &[&id.run, &id.revision, &tasks, &output_contract()],
+        &[&id.run, &id.revision, &tasks, &contract, &limit],
     )?;
     let mut evidence = Vec::with_capacity(tasks.len());
     let mut successes = 0;
@@ -92,21 +107,36 @@ pub(super) fn terminal(
         let Some(row) = parents.next_if(|row| row.get::<_, &str>(2) == task) else {
             continue;
         };
-        let bytes: Option<&[u8]> = row.try_get(10)?;
-        let outcome: &str = row.try_get(9)?;
+        let bytes: Option<Vec<u8>> = row.try_get(10)?;
+        let outcome: String = row.try_get(9)?;
+        let (bytes, outcome) = (bytes.as_deref(), outcome.as_str());
         if row.try_get::<_, bool>(11)? != bytes.is_some() {
             return Err(Error::Invariant);
         }
-        let bundle = bytes
-            .map(|bytes| bundle::decode_bytes(bytes, outcome, NAMESPACE))
-            .transpose()?;
         let completion = receipt(row, NAMESPACE).completion;
-        checkpoint::validate_preview_inline(
-            &completion.fence.deployment,
-            &completion,
-            bundle.as_ref(),
-        )
-        .map_err(|_| Error::Invariant)?;
+        if let Some(plan) = &objects {
+            let codec = plan.objects.outputs.get(task);
+            let valid = match (completion.status, bytes) {
+                (OutcomeStatus::Succeeded, Some(bytes)) => {
+                    plan.decode_success(bytes, outcome, codec).is_ok()
+                }
+                (OutcomeStatus::Failed, None) => ordinary_object::matches_failure(outcome),
+                _ => false,
+            };
+            if !valid || completion.outcome != outcome {
+                return Err(Error::Invariant);
+            }
+        } else {
+            let bundle = bytes
+                .map(|bytes| bundle::decode_bytes(bytes, outcome, NAMESPACE))
+                .transpose()?;
+            checkpoint::validate_preview_inline(
+                &completion.fence.deployment,
+                &completion,
+                bundle.as_ref(),
+            )
+            .map_err(|_| Error::Invariant)?;
+        }
         successes += usize::from(completion.status == OutcomeStatus::Succeeded);
         evidence.push(PredecessorEvidence {
             task: task.clone(),
