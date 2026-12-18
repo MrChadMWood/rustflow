@@ -8,11 +8,11 @@ use flow_model::{
     observation::indexed::{Registration, SealedS3, WIRE},
 };
 use flow_store::{
-    IndexedTurnInput, Store,
+    IndexedContext, IndexedTurnInput, Store,
     artifact_verification::{S3VersionReader, read_configured_s3_version},
 };
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::{path::Path, time::Instant};
 
 /// Trusted operator wiring for one registration in one observation catalog.
 /// Neither identifiers nor the endpoint should come from a task or request.
@@ -83,6 +83,64 @@ pub(super) fn sealed_turn(data: &Value) -> bool {
             && SealedS3::matches_wire(&data["retry_key"]["object"]["sealed"]))
 }
 
+/// The deployment's verified exact-version read of one sealed reference.
+pub type ExactCapture<'a> = dyn FnMut(&ArtifactRef) -> Result<Vec<u8>, Error> + 'a;
+
+/// Step one catalog whose sources may be local directories and sealed S3
+/// objects. The selected source decides the route: a local registration needs
+/// `directory`; a sealed registration needs `capture`, the deployment's exact
+/// verified read of the sealed reference (for example
+/// [`read_configured_s3_version`] through a configured client bound to the
+/// reference's workspace, which registration already checked). Exact replay
+/// of a committed turn needs neither. Missing configuration commits nothing.
+pub fn step_catalog(
+    store: &mut Store<'_>,
+    intent: &str,
+    catalog: &str,
+    directory: Option<&Path>,
+    capture: Option<&mut ExactCapture<'_>>,
+) -> Result<Value, Error> {
+    store.observation_invocation(|store, b| {
+        let context = store.indexed_context(intent, catalog, b)?;
+        let replay = context.get("original").is_some();
+        let sealed = match context.get("original") {
+            Some(original) => sealed_turn(&original["record"]["payload"]["data"]),
+            None => Registration::parse(
+                &context["source"]["record"]["payload"]["data"]["registration"],
+                b.limits,
+            )?
+            .is_sealed_s3(),
+        };
+        if sealed {
+            if capture.is_none() && !replay {
+                return Err(Error("OBSERVATION_SOURCE_NOT_CONFIGURED"));
+            }
+            step_in_context(
+                store,
+                intent,
+                &context,
+                None,
+                b,
+                |reference| match capture {
+                    Some(capture) => capture(reference),
+                    None => Err(Error("OBSERVATION_SOURCE_NOT_CONFIGURED")),
+                },
+            )
+        } else {
+            match directory {
+                Some(directory) => {
+                    super::indexed::step_in_context(store, intent, &context, directory, b)
+                }
+                // A committed local turn replays without opening its root.
+                None if replay => {
+                    super::indexed::step_in_context(store, intent, &context, Path::new(""), b)
+                }
+                None => Err(Error("OBSERVATION_SOURCE_NOT_CONFIGURED")),
+            }
+        }
+    })
+}
+
 fn step_with_reader(
     store: &mut Store<'_>,
     intent: &str,
@@ -92,6 +150,19 @@ fn step_with_reader(
 ) -> Result<Value, Error> {
     store.observation_invocation(|store, b| {
         let context = store.indexed_context(intent, catalog, b)?;
+        step_in_context(store, intent, &context, selected_source, b, capture)
+    })
+}
+
+fn step_in_context(
+    store: &mut Store<'_>,
+    intent: &str,
+    context: &IndexedContext,
+    selected_source: Option<&str>,
+    b: &mut flow_model::observation::Budget,
+    capture: impl FnOnce(&ArtifactRef) -> Result<Vec<u8>, Error>,
+) -> Result<Value, Error> {
+    {
         if let Some(original) = context.get("original") {
             let data = &original["record"]["payload"]["data"];
             if !sealed_turn(data)
@@ -108,11 +179,29 @@ fn step_with_reader(
         let sd = &context["source"]["record"]["payload"]["data"];
         let r = Registration::parse(&sd["registration"], b.limits)?;
         let source = SealedS3::parse(&sd["root"])?;
-        if let Some(turn) = store.indexed_resume_raw(intent, &context, b)? {
+        if let Some(turn) = store.indexed_resume_raw(intent, context, b)? {
             return Ok(json!({"turn":turn,"source_access":"NOT_REQUIRED"}));
         }
-        if !context["closed_generation"].is_null() {
-            return Err(Error("OBSERVATION_GENERATION_CLOSED"));
+        // The seal's single segment has been applied. Like a closed local
+        // generation, later turns record CLOSED without another GET so the
+        // fair cursor still reaches the catalog's other sources.
+        let prior = &context["previous_source"]["record"]["payload"]["data"];
+        if prior["progress"]["closed"] == true || !context["closed_generation"].is_null() {
+            let turn = store.indexed_turn(
+                intent,
+                context,
+                IndexedTurnInput {
+                    discovery: None,
+                    selection: None,
+                    raw: &[],
+                    file: Value::Null,
+                    status: "CLOSED",
+                    retry: Value::Null,
+                },
+                b,
+                || Ok(()),
+            )?;
+            return Ok(json!({"turn":turn,"source_access":"NOT_REQUIRED"}));
         }
         // The seal fixes the only eligible bytes. Once their exact content has
         // been refused, the same registration cannot change: record the
@@ -125,7 +214,7 @@ fn step_with_reader(
         if let Some(blocked) = store.indexed_poison(source_intent, &retry, b)? {
             let turn = store.indexed_turn(
                 intent,
-                &context,
+                context,
                 IndexedTurnInput {
                     discovery: None,
                     selection: None,
@@ -145,14 +234,18 @@ fn step_with_reader(
         b.bytes(size, 4)?;
         b.memory(size.checked_add(65536).ok_or(Error("RESOURCE_LIMIT"))?)?;
         // Transport, version and digest failures do not identify the sealed
-        // bytes and remain uncommitted errors; only verified content is judged.
-        let raw = capture(reference)?;
+        // bytes: they are recorded as a retryable access refusal, never as a
+        // judgement of the content. Only verified content is judged.
+        let raw = match capture(reference) {
+            Ok(raw) => raw,
+            Err(error) => return record_unverified(store, intent, context, &source, error, b),
+        };
         let applied = (|| {
             let discovery = if context["pending_discovery"].is_null() {
                 let child = flow_store::observation_intent("indexed-discovery", intent, b.limits)?;
                 store.indexed_discovery(
                     &child,
-                    &context,
+                    context,
                     head,
                     source.witness(),
                     json!([manifest]),
@@ -165,10 +258,10 @@ fn step_with_reader(
                 b.memory(bytes.checked_mul(128).ok_or(Error("RESOURCE_LIMIT"))?)?;
                 pending.clone()
             };
-            let selection = store.indexed_selection(&context, &discovery)?;
+            let selection = store.indexed_selection(context, &discovery)?;
             store.indexed_turn(
                 intent,
-                &context,
+                context,
                 IndexedTurnInput {
                     discovery: Some(&discovery),
                     selection: Some(&selection),
@@ -185,7 +278,7 @@ fn step_with_reader(
             Ok(turn) => turn,
             Err(e) if super::indexed::poisoned(e.0) => store.indexed_turn(
                 intent,
-                &context,
+                context,
                 IndexedTurnInput {
                     discovery: None,
                     selection: None,
@@ -200,5 +293,50 @@ fn step_with_reader(
             Err(e) => return Err(e),
         };
         Ok(json!({"turn":turn,"source_access":"EXACT_VERSION"}))
-    })
+    }
+}
+
+/// Record a transport, version, byte-count or digest failure of the exact
+/// sealed GET. Nothing from the response is retained or applied, and the
+/// source's applied progress is unchanged. The disposition only advances the
+/// fair turn cursor so other sources in the catalog continue. Its retry object
+/// names the access failure, not the sealed content, so the next turn for this
+/// source repeats the exact-version GET; a repeat of the same failure is
+/// `POISON_UNCHANGED` against the first refusal, a different one is recorded.
+fn record_unverified(
+    store: &mut Store<'_>,
+    intent: &str,
+    context: &IndexedContext,
+    source: &SealedS3,
+    error: Error,
+    b: &mut flow_model::observation::Budget,
+) -> Result<Value, Error> {
+    b.memory(8192)?;
+    let source_intent = flow_model::observation::text(&context["source"]["receipt"]["intent_id"])?;
+    let object = json!({"source":source_intent,"sealed":source.witness(),
+        "access":"UNAVAILABLE_OR_UNVERIFIED","outcome":error.0,"policy":WIRE});
+    let prior = store.indexed_poison(source_intent, &object, b)?;
+    let retry = prior
+        .as_ref()
+        .map(|v| v["record"]["payload"]["data"]["retry_key"].clone())
+        .unwrap_or_else(|| json!({"object":object,"outcome":error.0}));
+    let turn = store.indexed_turn(
+        intent,
+        context,
+        IndexedTurnInput {
+            discovery: None,
+            selection: None,
+            raw: &[],
+            file: Value::Null,
+            status: if prior.is_some() {
+                "POISON_UNCHANGED"
+            } else {
+                "POISON"
+            },
+            retry,
+        },
+        b,
+        || Ok(()),
+    )?;
+    Ok(json!({"turn":turn,"source_access":"UNAVAILABLE_OR_UNVERIFIED"}))
 }

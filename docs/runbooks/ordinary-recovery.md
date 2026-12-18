@@ -175,6 +175,70 @@ named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.
 
+### Once scopes on a scheduled ordinary root
+
+The same declaration is accepted on the scalar root of a
+[scheduled ordinary task](local-preview.md#run-an-ordinary-daily-task)
+(daily, weekly, monthly or hourly cadence). There, a partition key may
+contain the literal token `occurrence.period`. Each occurrence replaces it with
+its period on the schedule clock: the epoch day, or the epoch hour on an hourly
+schedule. A key without the token names one scope shared by every occurrence:
+
+```python
+@task(once={"asset": "warehouse:orders", "partition": "day-occurrence.period"})
+def load_orders():
+    ...
+```
+
+Here the 20 000th civil day binds `warehouse:orders` partition `day-20000`.
+The token is refused in asset keys and on every other route. The resolved scopes
+are a function of the provisioned plan, which the catalog cut pins, and of the
+occurrence. `launch-task` and `backfill-launch` bind the scopes to the admitted
+root in one native transaction before its first claim. The claim then reserves
+the scopes and records the once admission, as on the unconfigured route.
+
+- A lost or killed launch leaves the occurrence held after its lease expires.
+  `launch-task`, `backfill-launch` and any later schedule or backfill whose
+  occurrence resolves an overlapping scope are refused with
+  `DAILY_TASK_ONCE_SCOPE_HELD`. While the hold is unresolved, later occurrences
+  of the same schedule wait, as for any unsettled root.
+- After a success, a failure, a reconciliation or a release without repeat,
+  any other root resolving an overlapping scope is refused with
+  `DAILY_TASK_ONCE_SCOPE_RETAINED`. The scope is never executed again
+  automatically, including by a new schedule or an edited plan. A
+  `backfill-launch` checks this before admitting the selected day, so the
+  selection can `backfill-skip` that day and continue with the other days.
+- `wake-once` admits an occurrence without reading the plan, so it cannot
+  check the scope first. If that occurrence's scope is already retained by
+  another root, `launch-task` refuses it, it stays admitted, and later
+  occurrences of that schedule wait behind it. No command settles such an
+  occurrence. When a schedule's days may overlap scopes that are already
+  retained, use a backfill selection instead; it checks before admitting.
+- `resolve-task` reports `held` with the hold's `attempt`, `epoch` and
+  `generation`, the resolved `once.scopes`, and the derived
+  `once.repeat_replacement` selector.
+
+Resolve a held occurrence with the [`flow recovery`](#release-protected-exclusion-without-permission-to-repeat)
+commands, using the root's `trigger-run-v1:` run, the revision and the task
+from `resolve-task`:
+
+- `reconcile-once` accepts the operator-confirmed value without running the
+  body. `resolve-task` then reports `accepted` with `once_resolution`, and the
+  schedule admits its next occurrence.
+- `repeat-once`, naming exactly the reported `once.repeat_replacement`
+  (`trigger-repeat-v1:` run, same revision and task), records one deliberate
+  repeat. The next `launch-task` or `backfill-launch` of that occurrence
+  reserves the recorded replacement, takes a fresh dispatch grant and runs the
+  body once. When the replacement succeeds, the original adopts its accepted
+  value. A lost replacement stays held under its own selector; reconcile it.
+- `release-without-repeat` releases exclusion and keeps the once admission.
+  `resolve-task` reports `released_without_repeat`. The occurrence is never
+  repeated, and the schedule admits its next occurrence.
+
+The scheduled route has the same limits as the unconfigured route. PostgreSQL,
+sensor-requested roots and the stock capture or campaign routes do not accept
+`once`.
+
 ## Release protected exclusion without permission to repeat
 
 On Linux with local SQLite or a dedicated local PostgreSQL 16 deployment, the

@@ -20,10 +20,104 @@ const CONTENT_SEALS: SealFlags = SealFlags::WRITE.union(EXTENT_SEALS).union(Seal
 
 #[path = "object_io/provider.rs"]
 pub(super) mod provider;
+#[path = "object_io/s3.rs"]
+pub(super) mod s3;
+
+/// Owner of the runner's managed-object storage for one command.
+pub(super) enum OwnedObjectStore {
+    Local(LocalArtifacts),
+    S3(s3::S3Store),
+}
+
+impl OwnedObjectStore {
+    pub(super) fn view(&self) -> ObjectStore<'_> {
+        match self {
+            Self::Local(cas) => ObjectStore::Local(cas),
+            Self::S3(store) => ObjectStore::S3(store),
+        }
+    }
+}
+
+/// Where this runner keeps accepted managed-object bytes: a private local
+/// CAS or a configured versioned S3-compatible bucket.
+#[derive(Clone, Copy)]
+pub(super) enum ObjectStore<'a> {
+    Local(&'a LocalArtifacts),
+    S3(&'a s3::S3Store),
+}
+
+impl<'a> From<&'a LocalArtifacts> for ObjectStore<'a> {
+    fn from(cas: &'a LocalArtifacts) -> Self {
+        Self::Local(cas)
+    }
+}
+
+impl<'a> ObjectStore<'a> {
+    pub(super) fn local(self) -> Option<&'a LocalArtifacts> {
+        match self {
+            Self::Local(cas) => Some(cas),
+            Self::S3(_) => None,
+        }
+    }
+
+    pub(super) fn storage(self) -> flow_store_postgres::ManagedObjectStorage {
+        match self {
+            Self::Local(_) => flow_store_postgres::ManagedObjectStorage::LocalCas,
+            Self::S3(_) => flow_store_postgres::ManagedObjectStorage::VersionedS3,
+        }
+    }
+
+    pub(super) fn resolver(self) -> InputResolver<'a> {
+        match self {
+            Self::Local(cas) => InputResolver::Local(cas),
+            Self::S3(store) => InputResolver::S3(store),
+        }
+    }
+
+    /// Read one accepted reference through EOF and check its exact identity,
+    /// length and digest. For S3 this selects the pinned version only.
+    pub(super) fn verify(
+        self,
+        reference: &ArtifactRef,
+        limit: u64,
+        deadline: Instant,
+    ) -> std::result::Result<(), flow_model::Error> {
+        match self {
+            Self::Local(cas) => cas.copy_verified(reference, io::sink(), limit, deadline),
+            Self::S3(store) => {
+                let reader = store.reader();
+                flow_store::artifact_verification::verify_configured_s3_version(
+                    &reader, reference, limit, deadline,
+                )
+                .map_err(|error| flow_model::Error(reader.diagnose(error)))
+            }
+        }
+    }
+
+    /// Acceptance check outside SQL: the local CAS also requires a durable
+    /// read-only blob; S3 requires the exact pinned version.
+    pub(super) fn verify_durable(
+        self,
+        reference: &ArtifactRef,
+        limit: u64,
+        deadline: Instant,
+    ) -> std::result::Result<(), flow_model::Error> {
+        match self {
+            Self::Local(cas) => cas.verify_durable(reference, limit, deadline),
+            Self::S3(_) => self.verify(reference, limit, deadline),
+        }
+    }
+}
+
+/// Report a precise object-store diagnosis without bytes, keys or credentials.
+pub(super) fn report_store_refusal(operation: &str, code: &str) {
+    eprintln!("flow-local: object store {operation} refused: {code}");
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum InputResolver<'a> {
     Local(&'a LocalArtifacts),
+    S3(&'a s3::S3Store),
     // There is no trusted deployment selector in this cut.
     #[allow(dead_code, reason = "private bridge; shared dispatch is not activated")]
     Provider(&'a provider::ProviderObjects, &'a ProviderPermit<'a>),
@@ -58,6 +152,18 @@ impl StagedObject {
         let stage = Self::new().map_err(|_| flow_model::Error("ARTIFACT_IO"))?;
         match resolver {
             InputResolver::Local(cas) => cas.copy_verified(reference, &stage.0, limit, deadline)?,
+            InputResolver::S3(store) => {
+                let reader = store.reader();
+                if let Err(error) =
+                    flow_store::artifact_verification::read_configured_s3_version_into(
+                        &reader, reference, limit, deadline, &stage.0,
+                    )
+                {
+                    let code = reader.diagnose(error);
+                    report_store_refusal("input read", code);
+                    return Err(flow_model::Error(code));
+                }
+            }
             InputResolver::Provider(provider, permit) => {
                 provider.copy_input(permit, reference, &stage.0, limit, deadline)?;
             }
@@ -143,6 +249,44 @@ impl FrozenPrefix {
     ) -> std::result::Result<ArtifactRef, ObjectFailure> {
         cas.install(self.reader(), self.size, deadline)
             .map_err(|_| ObjectFailure::OutputWrite)
+    }
+
+    /// Store the frozen output in the configured store and return its exact
+    /// reference. For S3 the digest is computed first and signed as the
+    /// payload hash; the reference pins the version the provider returned.
+    /// A failed or unconfirmed upload is an output-write failure; nothing is
+    /// accepted and the upload is not repeated.
+    pub(super) fn store(
+        self,
+        store: ObjectStore<'_>,
+        deadline: Instant,
+    ) -> std::result::Result<ArtifactRef, ObjectFailure> {
+        match store {
+            ObjectStore::Local(cas) => self.install(cas, deadline),
+            ObjectStore::S3(s3) => {
+                let mut hasher = flow_model::identity::BlobHasher::default();
+                let mut reader = self.reader();
+                let mut buffer = vec![0; 64 * 1024];
+                loop {
+                    let count = reader
+                        .read(&mut buffer)
+                        .map_err(|_| ObjectFailure::OutputWrite)?;
+                    if count == 0 {
+                        break;
+                    }
+                    hasher
+                        .update(&buffer[..count])
+                        .map_err(|_| ObjectFailure::OutputWrite)?;
+                }
+                let (digest, size) = hasher.finish();
+                if size != self.size || Instant::now() >= deadline {
+                    return Err(ObjectFailure::OutputWrite);
+                }
+                s3.put(&digest, size, self.reader(), deadline)
+                    .inspect_err(|code| report_store_refusal("upload", code))
+                    .map_err(|_| ObjectFailure::OutputWrite)
+            }
+        }
     }
 }
 

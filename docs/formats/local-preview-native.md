@@ -130,7 +130,10 @@ invocation and predecessor pins. Before starting workers, the runner checks
 accepted object bytes needed by pending consumers. At dispatch it checks the
 claimed predecessor receipts and verifies the bytes again before decoding.
 This is not a restore or repair operation; it cannot adopt a shared plan, stage
-an unverified file, or grant a second attempt.
+an unverified file, or grant a second attempt. A plan started with
+`--object-store FILE` instead records the tagged configured-S3 descriptor;
+resume then requires `--object-store` (not `--artifact-root`) and verifies the
+exact bucket version, length and digest of each needed input.
 
 A valid `retryable` reply schedules one durable retry if the task's policy allows
 it. Without a policy, or after the retry was used, it becomes an ordinary final

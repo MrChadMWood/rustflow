@@ -104,6 +104,7 @@ impl PostgresTasks {
         Ok(Self {
             client: RefCell::new(client),
             deployment,
+            object_storage: Default::default(),
         })
     }
 
@@ -117,6 +118,7 @@ impl PostgresTasks {
         Ok(Self {
             client: RefCell::new(client),
             deployment,
+            object_storage: Default::default(),
         })
     }
 
@@ -901,7 +903,7 @@ fn read_tasks_at(
     let head = placement::read_head_state(tx)?.preview_revision()?;
     let linked = rerun_target::check_link_presence(tx)?;
     let named = stock_named::read_execution(tx, deployment)?;
-    if (head.is_some() && objects.is_some_and(|plan| !plan.local_cas()))
+    if (head.is_some() && objects.is_some_and(|plan| !plan.runner_managed()))
         || (head.is_some() && linked)
     {
         return Err(Error::Invariant);
@@ -1015,7 +1017,8 @@ fn read_tasks_at(
         if let Some(plan) = objects
             && (id.revision != plan.revision
                 || !plan.valid_attempt_history(head.is_some(), policy.is_some(), epoch)
-                || (plan.local_cas() && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
+                || (plan.runner_managed()
+                    && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
         {
             return Err(Error::Invariant);
         }
@@ -1123,7 +1126,7 @@ fn read_tasks_at(
                         failure_state(
                             worker.clone(),
                             outcome,
-                            named.is_some() || objects.is_some_and(|plan| plan.local_cas()),
+                            named.is_some() || objects.is_some_and(|plan| plan.runner_managed()),
                         )
                         .unwrap_or(TaskState::Failed {
                             worker,
@@ -1153,7 +1156,7 @@ fn read_tasks_at(
                             bundle
                         };
                         match objects
-                            .filter(|plan| plan.local_cas())
+                            .filter(|plan| plan.runner_managed())
                             .and_then(|plan| plan.objects.outputs.get(&id.task))
                         {
                             Some(codec) => TaskState::ObjectSucceeded {

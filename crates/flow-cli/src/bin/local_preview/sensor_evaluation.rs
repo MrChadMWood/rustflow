@@ -423,7 +423,7 @@ fn run(
         &entry,
         &claim,
         Preparation::Legacy(started),
-        Some(cas),
+        Some(cas.into()),
         None,
     )
     .map_err(|_| NATIVE)?

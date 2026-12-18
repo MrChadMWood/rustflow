@@ -45,6 +45,19 @@ pub(super) fn local_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
     }
 }
 
+/// A runner-managed return from a configured versioned bucket: the same
+/// local-preview workspace as [`local_return`], pinned to an exact version.
+pub(super) fn runner_s3_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
+    s3_return(bundle).filter(|reference| {
+        bundle.workspace() == NAMESPACE && reference.workspace_id() == NAMESPACE
+    })
+}
+
+/// A local-CAS or configured-S3 managed return of the installed runner.
+pub(super) fn managed_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
+    local_return(bundle).or_else(|| runner_s3_return(bundle))
+}
+
 pub(super) struct S3Return<'a> {
     completion: &'a Completion,
     bundle: &'a ResultBundle,

@@ -17,6 +17,7 @@ pub(crate) fn sensor_command(
     }
 }
 
+use super::wire::ONCE_OCCURRENCE_TOKEN;
 pub(crate) use super::wire::Scalar;
 use super::{
     AttemptResult, Entry, Error, Graph, Plan, Preparation, Result, WireValue, child, execute,
@@ -30,6 +31,8 @@ use flow_model::{
         trigger_run_id,
     },
     native_trigger::CatalogTaskCut,
+    once_recovery::OnceRecoveryRequest,
+    protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ResultBundle},
 };
 use flow_store::{native_task::SqliteTaskStore, schedule_wake::OccurrenceCommand};
@@ -63,7 +66,7 @@ impl PreparedRoot {
         if retained_inputs.len() > MAX_RETAINED_BYTES {
             return Err(Error::Contract);
         }
-        let plan = Plan::read(ordinary_plan)?;
+        let plan = Plan::read_scheduled_root(ordinary_plan)?;
         let graph = Graph::new(&plan)?;
         let selected = *graph.by_name.get(task).ok_or(Error::Contract)?;
         let entry = &graph.entries[selected];
@@ -85,7 +88,10 @@ impl PreparedRoot {
                 .entries
                 .iter()
                 .enumerate()
-                .any(|(index, parent)| index != selected && !parent.predecessors.is_empty())
+                .any(|(index, parent)| {
+                    index != selected
+                        && (!parent.predecessors.is_empty() || parent.task.once.is_some())
+                })
             // One canonical map, not an alternate encoding or duplicate keys.
             || serde_json::to_vec(&retained).map_err(|_| Error::Contract)? != retained_inputs
         {
@@ -123,6 +129,7 @@ impl PreparedRoot {
             || target.plan.completed_empty
             || target.plan.empty_asset.is_some()
             || !target.plan.codec_origins.is_empty()
+            || target.plan.has_once()
             || target.plan.tasks.iter().any(|task| {
                 task.loss_policy.is_some() || task.deferral.is_some() || task.subsettable
             })
@@ -141,6 +148,39 @@ impl PreparedRoot {
 
     pub(crate) fn catalog_cut(&self) -> &CatalogTaskCut {
         &self.cut
+    }
+
+    /// Whether the root declares once-only scopes.
+    pub(crate) fn has_once(&self) -> bool {
+        self.plan.tasks[self.task].once.is_some()
+    }
+
+    /// The complete once scopes of this root for one occurrence period on
+    /// the schedule clock, with the occurrence token substituted.
+    pub(crate) fn once_writes(&self, namespace: &str, period: i64) -> Result<Option<WriteSet>> {
+        let Some(declared) = &self.plan.tasks[self.task].once else {
+            return Ok(None);
+        };
+        let key = |value: &str| StableKey::new(value).map_err(|_| Error::Contract);
+        let period = period.to_string();
+        let scopes = declared
+            .iter()
+            .map(|scope| {
+                Ok(WriteScope::Asset {
+                    asset: key(&scope.asset)?,
+                    partition: scope
+                        .partition
+                        .as_deref()
+                        .map(|partition| key(&partition.replace(ONCE_OCCURRENCE_TOKEN, &period)))
+                        .transpose()?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let writes = WriteSet::new(key(namespace)?, &scopes).map_err(|_| Error::Contract)?;
+        // Substitution must not merge or nest the declared scopes.
+        flow_model::once_admission::OnceAdmission::for_writes(&writes)
+            .map_err(|_| Error::Contract)?;
+        Ok(Some(writes))
     }
 
     /// Check independently retained provision and native admission, never the
@@ -180,9 +220,13 @@ impl PreparedRoot {
         if admitted != invocation.id {
             return Err(Error::Native);
         }
+        let period = schedule
+            .occurrence_period(&occurrence.occurrence().request.key)
+            .map_err(|_| Error::Contract)?;
         Ok(Some(ResolvedRoot {
             prepared: self,
             deployment: deployment.clone(),
+            once: self.once_writes(&deployment.namespace, period)?,
             invocation,
         }))
     }
@@ -194,9 +238,15 @@ pub(crate) struct ResolvedRoot<'p> {
     prepared: &'p PreparedRoot,
     deployment: Deployment,
     invocation: Invocation,
+    /// The occurrence's resolved once scopes, bound before the first claim.
+    once: Option<WriteSet>,
 }
 
 impl ResolvedRoot<'_> {
+    pub(crate) fn once_writes(&self) -> Option<&WriteSet> {
+        self.once.as_ref()
+    }
+
     pub(crate) fn prepare_attempt(
         &self,
         store: &mut SqliteTaskStore,
@@ -205,6 +255,11 @@ impl ResolvedRoot<'_> {
     ) -> Result<Option<PreparedAcceptance>> {
         if store.deployment() != &self.deployment || !python.is_absolute() {
             return Err(Error::Contract);
+        }
+        if let Some(writes) = &self.once {
+            // The binding grants nothing: the claim below still checks every
+            // retained once guard and write reservation atomically.
+            store.bind_scheduled_once(&self.invocation, writes)?;
         }
         let started = Instant::now();
         let Some(claim) = store.claim(&self.invocation.id, worker, child::LEASE_MS)? else {
@@ -218,6 +273,71 @@ impl ResolvedRoot<'_> {
         {
             return Err(Error::Native);
         }
+        self.run_body(store, python, &claim, &claim.fence, started)
+            .map(Some)
+    }
+
+    /// Run the one recorded deliberate repeat of this held once root through
+    /// its native fence: reserve the recorded replacement, take a fresh gate
+    /// grant, run the original's body on its pinned inputs and prepare the
+    /// result on the replacement fence. Native acceptance makes the original
+    /// adopt that result. No reservation or no grant means nothing ran.
+    pub(crate) fn prepare_repeat(
+        &self,
+        store: &mut SqliteTaskStore,
+        worker: &str,
+        python: &Path,
+        decision: &OnceRecoveryRequest,
+    ) -> Result<Option<PreparedAcceptance>> {
+        if store.deployment() != &self.deployment
+            || !python.is_absolute()
+            || self.once.is_none()
+            || decision.original.summary.invocation != self.invocation.id
+        {
+            return Err(Error::Contract);
+        }
+        let started = Instant::now();
+        let Some(fence) = store.reserve_once_recovery(decision, worker, child::LEASE_MS)? else {
+            return Ok(None);
+        };
+        if fence.invocation != decision.replacement
+            || fence.deployment != self.deployment
+            || fence.epoch != 1
+        {
+            return Err(Error::Native);
+        }
+        if !store.authorize_gated_dispatch(&fence)? {
+            // No grant: nothing may run. The reservation stays held.
+            return Ok(None);
+        }
+        let lease_until_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::Native)?
+            .as_millis() as i64
+            + i64::from(child::LEASE_MS);
+        // Inputs and the child launch use the original's exact root; only
+        // acceptance uses the replacement's fence.
+        let input_claim = flow_model::native_task::Admission {
+            fence: flow_model::native_task::Fence {
+                invocation: self.invocation.id.clone(),
+                ..fence.clone()
+            },
+            invocation: self.invocation.clone(),
+            lease_until_ms,
+            predecessors: vec![],
+        };
+        self.run_body(store, python, &input_claim, &fence, started)
+            .map(Some)
+    }
+
+    fn run_body(
+        &self,
+        store: &mut SqliteTaskStore,
+        python: &Path,
+        claim: &flow_model::native_task::Admission,
+        fence: &flow_model::native_task::Fence,
+        started: Instant,
+    ) -> Result<PreparedAcceptance> {
         let entry = Entry {
             task: &self.prepared.plan.tasks[self.prepared.task],
             source: &self.prepared.plan.source,
@@ -237,7 +357,7 @@ impl ResolvedRoot<'_> {
             store,
             child::Launch::Direct(python),
             &entry,
-            &claim,
+            claim,
             Preparation::Legacy(started),
             None,
             None,
@@ -257,8 +377,8 @@ impl ResolvedRoot<'_> {
             _ => return Err(Error::Child),
         };
         let completion = Completion {
-            commit: format!("local:{}", claim.fence.attempt),
-            fence: claim.fence,
+            commit: format!("local:{}", fence.attempt),
+            fence: fence.clone(),
             status: if bundle.is_some() {
                 OutcomeStatus::Succeeded
             } else {
@@ -268,7 +388,7 @@ impl ResolvedRoot<'_> {
                 .as_ref()
                 .map_or_else(failed_outcome, ResultBundle::outcome_digest),
         };
-        Ok(Some(PreparedAcceptance { completion, bundle }))
+        Ok(PreparedAcceptance { completion, bundle })
     }
 }
 

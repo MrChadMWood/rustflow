@@ -79,6 +79,7 @@ def _configured_execution(options):
         or options.yaml is not None
         or options.placement is not None
         or options.keyed_child is not None
+        or getattr(options, "object_store", None) is not None
     ):
         raise ValueError("--config requires ordinary Python SQLite run or resume with --artifact-root")
     config = _read_config(options.config[0])
@@ -629,6 +630,13 @@ def main(argv=None):
             )
         _add_artifact_root(command)
         command.add_argument(
+            "--object-store", metavar="FILE",
+            help=(
+                "owner-private (0600) JSON configuration of a versioned S3-compatible bucket "
+                "for managed objects (PostgreSQL; instead of --artifact-root)"
+            ),
+        )
+        command.add_argument(
             "--keyed-child", metavar="FUNCTION",
             help="pin a leaf function for one ordinary JSON producer (Python SQLite)",
         )
@@ -1048,13 +1056,16 @@ def main(argv=None):
     inspect_pack.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with all original ACK pins")
     inspect_pack.add_argument("--run", required=True, metavar="RUN", help="exact run to inspect")
     observation = commands.add_parser(
-        "observation", help="record or inspect immutable local OpenLineage segments", allow_abbrev=False
+        "observation", help="record or inspect immutable OpenLineage segments and sealed S3 objects",
+        allow_abbrev=False
     )
     observation_commands = observation.add_subparsers(dest="operation", required=True)
     observation_operands = {}
     for verb, help_text, operands in (
         ("init", "initialize an owner-private observation workspace", ("intent",)),
         ("register", "enroll an exact local source generation", ("intent", "directory", "registration")),
+        ("register-s3", "seal one exact S3 object version as a source generation",
+         ("intent", "registration", "object")),
         ("catalog", "select one or two registered generations in turn order",
          ("intent", "source_intent", "second_source_intent")),
         ("step", "apply one bounded turn or resolve its retained receipt", ("intent", "catalog", "directory")),
@@ -1066,7 +1077,17 @@ def main(argv=None):
         operation = observation_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("workspace", metavar="WORKSPACE", type=os.path.abspath)
         for operand in operands:
-            if operand in ("directory", "registration"):
+            if operand == "directory" and verb == "step":
+                operation.add_argument(
+                    operand, metavar=operand.upper(), type=os.path.abspath, nargs="?",
+                    help="registered local directory of the selected source (local sources)",
+                )
+                operation.add_argument(
+                    "--object-store", metavar="FILE", type=os.path.abspath,
+                    help="owner-private (0600) JSON configuration of the versioned S3-compatible "
+                         "bucket holding sealed sources (credentials are read only from this file)",
+                )
+            elif operand in ("directory", "registration", "object"):
                 operation.add_argument(operand, metavar=operand.upper(), type=os.path.abspath)
             elif operand == "second_source_intent":
                 operation.add_argument(operand, metavar=operand.upper(), nargs="?")
@@ -1187,7 +1208,7 @@ def main(argv=None):
             getattr(options, option) is not None
             for option in (
                 "source", "yaml", "workers", "placement", "artifact_root", "max_attempts", "config",
-                "expect_incarnation",
+                "expect_incarnation", "object_store",
                 "keyed_child",
             )
         ):
@@ -1493,6 +1514,7 @@ def main(argv=None):
                 max_attempts=options.max_attempts,
                 expected_incarnation=expected[0] if expected is not None else None,
                 keyed_child=options.keyed_child,
+                object_store=options.object_store,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(
@@ -1555,11 +1577,17 @@ def main(argv=None):
                 worker_slot=options.worker_slot, retain_active=options.retain_active,
             )
         elif options.command == "observation":
-            request = [
+            args = [
                 "observation", options.operation, options.workspace,
                 *(value for name in observation_operands[options.operation]
                   if (value := getattr(options, name)) is not None),
-            ], None
+            ]
+            if options.operation == "step":
+                if options.directory is None and options.object_store is None:
+                    observation.error("step requires DIRECTORY, --object-store FILE, or both")
+                if options.object_store is not None:
+                    args.extend(("--object-store", options.object_store))
+            request = args, None
         elif options.command == "backfill":
             args = ["__daily_backfill_operator", options.operation, options.profile]
             if options.operation in ("stage", "apply", "hold", "recover", "inspect") and options.index is not None:

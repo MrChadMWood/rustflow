@@ -1480,6 +1480,14 @@ scheduled admission compete for that position; the first admission owns it,
 including while it is held. Only a fresh typed scheduled admission can read the
 source. A claimed read failure leaves a hold and cannot be repeated.
 
+A handoff with `--declaration` of an occurrence whose one attempt is unsettled
+or held claims nothing and reads no snapshot. It prints no report and exits
+with the CONFLICT status 7 and `HANDOFF_ALREADY_CLAIMED`, naming the retained
+status. The same applies to two concurrent handoffs of one occurrence: the
+one that loses the claim returns the winner's original receipt if it is
+already accepted, and otherwise exits 7. A position owned by a manual poll is
+still refused with status 2.
+
 To resolve an original receipt after a restart or lost acknowledgement, repeat
 `scheduled-poll` with the same evaluation, plan, and literal snapshot path,
 omitting `--declaration`. This is a read-only lookup; the snapshot, declaration,
@@ -2645,6 +2653,12 @@ CLI's Python interpreter and claims the original invocation. After a lost
 reply, `resolve-task` reports an exact accepted result, a retained hold, or an
 inconclusive lookup without authorizing another execution.
 
+The root task can declare `once=` scopes whose partition references the
+occurrence period. A lost launch then holds that occurrence's scope across
+relaunches, new schedules and backfills until an explicit `flow recovery`
+resolution. See
+[once scopes on a scheduled ordinary root](ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
+
 For catch-up, provision the full range once using inclusive `first_day` and
 `last_day`. The ordinary SQLite limit is 16 civil days, or 64 for monthly
 day-of-month profiles. For example, `"cadence": {"kind":"monthly","day":31}`
@@ -3299,6 +3313,75 @@ turn rotates to the next source without applying bytes. Exact committed
 replay returns the original turn and does not rotate. Use `lineage-snapshot`
 with either original registration intent for that source's applied receipt
 and attributed claims, even after both producer directories are offline.
+
+#### Read sealed objects from a versioned S3-compatible bucket
+
+A source can also be one exact object version in a bucket with versioning
+enabled. The producer uploads the complete standard-event bytes (the same
+framings and 16 KiB limit as a local segment) to the workspace's managed key
+with its own S3 tooling:
+
+```text
+rustflow/artifacts/<WORKSPACE_HEX>/blob-<SHA256_HEX>
+```
+
+`WORKSPACE_HEX` is `receipt.workspace_id` from `init.json` without its
+`workspace:r128:` prefix; `SHA256_HEX` is the SHA-256 of the exact bytes. Keep
+the version ID the provider returns for that upload. The owner then seals it
+in a mode-`0600` `object.json`, with the record count of the bytes:
+
+```json
+{"bucket": "observations", "version_id": "VERSION_ID",
+ "blob_digest": "sha256:SHA256_HEX", "byte_count": 1311, "frame_count": 4}
+```
+
+Use the registration shape above with `"profile": "SEALED_ATTEMPT/1"`,
+`"locator_scope": "sealed-managed-s3/1"`, `"head_locator": "sealed-object"`
+and `"head_policy": "sealed-managed-s3/1"`, and a fresh `generation_id` for
+each object. Registration does not contact the bucket; it reports the
+`bucket` and managed `key` it sealed.
+
+```sh
+flow observation register-s3 "$WORKSPACE" "$SOURCE_INTENT" registration.json object.json
+flow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$LOCAL_SOURCE" "$SOURCE_INTENT"
+flow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR" \
+  --object-store object-store.json
+```
+
+The object store configuration is an owner-private (`0600`, not a symlink)
+JSON file; it is the only place the credentials are read from, and they are
+never printed or retained:
+
+```json
+{"endpoint": "https://s3.example.internal:9000", "bucket": "observations",
+ "region": "us-east-1", "access_key_id": "...", "secret_access_key": "...",
+ "ca_file": "/absolute/ca.pem"}
+```
+
+`ca_file` is optional for HTTPS (the system bundle is used otherwise) and not
+allowed for `http://`. A read-only principal limited to
+`s3:GetObjectVersion` on the managed keys is sufficient. Pass the producer
+directory when the catalog has a local source and `--object-store` when it
+has a sealed one; the selected source decides which is used. If the needed
+one is missing, the step fails with `OBSERVATION_SOURCE_NOT_CONFIGURED` and
+commits nothing.
+
+A sealed turn makes one GET of exactly the sealed version (never the latest)
+and checks the returned version, byte count and SHA-256 before parsing.
+Verified bytes are judged like a local segment: `APPLIED`, or `POISON` for a
+partial final record, an invalid record or a different record count, with no
+valid prefix applied; later turns of that seal return `POISON_UNCHANGED`
+without another GET. After a seal is applied its later turns are `CLOSED`
+without a GET. A transport, version, byte-count or digest failure records a
+`POISON` turn whose `retry_key.object.access` is `UNAVAILABLE_OR_UNVERIFIED`
+and whose outcome names the failure (for example
+`ARTIFACT_STORE_UNAVAILABLE`, `ARTIFACT_OBJECT_MISMATCH` or
+`ARTIFACT_DIGEST_MISMATCH`). It applies nothing, keeps the source's applied
+progress, and lets the catalog's other source take the next turn. The next
+turn of the failing source repeats the exact GET; the same failure again is
+`POISON_UNCHANGED`, and a verified read is applied. Each read is bounded to
+30 seconds. Inspection, lineage snapshots and exact replay need neither the
+bucket nor the configuration.
 
 ### Browse native metadata and observed lineage with the engine stopped
 

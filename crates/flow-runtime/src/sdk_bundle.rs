@@ -22,6 +22,10 @@ const SOURCES: &[(&str, &[u8])] = &[
     ),
     ("flow_sdk/_bundle.py", LOADER.as_bytes()),
     (
+        "flow_sdk/_inbox_resolution.py",
+        include_bytes!("../../../python/flow_sdk/_inbox_resolution.py"),
+    ),
+    (
         "flow_sdk/_locations.py",
         include_bytes!("../../../python/flow_sdk/_locations.py"),
     ),

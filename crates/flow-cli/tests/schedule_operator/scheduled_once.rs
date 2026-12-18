@@ -1,0 +1,418 @@
+//! Installed once scopes on schedule-admitted ordinary roots (R32-J gap A).
+//!
+//! One loader declares `once` with the `occurrence.period` token. A lost
+//! acknowledgement holds its occurrence. The hold refuses a relaunch and a
+//! second schedule's backfill of that day, while that backfill's other day
+//! proceeds and the held schedule's later day waits. The occurrences are then
+//! settled by one deliberate repeat, a reconciliation and a release without
+//! repeat through the public `flow recovery` commands.
+
+use super::*;
+use std::time::{Duration, Instant};
+
+const TRIGGER: &str = "orders-loader";
+const OTHER: &str = "orders-loader-rerun";
+const DAY_TWO: &str = "schedule-tick-v1:172800";
+const DAY_THREE: &str = "schedule-tick-v1:259200";
+const DAY_FOUR: &str = "schedule-tick-v1:345600";
+const DAY_FIVE: &str = "schedule-tick-v1:432000";
+const OBSERVED: i64 = 6 * DAY;
+
+const SOURCE: &str = r#"from flow_sdk.local import task
+
+@task(once={"asset": "warehouse:orders", "partition": "day-occurrence.period"})
+def load():
+    from pathlib import Path
+    from time import sleep
+    with Path("loads").open("a") as log:
+        log.write("load\n")
+    if Path("block").exists():
+        Path("blocked").touch()
+        for _ in range(2000):
+            if Path("release").exists():
+                break
+            sleep(0.01)
+        else:
+            raise RuntimeError("fixture did not release the body")
+    return 5
+"#;
+
+struct Owner {
+    flow: PathBuf,
+    scratch: Scratch,
+    db: PathBuf,
+    deployment: Deployment,
+    base: Value,
+}
+
+impl Owner {
+    fn new() -> Self {
+        let scratch = scratch();
+        let db = scratch.0.join("native.sqlite");
+        let deployment =
+            SqliteTaskStore::initialize(&db, "workspace:r128:5c4ed01ce0a1c2d55ba1c3e0f0d1a2b3")
+                .unwrap()
+                .deployment()
+                .clone();
+        let plan = scratch.0.join("plan.json");
+        let inputs = scratch.0.join("inputs.json");
+        write_private(
+            &plan,
+            &serde_json::to_vec(&json!({
+                "version":1, "source":SOURCE, "tasks":[{"name":"load","inputs":{},
+                    "once":[{"asset":"warehouse:orders","partition":"day-occurrence.period"}]}]
+            }))
+            .unwrap(),
+        );
+        write_private(&inputs, b"{}");
+        let base = json!({
+            "version":1, "native_db":db, "namespace":deployment.namespace,
+            "incarnation":deployment.incarnation, "trigger":TRIGGER,
+            "tzif":utc_tzif(), "horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
+            "first_day":2, "last_day":5, "second_of_day":0, "max_lateness_seconds":7*DAY,
+            "task":"load", "ordinary_root":{"plan":plan,"retained_inputs":inputs},
+        });
+        Self {
+            flow: installed_flow(),
+            scratch,
+            db,
+            deployment,
+            base,
+        }
+    }
+
+    fn profile(&self, name: &str, mut profile: Value) -> PathBuf {
+        let handoff = self.scratch.0.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        profile["commands_dir"] = json!(handoff);
+        let path = self.scratch.0.join(format!("{name}.json"));
+        write_private(&path, &serde_json::to_vec(&profile).unwrap());
+        path
+    }
+
+    fn step(&self, name: &str, mut profile: Value) -> PathBuf {
+        profile["wake"] = json!({
+            "observed_utc":OBSERVED, "page_days":5, "after_revision":0, "evaluation_limit":5,
+        });
+        self.profile(name, profile)
+    }
+
+    fn call(&self, mode: &str, profile: &Path, args: &[&str]) -> Value {
+        run(&self.flow, "schedule", mode, profile, args, true)
+    }
+
+    fn refused(&self, mode: &str, profile: &Path, args: &[&str]) -> String {
+        run(&self.flow, "schedule", mode, profile, args, false)
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn recovery(&self, verb: &str, args: &[&str]) -> Value {
+        let mut all = vec![
+            self.deployment.namespace.as_str(),
+            self.deployment.incarnation.as_str(),
+        ];
+        all.extend_from_slice(args);
+        all.push("--json");
+        run(&self.flow, "recovery", verb, &self.db, &all, true)
+    }
+
+    fn loads(&self) -> usize {
+        fs::read_to_string(self.scratch.0.join("loads"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    /// Launch while the body is blocked, then lose the attempt's
+    /// acknowledgement: the native hold is the durable outcome.
+    fn lose(&self, profile: &Path, evaluation: &str, key: &str, id: &InvocationId) {
+        let block = self.scratch.0.join("block");
+        let blocked = self.scratch.0.join("blocked");
+        let release = self.scratch.0.join("release");
+        fs::write(&block, []).unwrap();
+        let mut child = Command::new(&self.flow)
+            .args(["schedule", "launch-task"])
+            .arg(profile)
+            .args([evaluation, key])
+            .current_dir(&self.scratch.0)
+            .env_remove("PYTHONPATH")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !blocked.exists() {
+            assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            self.refused("launch-task", profile, &[evaluation, key]),
+            "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        );
+        let mut writer = SqliteTaskStore::open(&self.db).unwrap();
+        assert_eq!(writer.cancel(id).unwrap(), Cancellation::HeldForRecovery);
+        drop(writer);
+        fs::write(&release, []).unwrap();
+        assert!(!child.wait_with_output().unwrap().status.success());
+        for path in [block, blocked, release] {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    fn wake(&self, name: &str, profile: Value) -> (PathBuf, Value) {
+        let step = self.step(name, profile);
+        let wake = self.call("wake-once", &step, &[]);
+        (step, wake)
+    }
+}
+
+fn selector(id: &Value) -> [String; 3] {
+    ["run", "revision", "task"].map(|key| id[key].as_str().unwrap().to_owned())
+}
+
+fn admitted(wake: &Value, key: &str) -> (String, InvocationId) {
+    assert_eq!(wake["status"], "admitted", "{wake}");
+    assert_eq!(wake["selected"]["request_key"], key);
+    (
+        wake["selected"]["evaluation_id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        serde_json::from_value(wake["selected"]["invocation"].clone()).unwrap(),
+    )
+}
+
+fn held_summary(held: &Value, day: i64) -> (String, String) {
+    assert_eq!(held["status"], "held", "{held}");
+    assert_eq!(held["hold"]["epoch"], 1);
+    assert_eq!(
+        held["once"]["scopes"],
+        json!([{"asset":"warehouse:orders","partition":format!("day-{day}")}]),
+        "{held}"
+    );
+    (
+        held["hold"]["attempt"].as_str().unwrap().to_owned(),
+        held["hold"]["generation"].to_string(),
+    )
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with scheduled once scopes"]
+fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
+    let owner = Owner::new();
+    let first = owner.step("provision", owner.base.clone());
+    owner.call("provision-task", &first, &[]);
+
+    // Day two acts once and loses its acknowledgement.
+    let (day_two_step, wake) = owner.wake("day-two", owner.base.clone());
+    let (eval_two, id_two) = admitted(&wake, DAY_TWO);
+    owner.lose(&day_two_step, &eval_two, DAY_TWO, &id_two);
+    let held = owner.call("resolve-task", &day_two_step, &[&eval_two, DAY_TWO]);
+    let (attempt, generation) = held_summary(&held, 2);
+    let replacement = held["once"]["repeat_replacement"].clone();
+    assert!(
+        replacement["run"]
+            .as_str()
+            .unwrap()
+            .starts_with("trigger-repeat-v1:")
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            owner.refused("launch-task", &day_two_step, &[&eval_two, DAY_TWO]),
+            "flow-local: DAILY_TASK_ONCE_SCOPE_HELD"
+        );
+    }
+    // The schedule's next occurrence waits behind the unsettled hold.
+    let (_, waiting) = owner.wake("while-held", owner.base.clone());
+    assert_eq!(waiting["status"], "waiting");
+    assert_eq!(waiting["selected"]["request_key"], DAY_THREE);
+    assert_eq!(owner.loads(), 1);
+
+    // A second schedule over the same plan backfills days one and two. The
+    // held day is refused before admission and skipped; day one proceeds.
+    let mut other = owner.base.clone();
+    other["trigger"] = json!(OTHER);
+    other["first_day"] = json!(1);
+    other["last_day"] = json!(2);
+    let other_provision = owner.step("other-provision", other.clone());
+    let provision = owner.call("provision-task", &other_provision, &[]);
+    for key in ["definition", "inputs", "output_contract"] {
+        other[key] = provision["target"][key].clone();
+    }
+    let evaluate = owner.step("other-evaluate", other.clone());
+    owner.call("wake-once", &evaluate, &["--evaluate-only"]);
+    let evaluation = owner.call("resolve", &evaluate, &[])["acceptance"]["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let sealed = owner.call(
+        "backfill-select",
+        &evaluate,
+        &[&format!("{evaluation}:1"), &format!("{evaluation}:2")],
+    );
+    let selection = owner.scratch.0.join("other.selection.json");
+    write_private(&selection, &serde_json::to_vec(&sealed).unwrap());
+    let file = selection.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    assert_eq!(
+        owner.refused("backfill-launch", &evaluate, &[file, pin, "2"]),
+        "flow-local: DAILY_TASK_ONCE_SCOPE_HELD"
+    );
+    assert!(
+        SqliteTaskStore::open_read_only(&owner.db)
+            .unwrap()
+            .lookup_trigger_run(OTHER, DAY_TWO)
+            .unwrap()
+            .is_none(),
+        "a refused backfill admitted the held occurrence"
+    );
+    // Day one is a different scope and runs; the held day waits behind it.
+    let one = owner.call("backfill-launch", &evaluate, &[file, pin, "1"]);
+    assert_eq!(one["status"], "accepted", "{one}");
+    assert_eq!(one["returned"], 5);
+    assert_eq!(owner.loads(), 2);
+    assert_eq!(
+        owner.refused("backfill-launch", &evaluate, &[file, pin, "2"]),
+        "flow-local: DAILY_TASK_ONCE_SCOPE_HELD"
+    );
+    let reason = "Day two is held on the original schedule";
+    let skipped = owner.call(
+        "backfill-skip",
+        &evaluate,
+        &[file, pin, "2", "--reason", reason],
+    );
+    assert_eq!(skipped["status"], "skipped");
+
+    // W16 deliberate repeat: one recorded, fenced replacement; the original
+    // adopts its accepted value.
+    let original = selector(&serde_json::to_value(&id_two).unwrap());
+    let replacement_selector = selector(&replacement);
+    let mut repeat: Vec<&str> = original.iter().map(String::as_str).collect();
+    repeat.extend([attempt.as_str(), generation.as_str()]);
+    repeat.extend(replacement_selector.iter().map(String::as_str));
+    repeat.extend([
+        "operator:j",
+        "destination-did-not-load",
+        "possible_overlap_and_duplicate_effects",
+    ]);
+    let recorded = owner.recovery("repeat-once", &repeat);
+    assert!(recorded["data"].is_object(), "{recorded}");
+    let repeated = owner.call("launch-task", &day_two_step, &[&eval_two, DAY_TWO]);
+    assert_eq!(repeated["status"], "accepted", "{repeated}");
+    assert_eq!(repeated["returned"], 5);
+    assert_eq!(
+        repeated["once_resolution"]["replacement"]["completion"]["fence"]["invocation"],
+        replacement,
+        "{repeated}"
+    );
+    assert_eq!(owner.loads(), 3);
+    let mut replayed = repeated.clone();
+    replayed["once"] = held["once"].clone();
+    assert_eq!(
+        owner.call("resolve-task", &day_two_step, &[&eval_two, DAY_TWO]),
+        replayed
+    );
+    assert_eq!(
+        owner.refused("launch-task", &day_two_step, &[&eval_two, DAY_TWO]),
+        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+    );
+    assert_eq!(owner.loads(), 3);
+
+    // Day three: a lost acknowledgement reconciled without running again.
+    let (day_three_step, wake) = owner.wake("day-three", owner.base.clone());
+    let (eval_three, id_three) = admitted(&wake, DAY_THREE);
+    owner.lose(&day_three_step, &eval_three, DAY_THREE, &id_three);
+    let held = owner.call("resolve-task", &day_three_step, &[&eval_three, DAY_THREE]);
+    let (attempt, generation) = held_summary(&held, 3);
+    let three = selector(&serde_json::to_value(&id_three).unwrap());
+    let mut reconcile: Vec<&str> = three.iter().map(String::as_str).collect();
+    reconcile.extend([
+        attempt.as_str(),
+        generation.as_str(),
+        "7",
+        "operator:j",
+        "destination-confirmed",
+    ]);
+    let record = owner.recovery("reconcile-once", &reconcile);
+    assert!(record["data"].is_object(), "{record}");
+    let reconciled = owner.call("resolve-task", &day_three_step, &[&eval_three, DAY_THREE]);
+    assert_eq!(reconciled["status"], "accepted", "{reconciled}");
+    assert_eq!(reconciled["returned"], 7);
+    assert_eq!(reconciled["once_resolution"]["actor"], "operator:j");
+    assert!(reconciled["once_resolution"]["replacement"].is_null());
+    assert_eq!(
+        owner.refused("launch-task", &day_three_step, &[&eval_three, DAY_THREE]),
+        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+    );
+    assert_eq!(owner.loads(), 4);
+
+    // Day four: release exclusion without repeat; the schedule moves on.
+    let (day_four_step, wake) = owner.wake("day-four", owner.base.clone());
+    let (eval_four, id_four) = admitted(&wake, DAY_FOUR);
+    owner.lose(&day_four_step, &eval_four, DAY_FOUR, &id_four);
+    let held = owner.call("resolve-task", &day_four_step, &[&eval_four, DAY_FOUR]);
+    let (attempt, generation) = held_summary(&held, 4);
+    let four = selector(&serde_json::to_value(&id_four).unwrap());
+    let mut release: Vec<&str> = four.iter().map(String::as_str).collect();
+    release.extend([
+        attempt.as_str(),
+        generation.as_str(),
+        "operator:j",
+        "abandon-day-four",
+    ]);
+    let released = owner.recovery("release-without-repeat", &release);
+    assert!(released["data"].is_object(), "{released}");
+    let after = owner.call("resolve-task", &day_four_step, &[&eval_four, DAY_FOUR]);
+    assert_eq!(after["status"], "released_without_repeat", "{after}");
+    assert_eq!(
+        owner.refused("launch-task", &day_four_step, &[&eval_four, DAY_FOUR]),
+        "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+    );
+    assert_eq!(owner.loads(), 5);
+
+    let (day_five_step, wake) = owner.wake("day-five", owner.base.clone());
+    let (eval_five, _) = admitted(&wake, DAY_FIVE);
+    let five = owner.call("launch-task", &day_five_step, &[&eval_five, DAY_FIVE]);
+    assert_eq!(five["status"], "accepted", "{five}");
+    assert_eq!(owner.loads(), 6);
+
+    // The retained guards still refuse every resolved day on a new
+    // schedule's backfill: repeated, reconciled, released and accepted alike.
+    let mut late = owner.base.clone();
+    late["trigger"] = json!("orders-loader-late");
+    late["first_day"] = json!(2);
+    late["last_day"] = json!(5);
+    let late_provision = owner.step("late-provision", late.clone());
+    let provision = owner.call("provision-task", &late_provision, &[]);
+    for key in ["definition", "inputs", "output_contract"] {
+        late[key] = provision["target"][key].clone();
+    }
+    let evaluate = owner.step("late-evaluate", late);
+    owner.call("wake-once", &evaluate, &["--evaluate-only"]);
+    let evaluation = owner.call("resolve", &evaluate, &[])["acceptance"]["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let members: Vec<String> = (2..=5).map(|day| format!("{evaluation}:{day}")).collect();
+    let members: Vec<&str> = members.iter().map(String::as_str).collect();
+    let sealed = owner.call("backfill-select", &evaluate, &members);
+    let selection = owner.scratch.0.join("late.selection.json");
+    write_private(&selection, &serde_json::to_vec(&sealed).unwrap());
+    let file = selection.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    for day in ["2", "3", "4", "5"] {
+        assert_eq!(
+            owner.refused("backfill-launch", &evaluate, &[file, pin, day]),
+            "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED",
+            "day {day}"
+        );
+        owner.call(
+            "backfill-skip",
+            &evaluate,
+            &[file, pin, day, "--reason", "Loaded once already"],
+        );
+    }
+    assert_eq!(owner.loads(), 6);
+}

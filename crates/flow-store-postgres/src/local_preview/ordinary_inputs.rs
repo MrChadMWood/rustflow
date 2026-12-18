@@ -121,7 +121,7 @@ fn validate_bindings(
             && deployment.namespace == NAMESPACE
             && (!placed || objects.is_some())
             && !rerun_target::check_link_presence(tx)?
-            && objects.is_none_or(|plan| plan.local_cas() && plan.revision == revision),
+            && objects.is_none_or(|plan| plan.runner_managed() && plan.revision == revision),
     )?;
     let rows = tx.query(
         "SELECT run, revision, task, inputs, predecessors,

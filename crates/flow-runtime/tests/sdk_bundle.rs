@@ -29,6 +29,7 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
         [
             "flow_sdk/__init__.py",
             "flow_sdk/_bundle.py",
+            "flow_sdk/_inbox_resolution.py",
             "flow_sdk/_locations.py",
             "flow_sdk/_manifest.py",
             "flow_sdk/_native.py",
@@ -104,6 +105,63 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
         offset += size;
     }
     assert_eq!(offset, bytes.len());
+}
+
+/// Every relative or absolute `flow_sdk` import in a shipped module names a
+/// shipped module. The sealed loader refuses anything else with
+/// UNDECLARED_SDK_MODULE, so an omission fails every prepared builder.
+#[test]
+fn shipped_package_is_closed_under_its_own_sdk_imports() {
+    let package = SdkPackage::shipped(&profile()).unwrap();
+    let manifest = package.manifest();
+    let modules = manifest["modules"].as_array().unwrap();
+    let shipped: Vec<String> = modules
+        .iter()
+        .map(|module| {
+            let path = module["path"].as_str().unwrap();
+            path.trim_end_matches(".py")
+                .trim_end_matches("/__init__")
+                .replace('/', ".")
+        })
+        .collect();
+    let bytes = package.bytes();
+    let mut offset = 12 + u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let mut checked = 0;
+    for module in modules {
+        let size: usize = module["size_bytes"].as_str().unwrap().parse().unwrap();
+        let text = std::str::from_utf8(&bytes[offset..offset + size]).unwrap();
+        offset += size;
+        for line in text.lines().map(str::trim_start) {
+            let targets: Vec<String> = if let Some(names) = line.strip_prefix("from . import ") {
+                names
+                    .split(',')
+                    .filter_map(|name| name.split_whitespace().next())
+                    .map(|name| format!("flow_sdk.{name}"))
+                    .collect()
+            } else if let Some(rest) = line
+                .strip_prefix("from .")
+                .or_else(|| line.strip_prefix("from flow_sdk."))
+                .or_else(|| line.strip_prefix("import flow_sdk."))
+            {
+                rest.split([' ', ','])
+                    .next()
+                    .map(|name| format!("flow_sdk.{name}"))
+                    .into_iter()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for target in targets {
+                checked += 1;
+                assert!(
+                    shipped.contains(&target),
+                    "{} imports unshipped {target}",
+                    module["path"]
+                );
+            }
+        }
+    }
+    assert!(checked > 0);
 }
 
 #[test]
@@ -189,6 +247,8 @@ fn current_sealed_package_preserves_live_verification_representations_before_ins
         observed["compiled_modules"],
         package.manifest()["modules"].as_array().unwrap().len()
     );
+    // Installing the builder entrypoint imported the package and its modules.
+    assert!(observed["builder_imported_modules"].as_u64().unwrap() > 1);
     // The native container and sealed file were still owned during verification.
     assert_eq!(file.metadata().unwrap().len(), encoded.len() as u64);
     println!(

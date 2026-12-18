@@ -1971,6 +1971,13 @@ fn project(
 }
 
 impl Store<'_> {
+    /// The indexed observation workspace's identity, which scopes the managed
+    /// key of every sealed S3 object this workspace can register.
+    pub fn indexed_workspace_id(&mut self, b: &mut Budget) -> Result<String, Error> {
+        read_operation::check_observation_budget(&self.connection, b)?;
+        require_indexed(&self.connection, self.profile)?;
+        workspace_id(&self.connection)
+    }
     pub fn indexed_register(
         &mut self,
         intent: &str,

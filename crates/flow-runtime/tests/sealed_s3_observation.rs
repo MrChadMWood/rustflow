@@ -254,19 +254,25 @@ fn sealed_exact_version_uses_observation_journal() {
     reader.delete(&path, &missing);
     let mut store = Store::open(&workspace_path, &p).unwrap();
     add_catalog_at(&mut store, &p, 2, &artifact(&original));
-    assert_eq!(
-        sealed_s3::step(&mut store, &intent(4), &intent(3), &reader, Instant::now())
-            .unwrap_err()
-            .0,
-        "ARTIFACT_DEADLINE"
+    // Access failures record a retryable refusal without applying anything;
+    // the next turn of the same source repeats the exact-version GET.
+    let refused = |turn: serde_json::Value, outcome: &str| {
+        let d = &turn["turn"]["record"]["payload"]["data"];
+        assert_eq!(turn["source_access"], "UNAVAILABLE_OR_UNVERIFIED");
+        assert_eq!(d["status"], "POISON");
+        assert_eq!(d["retry_key"]["outcome"], outcome);
+        assert_eq!(d["occurrences"], json!([]));
+        assert_eq!(d["capture_bytes"], "");
+    };
+    refused(
+        sealed_s3::step(&mut store, &intent(20), &intent(3), &reader, Instant::now()).unwrap(),
+        "ARTIFACT_DEADLINE",
     );
     assert_eq!(reader.gets.get(), 0);
     reader.wrong_version.set(true);
-    assert_eq!(
-        sealed_s3::step(&mut store, &intent(4), &intent(3), &reader, deadline())
-            .unwrap_err()
-            .0,
-        "ARTIFACT_OBJECT_MISMATCH"
+    refused(
+        sealed_s3::step(&mut store, &intent(21), &intent(3), &reader, deadline()).unwrap(),
+        "ARTIFACT_OBJECT_MISMATCH",
     );
     reader.wrong_version.set(false);
     let applied = sealed_s3::step(&mut store, &intent(4), &intent(3), &reader, deadline()).unwrap();
@@ -313,28 +319,22 @@ fn sealed_exact_version_uses_observation_journal() {
     ] {
         let mut store = Store::open(&workspace_path, &p).unwrap();
         add_catalog_at(&mut store, &p, registration, &artifact(version));
-        assert_eq!(
+        refused(
             sealed_s3::step(
                 &mut store,
                 &intent(registration + 2),
                 &intent(registration + 1),
                 &reader,
-                deadline()
+                deadline(),
             )
-            .unwrap_err()
-            .0,
-            error
+            .unwrap(),
+            error,
         );
         drop(store);
         let snapshot = Snapshot::open(&workspace_path, &p).unwrap();
         assert_eq!(
             snapshot.indexed_inspect(&intent(registration + 1)).unwrap()["projection"],
             json!([])
-        );
-        assert!(
-            snapshot
-                .observation_intent(&intent(registration + 2))
-                .is_err()
         );
     }
     assert_eq!(reader.gets.get(), 4);
@@ -565,6 +565,215 @@ fn sealed_invalid_content_is_retained_poison_and_does_not_block_the_catalog() {
     };
     assert_eq!(state["state"], "COMPLETE");
     assert_eq!(state["terminal_conflict"], false);
+    drop(snapshot);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+// Exact-version reader whose responses are scripted per GET: a transport
+// failure, another returned version, corrupt bytes, or the exact bytes.
+#[derive(Clone, Copy, Debug)]
+enum Reply {
+    Down,
+    OtherVersion,
+    Corrupt,
+    Exact,
+}
+struct Scripted {
+    workspace: String,
+    body: Vec<u8>,
+    script: std::cell::RefCell<std::collections::VecDeque<Reply>>,
+    gets: Cell<usize>,
+}
+impl S3VersionReader for Scripted {
+    type Body = Cursor<Vec<u8>>;
+    fn workspace(&self) -> &str {
+        &self.workspace
+    }
+    fn bucket(&self) -> &str {
+        BUCKET
+    }
+    fn get_version(
+        &self,
+        _key: &str,
+        version: &str,
+        _limit: u64,
+        _deadline: Instant,
+    ) -> ReadResult {
+        self.gets.set(self.gets.get() + 1);
+        let reply = self.script.borrow_mut().pop_front().expect("scripted GET");
+        let mut body = self.body.clone();
+        let returned = match reply {
+            Reply::Down => return Err(S3VersionReadError::Unverified),
+            Reply::OtherVersion => "another-version".to_owned(),
+            Reply::Corrupt => {
+                body[0] ^= 1;
+                version.to_owned()
+            }
+            Reply::Exact => version.to_owned(),
+        };
+        Ok(S3VersionRead {
+            returned_version_id: Some(returned),
+            body: Cursor::new(body),
+        })
+    }
+}
+
+fn private_profile() -> profile::OperationalProfile {
+    let mut p = serde_json::from_slice::<serde_json::Value>(include_bytes!(
+        "../../../profiles/candidates/prepared-python-linux-dx008.json"
+    ))
+    .unwrap();
+    let limits = flow_model::Limits {
+        bytes: 32768,
+        depth: 16,
+        nodes: 1024,
+        integer_digits: 20,
+    };
+    p["limits"]["observation_invocation_work"] = json!("50000");
+    p["limits"]["parser_work"] = json!("8000000");
+    p.as_object_mut().unwrap().remove("profile_id");
+    p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
+    profile::parse(&identity::canonical(&p, limits).unwrap(), true).unwrap()
+}
+
+/// R32-G: a transport, version or digest failure of one sealed source records
+/// a retryable refusal (no capture, occurrences, projection or progress) that
+/// advances the fair turn cursor, so another source in the same catalog is
+/// applied meanwhile. Each later turn of the failing source repeats the exact
+/// GET: the same failure is POISON_UNCHANGED, a different failure is a new
+/// refusal, and once the exact version verifies it is applied in full. After
+/// a seal is applied its later turns are CLOSED without another GET.
+#[test]
+fn sealed_access_failure_is_retryable_and_does_not_block_other_sources() {
+    let root = tempfile_root();
+    let workspace_path = root.join("workspace");
+    let p = private_profile();
+    let initialized =
+        Initializer::prepare_indexed_observation_development(&workspace_path, &intent(1), &p)
+            .unwrap()
+            .finish()
+            .unwrap();
+    let workspace = initialized["workspace_id"].as_str().unwrap().to_owned();
+    let reference = |version: &str| {
+        ArtifactRef::s3(
+            &workspace,
+            &identity::blob_digest(PAYLOAD),
+            PAYLOAD.len() as u64,
+            BUCKET,
+            version,
+        )
+        .unwrap()
+    };
+    let mut store = Store::open(&workspace_path, &p).unwrap();
+    register_sealed(&mut store, &p, 2, &reference("flaky"), 3);
+    register_sealed(&mut store, &p, 3, &reference("steady"), 3);
+    let catalog = intent(4);
+    indexed::catalog(&mut store, &catalog, &[json!(intent(2)), json!(intent(3))]).unwrap();
+    use Reply::*;
+    let reader = Scripted {
+        workspace: workspace.clone(),
+        body: PAYLOAD.to_vec(),
+        // flaky: Down, (steady: Exact), flaky: Down, OtherVersion, Corrupt, Exact
+        script: std::cell::RefCell::new([Down, Exact, Down, OtherVersion, Corrupt, Exact].into()),
+        gets: Cell::new(0),
+    };
+    let data = |turn: &serde_json::Value| turn["turn"]["record"]["payload"]["data"].clone();
+    let step = |store: &mut Store<'_>, n| {
+        let mut capture = |r: &ArtifactRef| {
+            flow_store::artifact_verification::read_configured_s3_version(
+                &reader,
+                r,
+                r.byte_count(),
+                deadline(),
+            )
+        };
+        sealed_s3::step_catalog(store, &intent(n), &catalog, None, Some(&mut capture))
+            .unwrap_or_else(|e| panic!("turn {n}: {e:?}"))
+    };
+    let expect = |turn: &serde_json::Value, source, status: &str, outcome: Option<&str>| {
+        let d = data(turn);
+        assert_eq!(d["source_intent"], intent(source), "{d}");
+        assert_eq!(d["status"], status, "{d}");
+        if let Some(outcome) = outcome {
+            assert_eq!(d["retry_key"]["outcome"], outcome, "{d}");
+            assert_eq!(
+                d["retry_key"]["object"]["access"],
+                "UNAVAILABLE_OR_UNVERIFIED"
+            );
+            assert_eq!(d["occurrences"], json!([]));
+            assert_eq!(d["capture_bytes"], "");
+            assert_eq!(d["projection_delta"], json!([]));
+            assert!(d.get("raw_ack").is_none());
+        }
+    };
+    let first = step(&mut store, 10);
+    expect(&first, 2, "POISON", Some("ARTIFACT_IO"));
+    assert_eq!(first["source_access"], "UNAVAILABLE_OR_UNVERIFIED");
+    // The other source is not held behind the failing one.
+    let steady = step(&mut store, 11);
+    expect(&steady, 3, "APPLIED", None);
+    assert_eq!(data(&steady)["occurrences"].as_array().unwrap().len(), 3);
+    let again = step(&mut store, 12);
+    expect(&again, 2, "POISON_UNCHANGED", Some("ARTIFACT_IO"));
+    assert_eq!(data(&again)["disposition_intent"], intent(10));
+    assert_eq!(reader.gets.get(), 3, "the same failure is still retried");
+    let closed = step(&mut store, 13);
+    expect(&closed, 3, "CLOSED", None);
+    assert_eq!(closed["source_access"], "NOT_REQUIRED");
+    assert_eq!(reader.gets.get(), 3, "a closed seal is not read again");
+    expect(
+        &step(&mut store, 14),
+        2,
+        "POISON",
+        Some("ARTIFACT_OBJECT_MISMATCH"),
+    );
+    expect(&step(&mut store, 15), 3, "CLOSED", None);
+    expect(
+        &step(&mut store, 16),
+        2,
+        "POISON",
+        Some("ARTIFACT_DIGEST_MISMATCH"),
+    );
+    expect(&step(&mut store, 17), 3, "CLOSED", None);
+    // Exact replay of a recorded refusal neither reads nor changes it.
+    let replay = step(&mut store, 10);
+    assert_eq!(replay["turn"], first["turn"]);
+    assert_eq!(replay["source_access"], "NOT_REQUIRED");
+    assert_eq!(reader.gets.get(), 5);
+    // Once the exact version verifies, the whole seal is applied.
+    let recovered = step(&mut store, 18);
+    expect(&recovered, 2, "APPLIED", None);
+    assert_eq!(recovered["source_access"], "EXACT_VERSION");
+    assert_eq!(data(&recovered)["occurrences"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        data(&recovered)["capture_bytes"],
+        std::str::from_utf8(PAYLOAD).unwrap()
+    );
+    expect(&step(&mut store, 19), 3, "CLOSED", None);
+    expect(&step(&mut store, 20), 2, "CLOSED", None);
+    assert_eq!(reader.gets.get(), 6);
+    assert!(reader.script.borrow().is_empty());
+    // Without a configured reader a sealed turn commits nothing.
+    assert_eq!(
+        sealed_s3::step_catalog(&mut store, &intent(21), &catalog, Some(&root), None)
+            .unwrap_err()
+            .0,
+        "OBSERVATION_SOURCE_NOT_CONFIGURED"
+    );
+    drop(store);
+    let snapshot = Snapshot::open(&workspace_path, &p).unwrap();
+    assert!(snapshot.observation_intent(&intent(21)).is_err());
+    for source in [2, 3] {
+        let lineage = snapshot
+            .indexed_lineage_snapshot(&catalog, &intent(source))
+            .unwrap();
+        let applied = &lineage["applied_progress"];
+        assert_eq!(
+            applied["receipt"]["intent_id"],
+            intent(if source == 2 { 18 } else { 11 }),
+            "{lineage}"
+        );
+    }
     drop(snapshot);
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -477,7 +477,77 @@ bytes. Restore and passive copy support configured built-in JSON only; they
 refuse pickle and custom objects. Settled configured JSON also supports
 [passive validation of an offline database load](ordinary-recovery.md#passive-validation-of-configured-postgresql-json).
 This configured route excludes activation of a loaded database, linked
-execution, and shared storage.
+execution, and shared storage other than the versioned S3 store below.
+
+## Share managed objects through a versioned S3 bucket
+
+Separately provisioned runners that reach the same dedicated PostgreSQL
+database can exchange ordinary managed objects through one S3-compatible
+bucket with versioning enabled, instead of a same-host `--artifact-root`.
+Write an owner-private configuration file (regular file owned by the runner
+user, mode `0600`, at most 16 KiB, no unknown fields):
+
+```json
+{"endpoint": "https://s3.example.internal:9000", "bucket": "flow-objects",
+ "region": "us-east-1", "access_key_id": "...", "secret_access_key": "...",
+ "ca_file": "/etc/flow/s3-ca.pem"}
+```
+
+`region` defaults to `us-east-1`; `ca_file` (absolute, optional) replaces the
+system trust roots for an `https` endpoint. Then pass the file's path:
+
+```sh
+flow run dag.py --postgres --object-store /etc/flow/object-store.json \
+  --placement placement.json
+flow resume dag.py --postgres --object-store /other/host/object-store.json \
+  --placement replacement.json
+```
+
+From Python use `run(..., postgres=True, object_store=PATH)` or
+`resume(..., object_store=PATH)`. Credentials never appear on the command
+line, in reports, in diagnostics or in task processes: only the trusted runner
+reads the file and signs requests (AWS Signature Version 4, path-style).
+
+Before writing any state the runner checks that the bucket reports versioning
+`Enabled`. Each output is uploaded to
+`rustflow/artifacts/<workspace>/blob-<sha256>` with its digest as the signed
+payload hash; the store must return a version ID (`null` or absent is
+refused). Before fenced acceptance the worker reads that exact version back
+and verifies key, version, length and SHA-256. The accepted
+`artifact-ref-v1` reference has `backend: "s3"`, `bucket` and `version_id`,
+so a later write to the same key never changes what a consumer reads. Resume
+verifies every input needed by pending consumers before starting workers, and
+dispatch reads and verifies each input version again before decoding. The run
+records the storage choice in its object plan, so resuming with
+`--artifact-root` (or a run started with a local root with `--object-store`)
+is refused.
+
+Supported scope: fresh `run` and exact `resume` of an ordinary Python or YAML
+required-success graph, unconfigured built-in JSON v1 or, with `--placement`,
+built-in JSON, trusted pickle v1 and a packaged custom codec, including
+per-slot interpreters, `retain_offline`, exact placement replacement and the
+fixed one-retry policy. The runner refuses, before writing state and with a
+diagnostic that starts `--object-store supports`, named outputs, raw byte artifacts, keyed, mapped, monthly or deferred graphs,
+owned domains, `--max-attempts`, `--config`, `--expect-incarnation`, linked
+reruns, `artifact-restore` and passive recovery copies.
+
+Failures are closed and never accepted. The runner prints
+`flow-local: object store <operation> refused: <CODE>` and either refuses
+before any write (exit 2) or records the attempt as a final failure
+(`input_read` or `output_write`). Codes: `ARTIFACT_STORE_CONFIG` (unreadable,
+non-private or invalid file), `ARTIFACT_STORE_UNVERSIONED` (versioning not
+enabled, or no version ID returned), `ARTIFACT_STORE_DENIED` (401/403),
+`ARTIFACT_STORE_UNAVAILABLE` (unreachable, timeout or 5xx),
+`ARTIFACT_STORE_PROTOCOL` (malformed response), `ARTIFACT_UNAVAILABLE` (the
+exact version no longer exists), `ARTIFACT_OBJECT_MISMATCH` (another key or
+version was returned), `ARTIFACT_DIGEST_MISMATCH` and
+`ARTIFACT_LENGTH_MISMATCH`. Grant the identity only `s3:GetBucketVersioning`,
+`s3:PutObject` and `s3:GetObjectVersion` on the bucket; keep versioning
+enabled and do not expire noncurrent versions that a run still references.
+There is no garbage collection: an upload that is not accepted remains an
+unreferenced version. Validated by
+`tests/installed/ordinary_postgres_s3_objects.py WHEEL` against disposable
+MinIO and PostgreSQL 16.
 
 ## Pass named JSON outputs to an ordinary task
 
@@ -624,7 +694,8 @@ linked rerun with `--target-database`; the new revision records prior receipt
 provenance without using the old bytes. `inspect` reads metadata only and does
 not need the artifact root.
 
-Configured placement with raw byte artifacts, distributed or S3 storage on this path,
+Configured placement with raw byte artifacts, distributed storage on this path
+(other than the [versioned S3 store](#share-managed-objects-through-a-versioned-s3-bucket)),
 and linked chaining are not supported. Restoring a blob is not restoring the
 database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 
@@ -1088,6 +1159,14 @@ Repeating a handoff may claim the retained root if it has never activated.
 Once activated, a replay cannot start a second capture. A settled handoff
 returns the original receipt without opening the snapshot. If using a
 version-2 plan, supply the pinned `--declaration` before claim.
+
+While the one attempt is unsettled or held, a repeated or concurrent handoff
+claims nothing and reads no snapshot. It prints no report and exits with the
+CONFLICT status 7 and `HANDOFF_ALREADY_CLAIMED`, naming the retained status.
+This also applies when two hosts hand off the same request at once and one
+loses the claim. If the winner is already accepted, the loser instead returns
+the winner's original receipt. Use `ordinary-receipt` to read the status
+without a handoff, and repeat the handoff to obtain the receipt once it settles.
 
 Manual and scheduled submission compete for one durable owner at each
 stock source position. A crossed plan or a second owner is refused. An

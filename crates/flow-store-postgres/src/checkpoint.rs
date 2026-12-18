@@ -480,10 +480,12 @@ pub(super) fn lookup_preview_result(
 }
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
+/// `managed_return` selects a runner-managed object return (local CAS or a
+/// configured versioned S3 version) instead of an inline ordinary value.
 pub(super) fn prepare_preview_json<'a>(
     completion: &'a Completion,
     bundle: Option<&'a ResultBundle>,
-    local_return: bool,
+    managed_return: bool,
 ) -> Result<PreparedAcceptance<'a>, Error> {
     validate(
         completion.fence.deployment.namespace == NAMESPACE
@@ -493,23 +495,25 @@ pub(super) fn prepare_preview_json<'a>(
                     bundle.workspace() == NAMESPACE
                         && bundle.status() == completion.status
                         && bundle.outcome_digest() == completion.outcome
-                        && (if local_return {
-                            bundle::local_return(bundle).is_some()
+                        && (if managed_return {
+                            bundle::managed_return(bundle).is_some()
                         } else {
                             bundle.is_inline_ordinary()
                         })
                 }
                 None => {
-                    !local_return
+                    !managed_return
                         && completion.status == OutcomeStatus::Failed
                         && ordinary_object::matches_failure(&completion.outcome)
                 }
             },
     )?;
-    let route = if local_return {
-        Evidence::VerifiedLocalReturn
-    } else {
-        Evidence::Standard
+    let route = match bundle {
+        Some(bundle) if managed_return && bundle::local_return(bundle).is_some() => {
+            Evidence::VerifiedLocalReturn
+        }
+        Some(_) if managed_return => Evidence::VerifiedS3Return,
+        _ => Evidence::Standard,
     };
     PreparedAcceptance::new(completion, None, bundle, None, route, None)
 }
@@ -599,8 +603,8 @@ pub(super) fn lookup_preview_json_predecessor(
         .map(|bytes| ResultBundle::parse(bytes).map_err(|_| Error::Invariant))
         .transpose()?;
     let accepted = receipt(row, &deployment.namespace);
-    let local = bundle.as_ref().and_then(bundle::local_return).is_some();
-    prepare_preview_json(&accepted.completion, bundle.as_ref(), local)?;
+    let managed = bundle.as_ref().and_then(bundle::managed_return).is_some();
+    prepare_preview_json(&accepted.completion, bundle.as_ref(), managed)?;
     // Compare the canonical bytes and original fence and validate the retained
     // codec against the exact invocation before exposing any input reference.
     lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?
@@ -889,15 +893,21 @@ impl<'a> PreparedAcceptance<'a> {
             }
             None
         };
-        let local_return_head =
-            if route == Evidence::VerifiedLocalReturn && materialization_head.is_none() {
-                local_preview::require_preview(tx, deployment)?;
-                // Match claim lock order; completion uses the admitted fence even
-                // if the installed policy has since been replaced.
-                Some(placement::lock_head_state(tx, false)?)
-            } else {
-                None
-            };
+        // A configured-S3 runner return takes the same placement lock as a
+        // local one; the operator shared-S3 route has no placement head.
+        let runner_return = route == Evidence::VerifiedLocalReturn
+            || (route == Evidence::VerifiedS3Return
+                && deployment.namespace == NAMESPACE
+                && id.run == RUN
+                && ordinary_object::has_configured_s3(tx, deployment)?);
+        let local_return_head = if runner_return && materialization_head.is_none() {
+            local_preview::require_preview(tx, deployment)?;
+            // Match claim lock order; completion uses the admitted fence even
+            // if the installed policy has since been replaced.
+            Some(placement::lock_head_state(tx, false)?)
+        } else {
+            None
+        };
         let invocation = lock_invocation(tx, id)?;
         if route == Evidence::VerifiedLocalMixed {
             preview_materialization::verify_mixed_request(

@@ -61,4 +61,14 @@ assert bundle.bundle_id == description["bundle_id"] and observed
 assert not any(
     name == "flow_sdk" or name.startswith("flow_sdk.") for name in sys.modules
 )
+# The builder entrypoint imports the whole shipped package first; an import
+# of an unshipped module refuses here with UNDECLARED_SDK_MODULE.
+with bundle.install("builder") as sdk:
+    assert sdk is sys.modules["flow_sdk.authoring"]
+    observed["builder_imported_modules"] = sum(
+        name == "flow_sdk" or name.startswith("flow_sdk.") for name in sys.modules
+    )
+assert not any(
+    name == "flow_sdk" or name.startswith("flow_sdk.") for name in sys.modules
+)
 print(json.dumps(observed, sort_keys=True))
