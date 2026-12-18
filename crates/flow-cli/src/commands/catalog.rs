@@ -1189,11 +1189,12 @@ fn prepare_root(
     let page_dir = generation_dir.join("pages");
     fs::create_dir(&page_dir).map_err(|_| IO)?;
     for (kind, bytes, reference) in pages {
-        let path = destination.join(catalog::member_path(
-            generation,
-            MemberKind::Page,
-            reference,
-        )?);
+        let member = if *kind == PageKind::Read {
+            MemberKind::ReadFile
+        } else {
+            MemberKind::Page
+        };
+        let path = destination.join(catalog::member_path(generation, member, reference)?);
         create_file(&path, bytes)?;
         catalog::read_page(
             File::open(path).map_err(|_| IO)?,

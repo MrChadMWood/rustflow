@@ -3,7 +3,7 @@
   "$id": "urn:rustflow:read:1",
   "title": "rustflow.read/1 read model (static export and future read API)",
   "description": "Every file of a static export, and every body a future GET /v1/... returns, is one of the envelopes below. Readers validate the fields they know strictly and ignore unknown fields (minor versions are additive). A missing optional field and null both mean 'not known in this export'; an empty array means 'known to be none'. Enums marked with x-open accept new snake_case values in a minor version; readers render them as 'Other: <value>'. See docs/formats/read-model-v1.md.",
-  "x-format-version": "1.0",
+  "x-format-version": "1.1",
   "oneOf": [
     {"$ref": "#/$defs/root_file"},
     {"$ref": "#/$defs/resource_file"},
@@ -194,6 +194,9 @@
       },
       "allOf": [
         {"if": {"properties": {"name": {"const": "id_index"}}}, "then": {"required": ["collection"], "properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/id_index_row"}}}}},
+        {"if": {"properties": {"name": {"const": "id_index_ranges"}}}, "then": {"required": ["collection"], "properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/id_index_range"}}}}},
+        {"if": {"properties": {"name": {"const": "asset_summary"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/asset_summary"}}}},
+        {"if": {"properties": {"name": {"const": "open_work"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/attempt"}}}}},
         {"if": {"properties": {"name": {"const": "search"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/search_doc"}}}}},
         {"if": {"properties": {"name": {"const": "facets"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/facets"}}}},
         {"if": {"properties": {"name": {"const": "lineage"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/lineage_graph"}}}}},
@@ -352,6 +355,7 @@
         "latest_materialization": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "lineage_source": {"type": ["string", "null"]},
         "code": {"type": ["object", "null"]},
+        "summary": {"description": "1.1: derived asset_summary file with the newest rows of each relation and the asset status; never authority.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/cursor"}]},
         "links": {"$ref": "#/$defs/links"}
       }
     },
@@ -383,6 +387,9 @@
         "inputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
         "outputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
         "placement_selector": {"type": ["object", "null"]},
+        "definitions": {"description": "1.1: native definition digests of the retained invocations of this task.", "type": ["array", "null"], "items": {"type": "string"}},
+        "produced": {"description": "1.1: assets this task's accepted invocations materialized (execution evidence, not declarations).", "type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
+        "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
         "links": {"$ref": "#/$defs/links"}
       }
     },
@@ -401,6 +408,11 @@
         "commit": {"type": ["string", "null"]},
         "outcome_digest": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
         "input_route": {"type": ["string", "null"]},
+        "predecessors": {"description": "1.1: invocations of the same run and revision that must succeed first.", "type": ["array", "null"], "items": {"$ref": "#/$defs/invocation_ref"}},
+        "submitted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "links": {"$ref": "#/$defs/links"}
       }
     },
@@ -420,6 +432,8 @@
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "duration_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
         "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
+        "revisions": {"description": "1.1: native revisions whose invocations share this run ID.", "type": ["array", "null"], "items": {"$ref": "#/$defs/native_id"}},
+        "by_status": {"description": "1.1: invocation count per public status.", "type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
         "links": {"$ref": "#/$defs/links"}
       }
     },
@@ -440,6 +454,9 @@
         "claimed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "ended_at": {"description": "1.1: coordinator instant the attempt's dispatch ended (acceptance, expiry, hold or retry).", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "retry_failed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "retry_eligible_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "queue_wait_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
         "duration_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
         "error": {"$ref": "#/$defs/error"},
@@ -551,6 +568,7 @@
       "properties": {
         "state": {"type": "string", "enum": ["open", "resolved"]},
         "scope": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}},
+        "scopes": {"description": "1.1: every declared write of the hold; 'scope' is the first.", "type": ["array", "null"], "items": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}}},
         "task": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "invocation": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/invocation_ref"}]},
@@ -634,6 +652,22 @@
       }
     },
 
+    "id_index_range": {
+      "description": "1.1: one range of a derived ID index: [first, last] keys and the file holding them (an id_index leaf, or id_index_ranges one level up). Keys are unique: the native ID (an invocation's task) then '/'-joined qualifiers.",
+      "type": "object",
+      "required": ["first", "last", "ref"],
+      "properties": {"first": {"type": "string"}, "last": {"type": "string"}, "ref": {"$ref": "#/$defs/cursor"}}
+    },
+    "asset_summary": {
+      "description": "1.1: newest rows of each asset relation and the asset status in one file. Derived; each relation keeps its total and whether every row is included.",
+      "type": "object",
+      "required": ["asset", "relations"],
+      "properties": {
+        "asset": {"$ref": "#/$defs/ref"},
+        "status": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/asset_status_row"}]},
+        "relations": {"type": "object", "additionalProperties": {"type": "object", "required": ["total", "complete", "rows"], "properties": {"total": {"$ref": "#/$defs/count"}, "complete": {"type": "boolean"}, "rows": {"type": "array", "items": {"$ref": "#/$defs/resource"}}}}}
+      }
+    },
     "id_index_row": {
       "type": "object",
       "required": ["key", "ref", "resource"],

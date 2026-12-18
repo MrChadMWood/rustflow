@@ -815,7 +815,10 @@ async function browse(catalog, root) {
             status(`Retained lineage from ${generation}`);
         }));
     };
-    const rangeFor = (kind, id) => root.indexes[kind].findIndex(r => r.first <= id && id <= r.last);
+    // Read-model index keys are "<native id>/<qualifiers>" (assets: the ID),
+    // so one native ID spans the range of keys starting with it.
+    const rangeFor = (kind, id) => root.indexes[kind].findIndex(catalog.readModel
+        ? r => r.first <= `${id}/\uffff` && id <= r.last : r => r.first <= id && id <= r.last);
     function discoveryQuery(kind, mode, query = "") {
         const ranges = root.indexes[kind];
         let pages;

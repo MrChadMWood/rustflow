@@ -8,6 +8,7 @@
 //   search(q, {types, limit})      GET /v1/search?q=&types=&limit=
 //   lineage()                      GET /v1/lineage
 //   rollup(name)                   GET /v1/rollups/<name>
+//   derived(cursor, name)          GET <cursor> (for example an asset summary)
 // Cursors are opaque strings there; static content references never are.
 // Authentication, authorization and any mutation surface are new work and
 // are not part of this static-only release, so this class refuses to run.
@@ -28,5 +29,6 @@ export class HttpSource implements Source {
   search(): Promise<Derived<SearchDoc[]>> { return this.refuse(); }
   lineage(): Promise<Derived<LineageGraph>> { return this.refuse(); }
   rollup<T>(): Promise<Derived<T[]>> { return this.refuse(); }
+  derived<T>(): Promise<T | null> { return this.refuse(); }
   requests(): ReadTrace[] { return []; }
 }

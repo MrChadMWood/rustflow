@@ -1,138 +1,370 @@
 //! One PostgreSQL source of a multi-run workspace catalog (R32-M5-02).
 //!
-//! Every accepted run of one deployment, read in one REPEATABLE READ
-//! read-only snapshot: a single consistent cut across all runs. Retained
-//! predecessor lists become `declared` edges between exact accepted receipts:
-//! the route keeps no parameter names, so DATA inputs and ordering are not
-//! distinguished and neither proves a read.
+//! Every invocation and attempt of one deployment, its worker registry,
+//! accepted receipts and bundles, recovery holds and trigger evaluations,
+//! read in one REPEATABLE READ read-only snapshot: a single consistent cut.
+//! Retained predecessor lists become `declared` edges between exact accepted
+//! receipts: the route keeps no parameter names, so DATA inputs and ordering
+//! are not distinguished and neither proves a read.
 use super::*;
-use flow_model::result_bundle::NativeMaterialization;
 use flow_store::native_task::{
-    CatalogWorkspaceEdge, CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceRun,
-    CatalogWorkspaceSource, MAX_WORKSPACE_RECEIPTS, MAX_WORKSPACE_RUNS,
+    CatalogWorkspaceAttempt, CatalogWorkspaceEdge, CatalogWorkspaceEvaluation,
+    CatalogWorkspaceHold, CatalogWorkspaceHoldRelease, CatalogWorkspaceInvocation,
+    CatalogWorkspaceLifecycle, CatalogWorkspaceReceipt, CatalogWorkspaceSource,
+    CatalogWorkspaceTrigger, CatalogWorkspaceWorker, MAX_WORKSPACE_ATTEMPTS,
+    MAX_WORKSPACE_EVALUATIONS, MAX_WORKSPACE_HOLDS, MAX_WORKSPACE_INVOCATIONS,
+    MAX_WORKSPACE_WORKERS, WorkspaceAttemptState, WorkspaceInvocationState,
 };
+use std::collections::BTreeMap;
 
 impl PostgresTasks {
-    /// Read every accepted run (bounded; refuses rather than truncates),
-    /// its accepted materializations and retained predecessor edges.
+    /// Read every invocation, attempt, receipt, hold and trigger evaluation
+    /// of one deployment (bounded; refuses rather than truncates).
     pub fn read_workspace_catalog_source(
         client: &mut Client,
         deployment: &Deployment,
     ) -> Result<CatalogWorkspaceSource, Error> {
         validate(valid_deployment(deployment))?;
         let mut tx = read_transaction(client)?;
-        let captured_at = pin(&mut tx, deployment)?;
+        pin(&mut tx, deployment)?;
         let captured_at_ms = u64::try_from(clock_ms(&mut tx)?).map_err(|_| Error::Invariant)?;
-        let mut source = read_workspace_at(&mut tx, deployment, captured_at)?;
-        source.captured_at_ms = captured_at_ms;
+        let source = read_workspace_at(&mut tx, deployment, captured_at_ms)?;
         tx.commit()?;
         Ok(source)
     }
 }
 
+fn limit(max: usize) -> i64 {
+    max as i64 + 1
+}
+
+fn present(tx: &mut Transaction<'_>, table: &str) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT pg_catalog.to_regclass($1) IS NOT NULL",
+            &[&format!("flow_native_v1.{table}")],
+        )?
+        .try_get(0)?)
+}
+
+fn id_at(row: &Row, at: usize) -> Result<InvocationId, Error> {
+    Ok(InvocationId {
+        run: row.try_get(at)?,
+        revision: row.try_get(at + 1)?,
+        task: row.try_get(at + 2)?,
+    })
+}
+
 fn read_workspace_at(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
-    captured_at: u64,
+    captured_at_ms: u64,
 ) -> Result<CatalogWorkspaceSource, Error> {
-    let total: i64 = tx
-        .query_one(
-            "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.acceptance LIMIT $1) s",
-            &[&(MAX_WORKSPACE_RECEIPTS as i64 + 1)],
-        )?
-        .try_get(0)?;
-    validate(total > 0 && total as usize <= MAX_WORKSPACE_RECEIPTS)?;
-    let names = tx
+    let workers = tx
         .query(
-            "SELECT DISTINCT run FROM flow_native_v1.acceptance ORDER BY run LIMIT $1",
-            &[&(MAX_WORKSPACE_RUNS as i64 + 1)],
+            "SELECT incarnation, logical_id, runtime FROM flow_native_v1.worker
+             ORDER BY incarnation LIMIT $1",
+            &[&limit(MAX_WORKSPACE_WORKERS)],
         )?
         .iter()
-        .map(|row| row.try_get::<_, String>(0))
-        .collect::<Result<Vec<_>, _>>()?;
-    validate(names.len() <= MAX_WORKSPACE_RUNS && names.iter().all(|run| valid_key(run)))?;
-    let mut runs = Vec::with_capacity(names.len());
-    let mut partitions = Vec::new();
-    for run in names {
-        let read = read_at(tx, deployment, &run, &[], captured_at)?;
-        let mut receipts = Vec::with_capacity(read.tasks.len());
-        for task in read.tasks {
-            let c = task.receipt.completion;
-            validate(c.fence.deployment == *deployment)?;
-            receipts.push(CatalogWorkspaceReceipt {
-                invocation: c.fence.invocation,
-                attempt: c.fence.attempt,
-                epoch: c.fence.epoch,
-                commit: c.commit,
-                outcome: c.outcome,
-                succeeded: c.status == OutcomeStatus::Succeeded,
-                worker: c.fence.worker_incarnation,
-                attempts: task.attempts,
-            });
-        }
-        let mut tasks: Vec<_> = receipts.iter().map(|r| &r.invocation.task).collect();
-        tasks.sort_unstable();
-        validate(tasks.windows(2).all(|w| w[0] != w[1]))?;
-        for receipt in receipts.iter().filter(|r| r.succeeded) {
-            let Some(bundle) = crate::bundle::read_bundle(tx, &receipt.commit, deployment)? else {
-                continue;
-            };
-            validate(bundle.outcome_digest() == receipt.outcome)?;
-            for m in NativeMaterialization::from_accepted_bundle(&receipt.commit, &bundle) {
-                partitions.push(CatalogWorkspacePartition {
-                    asset: None,
-                    partition: None,
-                    materialization: m.id,
-                    commit: m.commit,
-                    binding: m.binding,
-                    coordinate: m.coordinate,
-                    producer: receipt.invocation.clone(),
-                    calendar_contract: None,
-                });
-            }
-        }
-        runs.push(CatalogWorkspaceRun { run, receipts });
+        .map(|row| {
+            Ok(CatalogWorkspaceWorker {
+                incarnation: row.try_get(0)?,
+                logical_id: row.try_get(1)?,
+                runtime: row.try_get(2)?,
+                host: None,
+                slot: None,
+                slots: None,
+                registered_at_ms: None,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    validate(workers.len() <= MAX_WORKSPACE_WORKERS)?;
+    let mut invocations = Vec::new();
+    for row in tx.query(
+        "SELECT run, revision, task, definition, state, epoch, predecessors,
+                CASE WHEN ordinary_retry_delay_ms IS NULL THEN NULL
+                     ELSE ordinary_retry_max::bigint END
+         FROM flow_native_v1.invocation ORDER BY run, revision, task LIMIT $1",
+        &[&limit(MAX_WORKSPACE_INVOCATIONS)],
+    )? {
+        let state: String = row.try_get(4)?;
+        invocations.push(CatalogWorkspaceInvocation {
+            id: id_at(&row, 0)?,
+            definition: row.try_get(3)?,
+            state: WorkspaceInvocationState::from_postgres(&state).ok_or(Error::Invariant)?,
+            epoch: row.try_get(5)?,
+            predecessors: row.try_get(6)?,
+            retry_max: row.try_get(7)?,
+            submitted_at_ms: None,
+        });
     }
+    validate(invocations.len() <= MAX_WORKSPACE_INVOCATIONS)?;
+    let mut attempts = Vec::new();
+    let mut at = 0;
+    for row in tx.query(
+        "SELECT run, revision, task, id, epoch, worker, placement_revision, state,
+                retry_recorded_ms, retry_eligible_ms
+         FROM flow_native_v1.attempt ORDER BY run, revision, task, epoch LIMIT $1",
+        &[&limit(MAX_WORKSPACE_ATTEMPTS)],
+    )? {
+        let id = id_at(&row, 0)?;
+        while invocations.get(at).is_some_and(|i| i.id < id) {
+            at += 1;
+        }
+        validate(invocations.get(at).is_some_and(|i| i.id == id))?;
+        let state: String = row.try_get(7)?;
+        attempts.push(CatalogWorkspaceAttempt {
+            id: row.try_get(3)?,
+            invocation: at,
+            epoch: row.try_get(4)?,
+            worker: row.try_get(5)?,
+            placement_revision: row.try_get(6)?,
+            state: WorkspaceAttemptState::from_postgres(&state).ok_or(Error::Invariant)?,
+            retry_failed_at_ms: row.try_get(8)?,
+            retry_eligible_at_ms: row.try_get(9)?,
+            lifecycle: CatalogWorkspaceLifecycle::default(),
+        });
+    }
+    validate(attempts.len() <= MAX_WORKSPACE_ATTEMPTS)?;
+    let mut receipts = Vec::new();
+    let mut bundled = Vec::new();
+    for row in tx.query(
+        "SELECT a.run, a.revision, a.task, a.commit_id, t.epoch, a.succeeded, a.outcome,
+                a.attempt, t.worker, a.cutoff_accepted_at_ms, a.bundled
+         FROM flow_native_v1.acceptance a
+         JOIN flow_native_v1.attempt t ON (t.run, t.revision, t.task, t.id) = (a.run, a.revision, a.task, a.attempt)
+         ORDER BY a.run, a.revision, a.task LIMIT $1",
+        &[&limit(MAX_WORKSPACE_INVOCATIONS)],
+    )? {
+        if row.try_get::<_, bool>(10)? {
+            bundled.push(receipts.len());
+        }
+        receipts.push(CatalogWorkspaceReceipt {
+            invocation: id_at(&row, 0)?,
+            commit: row.try_get(3)?,
+            epoch: row.try_get(4)?,
+            succeeded: row.try_get(5)?,
+            outcome: row.try_get(6)?,
+            attempt: row.try_get(7)?,
+            worker: row.try_get(8)?,
+            cutoff_accepted_at_ms: row.try_get(9)?,
+        });
+    }
+    validate(receipts.len() <= MAX_WORKSPACE_INVOCATIONS)?;
+    let triggers_present = present(tx, "trigger_logical_run")?;
+    let trigger_runs: BTreeMap<String, String> = if triggers_present {
+        tx.query(
+            "SELECT run_id, trigger_key FROM flow_native_v1.trigger_logical_run
+             ORDER BY run_id LIMIT $1",
+            &[&limit(MAX_WORKSPACE_EVALUATIONS)],
+        )?
+        .iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+        .collect::<Result<_, Error>>()?
+    } else {
+        BTreeMap::new()
+    };
+    validate(trigger_runs.len() <= MAX_WORKSPACE_EVALUATIONS)?;
+    let holds = read_holds(tx)?;
+    let triggers = read_triggers(tx)?;
+    let mut source = CatalogWorkspaceSource {
+        deployment: deployment.clone(),
+        backend: "postgres",
+        captured_at_ms,
+        lifecycle: false,
+        workers,
+        invocations,
+        attempts,
+        receipts,
+        partitions: Vec::new(),
+        checks: Vec::new(),
+        edges: Vec::new(),
+        data_bindings: "retained_predecessors",
+        holds,
+        triggers,
+        trigger_runs,
+    };
+    validate(source.validate())?;
+    for n in bundled {
+        let receipt = source.receipts[n].clone();
+        if !receipt.succeeded {
+            continue;
+        }
+        let Some(bundle) = crate::bundle::read_bundle(tx, &receipt.commit, deployment)? else {
+            continue;
+        };
+        source
+            .add_bundle(&receipt, &bundle)
+            .map_err(|_| Error::Invariant)?;
+    }
+    // An accepted success was admitted only after its predecessors succeeded
+    // in the same revision.
     let mut edges = Vec::new();
-    for run in &runs {
-        for consumer in run.receipts.iter().filter(|r| r.succeeded) {
-            let id = &consumer.invocation;
-            let row = tx
-                .query_opt(
-                    "SELECT predecessors FROM flow_native_v1.invocation
-                     WHERE (run, revision, task) = ($1, $2, $3)",
-                    &[&id.run, &id.revision, &id.task],
-                )?
+    for consumer in source.receipts.iter().filter(|r| r.succeeded) {
+        let id = &consumer.invocation;
+        let invocation = source
+            .invocations
+            .binary_search_by(|i| i.id.cmp(id))
+            .map(|n| &source.invocations[n])
+            .map_err(|_| Error::Invariant)?;
+        for task in &invocation.predecessors {
+            let upstream = InvocationId {
+                run: id.run.clone(),
+                revision: id.revision.clone(),
+                task: task.clone(),
+            };
+            let upstream = source
+                .receipts
+                .binary_search_by(|r| r.invocation.cmp(&upstream))
+                .map(|n| &source.receipts[n])
+                .ok()
+                .filter(|r| r.succeeded)
                 .ok_or(Error::Invariant)?;
-            let predecessors: Vec<String> = row.try_get(0)?;
-            for task in predecessors {
-                // An accepted success admitted only after its predecessors
-                // succeeded in the same revision.
-                let upstream = run
-                    .receipts
-                    .iter()
-                    .find(|r| r.invocation.task == task && r.invocation.revision == id.revision)
-                    .filter(|r| r.succeeded)
-                    .ok_or(Error::Invariant)?;
-                edges.push(CatalogWorkspaceEdge {
-                    consumer: id.clone(),
-                    consumer_commit: consumer.commit.clone(),
-                    input: None,
-                    upstream: upstream.invocation.clone(),
-                    upstream_commit: upstream.commit.clone(),
-                });
-            }
+            edges.push(CatalogWorkspaceEdge {
+                consumer: id.clone(),
+                consumer_commit: consumer.commit.clone(),
+                input: None,
+                upstream: upstream.invocation.clone(),
+                upstream_commit: upstream.commit.clone(),
+            });
         }
     }
     edges.sort_unstable();
     edges.dedup();
-    Ok(CatalogWorkspaceSource {
-        deployment: deployment.clone(),
-        backend: "postgres",
-        captured_at_ms: captured_at * 1000,
-        runs,
-        partitions,
-        data_bindings: "retained_predecessors",
-        edges,
-    })
+    source.edges = edges;
+    Ok(source)
+}
+
+fn read_holds(tx: &mut Transaction<'_>) -> Result<Vec<CatalogWorkspaceHold>, Error> {
+    let mut holds = Vec::new();
+    for row in tx.query(
+        "SELECT r.run, r.revision, r.task, r.generation, a.id, r.released, i.state, c.succeeded,
+                h.release_generation, h.authority, h.actor, h.reason, h.evidence IS NOT NULL
+         FROM flow_native_v1.write_reservation r
+         JOIN flow_native_v1.invocation i USING (run, revision, task)
+         JOIN flow_native_v1.attempt a
+           ON (a.run, a.revision, a.task, a.epoch) = (r.run, r.revision, r.task, r.epoch)
+         LEFT JOIN flow_native_v1.acceptance c
+           ON (c.run, c.revision, c.task, c.attempt) = (r.run, r.revision, r.task, a.id)
+         LEFT JOIN flow_native_v1.write_exclusion_release h ON h.hold_generation = r.generation
+         WHERE NOT r.released OR h.hold_generation IS NOT NULL
+         ORDER BY r.generation LIMIT $1",
+        &[&limit(MAX_WORKSPACE_HOLDS)],
+    )? {
+        let state: String = row.try_get(6)?;
+        let succeeded: Option<bool> = row.try_get(7)?;
+        let released: bool = row.try_get(5)?;
+        let reason = match (state.as_str(), succeeded) {
+            ("held", _) => "prior_dispatch_unresolved",
+            ("cancel_held", _) => "cancelled_after_admission",
+            ("complete", Some(false)) => "accepted_failure",
+            ("active" | "ready" | "retry_waiting" | "deferral_waiting", _) if !released => continue,
+            (_, _) if released => "released",
+            _ => return Err(Error::Invariant),
+        };
+        let release = match row.try_get::<_, Option<i64>>(8)? {
+            Some(generation) => Some(CatalogWorkspaceHoldRelease {
+                generation,
+                authority: row.try_get(9)?,
+                actor: row.try_get(10)?,
+                reason: row.try_get(11)?,
+                assessed: row.try_get(12)?,
+            }),
+            None => None,
+        };
+        validate(released == release.is_some())?;
+        holds.push(CatalogWorkspaceHold {
+            generation: row.try_get(3)?,
+            invocation: id_at(&row, 0)?,
+            attempt: row.try_get(4)?,
+            reason,
+            release,
+            writes: Vec::new(),
+        });
+    }
+    validate(holds.len() <= MAX_WORKSPACE_HOLDS)?;
+    for hold in &mut holds {
+        let id = &hold.invocation;
+        hold.writes = tx
+            .query(
+                "SELECT kind, name, slice FROM flow_native_v1.declared_write
+                 WHERE (run, revision, task) = ($1, $2, $3) ORDER BY kind, name, slice LIMIT 257",
+                &[&id.run, &id.revision, &id.task],
+            )?
+            .iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?)))
+            .collect::<Result<_, Error>>()?;
+        validate(hold.writes.len() <= 256)?;
+    }
+    Ok(holds)
+}
+
+fn read_triggers(tx: &mut Transaction<'_>) -> Result<Vec<CatalogWorkspaceTrigger>, Error> {
+    fn entry(
+        triggers: &mut BTreeMap<String, CatalogWorkspaceTrigger>,
+        key: String,
+    ) -> &mut CatalogWorkspaceTrigger {
+        triggers
+            .entry(key.clone())
+            .or_insert_with(|| CatalogWorkspaceTrigger {
+                key,
+                kind: None,
+                target_task: None,
+                evaluations: Vec::new(),
+            })
+    }
+    let mut triggers = BTreeMap::new();
+    if !present(tx, "trigger_evaluation")? {
+        return Ok(Vec::new());
+    }
+    let mut by_id = BTreeMap::<(String, String), usize>::new();
+    let rows = tx.query(
+        "SELECT trigger_key, evaluation_id, revision FROM flow_native_v1.trigger_evaluation
+         ORDER BY trigger_key, revision LIMIT $1",
+        &[&limit(MAX_WORKSPACE_EVALUATIONS)],
+    )?;
+    validate(rows.len() <= MAX_WORKSPACE_EVALUATIONS)?;
+    for row in rows {
+        let key: String = row.try_get(0)?;
+        let id: String = row.try_get(1)?;
+        let trigger = entry(&mut triggers, key.clone());
+        by_id.insert((key, id.clone()), trigger.evaluations.len());
+        trigger.evaluations.push(CatalogWorkspaceEvaluation {
+            id,
+            revision: row.try_get(2)?,
+            requests: Vec::new(),
+        });
+    }
+    let logical = present(tx, "trigger_logical_run")?;
+    let query = if logical {
+        "SELECT r.trigger_key, r.evaluation_id, r.request_key, l.run_id
+         FROM flow_native_v1.trigger_evaluation_request r
+         LEFT JOIN flow_native_v1.trigger_logical_run l USING (trigger_key, request_key)
+         ORDER BY r.trigger_key, r.evaluation_id, r.ordinal LIMIT $1"
+    } else {
+        "SELECT r.trigger_key, r.evaluation_id, r.request_key, NULL::text
+         FROM flow_native_v1.trigger_evaluation_request r
+         ORDER BY r.trigger_key, r.evaluation_id, r.ordinal LIMIT $1"
+    };
+    for row in tx.query(query, &[&(MAX_WORKSPACE_EVALUATIONS as i64 * 64 + 1)])? {
+        let (key, id): (String, String) = (row.try_get(0)?, row.try_get(1)?);
+        let n = *by_id.get(&(key.clone(), id)).ok_or(Error::Invariant)?;
+        triggers.get_mut(&key).ok_or(Error::Invariant)?.evaluations[n]
+            .requests
+            .push((row.try_get(2)?, row.try_get(3)?));
+    }
+    if present(tx, "daily_schedule_registration")? {
+        for row in tx.query(
+            "SELECT d.trigger_key, c.task FROM flow_native_v1.daily_schedule_registration d
+             JOIN flow_native_v1.catalog_task_cut c ON c.digest = d.target_digest
+             ORDER BY d.trigger_key",
+            &[],
+        )? {
+            let trigger = entry(&mut triggers, row.try_get(0)?);
+            trigger.kind = Some("schedule");
+            trigger.target_task = Some(row.try_get(1)?);
+        }
+    }
+    Ok(triggers.into_values().collect())
 }

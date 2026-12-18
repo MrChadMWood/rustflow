@@ -5,7 +5,7 @@ import { AssetName, Card, Copy, Empty, Head, KV, NR, Partition, RefLink, Show, S
 import { cmd } from "../model/commands.ts";
 import * as data from "../model/data.ts";
 import { ago, count, dateTime, humanize, partitionLabel, shortId } from "../model/format.ts";
-import type { Asset, AssetStatusRow, CheckResult, CoverageRecord, Materialization, Partition as PRow, SchemaObservation } from "../source/types.ts";
+import type { Asset, AssetStatusRow, AssetSummary, CheckResult, CoverageRecord, Materialization, Partition as PRow, SchemaObservation } from "../source/types.ts";
 
 // Newest records only: one relation page each, and the newest 2,000
 // partitions, so an asset page reads a bounded number of files.
@@ -14,13 +14,23 @@ const PAGE = 500, PARTITIONS = 2000;
 async function loadAsset(app: App, id: string) {
   const asset = await app.src.get<Asset>({ type: "asset", id });
   if (!asset) return null;
+  // The derived summary carries the newest rows of every relation and the
+  // asset's status in one file, so the page reads index, asset and summary.
+  const summary = await app.src.derived<AssetSummary>(asset.summary, "asset_summary");
+  const rel = <T,>(name: string, max: number) => {
+    const s = summary?.relations[name];
+    // Newest rows only; `complete` says whether every row is shown.
+    if (s) return Promise.resolve({ rows: (s.rows as T[]).slice(0, max), total: s.total, complete: s.complete && s.rows.length <= max });
+    if (summary && !asset.links?.[name]) return Promise.resolve(null);
+    return app.src.relatedAll<T>(asset, name, max);
+  };
   const [, mats, covs, parts, checks, schema] = await Promise.all([
     null as AssetStatusRow | null,
-    app.src.relatedAll<Materialization>(asset, "materializations", PAGE),
-    app.src.relatedAll<CoverageRecord>(asset, "coverage_records", PAGE),
-    app.src.relatedAll<PRow>(asset, "partitions", PARTITIONS),
-    app.src.relatedAll<CheckResult>(asset, "check_results", PAGE),
-    app.src.relatedAll<SchemaObservation>(asset, "schema_history", 200),
+    rel<Materialization>("materializations", PAGE),
+    rel<CoverageRecord>("coverage_records", PAGE),
+    rel<PRow>("partitions", PARTITIONS),
+    rel<CheckResult>("check_results", PAGE),
+    rel<SchemaObservation>("schema_history", 200),
   ]);
   // Partition status: exported relation, or (when absent) the keys of accepted
   // materializations only. Unaccepted states are then not evaluated.
@@ -34,7 +44,7 @@ async function loadAsset(app: App, id: string) {
     }
     partitions = [...seen.values()].sort((a, b) => (a.key < b.key ? 1 : -1));
   }
-  const status = await statusFor(app, asset, partitions, partitionsDerived, checks?.rows ?? null);
+  const status = summary?.status ?? await statusFor(app, asset, partitions, partitionsDerived, checks?.rows ?? null);
   return { asset, status, mats, covs, partitions, partitionsDerived, checks, schema };
 }
 const SMALL_ROLLUP = 500;
