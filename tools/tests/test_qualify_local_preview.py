@@ -112,6 +112,7 @@ class QualificationTests(unittest.TestCase):
         )
         self.assertIn(qualify.journey("ordinary_deferral"), journeys)
         self.assertIn(qualify.journey("ordinary_daily_schedule"), journeys)
+        self.assertIn(qualify.journey("worked_case_sqlite"), journeys)
         self.assertIn(qualify.journey("ordinary_explain"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml"), journeys)

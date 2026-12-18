@@ -420,6 +420,7 @@ JOURNEYS = (
             journey("daily_backfill_large_resume"),
             journey("daily_backfill_campaign", "--stage-restart", name="daily_backfill_stage_restart"),
             journey("manual_policy_bypass"),
+            journey("worked_case_sqlite"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_landing_schema"),
             journey("ordinary_capture_link"),

@@ -207,8 +207,10 @@ fn run(
                     .map_err(|_| NATIVE)?
                     .ok_or(NOT_CLAIMABLE)?;
                 envelope.accept(&mut writer).map_err(|_| NATIVE)?;
-                let receipt = read_evidence(&writer, id)?.accepted.ok_or(ONCE_HELD)?;
-                return accepted(&writer, id, receipt);
+                // The original adopted the replacement's result; the catalog
+                // read needs the read-only connection.
+                let receipt = read_evidence(read, id)?.accepted.ok_or(ONCE_HELD)?;
+                return accepted(read, id, receipt);
             }
             retained => return Err(once_refusal(&retained, Some(id))),
         }

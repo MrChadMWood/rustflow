@@ -59,7 +59,8 @@ impl Owner {
         write_private(
             &plan,
             &serde_json::to_vec(&json!({
-                "version":1, "source":SOURCE, "tasks":[{"name":"load","inputs":{}}]
+                "version":1, "source":SOURCE, "tasks":[{"name":"load","inputs":{},
+                    "once":[{"asset":"warehouse:orders","partition":"day-occurrence.period"}]}]
             }))
             .unwrap(),
         );
@@ -299,7 +300,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     assert_eq!(repeated["status"], "accepted", "{repeated}");
     assert_eq!(repeated["returned"], 5);
     assert_eq!(
-        repeated["once_resolution"]["replacement"],
+        repeated["once_resolution"]["replacement"]["completion"]["fence"]["invocation"],
         replacement,
         "{repeated}"
     );
@@ -375,10 +376,10 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     assert_eq!(owner.loads(), 6);
 
     // The retained guards still refuse every resolved day on a new
-    // schedule's backfill: accepted, reconciled and released alike.
+    // schedule's backfill: repeated, reconciled, released and accepted alike.
     let mut late = owner.base.clone();
     late["trigger"] = json!("orders-loader-late");
-    late["first_day"] = json!(1);
+    late["first_day"] = json!(2);
     late["last_day"] = json!(5);
     let late_provision = owner.step("late-provision", late.clone());
     let provision = owner.call("provision-task", &late_provision, &[]);
@@ -391,14 +392,14 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
         .as_str()
         .unwrap()
         .to_owned();
-    let members: Vec<String> = (1..=5).map(|day| format!("{evaluation}:{day}")).collect();
+    let members: Vec<String> = (2..=5).map(|day| format!("{evaluation}:{day}")).collect();
     let members: Vec<&str> = members.iter().map(String::as_str).collect();
     let sealed = owner.call("backfill-select", &evaluate, &members);
     let selection = owner.scratch.0.join("late.selection.json");
     write_private(&selection, &serde_json::to_vec(&sealed).unwrap());
     let file = selection.to_str().unwrap();
     let pin = sealed["pin"].as_str().unwrap();
-    for day in ["1", "2", "3", "4", "5"] {
+    for day in ["2", "3", "4", "5"] {
         assert_eq!(
             owner.refused("backfill-launch", &evaluate, &[file, pin, day]),
             "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED",
