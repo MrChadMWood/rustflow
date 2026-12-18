@@ -5,7 +5,7 @@
 // with the reason, never an invented value.
 import type { Derived, Source } from "./source.ts";
 import type {
-  Asset, AssetStatusRow, Attempt, Invocation, LineageEdge, LineageGraph, Materialization, Ref, Run, SearchDoc, Task, Worker,
+  Asset, AssetStatusRow, Attempt, LineageEdge, LineageGraph, Materialization, Ref, Run, SearchDoc, Task, Worker,
 } from "./types.ts";
 import { refKey } from "./types.ts";
 
@@ -53,19 +53,11 @@ export async function deriveSearch(src: Source, max: number): Promise<Derived<Se
   await add<Task>("tasks", t => ({ ref: { type: "task", id: t.id }, title: t.id, detail: "task", terms: [] }));
   await add<Worker>("workers", w => ({ ref: { type: "worker", id: w.id, deployment: w.deployment.id }, title: w.logical_id ?? w.id, detail: "worker", terms: [w.id] }));
   await add<Run>("runs", r => ({ ref: { type: "run", id: r.id, deployment: r.deployment.id }, title: r.id, detail: `run · ${r.job ?? "job not recorded"}`, terms: [] }));
-  const tasksSeen = new Set<string>();
-  await add<Invocation>("invocations", i => {
-    const k = i.deployment.id + "\u0000" + i.task;
-    if (tasksSeen.has(k)) return null;
-    tasksSeen.add(k);
-    return { ref: { type: "task", id: i.task, deployment: i.deployment.id }, title: i.task, detail: `task · deployment ${short(i.deployment.id ?? "")}`, terms: i.task.split(/[._]/) };
-  });
   return skipped.length
     ? { origin: "client", data: docs, reason: `No search index was exported; ${skipped.join(", ")} too large to index in the browser.` }
     : { origin: "client", data: docs, reason: "No search index was exported; this index was built in the browser from bounded collections." };
 }
 
-const short = (s: string) => (s.length > 12 ? s.slice(0, 8) + "…" : s);
 
 /** Collapse invocation endpoints to their deployment's task, keeping layers and evidence. */
 export async function deriveLineage(src: Source, max: number): Promise<Derived<LineageGraph>> {

@@ -33,7 +33,7 @@ Stock local databases each hold one run, and every one reuses the same run ID
 (`local-preview-v1`, `local-materialization-v1`). To search runs and assets,
 inspect partitions and follow lineage across several of them, publish one
 workspace catalog from up to eight owner-private native SQLite databases of the
-same workspace:
+same workspace, then open it in a browser:
 
 ```sh
 mkdir snapshot
@@ -41,119 +41,41 @@ flow catalog export-workspace snapshot week.sqlite chain.sqlite dag.sqlite
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
 
-Each source is read in **one read-only snapshot** and pinned in **Snapshot
-details** by its deployment incarnation and SHA-256 read cut. The sources are
+Each source is read in **one read-only snapshot** and pinned on the export
+root by its deployment incarnation and SHA-256 read cut. The sources are
 independent databases: the export claims no ordering or join between them. The
 selected cut digests only the native evidence, so re-exporting unchanged
-databases seals the same cut in a new generation. The export covers every
+databases seals the same cut in a new generation. The app's **Export** view
+shows the generation, every source's cut and the coverage codes. The export covers every
 retained invocation and attempt, accepted or not, within the run window (14
 days before the cut), and every asset, hold, check and automation. The native
 reader bounds a source (2,097,152 invocations, attempts and outputs, 8,192
 workers, 65,536 holds); a larger source refuses rather than truncates, as does
-a duplicate or crossed source or a source from another workspace. Files stream
-into the staged generation and the head switches only after every file is
-verified and synced. A killed or refused export removes the generation it
+a duplicate or crossed source or a source from another workspace. Packs stream
+into the staged generation and the head switches only after every pack is
+read back, verified and synced. A killed or refused export removes the generation it
 staged and leaves the previous `catalog-v1.json` in place.
 
-#### Export contract: `rustflow.read/1`
+#### The web app and the `rustflow.read/2` contract
 
-The workspace export is the versioned read model `rustflow.read/1`. Every file
-is a body a future live `GET /v1/...` could return; the static file layout is
-known only to the browser's source layer.
+A workspace export ships the RustFlow web app (`index.html`, `app.js`,
+`app.css`, `app-layout.js`, the reproducible build of `web/app`) instead of
+this single-run reader. Open the served directory: the Overview, Catalog,
+Runs, Cluster, Recovery, Automation and Lineage views, run timelines, asset
+partitions and the command palette (`/` or Ctrl+K) read the export through
+one data-access layer. The export does not need a running RustFlow.
 
-**Envelope.** Every file is a JSON object with `schema`
-(`"rustflow.read/1"`), `generation` and `kind`:
-
-- `kind: "resource"`: `data` is one resource.
-- `kind: "page"`: `data` is a list and `page` is
-  `{number, size, count, total, next}`. A collection page adds `collection`;
-  a relation page adds `subject` (a ref) and `relation`. `next` is an opaque
-  cursor (statically a sealed `{path, sha256, size}` reference) or null.
-- `kind: "derived"`: rebuildable data with `name` and `derived_from`.
-
-The head `catalog-v1.json` is the `export` resource: `format {name, version}`
-(`1.1`), `namespace`, `captured_at`, `published_at`, `previous_generation`,
-`window`, `cut {kind, digest, sources[]}`,
-`coverage` codes, `collections` (each `{first, total}`) and `derived`. Each cut
-source is `{deployment, backend, read_cut, captured_at, input_route, counts}`.
-
-**Canonical versus derived.** Canonical data is the paged collections
-(`deployments`, `runs`, `invocations`, `attempts`, `tasks`, `workers`,
-`assets`, `materializations`, `coverage_records`, `check_results`,
-`recovery_holds`, `automations`, `automation_evaluations`, `lineage_edges`, in
-stable order, up to 500 records and about 192 KiB per page), point-read
-resources and paged relations; [`docs/formats/read-model-v1.md`](../../docs/formats/read-model-v1.md)
-lists them. `derived.id_index.<collection>` lists range files `{first, last,
-ref}` whose rows are `{key, ref, resource}`. Keys are unique: the native ID
-(an invocation's task) then `/`-joined qualifiers, for example
-`local-preview-v1/<deployment>`; a lookup by native ID reads the ranges that
-can hold keys starting with it. A collection with more than 64 leaves adds one
-level of `id_index_ranges` files. Search shards, asset facets, lineage
-adjacency, rollups and per-asset summaries are also derived. The index only
-locates resource files; a server can replace it with a query. No graph layout
-is exported.
-
-**Identity and references.** IDs are the native public identities, unchanged
-and opaque. Relationships are typed refs:
-
-| Ref | Fields |
-| --- | --- |
-| deployment | `{type, id}` (incarnation) |
-| run, attempt, worker | `{type, id, deployment}` |
-| invocation | `{type, deployment, run, revision, task}` (the native invocation triple) |
-| asset | `{type, id}`: the asset key, or the `asset_binding:sha256:...` ID when no human key was retained |
-
-**Resources and records.**
-
-| Type | Fields |
-| --- | --- |
-| `deployment` | `id`, `namespace`, `backend`, `links.runs` |
-| `run` | `id`, `deployment`, `status`, `trigger`, `revisions`, instants, `coverage`, `counts`, `by_status`, `links.{invocations, attempts}` (members as full invocation resources) |
-| `invocation` | `deployment`, `run`, `revision`, `task`, `status`, `epoch`, `predecessors`, `accepted_attempt`, `commit` and `outcome_digest` (null until accepted), `input_route`, instants, `counts`, `links.{attempts, inputs, materializations}` (an empty relation is omitted and counted zero) |
-| `attempt` | `id`, `deployment`, `invocation`, `number` (1 = first), `status`, `accepted`, `worker` (ref), lifecycle instants, `queue_wait_ms`, `duration_ms`, `error`, `resources` (null when not recorded) |
-| `worker` | `id` (worker incarnation), `deployment`, `links.attempts` |
-| `asset` | `id`, `key` (or null), `partitioning` (`{dimensions[]}`, or null when unknown), `links.materializations` |
-| `materialization` | `id`, `asset`, `partition_key` (native key, or null), `asset_binding`, `coordinate`, `commit`, `producer`, `attempt` |
-| `lineage_edge` | `id` (`lineage_edge:sha256:...`), `deployment`, `from`, `from_commit`, `to`, `to_commit`, `layer`, `evidence` |
-
-**Conventions.**
-
-- Enumerations are snake_case. Invocation `status` is `succeeded`, `failed`,
-  `running`, `blocked`, `cancelled`, `retry_waiting`, `deferred`,
-  `upstream_failed`, `ready` or `waiting`. Attempt `status` uses the public
-  lifecycle: `succeeded`, `failed` (including a failed attempt whose retry was
-  scheduled), `unknown_effects` (lease expired before acceptance), `blocked`
-  (held for recovery), `deferred` or `running`.
-  Native table states never appear. `input_route` is `mapped_window_sink`,
-  `materialization_dag`, `ordinary_inputs`, `retained_predecessors` or
-  `not_retained`.
-- Lineage `layer` is `execution` for a DATA binding retained with an accepted
-  execution (`evidence {kind: "data_input", parameter}`) or `declared` for a
-  retained predecessor whose DATA-or-ordering kind was not kept
-  (`evidence {kind: "predecessor"}`). Neither proves a read.
-- `partition_key` is the key the native store uses (for example
-  `civil-day:1730592000`); the asset's `partitioning.dimensions[]` defines it
-  (`{name: "civil_day", kind: "civil_day", calendar_contract}`). An empty list
-  is an unpartitioned asset; null means the route kept no definition.
-- Instants are RFC 3339 UTC with millisecond precision and an `_at` suffix;
-  durations use `_ms`. Integers are JSON numbers.
-- `null` means not known in this export; `[]` or a zero total means known to be
-  none. `coverage` holds per-domain codes (`complete`, `not_evaluated`,
-  `not_claimed`, `not_proven`); the browser writes the prose.
-
-**Versioning.** `schema` carries the major version and the root `format.version`
-the minor. Minor versions are additive (new optional fields, types, relations,
-derived files); readers ignore unknown fields. Removing or renaming a field or
-changing an ID scheme, unit, enum or meaning is a new major version. Readers
-refuse an unknown major version ("republish with this RustFlow version"). The
-browser validates the known fields of every file strictly, as well as its
-generation, digest and size.
-
-In the browser, choose a collection (runs, tasks for invocations, assets or
-workers) and look up a key exactly or by prefix. **Inspect** on a ref moves
-one hop; **Back to previous entity** retraces the path. Relations load one page
-at a time. Looking up one old run reads one derived shard, its resource and
-the first page of its invocations, never the whole export.
+The export is the versioned read model `rustflow.read/2`, specified in
+[`docs/formats/read-model-v2.md`](../../docs/formats/read-model-v2.md) with
+its JSON Schema. Every body is what a future live `GET /v1/...` would return;
+on disk, bodies are packed into gzip-compressed, content-addressed packs of
+about 512 KiB (`generations/<generation>/packs/<sha256>.json.gz`), so 100,000
+runs and 1,000,000 attempts publish in a few thousand files. A run, its
+invocations and attempts share one pack; invocations and attempts are reached
+through their run, task or worker. The app verifies every pack's SHA-256,
+size and generation, and refuses an unknown major version with a "republish
+with this RustFlow version" hint. Looking up one old run reads one or two
+index packs and the run's pack, never the whole export.
 
 ### From one PostgreSQL deployment
 

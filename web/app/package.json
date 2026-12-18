@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "license": "AGPL-3.0-or-later",
   "type": "module",
-  "description": "RustFlow static web app over the rustflow.read/1 export (read-only).",
+  "description": "RustFlow static web app over the rustflow.read/2 export (read-only).",
   "engines": {
     "node": ">=20"
   },

@@ -343,15 +343,16 @@ pub(super) fn details(
 ) -> Result<Option<HoldDetails>, Error> {
     let [run, revision, task] = params(id);
     // Read the hold and scopes together, with room to detect an excessive declaration.
+    // The current form references no history-only relation, so a reader
+    // granted only the hold relations can inspect it.
+    let sql = if historical {
+        include_str!("inspect_hold_history.sql")
+    } else {
+        include_str!("inspect_hold.sql")
+    };
     let rows = tx.query(
-        include_str!("inspect_hold.sql"),
-        &[
-            run,
-            revision,
-            task,
-            &((MAX_WRITE_SCOPES + 1) as i64),
-            &historical,
-        ],
+        sql,
+        &[run, revision, task, &((MAX_WRITE_SCOPES + 1) as i64)],
     )?;
     let Some(first) = rows.first() else {
         return Ok(None);

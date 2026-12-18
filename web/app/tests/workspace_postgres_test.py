@@ -1,42 +1,61 @@
-"""Browse one PostgreSQL workspace catalog with the server and RustFlow stopped.
+"""Browse one PostgreSQL rustflow.read/2 workspace export with the server and RustFlow stopped.
 
-Usage: CATALOG_BROWSER_PYTHON -B web/catalog/workspace_postgres_browser_test.py WHEEL
+Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_postgres_test.py WHEEL [--evidence DIR]
 
 The exact wheel, in a fresh virtual environment, runs two operator-approved
 four-task DAG runs in one PostgreSQL 16.4 database and the stock ordinary run
 and dependent scalar materialization chain in their own dedicated databases.
 `flow catalog export-workspace-postgres` reads every run of the three through
 SELECT-only Unix-socket logins, each database in one read-only snapshot, and
-seals one generation. Refusals keep the previous head and leave the database dump
-unchanged. With the container stopped, Chromium on a plain static server
-searches runs and tasks, opens the materialized asset, traverses three
-retained predecessor hops and looks up one old run with exactly one index
-shard and one detail page.
+seals one generation of packs with the web app as its index.html. Refusals
+keep the previous head and leave the database dump unchanged. With the
+container stopped, Chromium on a plain static GET server reads one old run
+from its index leaf and pack, searches runs and tasks, opens the materialized
+asset, follows three retained predecessor hops and runs the app's full
+real-export journey with axe in both themes.
 """
 
 import argparse
 import json
-import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-from browser_test import server
-from ordinary_ancestry_browser_test import provision_reader
 from playwright.sync_api import expect, sync_playwright
-from workspace_browser_test import DAG, HEAD, collection, listing, resource
 
-ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
-from dependent_materialization import ASSET, SOURCE as CHAIN  # noqa: E402
+import browser_test  # noqa: E402
+from dependent_materialization import SOURCE as CHAIN  # noqa: E402
 from local_preview import require  # noqa: E402
 from postgres_preview import Journey  # noqa: E402
 from preview_matrix import POSTGRES_IMAGE  # noqa: E402
+from read_model import HEAD, Export  # noqa: E402
+from workspace_sqlite_test import DAG, generation_files, visit  # noqa: E402
 
 DATABASES = ("ws_approved", "ws_chain", "ws_stock")
 READER = "stopped_ancestry_reader"
 UNAVAILABLE = "CATALOG_SELECTION_UNAVAILABLE"
+
+
+def provision_reader(pg, databases):
+    """A SELECT-only login on a socket private to the fixture operator."""
+    uid = pg.root.stat().st_uid
+    pg.socket.chmod(0o700)
+    pg.command("privatize fixture socket", [
+        *pg.docker, "exec", pg.name, "sh", "-ec",
+        f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
+    ])
+    pg.sql("postgres", f"CREATE ROLE {READER} LOGIN")
+    for db in databases:
+        pg.sql(db, f"""
+            REVOKE CREATE,TEMPORARY ON DATABASE {db} FROM PUBLIC;
+            GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
+            GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO {READER}
+        """)
+    return uid
 
 
 def produce(pg):
@@ -81,8 +100,11 @@ def export(pg, destination, profiles, error=None):
 
 
 def check_export(catalog, deployments):
-    root = json.loads((catalog / HEAD).read_text())
-    data = root["data"]
+    ex = Export(catalog)
+    root, data = ex.root, ex.data
+    for name in browser_test.APP_FILES:
+        assert (catalog / name).read_bytes() == (browser_test.DIST / name).read_bytes(), name
+    assert not (catalog / "catalog.js").exists() and not (catalog / "source.js").exists()
     inc = {db: d["incarnation"] for db, d in deployments.items()}
     cuts = data["cut"]["sources"]
     assert [s["deployment"]["id"] for s in cuts] == sorted(inc.values())
@@ -90,20 +112,20 @@ def check_export(catalog, deployments):
     assert all(s["input_route"] == "retained_predecessors" and s["backend"] == "postgres" for s in cuts)
     assert by[inc["ws_approved"]]["counts"]["runs"] == 2 and by[inc["ws_approved"]]["counts"]["invocations"] == 8
     assert by[inc["ws_stock"]]["counts"]["runs"] == 1 and by[inc["ws_stock"]]["counts"]["invocations"] == 4
-    runs = collection(catalog, root, "runs")
+    runs = ex.collection("runs")
     assert sorted((r["deployment"]["id"], r["id"]) for r in runs) == sorted([
         (inc["ws_approved"], "approved:adhoc"), (inc["ws_approved"], "approved:nightly"),
         (inc["ws_stock"], "local-preview-v1"), (inc["ws_chain"], "local-materialization-v1")])
-    invocations = collection(catalog, root, "invocations")
+    invocations = ex.invocations()
     assert len(invocations) == 8 + 4 + by[inc["ws_chain"]]["counts"]["invocations"]
-    workers = collection(catalog, root, "workers")
+    workers = ex.collection("workers")
     assert {w["deployment"]["id"] for w in workers} == set(inc.values())
-    assets = collection(catalog, root, "assets")
+    assets = ex.collection("assets")
     assert assets, "the accepted materialization is not listed"
     asset = assets[0]
     # This route keeps no human key: the native binding is the asset ID.
     assert asset["key"] is None and asset["id"].startswith("asset_binding:sha256:") and asset["partitioning"] is None
-    rows = listing(catalog, asset["links"]["materializations"])
+    rows = ex.listing(asset["links"]["materializations"])
     assert all(m["partition_key"] is None for m in rows)
     assert all(m["producer"]["run"] == "local-materialization-v1"
                and m["producer"]["deployment"] == inc["ws_chain"] for m in rows)
@@ -111,17 +133,17 @@ def check_export(catalog, deployments):
     revision = nightly[0]["revision"]
     ref = lambda task: {"type": "invocation", "deployment": inc["ws_approved"], "run": "approved:nightly",
                         "revision": revision, "task": task}
-    report = resource(catalog, root, "invocations", "report", ref("report"))
-    edges = listing(catalog, report["links"]["inputs"])
+    report = ex.get("invocations", ref("report"))
+    edges = ex.related(report, "inputs")
     assert sorted(e["from"]["task"] for e in edges) == ["enrich", "extract"], edges
     assert all(e["layer"] == "declared" and e["evidence"] == {"kind": "predecessor"} for e in edges)
-    hops = [ref(t) for t in ("enrich", "clean", "extract")]
-    return root, asset["id"], rows[0]["coordinate"], hops
+    hops = [ref(t) for t in ("report", "enrich", "clean", "extract")]
+    return root, asset["id"], rows[0]["producer"]["task"], hops
 
 
 def journey(pg, work):
     cwd, deployments = produce(pg)
-    uid = provision_reader(pg, DATABASES, tables=None)
+    uid = provision_reader(pg, DATABASES)
     host = work / "http"
     catalog = host / "catalog"
     catalog.mkdir(parents=True, mode=0o700)
@@ -164,56 +186,67 @@ def journey(pg, work):
     return (catalog / HEAD).read_bytes(), replay, asset, key, hops, old
 
 
-def browse(host, raw, root, asset, key, hops, inc):
+def browse(host, raw, root, asset, key, hops, inc, evidence):
     catalog = host / "catalog"
-    label = lambda ref: f"{ref['task']} in {ref['run']} @ {ref['deployment']}"
-    with sync_playwright() as pw, server(host) as url:
-        browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+    # Keep the export as published, before the journeys.
+    shutil.copytree(catalog, evidence / "export", dirs_exist_ok=True)
+    ex = Export(catalog)
+    data = root["data"]
+    run_leaves = {r["ref"]["pack"] for r in data["derived"]["id_index"]["runs"]}
+    with browser_test.server(catalog) as (base, seen), sync_playwright() as pw:
+        s = browser_test.Session(pw, base, seen, evidence, "postgres-journey")
+        page = s.page
+        main = page.locator("main")
         try:
-            page = browser.new_page()
-            requests = []
-            page.on("request", lambda request: requests.append((request.method, request.url)))
-            page.goto(url)
-            for source in root["data"]["cut"]["sources"]:
-                expect(page.locator("#snapshot")).to_contain_text(source["read_cut"])
+            visit(s, "#/export")
+            browser_test.wait_ready(page, "Export")
+            for source in data["cut"]["sources"]:
+                # The page shortens digests; the prefix names the cut.
+                expect(main).to_contain_text(source["read_cut"][:15])
 
-            def find(kind, query, mode="exact"):
-                page.get_by_label("Collection").select_option(kind)
-                page.get_by_label("Match by").select_option(mode)
-                page.locator("#lookup").fill(query)
-                page.get_by_role("button", name="Find").click()
+            # One old run: its index leaf and its pack, at most five files.
+            adhoc = ex.get("runs", {"type": "run", "id": "approved:adhoc", "deployment": inc})
+            before = len(seen)
+            visit(s, f"#/runs/approved%3Aadhoc?d={inc}")
+            browser_test.wait_ready(page)
+            expect(page.get_by_role("heading", name="Timeline")).to_be_visible()
+            page.wait_for_load_state("networkidle")
+            fetched = generation_files(seen[before:])
+            packs = [f.rsplit("/", 1)[1].removesuffix(".json.gz") for f in fetched]
+            assert len(fetched) <= 5 and packs[0] in run_leaves, fetched
+            assert adhoc["links"]["attempts"]["pack"] in packs, fetched
 
-            # One old run: its derived shard, resource and first relation page.
-            requests.clear()
-            find("run", "approved:adhoc")
-            page.locator("#results button", has_text=f"approved:adhoc @ {inc}").click()
-            detail = page.locator("#detail")
-            expect(detail).to_contain_text("Invocations in this run")
-            shards = [r["ref"]["path"] for r in root["data"]["derived"]["id_index"]["runs"]]
-            fetched = [u.removeprefix(url) for _, u in requests]
-            assert len(fetched) == 3 and fetched[0] in shards, fetched
+            # Runs by whole ID; tasks by name across deployments.
+            page.keyboard.press("/")
+            box = page.get_by_role("combobox", name="Search")
+            box.fill("approved:nightly")
+            expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(1)
+            box.fill("report")
+            expect(page.get_by_role("option").filter(has_text="task ·")).to_have_count(2)
+            page.keyboard.press("Escape")
 
-            find("run", "approved:", mode="prefix")
-            expect(page.locator("#results button")).to_have_count(2)
-            find("task", "report")
-            expect(page.locator("#results button")).to_have_count(3)
+            # The materialized asset by its native binding ID.
+            visit(s, "#/assets/" + asset.replace(":", "%3A") + "/history")
+            browser_test.wait_ready(page)
+            # Its history names the producing task (key: the producer).
+            expect(main.get_by_role("link", name=key, exact=True).first).to_be_visible()
 
-            find("asset", asset)
-            page.locator("#results button", has_text=asset).click()
-            expect(detail).to_contain_text(key)
-
-            find("task", "report")
-            page.locator("#results button", has_text=f"report in approved:nightly @ {inc}").click()
-            expect(detail).to_contain_text("retained_predecessors")
-            for target in hops:
-                page.get_by_role("button", name=f"Inspect {label(target)}").first.click()
-                expect(page.locator("#status")).to_contain_text(f"Showing task {target['task']}")
+            # Three retained predecessor hops at task grain, then back.
+            visit(s, f"#/tasks/report?d={inc}")
+            browser_test.wait_ready(page, "report")
+            for target in hops[1:]:
+                inputs = page.locator("section.card", has=page.get_by_role("heading", name="Inputs and outputs"))
+                expect(inputs).to_contain_text("declared")
+                inputs.get_by_role("link", name=target["task"], exact=True).first.click()
+                browser_test.wait_ready(page, target["task"])
             for back in reversed(hops[:-1]):
-                page.locator("#back").click()
-                expect(page.locator("#status")).to_contain_text(f"Showing task {back['task']}")
-            assert requests and all(m == "GET" and u.startswith(url) for m, u in requests), requests
+                page.go_back()
+                browser_test.wait_ready(page, back["task"])
+            s.check_clean()
         finally:
-            browser.close()
+            s.close()
+    report = browser_test.real(argparse.Namespace(export=catalog, evidence=evidence, label="postgres"))
+    (evidence / "real-postgres.json").write_text(json.dumps(report, indent=1, default=str) + "\n")
     assert (catalog / HEAD).read_bytes() == raw
 
 
@@ -221,12 +254,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default=POSTGRES_IMAGE)
+    parser.add_argument("--evidence", type=Path, help="keep screenshots, reports and the published export here")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
     require(docker and wheel.suffix == ".whl" and not wheel.is_relative_to(ROOT),
             "use a compatible external wheel and cached Docker image")
     with tempfile.TemporaryDirectory(prefix="rf-ws-pg-") as directory:
+        evidence = (args.evidence or Path(directory) / "evidence").resolve()
+        evidence.mkdir(parents=True, exist_ok=True)
         pg = Journey(Path(directory), Path(docker))
         pg.install(wheel)
         work = Path(directory) / "static"
@@ -234,9 +270,11 @@ def main():
         with pg.server(args.image) as version:
             raw, root, asset, key, hops, inc = journey(pg, work)
         # The PostgreSQL server and every RustFlow process are stopped here.
-        browse(work / "http", raw, root, asset, key, hops, inc)
-    print(f"PASS installed PostgreSQL {version} workspace catalog: four runs from three databases, refusals keep "
-          f"the head, GET-only Chromium browsed runs/tasks/asset and three predecessor hops: {wheel}")
+        browse(work / "http", raw, root, asset, key, hops, inc, evidence)
+    print(f"PASS installed PostgreSQL {version} rustflow.read/2 workspace export: four runs from three databases, "
+          f"refusals keep the head, the GET-only web app read one old run from its index leaf and pack, searched "
+          f"runs and tasks, opened the asset, followed three predecessor hops and passed the real-export journey "
+          f"with axe: {wheel}")
 
 
 if __name__ == "__main__":

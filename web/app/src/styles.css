@@ -412,7 +412,7 @@ td .link.mono, td.mono { font-size: 12px; }
 }
 
 /* ======================================================================
- * Beta app additions (rustflow.read/1). Styles only via this file; the
+ * Beta app additions (rustflow.read/2). Styles only via this file; the
  * strict CSP forbids inline style attributes and the app sets geometry
  * through CSSOM.
  * ==================================================================== */

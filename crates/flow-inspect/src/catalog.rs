@@ -10,10 +10,12 @@ use std::io::Read;
 
 pub const FORMAT: &str = "rustflow.static-catalog/1";
 pub const MAX_PAGE_BYTES: usize = 65_536;
-/// Per-file bound of a `rustflow.read/1` file, shared with the static reader
-/// (`web/app/src/source/verify.ts` `FILE_LIMIT`). Read-model pages hold
+/// Bound of one `rustflow.read/2` body (and of the root), shared with the
+/// static reader (`web/app/src/source/verify.ts`). Read-model pages hold
 /// hundreds of rows so a 100,000-run export keeps a bounded root.
 pub const MAX_READ_FILE_BYTES: usize = 524_288;
+/// Bound of one uncompressed `rustflow.read/2` pack of bodies.
+pub const MAX_READ_PACK_BYTES: usize = 2 << 20;
 const MAX_EXACT_JSON_INTEGER: u64 = (1 << 53) - 1;
 
 /// Project one exact accepted native materialization and one explicitly selected
@@ -62,8 +64,6 @@ pub fn version_check_detail(
 #[derive(Clone, Copy)]
 pub enum MemberKind {
     Page,
-    /// A `rustflow.read/1` file; served from `pages/` with its own bound.
-    ReadFile,
     ArchiveManifest,
 }
 
@@ -79,9 +79,6 @@ pub enum PageKind {
     /// Workspace catalog task entities (R32-M5-02).
     TaskIndex,
     TaskDetail,
-    /// A `rustflow.read/1` file (resource, page or derived) of the
-    /// versioned read model; its envelope names its own kind.
-    Read,
 }
 
 impl PageKind {
@@ -96,33 +93,12 @@ impl PageKind {
             Self::ObservedDetail => ("detail", "observed"),
             Self::TaskIndex => ("index", "task"),
             Self::TaskDetail => ("detail", "task"),
-            Self::Read => ("read", "read"),
         }
     }
 }
 
 /// Major schema tag of the versioned read model.
-pub const READ_SCHEMA: &str = "rustflow.read/1";
-
-/// Seal one read-model file. `body` carries `kind` and its payload; the
-/// schema tag and generation binding are added here.
-pub fn encode_read_file(generation: &str, mut body: Value) -> Result<(Vec<u8>, Value), Error> {
-    let invalid = Error("INVALID_CATALOG_PAGE");
-    let fields = body.as_object_mut().ok_or(invalid)?;
-    if !matches!(
-        fields.get("kind").and_then(Value::as_str),
-        Some("resource" | "page" | "derived")
-    ) || fields.contains_key("schema")
-        || fields.contains_key("generation")
-    {
-        return Err(invalid);
-    }
-    fields.insert("schema".into(), json!(READ_SCHEMA));
-    fields.insert("generation".into(), json!(generation));
-    let bytes = serde_json::to_vec(&body).map_err(|_| invalid)?;
-    let reference = member_reference(generation, MemberKind::ReadFile, &bytes)?;
-    Ok((bytes, reference))
-}
+pub const READ_SCHEMA: &str = "rustflow.read/2";
 
 pub fn encode_page(
     generation: &str,
@@ -140,7 +116,6 @@ pub fn encode_page(
 fn path_for(generation: &str, kind: MemberKind, sha256: &str, size: u64) -> Result<String, Error> {
     let (dir, cap) = match kind {
         MemberKind::Page => ("pages", MAX_PAGE_BYTES as u64),
-        MemberKind::ReadFile => ("pages", MAX_READ_FILE_BYTES as u64),
         MemberKind::ArchiveManifest => ("manifests", MAX_EXACT_JSON_INTEGER),
     };
     if generation.is_empty()
@@ -196,12 +171,7 @@ pub fn read_page(
     kind: PageKind,
     reference: &Value,
 ) -> Result<Value, Error> {
-    let member = if kind == PageKind::Read {
-        MemberKind::ReadFile
-    } else {
-        MemberKind::Page
-    };
-    member_path(generation, member, reference)?;
+    member_path(generation, MemberKind::Page, reference)?;
     let size = reference["size"].as_u64().expect("validated size") as usize;
     let bytes = read_bounded(reader, size)?;
     let digest = identity::blob_digest(&bytes);
@@ -210,20 +180,6 @@ pub fn read_page(
     }
     let mut page: Value =
         serde_json::from_slice(&bytes).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
-    if kind == PageKind::Read {
-        // Readers of the read model ignore unknown fields; the binding is strict.
-        let fields = page.as_object().ok_or(Error("INVALID_CATALOG_PAGE"))?;
-        if fields.get("schema") != Some(&json!(READ_SCHEMA))
-            || fields.get("generation") != Some(&json!(generation))
-            || !matches!(
-                fields.get("kind").and_then(Value::as_str),
-                Some("resource" | "page" | "derived")
-            )
-        {
-            return Err(Error("CATALOG_PAGE_BINDING"));
-        }
-        return Ok(page);
-    }
     let fields = page.as_object_mut().ok_or(Error("INVALID_CATALOG_PAGE"))?;
     exact_fields(fields, &["format", "generation", "type", "kind", "data"])?;
     let (page_type, entity_kind) = kind.wire();

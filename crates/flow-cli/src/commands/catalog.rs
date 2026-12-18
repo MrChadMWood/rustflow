@@ -41,13 +41,14 @@ const FRONTEND: CatalogFrontend = CatalogFrontend {
     source_js: include_bytes!("../../../../web/catalog/source.js"),
     catalog_css: include_bytes!("../../../../web/catalog/catalog.css"),
 };
-/// The `rustflow.read/1` web app: the committed, reproducible build of
-/// `web/app` (see `web/app/tools/check-dist.ts`). It ships beside the legacy
-/// reader, only with read-model exports.
+/// The `rustflow.read/2` web app: the committed, reproducible build of
+/// `web/app` (see `web/app/tools/check-dist.ts`). It is the whole frontend of
+/// a read-model (workspace) export. Single-run evidence exports keep the
+/// legacy reader above, which no longer reads the read model.
 const READ_APP: [(&str, &[u8]); 4] = [
     (
-        "app.html",
-        include_bytes!("../../../../web/app/dist/app.html"),
+        "index.html",
+        include_bytes!("../../../../web/app/dist/index.html"),
     ),
     ("app.js", include_bytes!("../../../../web/app/dist/app.js")),
     (
@@ -1189,12 +1190,11 @@ fn prepare_root(
     let page_dir = generation_dir.join("pages");
     fs::create_dir(&page_dir).map_err(|_| IO)?;
     for (kind, bytes, reference) in pages {
-        let member = if *kind == PageKind::Read {
-            MemberKind::ReadFile
-        } else {
-            MemberKind::Page
-        };
-        let path = destination.join(catalog::member_path(generation, member, reference)?);
+        let path = destination.join(catalog::member_path(
+            generation,
+            MemberKind::Page,
+            reference,
+        )?);
         create_file(&path, bytes)?;
         catalog::read_page(
             File::open(path).map_err(|_| IO)?,
@@ -1219,13 +1219,7 @@ fn prepare_root(
         }
         sync_dir(&directory)?;
     }
-    let read_app: &[(&str, &[u8])] =
-        if root.get("schema").and_then(Value::as_str) == Some(catalog::READ_SCHEMA) {
-            &READ_APP
-        } else {
-            &[]
-        };
-    for (name, bytes) in FRONTEND.files().into_iter().chain(read_app.iter().copied()) {
+    for (name, bytes) in FRONTEND.files() {
         let path = destination.join(name);
         if path.exists() {
             // Do not replace the deployed reader in an existing view.

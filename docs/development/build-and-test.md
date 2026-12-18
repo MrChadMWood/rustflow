@@ -23,11 +23,12 @@ claim established by this build procedure.
 ## Web app
 
 The static web app in `web/app` (Preact, TypeScript, Vite) reads
-`rustflow.read/1` exports. Its built files are committed in `web/app/dist`
-(`app.html`, `app.js`, `app.css`, `app-layout.js`) and embedded in the `flow`
+`rustflow.read/2` exports. Its built files are committed in `web/app/dist`
+(`index.html`, `app.js`, `app.css`, `app-layout.js`) and embedded in the `flow`
 binary, so building the wheel needs no Node.js and no network. `flow catalog
-export-workspace` and `export-workspace-postgres` write them beside the legacy
-reader (`index.html`); open `app.html` on the static server. The files have
+export-workspace` and `export-workspace-postgres` write them as the export's
+whole frontend; open the export root on the static server. Single-run
+evidence exports keep the reader in `web/catalog`. The files have
 fixed names, a strict Content-Security-Policy and no CDN or runtime network
 access beyond same-origin GET requests for the export.
 
@@ -55,14 +56,21 @@ node tools/validate.ts /tmp/rf-demo --strict-reachability
 python3 tests/browser_test.py demo /tmp/rf-demo --evidence /tmp/rf-evidence
 python3 tests/browser_test.py real EXPORT_DIR --label sqlite --evidence /tmp/rf-evidence
 python3 tests/browser_test.py tamper EXPORT_DIR --evidence /tmp/rf-evidence
-node tools/fixture.ts large /tmp/rf-large         # about 3 GB
+node tools/fixture.ts large /tmp/rf-large         # about 180 MB of packs
 python3 tests/browser_test.py perf /tmp/rf-large --evidence /tmp/rf-evidence
 ```
 
 Each mode fails on a console error, a CSP violation, a failed, non-GET or
 cross-origin request, or a serious axe accessibility violation (light and dark
-themes). `real` runs on any export from `flow catalog export-workspace`, for
-example one kept from `web/catalog/workspace_browser_test.py`.
+themes). `real` runs on any export from `flow catalog export-workspace`. The
+installed workspace journeys publish one from stock SQLite or PostgreSQL
+sources, check it through `tests/read_model.py`, drive the app and run `real`;
+`--evidence DIR` keeps their screenshots, reports and export:
+
+```sh
+python3 -B tests/workspace_sqlite_test.py INSTALLED_FLOW --evidence /tmp/rf-evidence/sqlite
+python3 -B tests/workspace_postgres_test.py WHEEL --evidence /tmp/rf-evidence/postgres
+```
 
 ## Select tests
 

@@ -1601,7 +1601,8 @@ profile has exactly `version`, `socket_dir`, `socket_owner_uid`, `port`,
 `database`, `reader_role`, `namespace` and `deployment_incarnation`. Lineage
 edges are the retained predecessor lists (`declared`, not proof of reads);
 accepted materializations are identified by native asset binding. The export
-is the versioned `rustflow.read/1` read model. See
+is the versioned `rustflow.read/2` read model, served with the RustFlow web
+app as its `index.html`. See
 the repository's `web/catalog/README.md` (section `from-one-postgresql-deployment`).
 
 ## Publish exact local ordered merge evidence

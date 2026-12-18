@@ -2,8 +2,8 @@
 
 **Status:** adopted, 18 December 2026. Decisions D1–D10 (§14) are adopted
 as recommended. The beta app is implemented in [`web/app`](../../web/app) over
-the `rustflow.read/1` contract described in
-[`docs/formats/read-model-v1.md`](../formats/read-model-v1.md); this page
+the `rustflow.read/2` contract described in
+[`docs/formats/read-model-v2.md`](../formats/read-model-v2.md); this page
 remains the design rationale and the view specification. Product authority
 remains the [adopted initial-release scope](../architecture/initial-release.md)
 and the r3.2 plan (§9 catalog and lineage, §11 static hosting, §14 H). Where
@@ -429,9 +429,11 @@ an option).
 
 ## 6. Export contract (read model)
 
-The export is a **versioned, documented read model**, `rustflow.read/1`. Each
-static file is exactly the body a future `GET /v1/…` would return. The static
-layout is an implementation detail known only to the static `Source`.
+The export is a **versioned, documented read model**, `rustflow.read/2`. Each
+body is exactly what a future `GET /v1/…` would return. Statically, bodies
+are stored in content-addressed gzip packs (version 1 stored one file per
+body); the layout is an implementation detail known only to the static
+`Source`.
 
 ### 6.1 Resources
 
@@ -459,10 +461,10 @@ layout is an implementation detail known only to the static `Source`.
 
 ### 6.2 Conventions
 
-- **Envelope.** Every file is `{"schema": "rustflow.read/1", "kind": …, …}`.
+- **Envelope.** Every body is `{"schema": "rustflow.read/2", "kind": …, …}`.
   - A resource file is `{kind: "resource", data}`.
   - A page is `{kind: "page", data: [...], page: {number, size, count, total, next}}`.
-    `next` is an opaque cursor. Statically it happens to be a relative path;
+    `next` is an opaque cursor. Statically it names a pack and a body in it;
     a server returns a token.
   - A relation page adds `subject` and `relation`.
 - **References.** Relationships are typed refs `{type, id}`, never
@@ -557,7 +559,7 @@ storage formats; the no-backward-compatibility rule for stored data stays.
   meaning, or closing an enum. The app refuses an unsupported major with a
   clear message and a "republish with this RustFlow version" hint. No
   migration or reader shims are needed for the beta.
-- Schemas are JSON Schema files under `schemas/read/1/`, published with the
+- Schemas are JSON Schema files under `schemas/read/2/`, published with the
   wheel, and used in tests for both the exporter (Rust) and the UI.
 - The frontend is bundled with the exporter, so a published site always
   carries an app that understands its own export. The compatibility window
@@ -673,7 +675,7 @@ observations are not exported). G8 exports the artifact version and bytes;
 rows and user metadata stay null. G1, G4, G5 and G6 are projected from the
 native lifecycle records when the store has them and are null with a
 `not_recorded` coverage code otherwise. G7 placement explanations are not
-exported. See `docs/formats/read-model-v1.md`.
+exported. See `docs/formats/read-model-v2.md`.
 
 G1 is the single most important gap. Without it there is no timeline, no
 duration, no queue wait, no utilization and no freshness. It should land

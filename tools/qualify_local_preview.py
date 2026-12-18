@@ -1277,7 +1277,7 @@ class Gate:
                         log,
                     )
                     self.command(
-                        (browser, "-B", catalog / "workspace_browser_test.py", flow),
+                        (browser, "-B", ROOT / "web/app/tests/workspace_sqlite_test.py", flow),
                         log,
                     )
                     self.command(
@@ -1400,7 +1400,7 @@ class Gate:
                             log,
                         )
                         self.command(
-                            (browser, "-B", catalog / "workspace_postgres_browser_test.py", wheel),
+                            (browser, "-B", ROOT / "web/app/tests/workspace_postgres_test.py", wheel),
                             log,
                         )
                         self.command(
