@@ -37,8 +37,13 @@ def require(condition, message):
 
 
 class Minio:
-    def __init__(self, root, docker, *, image=MINIO_IMAGE):
+    def __init__(self, root, docker, *, image=MINIO_IMAGE, host_port=None, unix_socket=None):
+        """``host_port`` publishes on that loopback port instead of a random one;
+        ``unix_socket`` sends fixture requests through a relay socket (for
+        example ``isolated_hosts.s3_bridge``) instead of the published port."""
         self.root = Path(root)
+        self.host_port = host_port
+        self.unix_socket = unix_socket
         self.docker = [str(docker), "--host=unix:///var/run/docker.sock"]
         self.image = image
         self.user = "rf-fixture-" + secrets.token_hex(4)
@@ -54,7 +59,8 @@ class Minio:
         )
         try:
             self.cid = subprocess.run(
-                [*self.docker, "run", "--detach", "--pull=never", "-p", "127.0.0.1::9000",
+                [*self.docker, "run", "--detach", "--pull=never", "-p",
+                 f"127.0.0.1:{self.host_port or ''}:9000",
                  "--env-file", str(env_file), self.image, "server", "/data"],
                 check=True, capture_output=True, text=True, timeout=60,
             ).stdout.strip()
@@ -106,6 +112,8 @@ class Minio:
                     "--include", "--config", "-", "--request", method]
             if sign:
                 args += ["--aws-sigv4", "aws:amz:us-east-1:s3"]
+            if self.unix_socket is not None:
+                args += ["--unix-socket", str(self.unix_socket)]
             if data is not None:
                 body.write_bytes(data)
                 args += ["--data-binary", f"@{body}", "-H", "Content-Type: application/octet-stream"]

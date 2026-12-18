@@ -1,4 +1,11 @@
-"""Test trusted scientific return-to-argument handoff and exact SQLite resume."""
+"""Test trusted scientific return-to-argument handoff and exact SQLite resume.
+
+Every NumPy, pandas and Polars value encodes above the 512 KiB worker control
+frame. ``--yaml`` declares the same graph in YAML (plan equality with the
+decorated Python source is asserted first); ``--postgres-s3`` (see
+ordinary_scientific_s3_objects.py) exchanges the same values between two
+separately provisioned runners through PostgreSQL and a versioned S3 bucket.
+"""
 
 import argparse
 import hashlib
@@ -63,7 +70,7 @@ CASES = {
         """
         import pandas as pd
 
-        return pd.DataFrame(
+        head = pd.DataFrame(
             {
                 "count": pd.array([2**53 + 1, None, -9], dtype="Int64"),
                 "when": pd.to_datetime(
@@ -73,51 +80,81 @@ CASES = {
             },
             index=pd.Index([30, 10, 20], dtype="int64", name="sample"),
         )
+        # A bulk tail keeps the encoded frame above the 512 KiB control frame.
+        tail = pd.DataFrame(
+            {
+                "count": pd.array(range(ROWS), dtype="Int64"),
+                "when": pd.date_range("2026-01-01", periods=ROWS, freq="1001ms", tz="UTC")
+                .tz_convert("America/New_York").as_unit("ns"),
+            },
+            index=pd.Index(range(1000, 1000 + ROWS), dtype="int64", name="sample"),
+        )
+        return pd.concat([head, tail])
         """,
         """
         import pandas as pd
 
-        assert type(value) is pd.DataFrame
+        assert type(value) is pd.DataFrame and len(value) == 3 + ROWS
         assert list(value.columns) == ["count", "when"]
         pd.testing.assert_index_equal(
-            value.index, pd.Index([30, 10, 20], dtype="int64", name="sample"), exact=True
+            value.index,
+            pd.Index([30, 10, 20, *range(1000, 1000 + ROWS)], dtype="int64", name="sample"),
+            exact=True,
         )
         assert value["count"].dtype == pd.Int64Dtype()
-        assert value["count"].isna().tolist() == [False, True, False]
-        assert value["count"].dropna().tolist() == [9007199254740993, -9]
-        when = value["when"]
-        assert when.dtype == pd.DatetimeTZDtype(unit="ns", tz="America/New_York")
+        assert value["when"].dtype == pd.DatetimeTZDtype(unit="ns", tz="America/New_York")
+        head = value.iloc[:3]
+        assert head["count"].isna().tolist() == [False, True, False]
+        assert head["count"].dropna().tolist() == [9007199254740993, -9]
+        when = head["when"]
         assert when.isna().tolist() == [False, True, False]
         present = when.dropna().dt
         assert present.nanosecond.tolist() == [123, 789]
         assert present.strftime("%Y-%m-%dT%H:%M:%S%z").tolist() == [
             "2025-01-15T07:00:00-0500", "2025-07-15T08:30:00-0400",
         ]
+        tail = value.iloc[3:]
+        assert tail["count"].tolist() == list(range(ROWS))
+        pd.testing.assert_series_equal(
+            tail["when"].reset_index(drop=True),
+            pd.Series(pd.date_range("2026-01-01", periods=ROWS, freq="1001ms", tz="UTC")
+                      .tz_convert("America/New_York").as_unit("ns"), name="when"),
+        )
         """,
     ),
     "polars": (
         """
         import polars as pl
 
-        return pl.DataFrame({
+        head = pl.DataFrame({
             "count": pl.Series([2**53 + 1, None, -9], dtype=pl.Int64),
             "label": pl.Series(["winter", "", None], dtype=pl.String),
             "when": pl.Series([
                 "2025-01-15T12:00:00.000000123Z", "2025-07-15T12:30:00.000000789Z", None,
             ]).str.to_datetime(time_unit="ns").dt.convert_time_zone("America/New_York"),
         })
+        # A bulk tail keeps the encoded frame above the 512 KiB control frame.
+        tail = pl.DataFrame({
+            "count": pl.Series(range(ROWS), dtype=pl.Int64),
+            "label": pl.Series([f"row-{i}" for i in range(ROWS)], dtype=pl.String),
+            "when": pl.Series([1767225600000000000 + i * 1000000123 for i in range(ROWS)],
+                              dtype=pl.Int64).cast(pl.Datetime("ns", "UTC"))
+            .dt.convert_time_zone("America/New_York"),
+        })
+        return pl.concat([head, tail])
         """,
         """
         import polars as pl
 
-        assert type(value) is pl.DataFrame
+        assert type(value) is pl.DataFrame and value.height == 3 + ROWS
         assert list(value.schema.items()) == [
             ("count", pl.Int64), ("label", pl.String),
             ("when", pl.Datetime("ns", "America/New_York")),
         ]
-        assert value["count"].to_list() == [9007199254740993, None, -9]
-        assert value["label"].to_list() == ["winter", "", None]
-        when = value["when"]
+        head = value.head(3)
+        assert head["count"].to_list() == [9007199254740993, None, -9]
+        assert head["label"].to_list() == ["winter", "", None]
+        when = head["when"]
         # Python datetime has only microsecond precision; compare the stored ns ticks.
         assert when.cast(pl.Int64).to_list() == [
             1736942400000000123, 1752582600000000789, None,
@@ -125,9 +162,19 @@ CASES = {
         assert when.dt.strftime("%Y-%m-%dT%H:%M:%S%z").to_list() == [
             "2025-01-15T07:00:00-0500", "2025-07-15T08:30:00-0400", None,
         ]
+        tail = value.slice(3)
+        assert tail["count"].to_list() == list(range(ROWS))
+        assert tail["label"].to_list() == [f"row-{i}" for i in range(ROWS)]
+        assert tail["when"].cast(pl.Int64).to_list() == [
+            1767225600000000000 + i * 1000000123 for i in range(ROWS)
+        ]
         """,
     ),
 }
+
+# Bulk rows appended to the pandas/Polars fidelity frames.
+ROWS = 60000
+CONTROL_FRAME = 512 * 1024
 
 DEFAULT_CASES = ("numpy", "pandas")
 
@@ -178,13 +225,63 @@ def environment(root, cases):
     return flow, env
 
 
-def check_journey(root, flow, name, env, *, placed=False):
-    root.mkdir()
+def dag_source(name):
     produce, consume = (
-        indent(dedent(body).strip("\n"), "    ") for body in CASES[name]
+        # Module scope admits only imports and functions: inline the row count.
+        indent(dedent(body).strip("\n"), "    ").replace("ROWS", str(ROWS))
+        for body in CASES[name]
     )
+    return DAG.format(produce=produce, consume=consume)
+
+
+YAML_MANIFEST = """\
+schema_version: 1
+dag_id: ordinary_scientific
+producers:
+  producer:
+    callable: tasks.producer
+    output_codec: "pickle"
+  consumer:
+    callable: tasks.consumer
+    inputs: {value: {task: producer, output: result}}
+"""
+
+
+def yaml_authoring(root, flow, env, source, name):
+    """Lower the decorated graph to YAML and require an identical plan."""
+    decorated = root / "decorated.py"
+    source.rename(decorated)
+    source.write_text("".join(
+        line for line in decorated.read_text(encoding="utf-8").splitlines(keepends=True)
+        if not line.startswith(("@task(", "from flow_sdk.local import task"))
+    ), encoding="utf-8")
+    manifest = root / "dag.yaml"
+    manifest.write_text(YAML_MANIFEST, encoding="utf-8")
+    authoring = [source, "--yaml", manifest]
+    python_plan = json.loads(command(f"{name} Python plan", [flow, "plan", decorated], root, env))
+    yaml_plan = json.loads(command(f"{name} YAML plan", [flow, "plan", *authoring, "--json"],
+                                   root, env))
+    require(yaml_plan == python_plan, f"{name}: YAML and Python plan contracts differ")
+    require(any(task.get("output_codec") == {"id": "pickle", "version": 1,
+                                             "max_bytes": 16 * 1024 * 1024}
+                for task in _plan_tasks(yaml_plan)),
+            f"{name}: YAML plan does not declare the trusted pickle contract: {yaml_plan}")
+    decorated.unlink()
+    check_effects(root, {})
+    require(not list(root.glob("run.sqlite*")), "planning created SQLite state")
+    return authoring
+
+
+def _plan_tasks(plan):
+    tasks = plan.get("tasks", ())
+    return tasks.values() if isinstance(tasks, dict) else tasks
+
+
+def check_journey(root, flow, name, env, *, placed=False, yaml=False):
+    root.mkdir()
     source = root / "dag.py"
-    source.write_text(DAG.format(produce=produce, consume=consume), encoding="utf-8")
+    source.write_text(dag_source(name), encoding="utf-8")
+    authoring = yaml_authoring(root, flow, env, source, name) if yaml else [source]
     db = root / "run.sqlite"
     cas = root / "cas"
     cas.mkdir(mode=0o700)
@@ -225,7 +322,7 @@ def check_journey(root, flow, name, env, *, placed=False):
 
     stopped = invoke(
         "offline consumer" if placed else "one attempt",
-        ["run", source, *storage, *run_options],
+        ["run", *authoring, *storage, *run_options],
         code=1,
         placement_revision=1 if placed else None,
     )
@@ -254,9 +351,9 @@ def check_journey(root, flow, name, env, *, placed=False):
     # Check that the reference pins the stored bytes without decoding them here.
     [blob] = cas.glob("*/blob-*")
     data = blob.read_bytes()
-    if name == "numpy":
-        # This payload cannot fit even in the 512 KiB worker request frame.
-        require(len(data) > 512 * 1024, "scientific payload did not exceed the control frame")
+    # No scientific payload fits even in the 512 KiB worker request frame.
+    require(len(data) > CONTROL_FRAME,
+            f"{name} payload ({len(data)} bytes) did not exceed the control frame")
     digest = hashlib.sha256(data).hexdigest()
     require(
         data
@@ -290,7 +387,7 @@ def check_journey(root, flow, name, env, *, placed=False):
     # A new CLI process must use the accepted predecessor, not recompute it.
     (root / "producer-unavailable").touch()
     final_placement = 2 if placed else None
-    finished = invoke("exact resume", ["resume", source, *storage, *resume_options],
+    finished = invoke("exact resume", ["resume", *authoring, *storage, *resume_options],
                       placement_revision=final_placement)
     final = finished["tasks"]
     require(
@@ -323,37 +420,43 @@ def check_journey(root, flow, name, env, *, placed=False):
         invoke("reopen", ["inspect", "--db", db], placement_revision=final_placement) == finished,
         "reopened report changed",
     )
-    print(f"PASS {name}: exact SQLite resume preserved the scientific object")
+    print(f"PASS {name}: exact SQLite resume preserved the scientific object "
+          f"({len(data)} encoded bytes{', YAML' if yaml else ''})")
 
 
-def provisioned(wheel, wheelhouse, cases, placed):
+def provision_venv(wheel, wheelhouse, name, venv):
+    """Create ``venv`` offline: the wheel alone, then the case's hash-locked stock wheels."""
+    abi = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    lock = "polars" if name == "polars" else f"{abi}_{name}"
+    requirements = Path(__file__).resolve().with_name(
+        f"ordinary_scientific_{lock}_requirements.txt")
+    require(requirements.is_file(), f"no scientific lock for {lock}")
+    require(not Path(venv).resolve().is_relative_to(ROOT), "set TMPDIR outside the checkout")
+    subprocess.run([sys.executable, "-I", "-B", "-m", "venv", venv], check=True)
+    python = Path(venv) / "bin" / "python"
+    env = {**os.environ, "PIP_CONFIG_FILE": os.devnull}
+    pip = [python, "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
+    offline = ["install", "--quiet", "--no-index", "--no-cache-dir", "--only-binary=:all:"]
+    subprocess.run([*pip, *offline, "--no-deps", wheel], check=True, env=env)
+    subprocess.run([*pip, *offline, "--find-links", wheelhouse, "--require-hashes",
+                    "-r", requirements], check=True, env=env)
+    subprocess.run([*pip, "check"], check=True, env=env)
+    print(f"Provisioned {name} ({lock}) offline from {wheelhouse} into {venv}", flush=True)
+    return python, env
+
+
+def provisioned(wheel, wheelhouse, cases, placed, yaml=False):
     """Run each case in its own fresh venv provisioned offline from the hash locks.
 
     Follows the documented lane procedure: the wheel alone without dependencies,
     then the case's stock wheels from ``wheelhouse`` with ``--require-hashes``.
     """
-    abi = f"cp{sys.version_info.major}{sys.version_info.minor}"
     for name in cases:
-        lock = "polars" if name == "polars" else f"{abi}_{name}"
-        requirements = Path(__file__).resolve().with_name(
-            f"ordinary_scientific_{lock}_requirements.txt")
-        require(requirements.is_file(), f"no scientific lock for {lock}")
         with tempfile.TemporaryDirectory(prefix="rf-scientific-venv-") as temp:
-            venv = Path(temp).resolve() / "venv"
-            require(not venv.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            subprocess.run([sys.executable, "-I", "-B", "-m", "venv", venv], check=True)
-            python = venv / "bin" / "python"
-            env = {**os.environ, "PIP_CONFIG_FILE": os.devnull}
-            pip = [python, "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
-            offline = ["install", "--quiet", "--no-index", "--no-cache-dir", "--only-binary=:all:"]
-            subprocess.run([*pip, *offline, "--no-deps", wheel], check=True, env=env)
-            subprocess.run([*pip, *offline, "--find-links", wheelhouse, "--require-hashes",
-                            "-r", requirements], check=True, env=env)
-            subprocess.run([*pip, "check"], check=True, env=env)
-            print(f"Provisioned {name} ({lock}) offline from {wheelhouse}", flush=True)
+            python, env = provision_venv(wheel, wheelhouse, name, Path(temp).resolve() / "venv")
             code = subprocess.run(
                 [python, "-E", "-s", "-B", Path(__file__).resolve(), "--case", name,
-                 *(["--placed"] if placed else [])],
+                 *(["--placed"] if placed else []), *(["--yaml"] if yaml else [])],
                 check=False, env=env,
             ).returncode
             if code:
@@ -371,6 +474,8 @@ def main():
     )
     parser.add_argument("--placed", action="store_true",
                         help="resume the original object in a replacement worker slot")
+    parser.add_argument("--yaml", action="store_true",
+                        help="declare the graph in YAML (after asserting plan equality)")
     parser.add_argument(
         "--provision", nargs=2, type=Path, metavar=("WHEEL", "WHEELHOUSE"),
         help="create a fresh venv from this interpreter, install only the wheel and the "
@@ -386,7 +491,7 @@ def main():
             parser.error("provide an existing .whl outside this checkout")
         if not wheelhouse.is_dir() or wheelhouse.is_relative_to(ROOT):
             parser.error("provide a local wheelhouse directory outside this checkout")
-        return provisioned(wheel, wheelhouse, cases, args.placed)
+        return provisioned(wheel, wheelhouse, cases, args.placed, args.yaml)
     if sys.prefix == sys.base_prefix:
         parser.error("run with the Python interpreter from a fresh installed venv")
     try:
@@ -395,7 +500,7 @@ def main():
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             flow, env = environment(root, cases)
             for name in cases:
-                check_journey(root / name, flow, name, env, placed=args.placed)
+                check_journey(root / name, flow, name, env, placed=args.placed, yaml=args.yaml)
     except (
         AssertionError,
         KeyError,
@@ -409,7 +514,8 @@ def main():
             file=sys.stderr,
         )
         return 1
-    print(f"PASS installed ordinary scientific objects ({', '.join(cases)})")
+    print(f"PASS installed ordinary scientific objects ({', '.join(cases)})"
+          f"{' placed' if args.placed else ''}{' YAML' if args.yaml else ''}")
     return 0
 
 
