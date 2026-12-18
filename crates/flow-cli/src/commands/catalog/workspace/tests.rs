@@ -3,7 +3,10 @@ use flow_model::native_task::{
     Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
 };
 use flow_store::native_task::{
-    CatalogWorkspaceEdge, CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceRun,
+    CatalogWorkspaceAttempt, CatalogWorkspaceCheck, CatalogWorkspaceEvaluation,
+    CatalogWorkspaceHold, CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle,
+    CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceTrigger,
+    CatalogWorkspaceWorker,
 };
 
 struct Scratch(PathBuf);
@@ -32,16 +35,148 @@ fn id(run: &str, task: &str) -> InvocationId {
     }
 }
 
-fn receipt(run: &str, task: &str, ok: bool) -> CatalogWorkspaceReceipt {
-    CatalogWorkspaceReceipt {
-        invocation: id(run, task),
-        attempt: format!("attempt-{task}"),
-        epoch: 1,
+const NS: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
+const DAY: i64 = 86_400_000;
+/// Cut instant of the synthetic sources: 2026-12-01T00:00:00Z.
+const CUT: i64 = 1_796_083_200_000;
+
+/// One synthetic invocation: native state, attempts (state, lifecycle) and
+/// the accepted outcome, if any.
+struct Work {
+    id: InvocationId,
+    state: WorkspaceInvocationState,
+    predecessors: Vec<String>,
+    attempts: Vec<(WorkspaceAttemptState, CatalogWorkspaceLifecycle)>,
+    accepted: Option<bool>,
+    submitted: Option<i64>,
+}
+
+fn work(run: &str, task: &str, accepted: Option<bool>) -> Work {
+    let (state, attempts) = match accepted {
+        Some(_) => (
+            WorkspaceInvocationState::Accepted,
+            vec![(WorkspaceAttemptState::Accepted, timed(CUT - DAY))],
+        ),
+        None => (WorkspaceInvocationState::Ready, Vec::new()),
+    };
+    Work {
+        id: id(run, task),
+        state,
+        predecessors: Vec::new(),
+        attempts,
+        accepted,
+        submitted: Some(CUT - DAY),
+    }
+}
+
+fn timed(start: i64) -> CatalogWorkspaceLifecycle {
+    CatalogWorkspaceLifecycle {
+        ready_at_ms: Some(start),
+        claimed_at_ms: Some(start + 1_000),
+        ended_at_ms: Some(start + 61_000),
+        worker_started_at_ms: Some(start + 1_500),
+        worker_finished_at_ms: Some(start + 60_500),
+        renewals: Some(0),
+        ended_as: Some("accepted".into()),
+        reported: Some(true),
+        ..Default::default()
+    }
+}
+
+fn source(incarnation: &str, mut items: Vec<Work>) -> CatalogWorkspaceSource {
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+    let worker = format!("worker-{incarnation}");
+    let mut s = CatalogWorkspaceSource {
+        deployment: Deployment {
+            namespace: NS.into(),
+            incarnation: incarnation.into(),
+        },
+        backend: "sqlite",
+        captured_at_ms: CUT as u64,
+        lifecycle: true,
+        workers: vec![CatalogWorkspaceWorker {
+            incarnation: worker.clone(),
+            logical_id: "worker".into(),
+            runtime: None,
+            host: Some("host-a".into()),
+            slot: Some(0),
+            slots: Some(4),
+            registered_at_ms: Some(CUT - 2 * DAY),
+        }],
+        invocations: Vec::new(),
+        attempts: Vec::new(),
+        receipts: Vec::new(),
+        partitions: Vec::new(),
+        checks: Vec::new(),
+        edges: Vec::new(),
+        data_bindings: "not_retained",
+        holds: Vec::new(),
+        triggers: Vec::new(),
+        trigger_runs: BTreeMap::new(),
+    };
+    for (n, w) in items.into_iter().enumerate() {
+        let epoch = w.attempts.len() as i64;
+        for (k, (state, lifecycle)) in w.attempts.iter().enumerate() {
+            s.attempts.push(CatalogWorkspaceAttempt {
+                id: format!("attempt-{}-{}-{}", w.id.run, w.id.task, k + 1),
+                invocation: n,
+                epoch: k as i64 + 1,
+                worker: worker.clone(),
+                placement_revision: None,
+                state: *state,
+                retry_failed_at_ms: None,
+                retry_eligible_at_ms: None,
+                lifecycle: lifecycle.clone(),
+            });
+        }
+        if let Some(ok) = w.accepted {
+            s.receipts.push(CatalogWorkspaceReceipt {
+                invocation: w.id.clone(),
+                attempt: format!("attempt-{}-{}-{}", w.id.run, w.id.task, epoch),
+                epoch,
+                commit: format!("commit-{}-{}", w.id.run, w.id.task),
+                outcome: identity::blob_digest(w.id.task.as_bytes()),
+                succeeded: ok,
+                worker: worker.clone(),
+                cutoff_accepted_at_ms: None,
+            });
+        }
+        s.invocations.push(CatalogWorkspaceInvocation {
+            definition: identity::blob_digest(w.id.task.as_bytes()),
+            id: w.id,
+            state: w.state,
+            epoch,
+            predecessors: w.predecessors,
+            retry_max: None,
+            submitted_at_ms: w.submitted,
+        });
+    }
+    assert!(
+        s.validate(),
+        "synthetic source must satisfy the reader contract"
+    );
+    s
+}
+
+fn output(
+    run: &str,
+    task: &str,
+    asset: Option<&str>,
+    key: Option<&str>,
+    n: u8,
+) -> CatalogWorkspacePartition {
+    CatalogWorkspacePartition {
+        asset: asset.map(Into::into),
+        partition: key.map(Into::into),
+        kind: WorkspaceOutputKind::Materialized,
+        materialization: format!("materialization:{}", identity::blob_digest(&[n])),
         commit: format!("commit-{run}-{task}"),
-        outcome: identity::blob_digest(task.as_bytes()),
-        succeeded: ok,
-        worker: format!("worker-{run}"),
-        attempts: vec![(format!("attempt-{task}"), "accepted".into())],
+        binding: format!("asset_binding:{}", identity::blob_digest(&[n, 1])),
+        coordinate: format!("asset_coordinate:{}", identity::blob_digest(&[n, 2])),
+        producer: id(run, task),
+        version: Some(identity::blob_digest(&[n, 3])),
+        bytes: Some(u64::from(n) * 10),
+        calendar_contract: key.map(|_| "contract:sha256:cal".into()),
     }
 }
 
@@ -55,99 +190,93 @@ fn edge(run: &str, consumer: &str, input: &str, upstream: &str) -> CatalogWorksp
     }
 }
 
-fn partition(
-    run: &str,
-    task: &str,
-    asset: Option<&str>,
-    key: Option<&str>,
-    n: u8,
-) -> CatalogWorkspacePartition {
-    CatalogWorkspacePartition {
-        asset: asset.map(Into::into),
-        partition: key.map(Into::into),
-        materialization: format!("materialization:{}", identity::blob_digest(&[n])),
-        commit: format!("commit-{run}-{task}"),
-        binding: format!("asset_binding:{}", identity::blob_digest(&[n, 1])),
-        coordinate: format!("asset_coordinate:{}", identity::blob_digest(&[n, 2])),
-        producer: id(run, task),
-        calendar_contract: key.map(|_| "contract:sha256:cal".into()),
-    }
-}
-
-const NS: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
-
 /// Two dedicated sources that both use the stock run ID: a partitioned
-/// window publication and a three-hop materialization chain.
+/// window publication and a three-hop materialization chain with checks,
+/// holds and a schedule.
 fn sources() -> Vec<CatalogWorkspaceSource> {
-    let deployment = |incarnation: &str| Deployment {
-        namespace: NS.into(),
-        incarnation: incarnation.into(),
-    };
-    let window = CatalogWorkspaceSource {
-        deployment: deployment("bbbb"),
-        backend: "sqlite",
-        captured_at_ms: 20_000,
-        runs: vec![CatalogWorkspaceRun {
-            run: "local-preview-v1".into(),
-            receipts: ["early", "late", "total"]
-                .map(|t| receipt("local-preview-v1", t, true))
-                .into(),
+    let mut window = source(
+        "bbbb",
+        ["early", "late", "total"]
+            .map(|t| work("local-preview-v1", t, Some(true)))
+            .into(),
+    );
+    window.partitions = vec![
+        output(
+            "local-preview-v1",
+            "total",
+            Some("daily:total"),
+            Some("civil-day:1"),
+            1,
+        ),
+        output(
+            "local-preview-v1",
+            "total",
+            Some("daily:total"),
+            Some("civil-day:2"),
+            2,
+        ),
+        output("local-preview-v1", "total", Some("summary:total"), None, 3),
+    ];
+    window.edges = vec![
+        edge("local-preview-v1", "total", "early", "early"),
+        edge("local-preview-v1", "total", "late", "late"),
+    ];
+    window.data_bindings = "mapped_window_sink";
+    let mut items: Vec<Work> = ["raw", "prepare", "totals"]
+        .map(|t| work("local-materialization-v1", t, Some(true)))
+        .into();
+    items.push(work("local-preview-v1", "early", Some(false)));
+    let mut chain = source("aaaa", items);
+    chain.partitions = vec![
+        output(
+            "local-materialization-v1",
+            "totals",
+            Some("sales:totals"),
+            None,
+            4,
+        ),
+        output("local-materialization-v1", "totals", None, None, 5),
+    ];
+    chain.checks = vec![CatalogWorkspaceCheck {
+        commit: "commit-local-materialization-v1-totals".into(),
+        evaluator: id("local-materialization-v1", "totals"),
+        contract: "contract:sha256:positive".into(),
+        materialization: chain.partitions[0].materialization.clone(),
+        verdict: "fail",
+    }];
+    chain.edges = vec![
+        edge("local-materialization-v1", "prepare", "record", "raw"),
+        edge("local-materialization-v1", "totals", "amount", "prepare"),
+    ];
+    chain.data_bindings = "materialization_dag";
+    chain.holds = vec![CatalogWorkspaceHold {
+        generation: 7,
+        invocation: id("local-preview-v1", "early"),
+        attempt: "attempt-local-preview-v1-early-1".into(),
+        reason: "accepted_failure",
+        release: None,
+        writes: vec![
+            ("asset".into(), "sales:totals".into(), String::new()),
+            (
+                "asset".into(),
+                "asset_key:sha256:native".into(),
+                "east".into(),
+            ),
+        ],
+    }];
+    chain.triggers = vec![CatalogWorkspaceTrigger {
+        key: "nightly".into(),
+        kind: Some("schedule"),
+        target_task: Some("raw".into()),
+        evaluations: vec![CatalogWorkspaceEvaluation {
+            id: "evaluation-1".into(),
+            revision: 1,
+            requests: vec![("day-1".into(), Some("local-materialization-v1".into()))],
         }],
-        partitions: vec![
-            partition(
-                "local-preview-v1",
-                "total",
-                Some("daily:total"),
-                Some("civil-day:1"),
-                1,
-            ),
-            partition(
-                "local-preview-v1",
-                "total",
-                Some("daily:total"),
-                Some("civil-day:2"),
-                2,
-            ),
-            partition("local-preview-v1", "total", Some("summary:total"), None, 3),
-        ],
-        edges: vec![
-            edge("local-preview-v1", "total", "early", "early"),
-            edge("local-preview-v1", "total", "late", "late"),
-        ],
-        data_bindings: "mapped_window_sink",
-    };
-    let chain = CatalogWorkspaceSource {
-        deployment: deployment("aaaa"),
-        backend: "sqlite",
-        captured_at_ms: 10_000,
-        runs: vec![
-            CatalogWorkspaceRun {
-                run: "local-materialization-v1".into(),
-                receipts: ["raw", "prepare", "totals"]
-                    .map(|t| receipt("local-materialization-v1", t, true))
-                    .into(),
-            },
-            CatalogWorkspaceRun {
-                run: "local-preview-v1".into(),
-                receipts: vec![receipt("local-preview-v1", "early", false)],
-            },
-        ],
-        partitions: vec![
-            partition(
-                "local-materialization-v1",
-                "totals",
-                Some("sales:totals"),
-                None,
-                4,
-            ),
-            partition("local-materialization-v1", "totals", None, None, 5),
-        ],
-        edges: vec![
-            edge("local-materialization-v1", "prepare", "record", "raw"),
-            edge("local-materialization-v1", "totals", "amount", "prepare"),
-        ],
-        data_bindings: "materialization_dag",
-    };
+    }];
+    chain
+        .trigger_runs
+        .insert("local-materialization-v1".into(), "nightly".into());
     vec![window, chain]
 }
 
@@ -157,47 +286,76 @@ fn file(projection: &Projection, reference: &Value) -> Value {
         .iter()
         .find(|(_, _, r)| r == reference)
         .expect("sealed file");
-    catalog::read_page(&bytes[..], "g1", *kind, reference).unwrap()
+    assert!(bytes.len() <= flow_inspect::catalog::MAX_READ_FILE_BYTES);
+    catalog::read_page(
+        &bytes[..],
+        projection.root["generation"].as_str().unwrap(),
+        *kind,
+        reference,
+    )
+    .unwrap()
 }
 
 /// Every record of a paged listing, following opaque `next` references.
 fn listing(projection: &Projection, first: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     let mut next = first.clone();
+    let mut number = 0;
     while !next.is_null() {
         let page = file(projection, &next);
-        assert_eq!(page["kind"], "page");
+        number += 1;
+        assert_eq!(page["page"]["number"], number);
         out.extend(page["data"].as_array().unwrap().iter().cloned());
+        assert_eq!(
+            page["page"]["count"],
+            page["data"].as_array().unwrap().len()
+        );
         next = page["page"]["next"].clone();
     }
     out
 }
 
-/// Exact derived-index lookup: one root range, one shard, one resource.
-fn lookup(projection: &Projection, collection: &str, key: &str, reference: &Value) -> Value {
-    let ranges = projection.root["data"]["derived"]["id_index"][collection]
-        .as_array()
-        .unwrap();
-    let range = ranges
-        .iter()
-        .find(|r| r["first"].as_str().unwrap() <= key && key <= r["last"].as_str().unwrap())
-        .unwrap_or_else(|| panic!("{key} not in a {collection} range"));
-    let shard = file(projection, &range["ref"]);
-    assert_eq!(shard["kind"], "derived");
-    let row = shard["data"]
+/// Every resource whose index key starts with `prefix` (descending into a
+/// second index level when present), as `(ref, resource data)`.
+fn lookup_prefix(projection: &Projection, collection: &str, prefix: &str) -> Vec<(Value, Value)> {
+    let mut out = Vec::new();
+    let mut ranges: Vec<Value> = projection.root["data"]["derived"]["id_index"][collection]
         .as_array()
         .unwrap()
-        .iter()
-        .find(|r| r["key"] == key && &r["ref"] == reference)
-        .unwrap_or_else(|| panic!("{reference} not indexed"))
         .clone();
-    let resource = file(projection, &row["resource"]);
-    assert_eq!(resource["kind"], "resource");
-    resource["data"].clone()
+    while let Some(range) = ranges.pop() {
+        let (first, last) = (
+            range["first"].as_str().unwrap(),
+            range["last"].as_str().unwrap(),
+        );
+        if !(first <= format!("{prefix}\u{10ffff}").as_str() && last >= prefix) {
+            continue;
+        }
+        let shard = file(projection, &range["ref"]);
+        match shard["name"].as_str().unwrap() {
+            "id_index_ranges" => ranges.extend(shard["data"].as_array().unwrap().iter().cloned()),
+            "id_index" => {
+                for row in shard["data"].as_array().unwrap() {
+                    if row["key"].as_str().unwrap().starts_with(prefix) {
+                        let resource = file(projection, &row["resource"]);
+                        assert_eq!(resource["kind"], "resource");
+                        assert_eq!(index_key(&row["ref"]), row["key"].as_str().unwrap());
+                        out.push((row["ref"].clone(), resource["data"].clone()));
+                    }
+                }
+            }
+            other => panic!("unexpected index file {other}"),
+        }
+    }
+    out
 }
 
-fn inv(inc: &str, run: &str, task: &str) -> Value {
-    json!({"type":"invocation","deployment":inc,"run":run,"revision":"rev","task":task})
+fn get(projection: &Projection, collection: &str, reference: &Value) -> Value {
+    let key = index_key(reference);
+    let hits = lookup_prefix(projection, collection, &key);
+    let found: Vec<_> = hits.into_iter().filter(|(r, _)| r == reference).collect();
+    assert_eq!(found.len(), 1, "{reference} indexed exactly once");
+    found[0].1.clone()
 }
 
 fn collection(projection: &Projection, name: &str) -> Vec<Value> {
@@ -207,316 +365,445 @@ fn collection(projection: &Projection, name: &str) -> Vec<Value> {
     rows
 }
 
+fn rollup(projection: &Projection, name: &str) -> Vec<Value> {
+    let entry = &projection.root["data"]["derived"]["rollups"][name];
+    let mut out = Vec::new();
+    let mut next = entry["first"].clone();
+    while !next.is_null() {
+        let page = file(projection, &next);
+        assert_eq!(page["kind"], "derived");
+        assert_eq!(page["name"], name);
+        out.extend(page["data"].as_array().unwrap().iter().cloned());
+        next = page["page"]["next"].clone();
+    }
+    assert_eq!(out.len() as u64, entry["total"].as_u64().unwrap());
+    out
+}
+
 #[test]
-fn one_generation_pages_runs_invocations_assets_and_hops_across_sources() {
+fn one_generation_projects_every_collection_and_hops_across_sources() {
     let projection = project("g1", sources()).unwrap();
     let root = &projection.root;
     assert_eq!(root["schema"], "rustflow.read/1");
-    assert_eq!(root["data"]["format"]["version"], "1.0");
+    assert_eq!(root["data"]["format"]["version"], "1.1");
+    assert_eq!(root["data"]["window"]["to"], "2026-12-01T00:00:00.000Z");
+    assert_eq!(root["data"]["window"]["from"], "2026-11-17T00:00:00.000Z");
     // The same stock run ID in two databases remains two runs, told apart by
-    // the deployment in their refs, never by an encoded ID.
+    // the deployment in their refs, and keyed uniquely in the index.
     let runs: Vec<_> = collection(&projection, "runs")
         .iter()
         .map(|r| (r["deployment"]["id"].clone(), r["id"].clone()))
         .collect();
-    assert_eq!(
-        runs,
-        [
-            (json!("aaaa"), json!("local-materialization-v1")),
-            (json!("aaaa"), json!("local-preview-v1")),
-            (json!("bbbb"), json!("local-preview-v1")),
-        ]
-    );
+    assert_eq!(runs.len(), 3);
+    let same = lookup_prefix(&projection, "runs", "local-preview-v1/");
+    let mut deployments: Vec<_> = same.iter().map(|(r, _)| r["deployment"].clone()).collect();
+    deployments.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    assert_eq!(deployments, [json!("aaaa"), json!("bbbb")]);
+    for name in [
+        "deployments",
+        "invocations",
+        "attempts",
+        "tasks",
+        "workers",
+        "assets",
+        "materializations",
+        "coverage_records",
+        "check_results",
+        "recovery_holds",
+        "automations",
+        "automation_evaluations",
+        "lineage_edges",
+    ] {
+        assert!(
+            root["data"]["collections"][name]["first"].is_object(),
+            "{name}"
+        );
+    }
     assert_eq!(collection(&projection, "invocations").len(), 7);
     assert_eq!(collection(&projection, "attempts").len(), 7);
-    let workers = collection(&projection, "workers");
-    assert_eq!(workers.len(), 3);
-    let assets = collection(&projection, "assets");
-    let ids: Vec<_> = assets.iter().map(|a| a["id"].as_str().unwrap()).collect();
-    assert_eq!(ids[1..], ["daily:total", "sales:totals", "summary:total"]);
-    // An unnamed output keeps its native binding ID and no fabricated key.
-    assert!(ids[0].starts_with("asset_binding:sha256:"));
-    assert_eq!(assets[0]["key"], Value::Null);
-    assert_eq!(assets[0]["partitioning"], Value::Null);
-    assert_eq!(root["data"]["captured_at"], "1970-01-01T00:00:10.000Z");
-    let cuts = root["data"]["cut"]["sources"].as_array().unwrap();
-    assert_eq!(
-        cuts[0]["deployment"],
-        json!({"type":"deployment","id":"aaaa"})
+    assert_eq!(collection(&projection, "deployments").len(), 2);
+    // Every attempt names its worker; the worker resource carries its
+    // registration, host and capacity.
+    for attempt in collection(&projection, "attempts") {
+        assert_eq!(attempt["worker"]["type"], "worker");
+        assert_eq!(attempt["queue_wait_ms"], 1000);
+        assert_eq!(attempt["duration_ms"], 59_000);
+        // Worker-clock values stay marked as worker-reported.
+        assert_eq!(attempt["clocks"]["start"], "worker_reported");
+        assert_eq!(attempt["clocks"]["duration"], "worker_reported");
+        assert_eq!(attempt["worker_started_at"], attempt["started_at"]);
+        assert_eq!(attempt["ended_as"], "accepted");
+    }
+    let worker = get(
+        &projection,
+        "workers",
+        &json!({"type":"worker","id":"worker-aaaa","deployment":"aaaa"}),
     );
-    assert_eq!(cuts[1]["input_route"], "mapped_window_sink");
+    assert_eq!(worker["capacity"], json!({"slots":4}));
+    assert_eq!(worker["registered_at"], "2026-11-29T00:00:00.000Z");
+    // The deployment resource is reachable and links its runs.
+    let deployment = get(
+        &projection,
+        "deployments",
+        &json!({"type":"deployment","id":"aaaa"}),
+    );
+    assert_eq!(listing(&projection, &deployment["links"]["runs"]).len(), 2);
+
+    // Runs carry trigger, status and instants; invocations their status.
+    let nightly = get(
+        &projection,
+        "runs",
+        &json!({"type":"run","id":"local-materialization-v1","deployment":"aaaa"}),
+    );
+    assert_eq!(nightly["status"], "succeeded");
+    assert_eq!(nightly["trigger"]["kind"], "schedule");
+    assert_eq!(nightly["trigger"]["source"]["id"], "nightly");
+    assert_eq!(nightly["created_at"], "2026-11-30T00:00:00.000Z");
+    assert_eq!(nightly["duration_ms"], 60_000);
+    let members = listing(&projection, &nightly["links"]["invocations"]);
+    assert_eq!(members.len(), 3);
+    let failed = get(
+        &projection,
+        "runs",
+        &json!({"type":"run","id":"local-preview-v1","deployment":"aaaa"}),
+    );
+    assert_eq!(failed["status"], "failed");
 
     // Partitions are native keys plus a dimension definition on the asset.
-    let daily_ref = json!({"type":"asset","id":"daily:total"});
-    let daily = lookup(&projection, "assets", "daily:total", &daily_ref);
+    let daily = get(
+        &projection,
+        "assets",
+        &json!({"type":"asset","id":"daily:total"}),
+    );
     assert_eq!(
         daily["partitioning"],
         json!({"dimensions":[{"name":"civil_day","kind":"civil_day",
             "calendar_contract":"contract:sha256:cal"}]})
     );
-    let rows = listing(&projection, &daily["links"]["materializations"]);
+    let partitions = listing(&projection, &daily["links"]["partitions"]);
     assert_eq!(
-        rows.iter()
-            .map(|m| m["partition_key"].clone())
+        partitions
+            .iter()
+            .map(|p| p["key"].clone())
             .collect::<Vec<_>>(),
-        [json!("civil-day:1"), json!("civil-day:2")]
+        [json!("civil-day:2"), json!("civil-day:1")]
     );
+    let mats = listing(&projection, &daily["links"]["materializations"]);
     assert!(
-        rows.iter()
-            .all(|m| m["producer"] == inv("bbbb", "local-preview-v1", "total"))
+        mats.iter()
+            .all(|m| m["version"].is_string() && m["accepted_at"].is_string())
     );
-
-    // Three hops: asset -> producer invocation -> prepare -> raw.
-    let sales = lookup(
-        &projection,
-        "assets",
-        "sales:totals",
-        &json!({"type":"asset","id":"sales:totals"}),
-    );
-    assert_eq!(sales["partitioning"], json!({"dimensions":[]}));
-    let [m] = &listing(&projection, &sales["links"]["materializations"])[..] else {
-        panic!("one materialization")
-    };
-    assert_eq!(m["partition_key"], Value::Null);
-    let mut target = m["producer"].clone();
-    let mut path = vec![target["task"].clone()];
-    loop {
-        let task = target["task"].as_str().unwrap().to_owned();
-        let invocation = lookup(&projection, "invocations", &task, &target);
-        assert_eq!(
-            invocation["run"],
-            json!({"type":"run","id":"local-materialization-v1","deployment":"aaaa"})
-        );
-        let inputs = listing(&projection, &invocation["links"]["inputs"]);
-        let Some(edge) = inputs.first() else { break };
-        assert_eq!(edge["layer"], "execution");
-        assert_eq!(edge["evidence"]["kind"], "data_input");
-        assert_eq!(edge["to"], target);
-        target = edge["from"].clone();
-        path.push(target["task"].clone());
-    }
-    assert_eq!(path, [json!("totals"), json!("prepare"), json!("raw")]);
-    // A failed acceptance in the other run of that source is listed.
-    let failed = lookup(
-        &projection,
-        "invocations",
-        "early",
-        &inv("aaaa", "local-preview-v1", "early"),
-    );
-    assert_eq!(failed["status"], "failed");
-    let [attempt] = &listing(&projection, &failed["links"]["attempts"])[..] else {
-        panic!("one attempt")
-    };
-    assert_eq!(attempt["status"], "failed");
+    // The asset summary carries the head of every relation and the status,
+    // so the asset page needs the index leaf, the asset and the summary.
+    let summary = file(&projection, &daily["summary"]);
+    assert_eq!(summary["name"], "asset_summary");
     assert_eq!(
-        attempt["worker"],
-        json!({"type":"worker","id":"worker-local-preview-v1","deployment":"aaaa"})
+        summary["data"]["relations"]["partitions"]["rows"],
+        json!(partitions)
     );
-    // A run links exactly its own invocations, as a paged relation.
-    let run_ref = json!({"type":"run","id":"local-preview-v1","deployment":"bbbb"});
-    let run = lookup(&projection, "runs", "local-preview-v1", &run_ref);
-    let members = listing(&projection, &run["links"]["invocations"]);
-    assert_eq!(
-        members,
-        ["early", "late", "total"].map(|t| inv("bbbb", "local-preview-v1", t))
-    );
-
-    // The selected cut is the same for the same evidence in either input order.
-    let mut reversed = sources();
-    reversed.reverse();
-    assert_eq!(project("g1", reversed).unwrap().root, projection.root);
-}
-
-#[test]
-fn collections_and_relations_page_beyond_one_page() {
-    let mut source = sources().pop().unwrap();
-    source.partitions.clear();
-    source.edges.clear();
-    source.runs = vec![CatalogWorkspaceRun {
-        run: "wide".into(),
-        receipts: (0..60)
-            .map(|n| receipt("wide", &format!("t{n:02}"), true))
-            .collect(),
-    }];
-    let projection = project("g1", vec![source]).unwrap();
-    let entry = &projection.root["data"]["collections"]["invocations"];
-    assert_eq!(entry["total"], 60);
-    let first = file(&projection, &entry["first"]);
-    assert_eq!(first["page"]["count"], 25);
-    assert_eq!(first["page"]["number"], 1);
-    assert_eq!(collection(&projection, "invocations").len(), 60);
-    let run = lookup(
-        &projection,
-        "runs",
-        "wide",
-        &json!({"type":"run","id":"wide","deployment":"aaaa"}),
-    );
-    assert_eq!(listing(&projection, &run["links"]["invocations"]).len(), 60);
-    // Derived shards stay small and do not bound the collection.
-    assert_eq!(
-        projection.root["data"]["derived"]["id_index"]["invocations"]
-            .as_array()
-            .unwrap()
-            .len(),
-        8
-    );
-}
-
-#[test]
-fn equal_keys_stay_in_one_derived_shard() {
-    let mut source = sources().pop().unwrap();
-    source.partitions.clear();
-    source.edges.clear();
-    source.runs = (0..12)
-        .map(|n| {
-            let run = format!("r{n:02}");
-            CatalogWorkspaceRun {
-                receipts: vec![receipt(&run, "same", true)],
-                run,
-            }
-        })
-        .collect();
-    let projection = project("g1", vec![source]).unwrap();
-    let ranges = projection.root["data"]["derived"]["id_index"]["invocations"]
-        .as_array()
-        .unwrap();
-    // One exact key is one shard, however many runs reuse the task name.
-    assert_eq!(ranges.len(), 1);
-    assert_eq!(
-        file(&projection, &ranges[0]["ref"])["data"]
-            .as_array()
-            .unwrap()
-            .len(),
-        12
-    );
-}
-
-#[test]
-fn native_attempt_states_map_to_the_public_lifecycle() {
-    for (native, status) in [
-        ("retry_failed", "failed"),
-        ("expired", "unknown_effects"),
-        ("held", "blocked"),
-        ("dispatch", "running"),
-    ] {
-        assert_eq!(attempt_status(native, false, true).unwrap(), status);
-    }
-    assert_eq!(
-        attempt_status("accepted success", true, true).unwrap(),
-        "succeeded"
-    );
-    assert_eq!(
-        attempt_status("accepted failure", true, false).unwrap(),
-        "failed"
-    );
-    assert!(attempt_status("claimed", false, true).is_err());
-    assert_eq!(
-        instant(1_730_592_000_123).unwrap(),
-        "2024-11-03T00:00:00.123Z"
-    );
-}
-
-#[test]
-fn retained_predecessors_project_as_declared_edges_not_data_inputs() {
-    let mut source = sources().pop().unwrap();
-    source.data_bindings = "retained_predecessors";
-    for e in &mut source.edges {
-        e.input = None;
-    }
-    let projection = project("g1", vec![source]).unwrap();
-    let target = inv("aaaa", "local-materialization-v1", "totals");
-    let detail = lookup(&projection, "invocations", "totals", &target);
-    assert_eq!(detail["input_route"], "retained_predecessors");
-    let [edge] = &listing(&projection, &detail["links"]["inputs"])[..] else {
-        panic!("one edge")
-    };
-    assert_eq!(edge["layer"], "declared");
-    assert_eq!(edge["evidence"], json!({"kind":"predecessor"}));
-    assert_eq!(
-        edge["from"],
-        inv("aaaa", "local-materialization-v1", "prepare")
-    );
+    assert_eq!(summary["data"]["relations"]["partitions"]["complete"], true);
+    assert_eq!(summary["data"]["status"]["health"], "healthy");
+    // The held, failing-check asset is worst first in the status rollup.
+    let status = rollup(&projection, "asset_status");
+    assert_eq!(status[0]["asset"]["id"], "sales:totals");
+    assert_eq!(status[0]["health"], "held");
+    // An unnamed output keeps its native binding ID and no fabricated key.
+    let assets = collection(&projection, "assets");
     assert!(
-        edge["id"]
+        assets[0]["id"]
             .as_str()
             .unwrap()
-            .starts_with("lineage_edge:sha256:")
+            .starts_with("asset_binding:sha256:")
     );
+    assert_eq!(assets[0]["key"], Value::Null);
+
+    // Checks, holds and automations are canonical collections.
+    let checks = collection(&projection, "check_results");
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["outcome"], "failed");
+    let holds = collection(&projection, "recovery_holds");
+    assert_eq!(holds[0]["state"], "open");
+    assert_eq!(holds[0]["reason"], "accepted_failure");
+    assert_eq!(holds[0]["scope"]["asset"]["id"], "sales:totals");
+    // A scope naming no exported asset keeps its native name, and never
+    // creates an asset.
+    assert_eq!(
+        holds[0]["scopes"][1]["asset_key"],
+        "asset_key:sha256:native"
+    );
+    assert_eq!(holds[0]["scopes"][1]["partition_key"], "east");
+    assert_eq!(collection(&projection, "assets").len(), 4);
+    let automations = collection(&projection, "automations");
+    assert_eq!(automations[0]["kind"], "schedule");
+    assert_eq!(automations[0]["target"]["id"], "raw");
+    assert_eq!(
+        collection(&projection, "automation_evaluations")[0]["result"],
+        "requested"
+    );
+
+    // Execution lineage hops across tasks of one source.
+    let invocation = get(
+        &projection,
+        "invocations",
+        &json!({"type":"invocation","deployment":"aaaa","run":"local-materialization-v1",
+            "revision":"rev","task":"totals"}),
+    );
+    let inputs = listing(&projection, &invocation["links"]["inputs"]);
+    assert_eq!(inputs[0]["from"]["task"], "prepare");
+    assert_eq!(invocation["accepted_attempt"]["type"], "attempt");
+    let task = get(
+        &projection,
+        "tasks",
+        &json!({"type":"task","id":"totals","deployment":"aaaa"}),
+    );
+    assert_eq!(task["definitions"].as_array().unwrap().len(), 1);
+    assert_eq!(listing(&projection, &task["links"]["attempts"]).len(), 1);
+    // Search finds assets and tasks by name parts; rollups are derived.
+    let search = &root["data"]["derived"]["search"]["shards"];
+    let shard = search
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["prefix"] == "to")
+        .unwrap();
+    let docs = file(&projection, &shard["ref"]);
+    assert!(
+        docs["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["title"] == "totals")
+    );
+    // Exported runs are searchable by their whole ID, in every deployment.
+    let shard = search
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["prefix"] == "lo")
+        .unwrap();
+    let docs = file(&projection, &shard["ref"]);
+    let runs = docs["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["ref"]["type"] == "run" && d["title"] == "local-preview-v1")
+        .count();
+    assert_eq!(runs, 2);
+    assert_eq!(rollup(&projection, "task_daily").len(), 7);
+    assert!(!rollup(&projection, "worker_hourly").is_empty());
+    assert_eq!(rollup(&projection, "open_work").len(), 0);
+    assert_eq!(rollup(&projection, "run_daily").len(), 2);
 }
 
 #[test]
-fn runs_of_one_source_that_reuse_task_names_keep_their_own_edges() {
-    let mut source = sources().pop().unwrap();
-    source.data_bindings = "retained_predecessors";
-    source.runs = ["approved:adhoc", "approved:nightly"]
-        .map(|run| CatalogWorkspaceRun {
-            run: run.into(),
-            receipts: ["extract", "report"].map(|t| receipt(run, t, true)).into(),
+fn native_states_map_once_to_the_public_lifecycle() {
+    let mut retried = work("run", "retried", None);
+    retried.attempts = vec![(WorkspaceAttemptState::RetryFailed, timed(CUT - DAY))];
+    let mut running = work("run", "running", None);
+    running.state = WorkspaceInvocationState::Claimed;
+    running.attempts = vec![(WorkspaceAttemptState::Dispatch, timed(CUT - DAY))];
+    let mut lost = work("run", "lost", None);
+    lost.state = WorkspaceInvocationState::Held;
+    lost.attempts = vec![(WorkspaceAttemptState::Expired, timed(CUT - DAY))];
+    let mut after_failure = work("run", "after_failure", None);
+    after_failure.predecessors = vec!["failed".into()];
+    let mut after_success = work("run", "after_success", None);
+    after_success.predecessors = vec!["ok".into()];
+    let mut after_ready = work("run", "after_ready", None);
+    after_ready.predecessors = vec!["after_success".into()];
+    let mut cancelled = work("run", "cancelled", None);
+    cancelled.state = WorkspaceInvocationState::Cancelled;
+    let projection = project(
+        "g1",
+        vec![source(
+            "aaaa",
+            vec![
+                work("run", "ok", Some(true)),
+                work("run", "failed", Some(false)),
+                retried,
+                running,
+                lost,
+                after_failure,
+                after_success,
+                after_ready,
+                cancelled,
+            ],
+        )],
+    )
+    .unwrap();
+    let status: BTreeMap<String, String> = collection(&projection, "invocations")
+        .iter()
+        .map(|i| {
+            (
+                i["task"].as_str().unwrap().to_owned(),
+                i["status"].as_str().unwrap().to_owned(),
+            )
         })
-        .into();
-    source.partitions.clear();
-    source.edges = ["approved:adhoc", "approved:nightly"]
-        .map(|run| {
-            let mut e = edge(run, "report", "rows", "extract");
-            e.input = None;
-            e
-        })
-        .into();
-    let projection = project("g1", vec![source]).unwrap();
-    for run in ["approved:adhoc", "approved:nightly"] {
-        let detail = lookup(
-            &projection,
-            "invocations",
-            "report",
-            &inv("aaaa", run, "report"),
-        );
-        let from: Vec<_> = listing(&projection, &detail["links"]["inputs"])
+        .collect();
+    let expect = [
+        ("after_failure", "upstream_failed"),
+        ("after_ready", "waiting"),
+        ("after_success", "ready"),
+        ("cancelled", "cancelled"),
+        ("failed", "failed"),
+        ("lost", "blocked"),
+        ("ok", "succeeded"),
+        ("retried", "retry_waiting"),
+        ("running", "running"),
+    ];
+    assert_eq!(
+        status,
+        expect
             .iter()
-            .map(|e| e["from"].clone())
-            .collect();
-        assert_eq!(from, [inv("aaaa", run, "extract")]);
-    }
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect()
+    );
+    let attempts: BTreeMap<String, String> = collection(&projection, "attempts")
+        .iter()
+        .map(|a| {
+            (
+                a["invocation"]["task"].as_str().unwrap().to_owned(),
+                a["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(attempts["lost"], "unknown_effects");
+    assert_eq!(attempts["retried"], "failed");
+    assert_eq!(attempts["running"], "running");
+    assert_eq!(attempts["failed"], "failed");
+    // A run with running work is running; open work lists it.
+    assert_eq!(collection(&projection, "runs")[0]["status"], "running");
+    let open = rollup(&projection, "open_work");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["invocation"]["task"], "running");
+    // A native state the projector does not know refuses, never guesses.
+    assert!(attempt_status(WorkspaceAttemptState::Accepted, None).is_err());
+}
+
+#[test]
+fn the_run_window_keeps_recent_and_unknown_runs_and_every_asset() {
+    let mut old = work("old", "task", Some(true));
+    old.submitted = Some(CUT - 20 * DAY);
+    let mut unknown = work("unknown", "task", Some(true));
+    unknown.submitted = None;
+    let mut s = source(
+        "aaaa",
+        vec![old, unknown, work("recent", "task", Some(true))],
+    );
+    s.partitions = vec![output("old", "task", Some("kept"), None, 1)];
+    let projection = project("g1", vec![s]).unwrap();
+    let mut runs: Vec<_> = collection(&projection, "runs")
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    runs.sort();
+    assert_eq!(runs, ["recent", "unknown"]);
+    assert!(lookup_prefix(&projection, "runs", "old/").is_empty());
+    // Assets and their materializations are always complete.
+    assert_eq!(collection(&projection, "materializations").len(), 1);
+    assert_eq!(collection(&projection, "assets").len(), 1);
+    let cut = &projection.root["data"]["cut"]["sources"][0]["counts"];
+    assert_eq!(cut["runs"], 3);
+    assert_eq!(cut["runs_in_window"], 2);
+}
+
+#[test]
+fn chains_split_by_bytes_and_seal_exact_next_references() {
+    let mut files = Files::memory("g1");
+    let wide = "x".repeat(50_000);
+    let first = files
+        .chain("page", &[("collection", json!("wide"))], 20, 500, |i| {
+            Ok(json!({"type":"run","id":format!("r{i:02}"),"pad":wide}))
+        })
+        .unwrap();
+    let projection = files.into_projection(json!({"generation":"g1"})).unwrap();
+    let rows = listing(&projection, &first);
+    assert_eq!(rows.len(), 20);
+    assert_eq!(rows[19]["id"], "r19");
+    // Under the page target, so several pages; never one over the bound.
+    let pages = projection.pages.len();
+    assert!(pages >= 5, "{pages} pages");
+    // A row that alone exceeds the page target refuses the whole chain.
+    let mut files = Files::memory("g1");
+    let huge = "x".repeat(300_000);
+    assert!(
+        files
+            .chain("page", &[("collection", json!("wide"))], 1, 500, |_| Ok(
+                json!({"pad":huge})
+            ))
+            .is_err()
+    );
+    // An empty listing is one empty page.
+    let mut files = Files::memory("g1");
+    let empty = files
+        .page_rows(&[("collection", json!("none"))], &[], 500)
+        .unwrap();
+    let projection = files.into_projection(json!({"generation":"g1"})).unwrap();
+    assert!(listing(&projection, &empty).is_empty());
+}
+
+#[test]
+fn id_indexes_are_unique_and_two_level_at_scale() {
+    let rows = |n: usize| {
+        (0..n)
+            .map(|i| IndexRow {
+                key: format!("run-{i:06}/aaaa"),
+                reference: json!({"type":"run","id":format!("run-{i:06}"),"deployment":"aaaa"}),
+                resource: json!({"path":"generations/g1/pages/x.json","sha256":"x","size":1}),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut files = Files::memory("g1");
+    // 100,000 runs: the root lists a bounded number of ranges.
+    let ranges = files.id_index("runs", rows(100_000)).unwrap();
+    assert!(ranges.len() <= 64, "{} root ranges", ranges.len());
+    let projection = files.into_projection(json!({"generation":"g1"})).unwrap();
+    let branch = file(&projection, &ranges[0]["ref"]);
+    assert_eq!(branch["name"], "id_index_ranges");
+    let leaf = file(&projection, &branch["data"][0]["ref"]);
+    assert_eq!(leaf["name"], "id_index");
+    assert_eq!(leaf["data"][0]["key"], "run-000000/aaaa");
+    // A small collection keeps one level.
+    let mut files = Files::memory("g1");
+    assert_eq!(files.id_index("runs", rows(10)).unwrap().len(), 1);
+    // A repeated key is refused, never piled into one unbounded shard.
+    let mut duplicate = rows(3);
+    duplicate[2].key = duplicate[1].key.clone();
+    assert!(Files::memory("g1").id_index("runs", duplicate).is_err());
 }
 
 #[test]
 fn contradictory_or_crossed_sources_refuse_the_whole_generation() {
-    #[track_caller]
-    fn refuse(change: &dyn Fn(&mut Vec<CatalogWorkspaceSource>)) {
-        let mut s = sources();
-        change(&mut s);
-        assert!(matches!(project("g1", s), Err(UNAVAILABLE)));
-    }
-    refuse(&|s| s[1].deployment.incarnation = "bbbb".into());
-    refuse(&|s| {
-        s[1].deployment.namespace = "workspace:r128:00000000000000000000000000000000".into()
-    });
-    // An edge whose consumer is not a selected receipt is not silently dropped.
-    refuse(&|s| {
-        s[0].edges
-            .push(edge("local-preview-v1", "absent", "x", "early"))
-    });
-    // Unnamed (predecessor) edges and named DATA edges cannot be mixed
-    // across routes: each source states which kind it retained.
-    refuse(&|s| s[0].edges[0].input = None);
-    refuse(&|s| s[0].data_bindings = "retained_predecessors");
-    refuse(&|s| s[0].data_bindings = "something_else");
-    // A native attempt state outside the mapped vocabulary never leaks.
-    refuse(&|s| {
-        s[0].runs[0].receipts[0]
-            .attempts
-            .insert(0, ("a0".into(), "claimed".into()))
-    });
-    // One asset key with contradictory partitioning across sources.
-    refuse(&|s| s[0].partitions[0].calendar_contract = None);
-    refuse(&|s| {
-        s[0].partitions.push(partition(
-            "local-preview-v1",
-            "total",
-            Some("sales:totals"),
-            Some("civil-day:5"),
-            9,
-        ));
-    });
+    // Duplicate deployment.
+    let mut twice = sources();
+    twice[1].deployment.incarnation = "bbbb".into();
+    assert!(project("g1", twice).is_err());
+    // Another namespace.
+    let mut other = sources();
+    other[0].deployment.namespace = "workspace:other".into();
+    assert!(project("g1", other).is_err());
+    // An edge whose upstream is not an accepted success of the source.
+    let mut crossed = sources();
+    crossed[1]
+        .edges
+        .push(edge("local-materialization-v1", "totals", "x", "missing"));
+    assert!(project("g1", crossed).is_err());
+    // An output whose producer commit does not match its receipt.
+    let mut forged = sources();
+    forged[0].partitions[0].commit = "commit-other".into();
+    assert!(project("g1", forged).is_err());
+    // A receipt without its accepted attempt breaks the reader contract.
+    let mut broken = sources();
+    broken[0].receipts[0].attempt = "attempt-other".into();
+    assert!(project("g1", broken).is_err());
+    // An attempt by an unregistered worker.
+    let mut stranger = sources();
+    stranger[0].attempts[0].worker = "worker-unknown".into();
+    assert!(project("g1", stranger).is_err());
+    // Conflicting partitionings of one asset key.
+    let mut mixed = sources();
+    mixed[0].partitions[2].asset = Some("daily:total".into());
+    assert!(project("g1", mixed).is_err());
     assert!(project("g1", Vec::new()).is_err());
 }
 
@@ -571,6 +858,8 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
     let head = fs::read(output.join("catalog-v1.json")).unwrap();
     let root: Value = serde_json::from_slice(&head).unwrap();
     assert_eq!(root["generation"], first["generation"]);
+    assert_eq!(root["data"]["previous_generation"], Value::Null);
+    assert!(root["data"]["published_at"].is_string());
     let sealed = root["data"]["cut"]["sources"].as_array().unwrap();
     assert_eq!(sealed.len(), 2);
     assert_eq!(
@@ -580,44 +869,83 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
             .sum::<u64>(),
         3
     );
-    let first_page = &root["data"]["collections"]["runs"]["first"];
-    let rows: Value = serde_json::from_slice(
-        &fs::read(output.join(first_page["path"].as_str().unwrap())).unwrap(),
-    )
-    .unwrap();
-    let mut runs: Vec<_> = rows["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["id"].as_str().unwrap().to_owned())
-        .collect();
-    runs.sort();
-    assert_eq!(runs, ["adhoc", "nightly", "nightly"]);
+    let generations = || fs::read_dir(output.join("generations")).unwrap().count();
+    assert_eq!(generations(), 1);
 
-    // Killed after staging every page and the sealed root but before the
-    // switch: the previous head is still served and the staged generation
-    // is unreferenced. Nothing in the destination needs repair.
+    // Interrupted while staging: the partial generation is removed, the
+    // previous head is still served, and nothing needs repair.
     let generation = new_generation().unwrap();
-    let staged = project(&generation, read_sources(&dbs, false).unwrap()).unwrap();
-    let prepared = prepare_root(&output, &generation, &staged.pages, &[], &staged.root).unwrap();
-    drop(prepared);
+    {
+        let stage = ReadStage::open(&output, &generation).unwrap();
+        let mut files = Files::staged(&generation, stage);
+        files
+            .resource(&json!({"type":"run","id":"partial"}))
+            .unwrap();
+        assert!(output.join("generations").join(&generation).is_dir());
+    }
+    assert!(!output.join("generations").join(&generation).exists());
     assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
-    assert!(
-        output
-            .join("generations")
-            .join(&generation)
-            .join("root.tmp")
-            .exists()
-    );
+    // A staged file damaged before the switch (same size, other bytes)
+    // refuses the publication; the staged generation is removed.
+    {
+        let stage = ReadStage::open(&output, &generation).unwrap();
+        let mut files = Files::staged(&generation, stage);
+        let damaged = files
+            .resource(&json!({"type":"run","id":"damaged"}))
+            .unwrap();
+        let path = output.join(damaged["path"].as_str().unwrap());
+        let bytes = fs::read(&path).unwrap();
+        fs::write(
+            &path,
+            String::from_utf8(bytes)
+                .unwrap()
+                .replace("damaged", "dAmaged"),
+        )
+        .unwrap();
+        let stage = files.into_stage().unwrap();
+        assert!(
+            stage
+                .finish(&json!({"generation":generation}), &[])
+                .is_err()
+        );
+    }
+    assert!(!output.join("generations").join(&generation).exists());
+    assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
+    // A projection refused after staging began leaves no generation either.
+    let refused = {
+        let mut sources = read_sources(&dbs, false).unwrap();
+        sources[0].attempts[0].worker = "worker-unknown".into();
+        let stage = ReadStage::open(&output, &generation).unwrap();
+        project_into(
+            &generation,
+            sources,
+            Files::staged(&generation, stage),
+            None,
+            None,
+        )
+    };
+    assert!(refused.is_err());
+    assert_eq!(generations(), 1);
+    assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
 
-    // A new export reads fresh snapshots and switches the head.
+    // A new export reads fresh snapshots, links its predecessor and switches.
     let next = execute(&args).unwrap();
     assert_ne!(next["generation"], first["generation"]);
     let root: Value =
         serde_json::from_slice(&fs::read(output.join("catalog-v1.json")).unwrap()).unwrap();
     assert_eq!(root["generation"], next["generation"]);
+    assert_eq!(root["data"]["previous_generation"], first["generation"]);
     // The same native evidence yields the same selected cut.
     assert_eq!(root["data"]["cut"]["digest"], first["cut"]);
+    // Every staged file of the served generation verifies.
+    let pages = output
+        .join("generations")
+        .join(next["generation"].as_str().unwrap())
+        .join("pages");
+    assert_eq!(
+        fs::read_dir(&pages).unwrap().count() as u64,
+        next["files"].as_u64().unwrap()
+    );
     // The read-model web app ships beside the legacy reader, byte for byte.
     for (name, bytes) in READ_APP {
         assert_eq!(fs::read(output.join(name)).unwrap(), bytes, "{name}");
@@ -626,7 +954,7 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
 
     // Too many sources, a missing source, or a duplicated source refuse
     // before any staging.
-    let before = fs::read_dir(output.join("generations")).unwrap().count();
+    let before = generations();
     let mut many = args.clone();
     many.extend((0..MAX_SOURCES).map(|_| dbs[0].clone()));
     assert!(execute(&many).is_err());
@@ -636,8 +964,100 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
     let mut duplicated = args.clone();
     duplicated.push(dbs[0].clone());
     assert!(execute(&duplicated).is_err());
-    assert_eq!(
-        fs::read_dir(output.join("generations")).unwrap().count(),
-        before
+    assert_eq!(generations(), before);
+}
+
+/// Writes the synthetic two-source generation to `$WORKSPACE_EXPORT_DIR`
+/// so `web/app/tools/validate.ts` can check it against the JSON Schema.
+#[test]
+#[ignore = "explicit schema fixture for web/app/tools/validate.ts"]
+fn workspace_schema_fixture() {
+    let output = PathBuf::from(std::env::var_os("WORKSPACE_EXPORT_DIR").unwrap());
+    publish(&output, sources()).unwrap();
+}
+
+/// Beta-scale measurement (design §10): `$SCALE_RUNS` runs of ten
+/// invocations with one attempt each, one materialization per run over
+/// 5,000 assets and 200 workers, published to `$WORKSPACE_EXPORT_DIR`.
+#[test]
+#[ignore = "explicit scale measurement; run in release with a private scratch"]
+fn workspace_scale_measurement() {
+    let runs: usize = std::env::var("SCALE_RUNS").unwrap().parse().unwrap();
+    let output = PathBuf::from(std::env::var_os("WORKSPACE_EXPORT_DIR").unwrap());
+    let started = std::time::Instant::now();
+    let mut items = Vec::with_capacity(runs * 10);
+    for r in 0..runs {
+        let run = format!("run-{r:07}");
+        for t in 0..10 {
+            let mut w = work(&run, &format!("task_{t:02}"), Some(t != 9 || r % 50 != 0));
+            let at = CUT - (r as i64 * 12_000) % (13 * DAY);
+            w.submitted = Some(at);
+            w.attempts = vec![(
+                WorkspaceAttemptState::Accepted,
+                timed(at + t as i64 * 60_000),
+            )];
+            if t > 0 {
+                w.predecessors = vec![format!("task_{:02}", t - 1)];
+            }
+            items.push(w);
+        }
+    }
+    let mut s = source("aaaa", items);
+    s.workers = (0..200)
+        .map(|n| CatalogWorkspaceWorker {
+            incarnation: format!("worker-{n:03}"),
+            logical_id: format!("worker-{n:03}"),
+            runtime: None,
+            host: Some(format!("host-{}", n / 8)),
+            slot: Some(n % 8),
+            slots: Some(8),
+            registered_at_ms: Some(CUT - 20 * DAY),
+        })
+        .collect();
+    for (k, a) in s.attempts.iter_mut().enumerate() {
+        a.worker = format!("worker-{:03}", k % 200);
+    }
+    for (k, r) in s.receipts.iter_mut().enumerate() {
+        r.worker = format!("worker-{:03}", (k) % 200);
+    }
+    for r in 0..runs {
+        let run = format!("run-{r:07}");
+        let asset = format!("asset_{:04}.table", r % 5000);
+        let day = format!("civil-day:{}", 1_700_000_000 + (r / 5000) * 86_400);
+        let mut p = output_named(&run, "task_08", &asset, &day, r);
+        p.calendar_contract = Some("contract:sha256:cal".into());
+        s.partitions.push(p);
+    }
+    assert!(s.validate());
+    let built = started.elapsed();
+    let reply = publish(&output, vec![s]).unwrap();
+    eprintln!(
+        "SCALE runs={runs} build_source={built:?} publish={:?} files={} bytes={}",
+        started.elapsed() - built,
+        reply["files"],
+        reply["bytes"]
     );
+}
+
+fn output_named(
+    run: &str,
+    task: &str,
+    asset: &str,
+    key: &str,
+    n: usize,
+) -> CatalogWorkspacePartition {
+    let digest = identity::blob_digest(format!("{run}/{n}").as_bytes());
+    CatalogWorkspacePartition {
+        asset: Some(asset.into()),
+        partition: Some(key.into()),
+        kind: WorkspaceOutputKind::Materialized,
+        materialization: format!("materialization:{digest}"),
+        commit: format!("commit-{run}-{task}"),
+        binding: format!("asset_binding:{digest}"),
+        coordinate: format!("asset_coordinate:{digest}"),
+        producer: id(run, task),
+        version: Some(digest.clone()),
+        bytes: Some(n as u64),
+        calendar_contract: None,
+    }
 }

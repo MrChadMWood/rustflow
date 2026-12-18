@@ -123,22 +123,32 @@ export class StaticSource implements Source {
     const collection = INDEX_OF[ref.type];
     const ranges = collection && root.derived.id_index?.[collection];
     if (!ranges) return null;
-    // Invocation keys start with the task name; other keys are the native ID.
-    const key = ref.type === "invocation" ? ref.task ?? "" : ref.id ?? "";
-    const prefix = ref.type === "invocation";
-    const hits = ranges.filter(r => prefix ? r.first <= key + "￿" && r.last >= key : r.first <= key && key <= r.last);
-    for (const range of hits) {
-      const env = await this.file(range.ref, "derived");
-      if (env.name !== "id_index" || !Array.isArray(env.data)) throw new SourceError("MALFORMED", "Malformed ID index.");
-      for (const row of env.data as IdIndexRow[]) {
-        if (!matches(row.ref, ref)) continue;
-        const res = await this.file(row.resource, "resource");
-        const data = res.data as T;
-        checkRecord(data, ref.type, ref.type);
-        return data;
+    // Index keys are unique: the native ID (an invocation's task), then
+    // "/"-joined qualifiers (deployment, ...). Every key of one native ID
+    // lies in [id, id + "/\uffff"]; rows are then matched on the full ref.
+    const id = ref.type === "invocation" ? ref.task ?? "" : ref.id ?? "";
+    const lo = id, hi = id + "/\uffff";
+    const visit = async (ranges: { first: string; last: string; ref: Cursor }[], depth: number): Promise<T | null> => {
+      for (const range of ranges.filter(r => r.first <= hi && r.last >= lo)) {
+        const env = await this.file(range.ref, "derived");
+        // A large collection adds one level of range files above the leaves.
+        if (env.name === "id_index_ranges" && Array.isArray(env.data) && depth === 0) {
+          const hit = await visit(env.data as { first: string; last: string; ref: Cursor }[], 1);
+          if (hit) return hit;
+          continue;
+        }
+        if (env.name !== "id_index" || !Array.isArray(env.data)) throw new SourceError("MALFORMED", "Malformed ID index.");
+        for (const row of env.data as IdIndexRow[]) {
+          if (!matches(row.ref, ref)) continue;
+          const res = await this.file(row.resource, "resource");
+          const data = res.data as T;
+          checkRecord(data, ref.type, ref.type);
+          return data;
+        }
       }
-    }
-    return null;
+      return null;
+    };
+    return visit(ranges, 0);
   }
 
   search(text: string, opts?: { types?: string[]; limit?: number }): Promise<Derived<SearchDoc[]>> {
@@ -219,6 +229,13 @@ export class StaticSource implements Source {
       this.rollups.set(key, p);
     }
     return p as Promise<Derived<T[]>>;
+  }
+
+  async derived<T>(cursor: Cursor | null | undefined, name: string): Promise<T | null> {
+    if (!cursor) return null;
+    const env = await this.file(cursor, "derived");
+    if (env.name !== name || !env.data || typeof env.data !== "object") throw new SourceError("MALFORMED", `Malformed derived file ${name}.`);
+    return env.data as T;
   }
 
   requests(): ReadTrace[] {

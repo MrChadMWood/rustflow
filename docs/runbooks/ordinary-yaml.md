@@ -430,8 +430,12 @@ run into a successful one. Ordinary `after` and data dependencies elsewhere
 still require success.
 
 Omit `inputs` (even `inputs: {}`) and `retry` on the join itself. Parents may
-retry, but no task in the DAG may declare `deadline_at_ms`. PostgreSQL and
-linked rerun/resume do not support `all_done`. Other non-default trigger
+retry, but no task in the DAG may declare `deadline_at_ms`. A fresh
+unconfigured DAG that declares `output_codec` and runs with
+`--artifact-root` can also use `all_done` on SQLite or dedicated PostgreSQL,
+without any `retry` in the DAG; an accepted object or a definitive body or
+object stage failure settles each parent. Scalar PostgreSQL YAML and linked
+rerun/resume do not support `all_done`. Other non-default trigger
 rules are not supported. `flow plan --json` and `flow list --json` show
 `all_done` without running the implementation.
 
@@ -537,7 +541,8 @@ as Python authoring: a lost attempt stays held for `flow recovery`, and
 ### Set an absolute task deadline
 
 For unconfigured scalar SQLite or dedicated PostgreSQL `run` and exact
-`resume`, add `deadline_at_ms` under a producer:
+`resume`, or a fresh unconfigured `output_codec` DAG with `--artifact-root`
+and no `retry`, add `deadline_at_ms` under a producer:
 
 ```yaml
   summarize:

@@ -643,8 +643,12 @@ impl SqliteTaskStore {
                     }),
                 })?;
             }
+            // An object graph's joins and cutoffs were checked against its
+            // retained descriptor above; scalar graphs keep inline returns.
             #[cfg(target_os = "linux")]
-            if super::predecessors::control_graph(tx)? || super::predecessors::deadline_graph(tx)? {
+            if objects.is_none()
+                && (super::predecessors::control_graph(tx)? || super::predecessors::deadline_graph(tx)?)
+            {
                 require(capture.is_none() && confirmation.is_none() && match completion.status {
                     OutcomeStatus::Failed => bundle.is_none()
                         && super::local_preview::matches_scalar_failure(&completion.outcome),

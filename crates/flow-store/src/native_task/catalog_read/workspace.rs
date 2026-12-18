@@ -1,18 +1,169 @@
 //! One native source of a multi-run workspace catalog (R32-M5-02 / M5-04).
 //!
-//! Every accepted run, its accepted materializations (with the human asset and
-//! partition keys the route retained) and its retained DATA bindings are read
-//! in one read-only SQLite snapshot. Nothing here is scheduling authority:
-//! supplied bindings do not prove reads, and absent evidence is not settlement.
+//! Every invocation and attempt (accepted or not), the worker registry, the
+//! accepted materializations, completed-empty outputs and check proposals of
+//! accepted bundles (with the human asset and partition keys the route
+//! retained), retained DATA bindings, recovery holds and trigger evaluations
+//! are read in one read-only SQLite snapshot. Nothing here is scheduling
+//! authority: supplied bindings do not prove reads, and absent evidence is not
+//! settlement. Native table states are normalized here once per backend;
+//! the public lifecycle mapping belongs to the read-model projector.
 use super::*;
-use flow_model::result_bundle::NativeMaterialization;
+use flow_model::result_bundle::{Coverage, NativeMaterialization, ProposedOutcome};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
-/// Bounded discovery: refuse rather than truncate.
-pub const MAX_WORKSPACE_RUNS: usize = 16;
-pub const MAX_WORKSPACE_RECEIPTS: usize = 256;
+/// Bounded discovery: refuse rather than truncate. Each bound protects the
+/// exporter's memory for one source (about 300 bytes per retained row) and is
+/// above the read model's beta scale (1,000,000 attempts in a window).
+pub const MAX_WORKSPACE_INVOCATIONS: usize = 1 << 21;
+pub const MAX_WORKSPACE_ATTEMPTS: usize = 1 << 21;
+pub const MAX_WORKSPACE_WORKERS: usize = 8192;
+pub const MAX_WORKSPACE_OUTPUTS: usize = 1 << 21;
+pub const MAX_WORKSPACE_HOLDS: usize = 65_536;
+pub const MAX_WORKSPACE_EVALUATIONS: usize = 1 << 20;
 
-#[derive(Debug, Serialize)]
+/// Native invocation state, normalized across backends (SQLite `claimed` and
+/// PostgreSQL `active` are both `Claimed`; `accepted`/`complete` are
+/// `Accepted`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceInvocationState {
+    Ready,
+    RetryWaiting,
+    DeferralWaiting,
+    Claimed,
+    Held,
+    Accepted,
+    Cancelled,
+    CancelHeld,
+}
+
+impl WorkspaceInvocationState {
+    pub fn from_sqlite(state: &str) -> Option<Self> {
+        Some(match state {
+            "ready" => Self::Ready,
+            "claimed" => Self::Claimed,
+            "held" => Self::Held,
+            "accepted" => Self::Accepted,
+            "cancelled" => Self::Cancelled,
+            "cancel_held" => Self::CancelHeld,
+            _ => return None,
+        })
+    }
+
+    pub fn from_postgres(state: &str) -> Option<Self> {
+        Some(match state {
+            "ready" => Self::Ready,
+            "retry_waiting" => Self::RetryWaiting,
+            "deferral_waiting" => Self::DeferralWaiting,
+            "active" => Self::Claimed,
+            "held" => Self::Held,
+            "complete" => Self::Accepted,
+            "cancelled" => Self::Cancelled,
+            "cancel_held" => Self::CancelHeld,
+            _ => return None,
+        })
+    }
+}
+
+/// Native attempt state, normalized across backends (SQLite `dispatch` and
+/// PostgreSQL `active` are `Dispatch`; `retry_failed`/`retry_scheduled` are
+/// `RetryFailed`; `accepted`/`complete` are `Accepted`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceAttemptState {
+    Dispatch,
+    Expired,
+    Held,
+    Accepted,
+    RetryFailed,
+    Deferred,
+}
+
+impl WorkspaceAttemptState {
+    pub fn from_sqlite(state: &str) -> Option<Self> {
+        Some(match state {
+            "dispatch" => Self::Dispatch,
+            "expired" => Self::Expired,
+            "held" => Self::Held,
+            "accepted" => Self::Accepted,
+            "retry_failed" => Self::RetryFailed,
+            "deferred" => Self::Deferred,
+            _ => return None,
+        })
+    }
+
+    pub fn from_postgres(state: &str) -> Option<Self> {
+        Some(match state {
+            "active" => Self::Dispatch,
+            "expired" => Self::Expired,
+            "held" => Self::Held,
+            "complete" => Self::Accepted,
+            "retry_scheduled" => Self::RetryFailed,
+            "deferred" => Self::Deferred,
+            _ => return None,
+        })
+    }
+}
+
+/// One retained invocation, accepted or not.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceInvocation {
+    pub id: InvocationId,
+    /// Native definition digest of the task this invocation runs.
+    pub definition: String,
+    pub state: WorkspaceInvocationState,
+    pub epoch: i64,
+    /// Task names in the same (run, revision) that must succeed first.
+    pub predecessors: Vec<String>,
+    /// Pinned classified-retry budget, when the route pins one.
+    pub retry_max: Option<i64>,
+    /// Coordinator instant of submission; `None` when not recorded.
+    pub submitted_at_ms: Option<i64>,
+}
+
+/// One retained attempt (claim). `invocation` indexes
+/// [`CatalogWorkspaceSource::invocations`].
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceAttempt {
+    pub id: String,
+    pub invocation: usize,
+    pub epoch: i64,
+    /// Incarnation of the worker that claimed the attempt.
+    pub worker: String,
+    pub placement_revision: Option<i64>,
+    pub state: WorkspaceAttemptState,
+    /// Retained classified-failure instants of a retry-scheduled attempt.
+    pub retry_failed_at_ms: Option<i64>,
+    pub retry_eligible_at_ms: Option<i64>,
+    /// Lifecycle record; every field is `None` when the store does not record it.
+    pub lifecycle: CatalogWorkspaceLifecycle,
+}
+
+/// Recorded attempt lifecycle (coordinator clock unless named `worker_*`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CatalogWorkspaceLifecycle {
+    pub ready_at_ms: Option<i64>,
+    pub claimed_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+    pub last_renewed_at_ms: Option<i64>,
+    /// Lease renewals of the live dispatch.
+    pub renewals: Option<i64>,
+    /// Native state the attempt entered first when its dispatch ended.
+    pub ended_as: Option<String>,
+    /// Whether the worker's own report (worker clock) was recorded.
+    pub reported: Option<bool>,
+    pub worker_started_at_ms: Option<i64>,
+    pub worker_finished_at_ms: Option<i64>,
+    pub cpu_ms: Option<i64>,
+    pub peak_rss_bytes: Option<i64>,
+    /// Bounded, redacted failure text (`Class: message`).
+    pub failure: Option<String>,
+}
+
+/// The accepted receipt of one invocation.
+#[derive(Debug, Clone, Serialize)]
 pub struct CatalogWorkspaceReceipt {
     pub invocation: InvocationId,
     pub attempt: String,
@@ -22,36 +173,66 @@ pub struct CatalogWorkspaceReceipt {
     pub succeeded: bool,
     /// Worker incarnation in the accepted attempt's fence.
     pub worker: String,
-    /// Every retained attempt for the invocation, in epoch order.
-    pub attempts: Vec<(String, String)>,
+    /// Retained acceptance instant of a deadline-bounded route.
+    pub cutoff_accepted_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct CatalogWorkspaceRun {
-    pub run: String,
-    pub receipts: Vec<CatalogWorkspaceReceipt>,
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceWorker {
+    pub incarnation: String,
+    pub logical_id: String,
+    /// Launcher-measured runtime JSON bound at registration.
+    pub runtime: Option<String>,
+    pub host: Option<String>,
+    pub slot: Option<i64>,
+    pub slots: Option<i64>,
+    pub registered_at_ms: Option<i64>,
 }
 
-/// One accepted materialization. `asset`/`partition` are the human keys the
-/// native route retained; `None` asset means only the native binding is known,
-/// and `None` partition with a known asset means the whole (unpartitioned) asset.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceOutputKind {
+    Materialized,
+    CompletedEmpty,
+}
+
+/// One accepted output. `asset`/`partition` are the human keys the native
+/// route retained; `None` asset means only the native binding is known, and
+/// `None` partition with a known asset means the whole (unpartitioned) asset.
+#[derive(Debug, Clone, Serialize)]
 pub struct CatalogWorkspacePartition {
     pub asset: Option<String>,
     pub partition: Option<String>,
+    pub kind: WorkspaceOutputKind,
+    /// `materialization:sha256:...`, or `completed_empty:sha256:...` derived
+    /// the same way from the accepted commit and coordinate.
     pub materialization: String,
     pub commit: String,
     pub binding: String,
     pub coordinate: String,
     pub producer: InvocationId,
+    /// Artifact content digest and size of a materialized output.
+    pub version: Option<String>,
+    pub bytes: Option<u64>,
     /// Calendar contract of a civil-day partition dimension, when retained.
     pub calendar_contract: Option<String>,
+}
+
+/// One check proposal of an accepted bundle, against an exact materialization.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceCheck {
+    pub commit: String,
+    pub evaluator: InvocationId,
+    pub contract: String,
+    pub materialization: String,
+    /// `pass`, `fail`, `error` or `not_run`.
+    pub verdict: &'static str,
 }
 
 /// One retained edge between two accepted receipts of the same run.
 /// `input` names the DATA parameter, or is `None` for a retained predecessor
 /// whose kind (DATA input or ordering) the route did not keep.
-#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CatalogWorkspaceEdge {
     pub consumer: InvocationId,
     pub consumer_commit: String,
@@ -60,28 +241,96 @@ pub struct CatalogWorkspaceEdge {
     pub upstream_commit: String,
 }
 
+/// One write reservation that is, or was, a recovery hold.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceHold {
+    pub generation: i64,
+    pub invocation: InvocationId,
+    pub attempt: String,
+    /// `prior_dispatch_unresolved`, `cancelled_after_admission` or
+    /// `accepted_failure`.
+    pub reason: &'static str,
+    /// Released by a recorded native release decision.
+    pub release: Option<CatalogWorkspaceHoldRelease>,
+    /// Declared writes: (kind `asset`|`resource`, name, slice).
+    pub writes: Vec<(String, String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceHoldRelease {
+    pub generation: i64,
+    pub authority: String,
+    pub actor: String,
+    pub reason: String,
+    /// An assessed release binds an adapter assessment digest; otherwise it is
+    /// an exclusion-only release without repeat.
+    pub assessed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceTrigger {
+    pub key: String,
+    /// `schedule` (registered daily schedule) or `sensor` (fenced sensor
+    /// acceptance); `None` when the store does not say which.
+    pub kind: Option<&'static str>,
+    /// Target task of a registered schedule.
+    pub target_task: Option<String>,
+    pub evaluations: Vec<CatalogWorkspaceEvaluation>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceEvaluation {
+    pub id: String,
+    pub revision: i64,
+    /// Requested logical runs: (request key, native run ID once dispatched).
+    pub requests: Vec<(String, Option<String>)>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CatalogWorkspaceSource {
     pub deployment: Deployment,
     /// Native store kind: `sqlite` or `postgres`.
     pub backend: &'static str,
     /// Read time (Unix milliseconds); excluded from the evidence cut.
+    #[serde(skip)]
     pub captured_at_ms: u64,
-    pub runs: Vec<CatalogWorkspaceRun>,
+    /// Whether the store records attempt lifecycle instants.
+    pub lifecycle: bool,
+    pub workers: Vec<CatalogWorkspaceWorker>,
+    /// Sorted by (run, revision, task).
+    pub invocations: Vec<CatalogWorkspaceInvocation>,
+    /// Sorted by (run, revision, task, epoch).
+    pub attempts: Vec<CatalogWorkspaceAttempt>,
+    /// Sorted by (run, revision, task).
+    pub receipts: Vec<CatalogWorkspaceReceipt>,
     pub partitions: Vec<CatalogWorkspacePartition>,
+    pub checks: Vec<CatalogWorkspaceCheck>,
     pub edges: Vec<CatalogWorkspaceEdge>,
-    /// Which retained route supplied the edges, or `not-retained`.
+    /// Which retained route supplied the edges, or `not_retained`.
     pub data_bindings: &'static str,
+    pub holds: Vec<CatalogWorkspaceHold>,
+    pub triggers: Vec<CatalogWorkspaceTrigger>,
+    /// Native run ID to the trigger key that requested it.
+    pub trigger_runs: BTreeMap<String, String>,
 }
 
 impl CatalogWorkspaceSource {
-    fn receipt(&self, run: &str, task: &str) -> Option<&CatalogWorkspaceReceipt> {
-        self.runs
-            .iter()
-            .find(|r| r.run == run)?
+    fn receipt(&self, id: &InvocationId) -> Option<&CatalogWorkspaceReceipt> {
+        let at = self
+            .receipts
+            .binary_search_by(|r| r.invocation.cmp(id))
+            .ok()?;
+        Some(&self.receipts[at])
+    }
+
+    fn receipt_by_task(&self, run: &str, task: &str) -> Option<&CatalogWorkspaceReceipt> {
+        let mut found = self
             .receipts
             .iter()
-            .find(|r| r.invocation.task == task)
+            .filter(|r| r.invocation.run == run && r.invocation.task == task);
+        let first = found.next()?;
+        // One accepted revision per (run, task) for a route that names tasks only.
+        found.next().is_none().then_some(first)
     }
 
     fn edge(
@@ -93,8 +342,8 @@ impl CatalogWorkspaceSource {
         let (c, u) = (&consumer.fence.invocation, &upstream.fence.invocation);
         // Both endpoints must be the selected accepted successes of one run.
         let accepted = |id: &InvocationId, commit: &str| {
-            self.receipt(&id.run, &id.task)
-                .is_some_and(|r| r.succeeded && r.commit == commit && &r.invocation == id)
+            self.receipt(id)
+                .is_some_and(|r| r.succeeded && r.commit == commit)
         };
         require(
             c.run == u.run
@@ -132,12 +381,162 @@ impl CatalogWorkspaceSource {
         row.calendar_contract = calendar_contract.map(Into::into);
         Ok(())
     }
+
+    /// Project accepted outputs and check proposals of one accepted bundle.
+    pub fn add_bundle(
+        &mut self,
+        receipt: &CatalogWorkspaceReceipt,
+        bundle: &flow_model::result_bundle::ResultBundle,
+    ) -> std::result::Result<(), flow_model::Error> {
+        let invalid = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
+        if bundle.outcome_digest() != receipt.outcome {
+            return Err(invalid);
+        }
+        let commit = &receipt.commit;
+        for m in NativeMaterialization::from_accepted_bundle(commit, bundle) {
+            self.partitions.push(CatalogWorkspacePartition {
+                asset: None,
+                partition: None,
+                kind: WorkspaceOutputKind::Materialized,
+                version: Some(m.artifact.blob_digest().to_owned()),
+                bytes: Some(m.artifact.byte_count()),
+                materialization: m.id,
+                commit: m.commit,
+                binding: m.binding,
+                coordinate: m.coordinate,
+                producer: receipt.invocation.clone(),
+                calendar_contract: None,
+            });
+        }
+        if let ProposedOutcome::Succeeded {
+            outputs, checks, ..
+        } = bundle.proposal()
+        {
+            for output in outputs {
+                if output.coverage != Coverage::CompletedEmpty {
+                    continue;
+                }
+                let id = flow_model::identity::blob_digest(
+                    format!(
+                        "rustflow/native-completed-empty/v1\0{}\0{}\0{}",
+                        bundle.workspace(),
+                        commit,
+                        output.coordinate
+                    )
+                    .as_bytes(),
+                );
+                self.partitions.push(CatalogWorkspacePartition {
+                    asset: None,
+                    partition: None,
+                    kind: WorkspaceOutputKind::CompletedEmpty,
+                    materialization: format!("completed_empty:{id}"),
+                    commit: commit.clone(),
+                    binding: output.binding.clone(),
+                    coordinate: output.coordinate.clone(),
+                    producer: receipt.invocation.clone(),
+                    version: None,
+                    bytes: None,
+                    calendar_contract: None,
+                });
+            }
+            for check in checks {
+                use flow_model::check::Verdict;
+                self.checks.push(CatalogWorkspaceCheck {
+                    commit: commit.clone(),
+                    evaluator: receipt.invocation.clone(),
+                    contract: check.contract.clone(),
+                    materialization: check.subject.materialization_id.clone(),
+                    verdict: match check.verdict {
+                        Verdict::Pass => "pass",
+                        Verdict::Fail => "fail",
+                        Verdict::Error => "error",
+                        Verdict::NotRun => "not_run",
+                    },
+                });
+            }
+        }
+        if self.partitions.len() > MAX_WORKSPACE_OUTPUTS
+            || self.checks.len() > MAX_WORKSPACE_OUTPUTS
+        {
+            return Err(invalid);
+        }
+        Ok(())
+    }
+
+    /// Check the source's own structure: sorted unique identities, attempts
+    /// joined to their invocations, receipts joined to their attempts. Both
+    /// backends call this before returning a source.
+    pub fn validate(&self) -> bool {
+        let ids = |a: &CatalogWorkspaceInvocation, b: &CatalogWorkspaceInvocation| a.id < b.id;
+        self.invocations.windows(2).all(|w| ids(&w[0], &w[1]))
+            && self.invocations.iter().all(|i| {
+                i.id.is_valid()
+                    && i.epoch >= 0
+                    && i.predecessors.iter().all(|p| valid_key(p))
+                    && !i.definition.is_empty()
+                    && i.definition.len() <= 256
+            })
+            && self.attempts.iter().all(|a| {
+                valid_key(&a.id)
+                    && valid_key(&a.worker)
+                    && a.epoch > 0
+                    && self
+                        .invocations
+                        .get(a.invocation)
+                        .is_some_and(|i| a.epoch <= i.epoch)
+            })
+            && self
+                .attempts
+                .windows(2)
+                .all(|w| (w[0].invocation, w[0].epoch) < (w[1].invocation, w[1].epoch))
+            && self
+                .receipts
+                .windows(2)
+                .all(|w| w[0].invocation < w[1].invocation)
+            && self.receipts.iter().all(|r| {
+                valid_key(&r.commit)
+                    && valid_digest(&r.outcome)
+                    && self
+                        .invocations
+                        .binary_search_by(|i| i.id.cmp(&r.invocation))
+                        .is_ok_and(|n| {
+                            self.invocations[n].state == WorkspaceInvocationState::Accepted
+                                && self
+                                    .attempts
+                                    .binary_search_by(|a| {
+                                        (a.invocation, a.epoch).cmp(&(n, r.epoch))
+                                    })
+                                    .is_ok_and(|k| {
+                                        let a = &self.attempts[k];
+                                        a.id == r.attempt
+                                            && a.worker == r.worker
+                                            && a.state == WorkspaceAttemptState::Accepted
+                                    })
+                        })
+            })
+            && self
+                .workers
+                .windows(2)
+                .all(|w| w[0].incarnation < w[1].incarnation)
+            && self.workers.iter().all(|w| valid_key(&w.incarnation))
+    }
+}
+
+fn bounded<T>(rows: Vec<T>, max: usize) -> Result<Vec<T>> {
+    require(rows.len() <= max)?;
+    Ok(rows)
+}
+
+fn table(tx: &Connection, name: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name],
+        |row| row.get(0),
+    )?)
 }
 
 impl SqliteTaskStore {
     /// Read one workspace catalog source in a single read-only snapshot.
-    /// Run discovery uses the `accepted (run, revision, task)` index; every
-    /// accepted bundle is projected, and route-retained names label rows.
     pub fn read_workspace_catalog_source(&self) -> Result<CatalogWorkspaceSource> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         let tx = self.conn.unchecked_transaction()?;
@@ -152,83 +551,172 @@ impl SqliteTaskStore {
         tx: &rusqlite::Transaction<'_>,
     ) -> Result<CatalogWorkspaceSource> {
         let namespace = &self.deployment.namespace;
-        let captured_at_ms = u64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| CommandError::Format)?
-                .as_millis(),
-        )
-        .map_err(|_| CommandError::Format)?;
-        let captured_at = captured_at_ms / 1000;
-        let total: i64 = tx.query_row(
-            "SELECT count(*) FROM (SELECT 1 FROM accepted LIMIT ?1)",
-            [MAX_WORKSPACE_RECEIPTS as i64 + 1],
-            |row| row.get(0),
-        )?;
-        require(total > 0 && total as usize <= MAX_WORKSPACE_RECEIPTS)?;
-        let names = tx
-            .prepare("SELECT DISTINCT run FROM accepted ORDER BY run LIMIT ?1")?
-            .query_map([MAX_WORKSPACE_RUNS as i64 + 1], |row| {
-                row.get::<_, String>(0)
+        let incarnation = &self.deployment.incarnation;
+        let captured_at_ms = u64::try_from(now(tx)?).map_err(|_| CommandError::Format)?;
+        let workers = tx
+            .prepare(
+                "SELECT incarnation, logical_id, runtime, host, slot, slots, registered_at_ms
+                 FROM worker ORDER BY incarnation LIMIT ?1",
+            )?
+            .query_map([MAX_WORKSPACE_WORKERS as i64 + 1], |row| {
+                Ok(CatalogWorkspaceWorker {
+                    incarnation: row.get(0)?,
+                    logical_id: row.get(1)?,
+                    runtime: row.get(2)?,
+                    host: row.get(3)?,
+                    slot: row.get(4)?,
+                    slots: row.get(5)?,
+                    registered_at_ms: row.get(6)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        require(names.len() <= MAX_WORKSPACE_RUNS && names.iter().all(|run| valid_key(run)))?;
-        let mut runs = Vec::with_capacity(names.len());
-        for run in names {
-            let read = self.read_accepted_catalog_at(tx, &run, &[], captured_at)?;
-            let mut receipts = Vec::with_capacity(read.tasks.len());
-            for task in read.tasks {
-                let completion = task.receipt.completion;
-                require(completion.fence.deployment == self.deployment)?;
-                receipts.push(CatalogWorkspaceReceipt {
-                    invocation: completion.fence.invocation,
-                    attempt: completion.fence.attempt,
-                    epoch: completion.fence.epoch,
-                    commit: completion.commit,
-                    outcome: completion.outcome,
-                    succeeded: completion.status == OutcomeStatus::Succeeded,
-                    worker: completion.fence.worker_incarnation,
-                    attempts: task.attempts,
+        let workers = bounded(workers, MAX_WORKSPACE_WORKERS)?;
+        let mut invocations = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT i.run, i.revision, i.task, i.definition, i.state, i.epoch, i.predecessors,
+                        i.retry_max, l.submitted_at_ms
+                 FROM invocation i LEFT JOIN invocation_lifecycle l USING (run, revision, task)
+                 ORDER BY i.run, i.revision, i.task LIMIT ?1",
+            )?;
+            let mut rows = stmt.query([MAX_WORKSPACE_INVOCATIONS as i64 + 1])?;
+            while let Some(row) = rows.next()? {
+                let state: String = row.get(4)?;
+                let predecessors: String = row.get(6)?;
+                invocations.push(CatalogWorkspaceInvocation {
+                    id: read_id(row)?,
+                    definition: row.get(3)?,
+                    state: WorkspaceInvocationState::from_sqlite(&state)
+                        .ok_or(CommandError::Format)?,
+                    epoch: row.get(5)?,
+                    predecessors: serde_json::from_str(&predecessors)
+                        .map_err(|_| CommandError::Format)?,
+                    retry_max: row.get(7)?,
+                    submitted_at_ms: row.get(8)?,
                 });
+                require(invocations.len() <= MAX_WORKSPACE_INVOCATIONS)?;
             }
-            // Task entities are (run, task); a second accepted revision of the
-            // same task in one run would make that identity ambiguous.
-            let mut tasks: Vec<_> = receipts.iter().map(|r| &r.invocation.task).collect();
-            tasks.sort_unstable();
-            require(tasks.windows(2).all(|w| w[0] != w[1]))?;
-            runs.push(CatalogWorkspaceRun { run, receipts });
         }
-        let mut partitions = Vec::new();
-        for receipt in runs.iter().flat_map(|run| &run.receipts) {
+        let mut attempts = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT a.run, a.revision, a.task, a.id, a.epoch, a.worker, a.placement_revision,
+                        a.state, f.failed_at_ms, f.eligible_at_ms, a.deployment,
+                        l.ready_at_ms, l.claimed_at_ms, l.ended_at_ms, l.last_renewed_at_ms,
+                        l.renewals, l.ended_as, l.reported, l.worker_started_at_ms,
+                        l.worker_finished_at_ms, l.cpu_ms, l.peak_rss_bytes, l.failure_message
+                 FROM attempt a LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
+                 LEFT JOIN attempt_lifecycle l ON l.attempt = a.id
+                 ORDER BY a.run, a.revision, a.task, a.epoch LIMIT ?1",
+            )?;
+            let mut rows = stmt.query([MAX_WORKSPACE_ATTEMPTS as i64 + 1])?;
+            let mut at = 0;
+            while let Some(row) = rows.next()? {
+                let id = read_id(row)?;
+                // Both listings share the (run, revision, task) order.
+                while invocations.get(at).is_some_and(|i| i.id < id) {
+                    at += 1;
+                }
+                require(invocations.get(at).is_some_and(|i| i.id == id))?;
+                let state: String = row.get(7)?;
+                let deployment: String = row.get(10)?;
+                // Attempts of an earlier incarnation would need their own scope.
+                require(&deployment == incarnation)?;
+                attempts.push(CatalogWorkspaceAttempt {
+                    id: row.get(3)?,
+                    invocation: at,
+                    epoch: row.get(4)?,
+                    worker: row.get(5)?,
+                    placement_revision: row.get(6)?,
+                    state: WorkspaceAttemptState::from_sqlite(&state)
+                        .ok_or(CommandError::Format)?,
+                    retry_failed_at_ms: row.get(8)?,
+                    retry_eligible_at_ms: row.get(9)?,
+                    lifecycle: CatalogWorkspaceLifecycle {
+                        ready_at_ms: row.get(11)?,
+                        claimed_at_ms: row.get(12)?,
+                        ended_at_ms: row.get(13)?,
+                        last_renewed_at_ms: row.get(14)?,
+                        renewals: row.get(15)?,
+                        ended_as: row.get(16)?,
+                        reported: row.get(17)?,
+                        worker_started_at_ms: row.get(18)?,
+                        worker_finished_at_ms: row.get(19)?,
+                        cpu_ms: row.get(20)?,
+                        peak_rss_bytes: row.get(21)?,
+                        failure: row.get(22)?,
+                    },
+                });
+                require(attempts.len() <= MAX_WORKSPACE_ATTEMPTS)?;
+            }
+        }
+        let mut receipts = Vec::new();
+        let mut bundled = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT a.run, a.revision, a.task, a.commit_id, a.epoch, a.succeeded, a.digest,
+                        t.id, t.worker, a.cutoff_accepted_at_ms, a.bundled
+                 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
+                 ORDER BY a.run, a.revision, a.task LIMIT ?1",
+            )?;
+            let mut rows = stmt.query([MAX_WORKSPACE_INVOCATIONS as i64 + 1])?;
+            while let Some(row) = rows.next()? {
+                if row.get::<_, bool>(10)? {
+                    bundled.push(receipts.len());
+                }
+                receipts.push(CatalogWorkspaceReceipt {
+                    invocation: read_id(row)?,
+                    commit: row.get(3)?,
+                    epoch: row.get(4)?,
+                    succeeded: row.get(5)?,
+                    outcome: row.get(6)?,
+                    attempt: row.get(7)?,
+                    worker: row.get(8)?,
+                    cutoff_accepted_at_ms: row.get(9)?,
+                });
+                require(receipts.len() <= MAX_WORKSPACE_INVOCATIONS)?;
+            }
+        }
+        let trigger_runs: BTreeMap<String, String> = tx
+            .prepare(
+                "SELECT run_id, trigger_key FROM trigger_logical_run ORDER BY run_id LIMIT ?1",
+            )?
+            .query_map([MAX_WORKSPACE_EVALUATIONS as i64 + 1], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        require(trigger_runs.len() <= MAX_WORKSPACE_EVALUATIONS)?;
+        let mut source = CatalogWorkspaceSource {
+            deployment: self.deployment.clone(),
+            backend: "sqlite",
+            captured_at_ms,
+            // Format 102 records lifecycle in the transitions themselves.
+            lifecycle: true,
+            workers,
+            invocations,
+            attempts,
+            receipts,
+            partitions: Vec::new(),
+            checks: Vec::new(),
+            edges: Vec::new(),
+            data_bindings: "not_retained",
+            holds: read_holds(tx)?,
+            triggers: read_triggers(tx)?,
+            trigger_runs,
+        };
+        require(source.validate())?;
+        for n in bundled {
+            let receipt = source.receipts[n].clone();
             if !receipt.succeeded {
                 continue;
             }
             let Some(bundle) = Self::read_bundle_at(tx, namespace, &receipt.commit)? else {
                 continue;
             };
-            require(bundle.outcome_digest() == receipt.outcome)?;
-            for m in NativeMaterialization::from_accepted_bundle(&receipt.commit, &bundle) {
-                partitions.push(CatalogWorkspacePartition {
-                    asset: None,
-                    partition: None,
-                    materialization: m.id,
-                    commit: m.commit,
-                    binding: m.binding,
-                    coordinate: m.coordinate,
-                    producer: receipt.invocation.clone(),
-                    calendar_contract: None,
-                });
-            }
+            source
+                .add_bundle(&receipt, &bundle)
+                .map_err(|_| CommandError::Format)?;
         }
-        let mut source = CatalogWorkspaceSource {
-            deployment: self.deployment.clone(),
-            backend: "sqlite",
-            captured_at_ms,
-            runs,
-            partitions,
-            edges: Vec::new(),
-            data_bindings: "not_retained",
-        };
         let mut edges = Vec::new();
         if let Some(evidence) = mapped_window_sink::catalog_two_day(tx, &self.deployment)? {
             source.data_bindings = "mapped_window_sink";
@@ -275,7 +763,11 @@ impl SqliteTaskStore {
                     edges.push(source.edge(&consumer, &input.input, &upstream)?);
                 }
             }
-        } else if source.runs.iter().any(|run| run.run == local_preview::RUN) {
+        } else if source
+            .invocations
+            .iter()
+            .any(|i| i.id.run == local_preview::RUN)
+        {
             // The local preview route retains one canonical keyword-to-producer
             // map per invocation. A route that keeps no such map (or refuses
             // this passive read) leaves DATA bindings unevaluated, never guessed.
@@ -284,7 +776,8 @@ impl SqliteTaskStore {
                     if let Some(inputs) = read.inputs {
                         source.data_bindings = "ordinary_inputs";
                         for (consumer, map) in inputs {
-                            let Some(c) = source.receipt(local_preview::RUN, &consumer) else {
+                            let Some(c) = source.receipt_by_task(local_preview::RUN, &consumer)
+                            else {
                                 continue;
                             };
                             if !c.succeeded {
@@ -294,7 +787,7 @@ impl SqliteTaskStore {
                                 lookup(tx, namespace, &c.commit)?.ok_or(CommandError::Format)?;
                             for (input, producer) in map {
                                 let u = source
-                                    .receipt(local_preview::RUN, &producer)
+                                    .receipt_by_task(local_preview::RUN, &producer)
                                     .ok_or(CommandError::Format)?;
                                 let u = lookup(tx, namespace, &u.commit)?
                                     .ok_or(CommandError::Format)?;
@@ -312,6 +805,156 @@ impl SqliteTaskStore {
         source.edges = edges;
         Ok(source)
     }
+}
+
+/// Unreleased reservations whose invocation is held, cancelled after
+/// admission or accepted as a failure, and released reservations with a
+/// recorded release decision. Active (claimed) reservations are not holds.
+fn read_holds(tx: &Connection) -> Result<Vec<CatalogWorkspaceHold>> {
+    let mut stmt = tx.prepare(
+        "SELECT r.run, r.revision, r.task, r.generation, a.id, r.released, i.state, c.succeeded,
+                h.release_generation, h.authority, h.actor, h.reason, h.evidence IS NOT NULL
+         FROM write_reservation r JOIN invocation i USING (run, revision, task)
+         JOIN attempt a ON (a.run, a.revision, a.task, a.epoch) = (r.run, r.revision, r.task, r.epoch)
+         LEFT JOIN accepted c ON (c.run, c.revision, c.task, c.epoch) = (r.run, r.revision, r.task, r.epoch)
+         LEFT JOIN hold_release h ON h.hold_generation = r.generation
+         WHERE r.released = 0 OR h.hold_generation IS NOT NULL
+         ORDER BY r.generation LIMIT ?1",
+    )?;
+    let mut rows = stmt.query([MAX_WORKSPACE_HOLDS as i64 + 1])?;
+    let mut holds = Vec::new();
+    while let Some(row) = rows.next()? {
+        let state: String = row.get(6)?;
+        let succeeded: Option<bool> = row.get(7)?;
+        let released: bool = row.get(5)?;
+        let reason = match (state.as_str(), succeeded) {
+            ("held", _) => "prior_dispatch_unresolved",
+            ("cancel_held", _) => "cancelled_after_admission",
+            ("accepted", Some(false)) => "accepted_failure",
+            // A live claim keeps its reservation; it is not a hold.
+            ("claimed", _) if !released => continue,
+            // A released hold keeps the state it was released from, or its
+            // accepted outcome; the release decision is the record here.
+            (_, _) if released => "released",
+            _ => return Err(CommandError::Format),
+        };
+        let release = match row.get::<_, Option<i64>>(8)? {
+            Some(generation) => Some(CatalogWorkspaceHoldRelease {
+                generation,
+                authority: row.get(9)?,
+                actor: row.get(10)?,
+                reason: row.get(11)?,
+                assessed: row.get(12)?,
+            }),
+            None => None,
+        };
+        require(released == release.is_some())?;
+        holds.push(CatalogWorkspaceHold {
+            generation: row.get(3)?,
+            invocation: read_id(row)?,
+            attempt: row.get(4)?,
+            reason,
+            release,
+            writes: Vec::new(),
+        });
+        require(holds.len() <= MAX_WORKSPACE_HOLDS)?;
+    }
+    let mut writes = tx.prepare(
+        "SELECT kind, name, slice FROM declared_write WHERE (run, revision, task) = (?1, ?2, ?3)
+         ORDER BY kind, name, slice LIMIT 257",
+    )?;
+    for hold in &mut holds {
+        let id = &hold.invocation;
+        hold.writes = writes
+            .query_map(params![id.run, id.revision, id.task], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        require(hold.writes.len() <= 256)?;
+    }
+    Ok(holds)
+}
+
+fn read_triggers(tx: &Connection) -> Result<Vec<CatalogWorkspaceTrigger>> {
+    fn entry(
+        triggers: &mut BTreeMap<String, CatalogWorkspaceTrigger>,
+        key: String,
+    ) -> &mut CatalogWorkspaceTrigger {
+        triggers
+            .entry(key.clone())
+            .or_insert_with(|| CatalogWorkspaceTrigger {
+                key,
+                kind: None,
+                target_task: None,
+                evaluations: Vec::new(),
+            })
+    }
+    let mut triggers = BTreeMap::<String, CatalogWorkspaceTrigger>::new();
+    let mut evaluations = 0;
+    let mut by_id = BTreeMap::<(String, String), usize>::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT trigger_key, evaluation_id, revision FROM trigger_evaluation
+             ORDER BY trigger_key, revision LIMIT ?1",
+        )?;
+        let mut rows = stmt.query([MAX_WORKSPACE_EVALUATIONS as i64 + 1])?;
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let trigger = entry(&mut triggers, key.clone());
+            by_id.insert((key, id.clone()), trigger.evaluations.len());
+            trigger.evaluations.push(CatalogWorkspaceEvaluation {
+                id,
+                revision: row.get(2)?,
+                requests: Vec::new(),
+            });
+            evaluations += 1;
+            require(evaluations <= MAX_WORKSPACE_EVALUATIONS)?;
+        }
+    }
+    {
+        let mut stmt = tx.prepare(
+            "SELECT r.trigger_key, r.evaluation_id, r.request_key, l.run_id
+             FROM trigger_evaluation_request r
+             LEFT JOIN trigger_logical_run l USING (trigger_key, request_key)
+             ORDER BY r.trigger_key, r.evaluation_id, r.ordinal LIMIT ?1",
+        )?;
+        let mut rows = stmt.query([MAX_WORKSPACE_EVALUATIONS as i64 * 64 + 1])?;
+        while let Some(row) = rows.next()? {
+            let (key, id): (String, String) = (row.get(0)?, row.get(1)?);
+            let n = *by_id.get(&(key.clone(), id)).ok_or(CommandError::Format)?;
+            triggers
+                .get_mut(&key)
+                .ok_or(CommandError::Format)?
+                .evaluations[n]
+                .requests
+                .push((row.get(2)?, row.get(3)?));
+        }
+    }
+    let schedules = tx
+        .prepare(
+            "SELECT d.trigger_key, c.task FROM daily_schedule_registration d
+             JOIN catalog_task_cut c ON c.digest = d.target_digest ORDER BY d.trigger_key",
+        )?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    for (key, task) in schedules {
+        let trigger = entry(&mut triggers, key);
+        trigger.kind = Some("schedule");
+        trigger.target_task = Some(task);
+    }
+    if table(tx, "sensor_acceptance")? {
+        let sensors = tx
+            .prepare("SELECT DISTINCT trigger_key FROM sensor_acceptance ORDER BY trigger_key")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for key in sensors {
+            let trigger = triggers.get_mut(&key).ok_or(CommandError::Format)?;
+            require(trigger.kind.is_none())?;
+            trigger.kind = Some("sensor");
+        }
+    }
+    Ok(triggers.into_values().collect())
 }
 
 #[cfg(test)]

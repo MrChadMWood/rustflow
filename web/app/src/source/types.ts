@@ -80,6 +80,15 @@ export interface Asset extends Resource {
   producer?: Ref | null; consumers?: Ref[] | null; checks?: string[] | null;
   latest_materialization?: Ref | null; lineage_source?: string | null;
   code?: { ref?: string; revision?: string | null } | null;
+  /** Derived summary: newest rows of each relation and the asset's status. */
+  summary?: Cursor | null;
+}
+
+/** Derived `asset_summary`: the head of each asset relation, never authority. */
+export interface AssetSummary {
+  asset: Ref;
+  status?: AssetStatusRow | null;
+  relations: Record<string, { total: number; complete: boolean; rows: unknown[] }>;
 }
 
 export interface Partition extends Resource {

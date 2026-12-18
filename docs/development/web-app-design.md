@@ -663,6 +663,18 @@ command modules and `web/catalog/README.md`.
 | G11 | Check results per partition, schema observations | Partly recorded (bundles, `source_capture.schema`); exported only for the exact-check selector | Checks and Schema tabs | R32-M4-02/M4-03 + M5-02 |
 | G12 | Logs | Not stored natively | Attempt logs | Out of beta scope (§14 D5) |
 
+**Workspace export status (R32 projector).** The workspace exporters now
+close G2 (worker ref on every attempt and a `workers` collection), G3 (run
+resources with status, trigger and revisions), G10 (every retained
+invocation and attempt in the run window) and the export half of G9
+(registered schedules and fenced sensors with their evaluations; backfill
+campaigns are not exported) and G11 (accepted check results; schema
+observations are not exported). G8 exports the artifact version and bytes;
+rows and user metadata stay null. G1, G4, G5 and G6 are projected from the
+native lifecycle records when the store has them and are null with a
+`not_recorded` coverage code otherwise. G7 placement explanations are not
+exported. See `docs/formats/read-model-v1.md`.
+
 G1 is the single most important gap. Without it there is no timeline, no
 duration, no queue wait, no utilization and no freshness. It should land
 together with the native transitions, not as a later telemetry add-on.

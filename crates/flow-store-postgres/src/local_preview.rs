@@ -387,6 +387,15 @@ pub(super) fn submit_plan_in(
     })?;
     let revision = &tasks[0].invocation.id.revision;
     ordinary_inputs::pin(tx, deployment, revision, inputs)?;
+    insert_terminal_rules(tx, revision, rules)
+}
+
+/// Install immutable terminal rules after every invocation of the fresh plan.
+pub(super) fn insert_terminal_rules(
+    tx: &mut impl TransactionSql,
+    revision: &str,
+    rules: &TerminalRules,
+) -> Result<(), Error> {
     if !rules.is_empty() {
         let (names, codes): (Vec<_>, Vec<_>) = rules
             .iter()
@@ -395,7 +404,7 @@ pub(super) fn submit_plan_in(
         if tx.execute(
             "INSERT INTO flow_native_v1.preview_all_done (run, revision, task, rule)
              SELECT $1, $2, task, rule FROM unnest($3::text[], $4::integer[]) AS p(task, rule)",
-            &[&RUN, revision, &names, &codes],
+            &[&RUN, &revision, &names, &codes],
         )? != rules.len() as u64
         {
             return Err(Error::Invariant);
@@ -564,17 +573,31 @@ pub(super) fn claim_control(
 ) -> Result<Option<Vec<PredecessorEvidence>>, Error> {
     require_preview_socket(tx)?;
     require_unlinked_preview(tx, deployment)?;
+    let objects = ordinary_object::read(tx, deployment)?;
+    let invocation = &child.invocation;
     if head.preview_revision()?.is_some()
         || !child.ordinary
-        || !ordinary_retry::preview_invocation(&child.invocation)
-        || child.invocation.output_contract != output_contract()
+        || !(if objects.is_some() {
+            invocation.is_valid()
+                && invocation.id.run == RUN
+                && invocation.id.revision == invocation.definition
+                && invocation.loss_policy == LossPolicy::Hold
+        } else {
+            ordinary_retry::preview_invocation(invocation)
+        })
+        || child.invocation.output_contract
+            != match &objects {
+                // Only a fresh unconfigured runner-managed object graph.
+                Some(plan) if plan.runner_managed() => plan.digest.clone(),
+                Some(_) => return Err(Rejection::Conflict.into()),
+                None => output_contract(),
+            }
         || child.invocation.inputs != empty_control_input_pin()?
         || child.placement.is_some()
         || child.deadline_at_ms.is_some()
         || child.checkpoint_v1
         || child.retry.is_some()
         || child.epoch != 0
-        || ordinary_object::exists(tx)?
         || stock_named::present(tx)?
     {
         return Err(Rejection::Conflict.into());
@@ -943,7 +966,11 @@ fn read_tasks_at(
     let empty_control_inputs = if control_graph {
         require_preview_socket(tx)?;
         require_active_snapshot(tx)?;
-        if head.is_some() || !scalar {
+        if head.is_some()
+            || linked
+            || named.is_some()
+            || objects.is_some_and(|plan| !plan.runner_managed())
+        {
             return Err(Error::UnsupportedFormat);
         }
         Some(empty_control_input_pin()?)
@@ -1041,6 +1068,7 @@ fn read_tasks_at(
             && (id.revision != plan.revision
                 || !plan.valid_attempt_history(head.is_some(), policy.is_some(), epoch)
                 || (plan.runner_managed()
+                    && head.is_some()
                     && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
         {
             return Err(Error::Invariant);
@@ -1277,7 +1305,7 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
                 TaskState::Succeeded { .. }
                 | TaskState::ObjectSucceeded { .. }
                 | TaskState::StockNamedSucceeded { .. } => successes += 1,
-                TaskState::Failed { .. } => failures += 1,
+                TaskState::Failed { .. } | TaskState::ObjectFailed { .. } => failures += 1,
                 _ => (),
             }
         }

@@ -59,8 +59,13 @@ mod supplied_inputs;
 pub use supplied_inputs::{CatalogSuppliedInputSelection, CatalogSuppliedInputs};
 mod workspace;
 pub use workspace::{
-    CatalogWorkspaceEdge, CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceRun,
-    CatalogWorkspaceSource, MAX_WORKSPACE_RECEIPTS, MAX_WORKSPACE_RUNS,
+    CatalogWorkspaceAttempt, CatalogWorkspaceCheck, CatalogWorkspaceEdge,
+    CatalogWorkspaceEvaluation, CatalogWorkspaceHold, CatalogWorkspaceHoldRelease,
+    CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle, CatalogWorkspacePartition,
+    CatalogWorkspaceReceipt, CatalogWorkspaceSource, CatalogWorkspaceTrigger,
+    CatalogWorkspaceWorker, MAX_WORKSPACE_ATTEMPTS, MAX_WORKSPACE_EVALUATIONS, MAX_WORKSPACE_HOLDS,
+    MAX_WORKSPACE_INVOCATIONS, MAX_WORKSPACE_OUTPUTS, MAX_WORKSPACE_WORKERS, WorkspaceAttemptState,
+    WorkspaceInvocationState, WorkspaceOutputKind,
 };
 
 pub const MAX_CATALOG_BATCHES: usize = 8;

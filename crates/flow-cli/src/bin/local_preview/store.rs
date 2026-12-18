@@ -400,7 +400,7 @@ fn submit_sqlite(
 ) -> Result<()> {
     if let Some(objects) = objects {
         return store
-            .submit_local_object_plan_with_inputs(tasks, objects, environment, inputs)
+            .submit_local_object_schedule(tasks, objects, environment, inputs, rules, deadlines)
             .map_err(Into::into);
     }
     store
@@ -417,7 +417,7 @@ fn verify_sqlite(
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
     if let Some(objects) = objects {
-        store.verify_local_object_plan_with_inputs(tasks, objects, inputs)?;
+        store.verify_local_object_schedule(tasks, objects, inputs, rules, deadlines)?;
     } else {
         store.verify_local_preview_rules(tasks, rules, deadlines, inputs)?;
     }
@@ -433,13 +433,15 @@ fn submit_postgres(
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<()> {
+    if let Some(objects) = objects
+        && environment.is_none()
+    {
+        return store
+            .submit_local_object_schedule(tasks, objects, inputs, rules, deadlines)
+            .map_err(Into::into);
+    }
     if environment.is_some() || !rules.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
-    }
-    if let Some(objects) = objects {
-        return store
-            .submit_local_json_plan_with_inputs(tasks, objects, inputs)
-            .map_err(Into::into);
     }
     store
         .submit_local_preview_plan_with_inputs(tasks, inputs)
@@ -454,13 +456,13 @@ fn verify_postgres(
     objects: Option<&ObjectPlan>,
     inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
+    if let Some(objects) = objects {
+        return Ok(Some(store.verify_local_object_schedule(
+            tasks, objects, inputs, rules, deadlines,
+        )?));
+    }
     if !rules.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
-    }
-    if let Some(objects) = objects {
-        return Ok(Some(
-            store.verify_local_json_plan_with_inputs(tasks, objects, inputs)?,
-        ));
     }
     store.verify_local_preview_plan_with_inputs(tasks, inputs)?;
     Ok(None)

@@ -3,12 +3,41 @@ use super::*;
 use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
-fn source_meter_fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
-    let profile = flow_model::profile::parse(
+/// The committed source-meter workspace is bound to the shipped profile
+/// identity, so it cannot use a re-identified `test_profiles` fixture profile.
+/// Reader lifetimes and the owner deadline are wall-clock bounds from an
+/// operation or owner start; in a loaded debug test process opening this
+/// fixture alone can exceed the 1024 ms reader lifetime, and one test can
+/// exceed the 10 s owner deadline (see `test_profiles`). The reader lifetime
+/// is raised in this profile value only. Raising the owner deadline in place
+/// makes opening the committed fixture refuse (`CORRUPT_STORE`), so it stays
+/// shipped and each test owner's start is instead moved past any host stall. Deadline oracles here expire
+/// an operation through the native test clock control, or measure the shipped
+/// owner bound from an observed start.
+fn fixture_profile() -> OperationalProfile {
+    let mut profile = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
         true,
     )
     .unwrap();
+    profile.payload["limits"]["reader_lifetime_ms"] =
+        crate::test_profiles::FIXTURE_READER_LIFETIME_MS.into();
+    profile
+}
+
+/// An owner of the committed fixture whose shipped deadline no host stall
+/// reaches: its start is moved by the fixture invocation deadline.
+fn open_owner<'a>(root: &std::path::Path, profile: &'a OperationalProfile) -> Store<'a> {
+    let mut store = Store::open(root, profile).unwrap();
+    let headroom = crate::test_profiles::FIXTURE_INVOCATION_DEADLINE_MS
+        .parse()
+        .unwrap();
+    store.owner_started += std::time::Duration::from_millis(headroom);
+    store
+}
+
+fn source_meter_fixture() -> (Scratch, OperationalProfile, PathBuf, Value) {
+    let profile = fixture_profile();
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/store/workflow-members-one-source-meter-v2")
         .canonicalize()
@@ -198,7 +227,7 @@ fn execution_view_authority_controls(
     profile: &OperationalProfile,
     source: &str,
 ) {
-    let mut store = Store::open(root, profile).unwrap();
+    let mut store = open_owner(root, profile);
     let c = &store.connection;
     let before = state(c).unwrap();
     let head: String = c.query_row("SELECT entity_id FROM facts WHERE kind='SOURCE_COMMAND_INTENDED' ORDER BY sequence DESC LIMIT 1", [], |row| row.get(0)).unwrap();
@@ -356,19 +385,15 @@ fn execution_view_authority_controls(
     }
     operation.finish(c, Ok(())).unwrap();
 
-    let mut expiring = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-        true,
-    )
-    .unwrap();
+    let expiring = fixture_profile();
     assert_eq!(expiring.profile_id, profile.profile_id);
-    expiring.payload["limits"]["reader_lifetime_ms"] = "1000".into();
     let operation = read_operation::Operation::begin(c, &expiring, Instant::now()).unwrap();
     {
         let view = source_commands::execution_view(&operation, c, &expiring, source)
             .unwrap()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1024));
+        // Reach the operation deadline on its own clock, not by host scheduling.
+        read_operation::advance_clock_to_deadline_for_test(c);
         assert_eq!(
             view.authorize_construction_at_cut(c, cut),
             Err(Error("ARTIFACT_DEADLINE"))
@@ -382,7 +407,7 @@ fn execution_view_authority_controls(
 #[test]
 fn native_construction_container_bound_precedes_admitted_group_verification() {
     let (_scratch, profile, root, _) = source_meter_fixture();
-    let store = Store::open(&root, &profile).unwrap();
+    let store = open_owner(&root, &profile);
     let c = &store.connection;
     let (id, length): (String, i64) = c.query_row("SELECT intent_id,length(body) FROM constructions WHERE state='COMMITTED' ORDER BY last_sequence DESC LIMIT 1", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
     let length = usize::try_from(length).unwrap();
@@ -394,11 +419,7 @@ fn native_construction_container_bound_precedes_admitted_group_verification() {
     assert!(construction["definition"].is_object());
     drop(construction);
     operation.finish(c, Ok(())).unwrap();
-    let mut bounded = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-        true,
-    )
-    .unwrap();
+    let mut bounded = fixture_profile();
     bounded.limits.bytes = length - 1;
     // A fresh operation has no proof warmed under the larger containing bound.
     // Exercise the same native constructor used by every admitted group caller,
@@ -416,7 +437,7 @@ fn native_construction_container_bound_precedes_admitted_group_verification() {
 #[test]
 fn workflow_history_guard_verifies_native_terminal_without_presentation() {
     let (_scratch, profile, root, _) = source_meter_fixture();
-    let store = Store::open(&root, &profile).unwrap();
+    let store = open_owner(&root, &profile);
     let c = &store.connection;
     let (id, sequence): (String, i64) = c.query_row(
         "SELECT command_id,terminal_sequence FROM workflows ORDER BY intended_sequence DESC LIMIT 1",
@@ -672,11 +693,9 @@ fn source_write_image(c: &Connection) -> String {
 
 #[test]
 fn historical_metadata_and_new_write_documents_keep_distinct_bounds() {
-    let profile = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-        true,
-    )
-    .unwrap();
+    let profile = crate::test_profiles::fixture_profile(include_bytes!(
+        "../../../profiles/candidates/prepared-python-linux.json"
+    ));
     let scratch = Scratch::new("metadata-write-boundary");
     let root = scratch.path().join("workspace");
     initialize(&root, &event_id("command").unwrap(), &profile).unwrap();
@@ -720,11 +739,7 @@ fn historical_metadata_and_new_write_documents_keep_distinct_bounds() {
             .unwrap()
     };
     let original_records = records(&store.connection);
-    let mut bounded = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-        true,
-    )
-    .unwrap();
+    let mut bounded = profile.clone();
     bounded.payload["limits"]["transaction_batch_bytes"] = "1".into();
     let operation =
         read_operation::Operation::begin(&store.connection, &bounded, Instant::now()).unwrap();
@@ -891,7 +906,7 @@ fn historical_metadata_and_new_write_documents_keep_distinct_bounds() {
 fn construction_authorization_scalar_proof_keeps_cut_link_and_operation_checks() {
     let (_scratch, profile, root, manifest) = source_meter_fixture();
     let source = manifest["request"]["source_command_id"].as_str().unwrap();
-    let mut store = Store::open(&root, &profile).unwrap();
+    let mut store = open_owner(&root, &profile);
     let (construction, birth): (String, i64) = store.connection.query_row(
         "SELECT construction_id,intended_sequence FROM source_construction_links WHERE source_command_id=?1",
         [source], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
@@ -1010,19 +1025,15 @@ fn construction_authorization_scalar_proof_keeps_cut_link_and_operation_checks()
     );
     assert_eq!(source_write_image(&store.connection), before);
 
-    let mut expiring = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-        true,
-    )
-    .unwrap();
-    expiring.payload["limits"]["reader_lifetime_ms"] = "200".into();
+    let expiring = fixture_profile();
     let operation =
         read_operation::Operation::begin(&store.connection, &expiring, Instant::now()).unwrap();
     assert_eq!(
         source_commands::authorized_construction(&store.connection, &profile, &construction, cut),
         Ok(())
     );
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    // The warmed scalar proof must still observe the outer operation deadline.
+    read_operation::advance_clock_to_deadline_for_test(&store.connection);
     assert_eq!(
         source_commands::authorized_construction(&store.connection, &profile, &construction, cut),
         Err(Error("ARTIFACT_DEADLINE"))
@@ -1072,7 +1083,7 @@ fn source_finish_historical_owner_refusal_preserves_passive_replay_and_sql_state
         Some(expected.clone())
     );
     drop(snapshot);
-    let mut store = Store::open(&root, &profile).unwrap();
+    let mut store = open_owner(&root, &profile);
     let source_generation: String = store.connection.query_row(
         "SELECT json_extract(CAST(receipt_body AS TEXT),'$.owner_generation') FROM intents WHERE intent_id=?1",
         [source], |row| row.get(0),
@@ -1175,7 +1186,7 @@ fn source_finish_historical_owner_refusal_preserves_passive_replay_and_sql_state
 fn source_begin_preflights_before_handoff_and_rolls_back_actual_write_failures() {
     let (_scratch, profile, root, manifest) = source_meter_fixture();
     let source = manifest["request"]["source_command_id"].as_str().unwrap();
-    let mut store = Store::open(&root, &profile).unwrap();
+    let mut store = open_owner(&root, &profile);
     let (command, children, source_id, environment) = source_begin_inputs(&store, &profile, source);
     let before = source_write_image(&store.connection);
     source_commands::arm_begin_preparation_probe();
@@ -1200,15 +1211,12 @@ fn source_begin_preflights_before_handoff_and_rolls_back_actual_write_failures()
         );
         assert_eq!(source_write_image(&store.connection), before);
     }
-    let mut expiring = flow_model::profile::parse(
-        include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-        true,
-    )
-    .unwrap();
-    expiring.payload["limits"]["reader_lifetime_ms"] = "200".into();
+    let expiring = fixture_profile();
     let operation =
         read_operation::Operation::begin(&store.connection, &expiring, Instant::now()).unwrap();
-    source_commands::delay_begin_preparation(std::time::Duration::from_millis(250));
+    // The reader expires exactly at the prepared boundary, after every
+    // preflight debit, independent of how long preparation took.
+    source_commands::expire_reader_at_begin_preparation();
     let result = store.begin_source_command(&command, &children, &source_id, &environment);
     assert_eq!(result, Err(Error("ARTIFACT_DEADLINE")));
     assert_eq!(
@@ -1325,11 +1333,7 @@ fn source_begin_preflights_before_handoff_and_rolls_back_actual_write_failures()
         (required_bytes - 1, 1, Err(Error("RESOURCE_LIMIT"))),
         (required_bytes, 0, Err(Error("RESOURCE_LIMIT"))),
     ] {
-        let mut bounded = flow_model::profile::parse(
-            include_bytes!("../../../profiles/candidates/prepared-python-linux.json"),
-            true,
-        )
-        .unwrap();
+        let mut bounded = fixture_profile();
         bounded.payload["limits"]["transaction_batch_bytes"] = bytes.to_string().into();
         bounded.payload["limits"]["transaction_batch_events"] = events.to_string().into();
         // Isolate the actual append quota gate; this is not a warmed-proof or
@@ -1353,17 +1357,29 @@ fn source_begin_preflights_before_handoff_and_rolls_back_actual_write_failures()
 fn source_begin_checks_original_owner_deadline_after_preparation() {
     let (_scratch, profile, root, manifest) = source_meter_fixture();
     let source = manifest["request"]["source_command_id"].as_str().unwrap();
-    let mut store = Store::open(&root, &profile).unwrap();
-    let original_start = store.owner_started;
+    let mut store = open_owner(&root, &profile);
     let (command, children, source_id, environment) = source_begin_inputs(&store, &profile, source);
     let before = source_write_image(&store.connection);
-    // Separate owner and reader start times without changing either deadline
-    // or any configured limit. This fixture never retries after owner expiry.
+    // Measure the owner bound from the end of fixture setup, which a loaded
+    // host can stretch arbitrarily; the owner still starts before the reader.
+    store.owner_started = Instant::now();
+    let original_start = store.owner_started;
+    // Separate owner and reader start times without changing the owner
+    // deadline. The reader starts well after the owner, so a begin that
+    // measured the owner bound from the reader start would not refuse here.
+    // The fixture reader lifetime outlives the owner deadline, so the refusal
+    // below can only come from the original owner bound. The 2 s lead keeps
+    // the opening owner check before the deadline on a loaded host; the
+    // prepared boundary itself always waits past it.
+    // This fixture never retries after owner expiry.
     let owner_deadline = original_start
         + std::time::Duration::from_millis(profile.limit("invocation_deadline_ms").unwrap() as u64);
     let reader_lifetime =
         std::time::Duration::from_millis(profile.limit("reader_lifetime_ms").unwrap() as u64);
-    let reader_start = owner_deadline.checked_sub(reader_lifetime / 2).unwrap();
+    let reader_start = owner_deadline
+        .checked_sub(std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(reader_start + reader_lifetime > owner_deadline + std::time::Duration::from_secs(60));
     std::thread::sleep(reader_start.saturating_duration_since(Instant::now()));
     let operation =
         read_operation::Operation::begin(&store.connection, &profile, Instant::now()).unwrap();

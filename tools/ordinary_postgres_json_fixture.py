@@ -110,10 +110,11 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             journey.command("SDK selector refusal", args, env=env, code=2, error=error)
         # Unconfigured PostgreSQL object graphs accept trusted pickle v1 and
         # origin-pinned custom codecs (ordinary_object_capabilities.py --postgres
-        # and the S3 lane); only these remain refused before the endpoint.
+        # and the S3 lane), and a fresh run pins object cutoffs
+        # (ordinary_object_schedule.py --postgres); only these remain refused
+        # before the endpoint.
         for label, options, error in (
             ("retry", '"json", retry={"delay_ms": 1}', "without retries"),
-            ("deadline", '"json", deadline_at_ms=1', "cannot share"),
             ("asset", '"json", assets=["ns:out"]', "cannot share"),
         ):
             edited = source.with_name(label + ".py")
@@ -147,12 +148,12 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ("run", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {}),
             ("run", storage, {}, {"retry": {"delay_ms": 1}}),
-            ("run", storage, {}, {"deadline_at_ms": 1}),
             ("resume", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("resume", [*storage, "--max-attempts", "1"],
              {"placement": {**placement, "expected_revision": 1}}, {}),
             ("resume", storage, {}, {"retry": {"delay_ms": 1}}),
-            ("resume", storage, {}, {"deadline_at_ms": 1}),
+            # Cutoffs and object stores stay separate routes.
+            ("run", [*storage, "--max-attempts", "1"], {}, {"deadline_at_ms": 1}),
         ):
             frame = {**plan, **fields, "tasks": [{**plan["tasks"][0], **update}, plan["tasks"][1]]}
             result = subprocess.run(

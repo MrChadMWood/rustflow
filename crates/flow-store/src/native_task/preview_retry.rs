@@ -527,6 +527,27 @@ pub(super) fn verify_pins_once(
     Ok(())
 }
 
+/// Exact pins including any terminal rule and absolute cutoff, for graphs
+/// whose rules and cutoffs are installed with another closed plan record.
+pub(super) fn verify_scheduled_pins(
+    tx: &Connection,
+    invocation: &Invocation,
+    predecessors: &[String],
+    retry: Option<RetryPolicy>,
+    all_done: bool,
+    deadline_at_ms: Option<i64>,
+) -> Result<()> {
+    verify_pins_inner(
+        tx,
+        invocation,
+        predecessors,
+        retry,
+        None,
+        all_done,
+        deadline_at_ms,
+    )
+}
+
 fn verify_pins_inner(
     tx: &Connection,
     invocation: &Invocation,

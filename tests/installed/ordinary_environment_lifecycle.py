@@ -348,19 +348,25 @@ def check_deadlines(root, installs):
     require(native(db) == retained, "inspection changed native state or reset a deadline")
     check_effects(cwd, effects)
 
-    # Deadlines are not part of the managed-object route: refused before state.
-    refused = root / "object-deadline"
-    refused.mkdir()
-    (refused / "cas").mkdir(mode=0o700)
-    (refused / "dag.py").write_text(OBJECT_DEADLINE.format(cutoff=start + 600_000),
+    # A fresh unconfigured managed-object graph pins the same cutoff: the
+    # producer's object is accepted before it and its consumer reads it.
+    objects = root / "object-deadline"
+    objects.mkdir()
+    (objects / "cas").mkdir(mode=0o700)
+    (objects / "dag.py").write_text(OBJECT_DEADLINE.format(cutoff=start + 600_000),
                                     encoding="utf-8")
-    out = command("object deadline refuses", [
-        flow_b, "run", refused / "dag.py", "--db", refused / "run.sqlite",
-        "--artifact-root", refused / "cas",
-    ], refused, env_b, code=2)
-    require(not out.strip() and not list(refused.glob("run.sqlite*"))
-            and not list((refused / "cas").iterdir()),
-            "refused object deadline wrote state or a report")
+    object_db = objects / "run.sqlite"
+    report = json.loads(command("object deadline runs", [
+        flow_b, "run", objects / "dag.py", "--db", object_db,
+        "--artifact-root", objects / "cas",
+    ], objects, env_b))
+    require(report["tasks"]["consumer"].get("value") == 1
+            and report["tasks"]["producer"]["object"]["codec"]["id"] == "json",
+            f"object deadline graph did not pass its object: {report}")
+    _, accepted, pins, _ = native(object_db)
+    require(pins == [("consumer", None), ("producer", start + 600_000)],
+            f"unexpected object deadline pins: {pins}")
+    require(len(accepted) == 2, "object deadline graph did not accept both tasks")
     return {"renewed_deadlines": len(seen), "cap_ms_after_start": capped - start}
 
 

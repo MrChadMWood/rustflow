@@ -14,6 +14,7 @@ non-GET request or cross-origin request.
 """
 
 import argparse
+import re
 import functools
 import gzip
 import json
@@ -324,9 +325,15 @@ def real(args):
         wait_ready(p, "Catalog")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
         s.shot("catalog")
+        before = len(seen)
         p.locator(".vbody .vrow a.link").first.click()
         wait_ready(p)
         expect(p.get_by_role("heading", name="Latest materializations")).to_be_visible()
+        p.wait_for_load_state("networkidle")
+        # Design §10 budget: an entity page reads at most five files.
+        asset_files = [path for _, path in seen[before:] if "/generations/" in path]
+        report["asset_page_files"] = len(asset_files)
+        assert len(asset_files) <= 5, asset_files
         s.shot("asset")
         p.get_by_role("link", name="Partitions").click()
         wait_ready(p)
@@ -334,13 +341,14 @@ def real(args):
         p.goto(base + "app.html#/runs")
         wait_ready(p, "Runs")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
-        # Status is not evaluated by this exporter: must say so, never "none".
-        expect(p.get_by_text("not evaluated").first).to_be_visible()
+        # Run status is exported (a public lifecycle status per run).
+        expect(p.locator(".vbody .vrow").first).to_contain_text(re.compile("succeeded|failed|running|blocked|queued|cancelled", re.IGNORECASE))
         s.shot("runs")
         p.locator(".vbody .vrow a.link.mono").first.click()
         wait_ready(p)
         expect(p.get_by_role("heading", name="Timeline")).to_be_visible()
-        p.locator("main table button.link-btn").first.click()
+        # Timed attempts render as Gantt bars; untimed ones as a table.
+        p.locator(".gantt button.bar, main table button.link-btn").first.click()
         expect(p.locator(".attempt h3")).to_be_visible()
         s.shot("run")
         p.get_by_role("button", name="By worker").click()
@@ -357,7 +365,10 @@ def real(args):
         s.shot("cluster")
         p.goto(base + "app.html#/recovery")
         wait_ready(p, "Recovery holds")
-        expect(p.get_by_text("Recovery holds are not evaluated by this export")).to_be_visible()
+        # Holds are exported: the page never claims they were not evaluated.
+        expect(p.get_by_text("Recovery holds are not evaluated by this export")).to_have_count(0)
+        if label == "sqlite":
+            expect(p.locator("main").get_by_text("prior dispatch unresolved", exact=False).first).to_be_visible()
         p.goto(base + "app.html#/export")
         wait_ready(p, "Export")
         expect(p.get_by_text(root["id"])).to_be_visible()
@@ -486,7 +497,9 @@ def perf(args):
         # the last task; the budget applies to the first one with >= 2,000 nodes.
         last_task = "task_%04d" % (root["collections"]["tasks"]["total"] - 1)
         runs_l = []
-        for focus_task, depth in ((last_task, "3"), (last_task, "all"), ("task_0100", "all"), ("task_0010", "all"), ("task_0001", "all")):
+        # --no-lineage: an export without the synthetic task_NNNN lineage
+        # (for example a projector scale export) skips the layout budget.
+        for focus_task, depth in () if args.no_lineage else ((last_task, "3"), (last_task, "all"), ("task_0100", "all"), ("task_0010", "all"), ("task_0001", "all")):
             p.goto(base + "app.html#/")
             p.evaluate("delete document.documentElement.dataset.layoutMs")
             p.goto(base + f"app.html#/lineage?focus=task~{focus_task}~&depth={depth}")
@@ -497,10 +510,11 @@ def perf(args):
             if runs_l[-1]["nodes"] >= 2000:
                 break
         report["lineage_layouts"] = runs_l
-        s.shot("lineage-large")
-        p.reload()
-        p.wait_for_function("() => (document.documentElement.dataset.layoutMs||'').includes(':')", timeout=180000)
-        report["lineage_cached"] = p.evaluate("document.documentElement.dataset.layoutMs")
+        if not args.no_lineage:
+            s.shot("lineage-large")
+            p.reload()
+            p.wait_for_function("() => (document.documentElement.dataset.layoutMs||'').includes(':')", timeout=180000)
+            report["lineage_cached"] = p.evaluate("document.documentElement.dataset.layoutMs")
         metrics = {m["name"]: m["value"] for m in cdp.send("Performance.getMetrics")["metrics"]}
         report["js_heap_used_mb"] = round(metrics.get("JSHeapUsedSize", 0) / 1e6, 1)
         s.shot("overview")
@@ -513,7 +527,7 @@ def perf(args):
         "entity_pages_le_5_files_excluding_root": all(b[k]["files_excluding_root"] <= 5 for k in ("asset_page", "run_page", "worker_page")),
         "entity_pages_le_300KB_gzip": all(b[k]["data_bytes_gzip"] <= 300_000 for k in ("asset_page", "run_page", "worker_page")),
         "search_le_100ms": max(b["search_ms"]) <= 100,
-        "layout_2000_nodes_le_2s": any(r["nodes"] >= 2000 and float(r["layout_ms"].split(":")[0]) <= 2000 for r in b["lineage_layouts"]),
+        "layout_2000_nodes_le_2s": None if args.no_lineage else any(r["nodes"] >= 2000 and float(r["layout_ms"].split(":")[0]) <= 2000 for r in b["lineage_layouts"]),
         "scroll_ge_50fps": b["runs_scroll"]["fps"] >= 50,
         "heap_le_300MB": b["js_heap_used_mb"] <= 300,
     }
@@ -530,6 +544,7 @@ def main():
     ap.add_argument("export", type=Path)
     ap.add_argument("--evidence", type=Path, required=True)
     ap.add_argument("--label", default="real")
+    ap.add_argument("--no-lineage", action="store_true", help="perf: skip the synthetic lineage layout budget")
     args = ap.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     for f in APP_FILES:

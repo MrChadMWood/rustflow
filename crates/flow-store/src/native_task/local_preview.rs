@@ -535,8 +535,10 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
+        // Joins and cutoffs share only a fresh unconfigured object graph.
         if objects.as_ref().is_some_and(|plan| {
-            control || deadlines || (configured.is_some() && !plan.supports_placement())
+            ((control || deadlines) && (plan.linked || configured.is_some()))
+                || (configured.is_some() && !plan.supports_placement())
         }) {
             return Err(CommandError::Format);
         }

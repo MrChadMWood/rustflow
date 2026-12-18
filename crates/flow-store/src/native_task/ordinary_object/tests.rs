@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, sync::mpsc, thread, time::Instant};
 
 mod checkpoint_reentry;
 mod process_loss;
+mod schedule;
 
 #[test]
 fn checkpoint_admission_pins_rollback_and_reentry_keep_exact_object_authority() {
