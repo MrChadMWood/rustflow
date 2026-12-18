@@ -211,7 +211,8 @@ including configured placement replacement with the current `expected_revision`.
 It is a scalar run/resume route: the DAG cannot use `all_done`, `RetrySafe`,
 object codecs, or an artifact store. PostgreSQL also refuses classified retry;
 configured scalar placement keeps its existing deadline and retry limits.
-Checkpoint DAGs cannot use repair, linked rerun, or restore.
+Checkpoint DAGs cannot use repair or linked rerun; restore follows the
+[checkpoint recovery route](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
 
 ### Pass an ordinary JSON result by name
 

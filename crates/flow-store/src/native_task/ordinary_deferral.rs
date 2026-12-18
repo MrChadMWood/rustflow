@@ -500,16 +500,21 @@ pub(super) fn read(
         }
         return Ok(None);
     };
+    // The writer stays attributed to the recorded incarnation that admitted
+    // it. After a deliberate restore activation that is an earlier one, and
+    // its fence is history only: a later claim or replay under it is stale.
     let writer = Fence {
         invocation: id.clone(),
-        deployment: deployment.clone(),
+        deployment: Deployment {
+            namespace: deployment.namespace.clone(),
+            incarnation: incarnation.ok_or(CommandError::Format)?,
+        },
         epoch: 1,
         attempt: attempt.ok_or(CommandError::Format)?,
         worker_incarnation: worker.ok_or(CommandError::Format)?,
     };
     let checkpoint = checkpoint.ok_or(CommandError::Format)?;
     if ordinary_writer != Some(true)
-        || incarnation.as_deref() != Some(deployment.incarnation.as_str())
         || !valid_fence(&writer)
         || at <= 0
         || lease.is_none_or(|lease| lease <= at)
@@ -541,7 +546,11 @@ pub(super) fn read(
         let matches: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM attempt a JOIN worker w ON w.incarnation = a.worker
                 WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,?4)
-                  AND a.state = ?5 AND a.deployment = ?6 AND w.deployment = a.deployment
+                  AND a.state = ?5 AND w.deployment = a.deployment
+                  -- A live continuation belongs to the current incarnation; an
+                  -- ended or held one may predate a restore activation.
+                  AND (a.deployment = ?6 OR (?5 <> 'dispatch' AND EXISTS (
+                       SELECT 1 FROM deployment_history h WHERE h.incarnation = a.deployment)))
                    AND a.dispatch_gate IS NULL
                    AND (a.placement_revision IS NOT NULL) = ?7)",
             params![
@@ -566,7 +575,7 @@ pub(super) fn read(
         true,
     )?;
     let object_checkpoint = predecessors::object_graph(tx)?;
-    validate_attempt_placement(tx, deployment, stored, object_checkpoint)?;
+    validate_attempt_placement(tx, stored, object_checkpoint)?;
     let next_wake = if stored.state == "ready" {
         Some(if stored.epoch == 1 {
             eligible_at_ms
@@ -595,7 +604,6 @@ pub(super) fn read(
 /// checkpoint writer, even after those worker incarnations leave the cohort.
 fn validate_attempt_placement(
     tx: &Connection,
-    deployment: &Deployment,
     stored: &StoredInvocation,
     object_checkpoint: bool,
 ) -> Result<()> {
@@ -605,16 +613,12 @@ fn validate_attempt_placement(
             "SELECT a.placement_revision, a.worker, w.logical_id, p.snapshot
              FROM attempt a JOIN worker w ON w.incarnation = a.worker
              JOIN placement_policy p ON p.revision = a.placement_revision
+             JOIN deployment_history h ON h.incarnation = a.deployment
              WHERE (a.run,a.revision,a.task) = (?1,?2,?3)
-               AND a.deployment = ?4 AND w.deployment = a.deployment AND a.dispatch_gate IS NULL
+               AND w.deployment = a.deployment AND a.dispatch_gate IS NULL
              ORDER BY a.epoch LIMIT 4",
         )?;
-        let mut rows = stmt.query(params![
-            id.run,
-            id.revision,
-            id.task,
-            deployment.incarnation
-        ])?;
+        let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
         let mut previous = 0;
         for _ in 0..stored.epoch {
             let row = rows.next()?.ok_or(CommandError::Format)?;

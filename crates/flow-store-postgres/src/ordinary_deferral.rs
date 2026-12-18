@@ -263,17 +263,25 @@ pub(super) fn wake(
     Ok(read(tx, deployment, &invocation)?.map(|r| r.reentry_at.unwrap_or(r.ack.eligible_at_ms)))
 }
 
-pub(super) fn require_continued(
+/// A retained checkpoint root is either settled after its accepted
+/// continuation (`false`) or still waiting with no live continuation
+/// (`true`): none was dispatched, or a retry-safe root's lost continuation
+/// expired and its re-entry is not yet dispatched. Live, held and cancelled
+/// roots are neither.
+pub(super) fn retained_cut(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
-    validate(
-        invocation.epoch == 2
-            && invocation.state == "complete"
-            && read(tx, deployment, &invocation)?.is_some(),
-    )
+    let waiting = match (invocation.epoch, invocation.state.as_str()) {
+        (epoch, "complete") if (2..=MAX_REENTRY_EPOCH).contains(&epoch) => false,
+        (1, "deferral_waiting") => true,
+        (_, "ready") if reentry_ready(&invocation) => true,
+        _ => return Err(Error::Invariant),
+    };
+    validate(read(tx, deployment, &invocation)?.is_some())?;
+    Ok(waiting)
 }
 
 #[cfg(all(unix, feature = "unix-control"))]
@@ -445,9 +453,12 @@ fn read(
         };
         let deadline: i64 = attempt.try_get(4)?;
         let policy: Option<i64> = attempt.try_get(8)?;
+        // A live continuation belongs to the current incarnation. Ended and
+        // held attempts stay attributed to the recorded incarnation whose
+        // worker they were admitted under, including one before a restore.
         if Some(attempt.try_get::<_, &str>(1)?) != state
             || attempt.try_get::<_, i64>(2)? != index as i64 + 1
-            || attempt.try_get::<_, &str>(5)? != deployment.incarnation
+            || (state == Some("active") && attempt.try_get::<_, &str>(5)? != deployment.incarnation)
             || !valid_key(attempt.try_get(0)?)
             || !valid_key(attempt.try_get(3)?)
             || !attempt.try_get::<_, bool>(6)?
@@ -514,9 +525,14 @@ fn read(
     }
     Ok(Some(Retained {
         ack: DeferredOrdinary {
+            // The writer fence is history under its admitting incarnation:
+            // a replay or claim under it after a restore activation is stale.
             writer: Fence {
                 invocation: id.clone(),
-                deployment: deployment.clone(),
+                deployment: Deployment {
+                    namespace: deployment.namespace.clone(),
+                    incarnation: first.try_get(5)?,
+                },
                 epoch: 1,
                 attempt,
                 worker_incarnation: first.try_get(3)?,

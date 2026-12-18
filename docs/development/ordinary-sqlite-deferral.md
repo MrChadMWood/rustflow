@@ -31,10 +31,13 @@ trigger rules, loss-policy opt-ins and linked rerun. Configured SQLite placement
 has the narrower [replacement contract](../runbooks/ordinary-resume.md#resume-an-authored-checkpoint).
 `flow cancel poll --db poll.sqlite` cancels a waiting continuation without
 rewriting its ended attempt; cancellation during a dispatch follows the ordinary
-hold path. [Passive recovery](../runbooks/ordinary-recovery.md#passive-copy-of-a-settled-scalar-checkpoint)
-checks the original closed prefix and continuation receipt in the native read
-snapshot. It gives the inactive copy a fresh incarnation without rewriting
-either attempt or its placement revision. Reopening the original database
+hold path. [Recovery](../runbooks/ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
+checks the original closed prefix, and the continuation receipt of a settled
+cut, in the native read snapshot. A waiting cut qualifies too. Recovery gives
+the inactive copy a fresh incarnation without rewriting either attempt or its
+placement revision. Activation without an absolute cutoff leaves the ended
+writer attributed to its admitting incarnation; the continuation is a fresh
+attempt of a worker registered under the new one. Reopening the original database
 after runner exit is ordinary resume.
 
 ## Native boundary
@@ -95,8 +98,20 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
   `retry_safe` and `expired`.
 - PostgreSQL scalar roots use `invocation_checkpoint_placement_v3`, which
   admits `retry_safe` on `checkpoint_v1` roots, up to epoch 4, and the ready
-  state only at epochs 2–3 with no cutoff. `require_continued` still accepts
-  only an epoch-two history, so a re-entered history is not restorable.
+  state only at epochs 2–3 with no cutoff.
+- Restore: both checkpoint-history readers accept a scalar re-entered
+  history, settled (accepted at epoch 2–4 after expired continuations) or
+  waiting (ready at epoch 2–3 with every continuation expired). Expired
+  attempts are accepted only on the retry-safe checkpoint root, under any
+  recorded incarnation; the deferral reader still checks the closed prefix
+  and lease order. SQLite activation leaves a waiting re-entry ready instead
+  of holding it, and the re-entry is claimed afresh under the new
+  incarnation. PostgreSQL recovery admits `retry_safe` only on the
+  checkpoint root (`has_ordinary_loss_recovery`). Configured object-input
+  checkpoints still have no passive-copy route.
+  `reentered_checkpoint_histories_restore_and_activate` (SQLite) and the
+  ignored `reentered_checkpoint_cuts_restore_and_activate` (PostgreSQL)
+  cover both cuts.
 
 `crates/flow-store/tests/ordinary_checkpoint_reentry.rs`, the
 `ordinary_object::tests::checkpoint_reentry` unit test, and the ignored
@@ -119,13 +134,21 @@ artifacts and linked rerun are outside this PostgreSQL route. Absolute cutoffs a
 the unconfigured path. Use one or two local workers.
 The existing PostgreSQL worker checkpoint pins a versioned S3 object for
 RetrySafe replacement and does not participate in cooperative deferral.
-Passive restore of a settled authored checkpoint stages the operator's offline
-load with a new inactive identity while keeping the original admissions.
+Restore of a settled or waiting authored checkpoint stages the operator's
+offline load with a new inactive identity while keeping the original
+admissions. Without an absolute cutoff it can then be activated; the reader
+attributes each attempt to its worker's recorded incarnation and requires a
+live continuation to belong to the current one.
 
 The bounded acceptance owner locks the active deployment, placement head,
 invocation and active attempt, then samples the database clock. It commits the
 closed epoch-one fence, immutable checkpoint bytes and digest, database-clock
-eligibility, and the waiting state together. After either the record or the
+eligibility, and the waiting state together. If the reply to that commit is
+lost, the writer abandons the exchange only after one exchange budget (one
+seventh of the lease, 5 s for the stock 35 s lease) and then reads its exact
+deferral back. That run ends about one budget later, so a short checkpoint
+delay may already be due when it reports. The installed journey bounds this
+detection time. After either the record or the
 ended attempt is visible, neither ordinary discovery nor ordinary claim can
 offer a cold dispatch. The bounded continuation claim verifies both witnesses,
 the exact authored root, original cutoff and due time under native locks.
