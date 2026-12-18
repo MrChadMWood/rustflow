@@ -460,8 +460,9 @@ restoration. Stopped inspection reads only the stored descriptor and receipt
 metadata, without the package or CAS. PostgreSQL placed JSON byte
 restoration does not restore the database.
 
-For a configured SQLite Python DAG, one scalar-returning consumer of a
-packaged custom-codec object can declare `deferral="checkpoint_v1"`. Add a
+For a configured Python DAG on SQLite, or on dedicated PostgreSQL with a
+local artifact root, one scalar-returning consumer of a packaged
+custom-codec object can declare `deferral="checkpoint_v1"`. Add a
 required keyword-only `checkpoint` parameter alongside its bound inputs, for
 example `def consume(value, *, checkpoint)`. The first segment receives
 `None`, uses the decoded input, and can return

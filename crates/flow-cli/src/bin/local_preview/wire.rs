@@ -1041,7 +1041,9 @@ impl Plan {
             Some(OrdinaryExecution::Postgres) => self.tasks.iter().all(|task| task.retry.is_none()),
             None => false,
         };
-        let managed = matches!(ordinary, Some(OrdinaryExecution::Sqlite))
+        // A placed consumer of a custom-codec object, on SQLite or PostgreSQL
+        // (local CAS only: configured S3 graphs exclude object checkpoints).
+        let managed = ordinary.is_some()
             && self.placement.is_some()
             && self.artifacts
             && root.output_codec.is_none()
@@ -1073,10 +1075,10 @@ impl Plan {
     }
 
     /// `loss_policy` on the deferral root permits only re-entry from its
-    /// committed checkpoint after a lost continuation: SQLite (an
-    /// unconfigured or placed scalar root, or a placed custom-object
-    /// consumer) or PostgreSQL, with no classified retry or deadline. No
-    /// other task in the plan may declare it.
+    /// committed checkpoint after a lost continuation: an unconfigured or
+    /// placed scalar root, or a placed custom-object consumer, on SQLite or
+    /// PostgreSQL, with no classified retry or deadline. No other task in
+    /// the plan may declare it.
     fn checkpoint_reentry(&self, ordinary: Option<OrdinaryExecution>) -> bool {
         let mut opted_in = self.tasks.iter().filter(|task| task.loss_policy.is_some());
         let (Some(root), None) = (opted_in.next(), opted_in.next()) else {
@@ -1087,8 +1089,7 @@ impl Plan {
             && root.deadline_at_ms.is_none()
             && match ordinary {
                 // Unconfigured SQLite records the scalar root with the plan.
-                Some(OrdinaryExecution::Sqlite) => self.placement.is_some() || !self.artifacts,
-                Some(OrdinaryExecution::Postgres) => !self.artifacts,
+                Some(_) => self.placement.is_some() || !self.artifacts,
                 None => false,
             }
     }
@@ -2957,7 +2958,7 @@ mod tests {
     }
 
     #[test]
-    fn object_checkpoint_wire_requires_a_placed_sqlite_custom_input() {
+    fn object_checkpoint_wire_requires_a_placed_custom_input() {
         let mut plan = serde_json::json!({
             "version": 1, "source": "...", "artifacts": true,
             "codec_origins": [["pkg.codec", blob_digest(b"origin")]],
@@ -2972,14 +2973,23 @@ mod tests {
         let bytes = |plan: &serde_json::Value| serde_json::to_vec(plan).unwrap();
         let frame = bytes(&plan);
         assert!(Plan::read_ordinary_sqlite(&frame[..]).is_ok());
-        assert!(Plan::read_ordinary_postgres(&frame[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&frame[..]).is_ok());
         assert!(Plan::read_linked(&frame[..]).is_err());
+        // A JSON (not custom) input is not an object checkpoint on either store.
+        let mut json = plan.clone();
+        json["tasks"][0]["output_codec"] =
+            serde_json::json!({"id": "json", "version": 1, "max_bytes": 1024});
+        json.as_object_mut().unwrap().remove("codec_origins");
+        assert!(Plan::read_ordinary_sqlite(&bytes(&json)[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&bytes(&json)[..]).is_err());
         plan["tasks"][1]["retry"] = serde_json::json!({"delay_ms": 10});
         assert!(Plan::read_ordinary_sqlite(&bytes(&plan)[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&bytes(&plan)[..]).is_err());
         plan["tasks"][1].as_object_mut().unwrap().remove("retry");
         plan.as_object_mut().unwrap().remove("placement");
         plan.as_object_mut().unwrap().remove("codec_origins");
         assert!(Plan::read_ordinary_sqlite(&bytes(&plan)[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&bytes(&plan)[..]).is_err());
         let reply = br#"{"version":1,"status":"deferred","delay_ms":100,"checkpoint_hex":"7b7d"}"#;
         assert!(parse_reply(reply).is_err());
         assert_eq!(
@@ -3010,13 +3020,15 @@ mod tests {
         });
         let bytes = |plan: &serde_json::Value| serde_json::to_vec(plan).unwrap();
         assert!(Plan::read_ordinary_sqlite(&bytes(&object)[..]).is_ok());
-        assert!(Plan::read_ordinary_postgres(&bytes(&object)[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&bytes(&object)[..]).is_ok());
         let mut producer = object.clone();
         producer["tasks"][0]["loss_policy"] = serde_json::json!("retry_safe");
         assert!(Plan::read_ordinary_sqlite(&bytes(&producer)[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&bytes(&producer)[..]).is_err());
         let mut unplaced = object.clone();
         unplaced.as_object_mut().unwrap().remove("placement");
         assert!(Plan::read_ordinary_sqlite(&bytes(&unplaced)[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&bytes(&unplaced)[..]).is_err());
 
         let scalar = serde_json::json!({
             "version": 1, "source": "...",

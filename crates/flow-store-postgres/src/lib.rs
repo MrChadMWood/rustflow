@@ -579,7 +579,7 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'ordinary_retry_max', 'ordinary_retry_exponential', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
                AND 6 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_placement_v3') AND contype = 'c' AND convalidated)",
+                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_placement_v4') AND contype = 'c' AND convalidated)",
             &[],
         )?
         .get(0);

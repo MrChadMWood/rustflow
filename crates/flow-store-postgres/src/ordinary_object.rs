@@ -4,7 +4,9 @@ use super::*;
 use flow_model::{
     identity::blob_digest,
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
-    preview_submission::{PreviewSubmission, TerminalRules, validate_preview_plan},
+    preview_submission::{
+        PreviewSubmission, TerminalRules, validate_checkpoint_preview_plan, validate_preview_plan,
+    },
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::OrdinaryInputBindings;
@@ -303,6 +305,8 @@ pub(super) struct ObjectPlanPins<'a, 'plan> {
     digest: String,
     bytes: Vec<u8>,
     storage: Storage,
+    /// The placed object-input checkpoint consumer, if the graph has one.
+    checkpoint: Option<&'a InvocationId>,
 }
 
 static NO_RULES: TerminalRules = TerminalRules::new();
@@ -376,6 +380,42 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         )
     }
 
+    /// A placed local-CAS graph whose scalar-output consumer of managed
+    /// objects is the authored checkpoint root. Its `RetrySafe` declaration
+    /// authorizes only re-entry from the committed checkpoint.
+    pub(super) fn placed_local_checkpoint(
+        deployment: &'a Deployment,
+        tasks: &'a [PreviewSubmission<'plan>],
+        objects: &ObjectPlan,
+        storage: ManagedObjectStorage,
+        root: &'a InvocationId,
+    ) -> Result<Self, Error> {
+        validate(storage == ManagedObjectStorage::LocalCas)?;
+        let (digest, bytes) = validate_request(
+            deployment,
+            tasks,
+            objects,
+            &NO_DEADLINES,
+            Storage::LocalCas,
+            PlanRoute::Placed,
+            Some(root),
+        )?;
+        Ok(Self {
+            deployment,
+            tasks,
+            deadlines: &NO_DEADLINES,
+            rules: &NO_RULES,
+            digest,
+            bytes,
+            storage: Storage::LocalCas,
+            checkpoint: Some(root),
+        })
+    }
+
+    pub(super) fn checkpoint_root(&self) -> Option<&'a InvocationId> {
+        self.checkpoint
+    }
+
     /// Validate a placed local graph before a dedicated database exists.
     pub(super) fn validate_placed_local(
         tasks: &[PreviewSubmission<'_>],
@@ -392,6 +432,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             &NO_DEADLINES,
             Storage::LocalCas,
             PlanRoute::Placed,
+            None,
         )
         .map(drop)
     }
@@ -438,7 +479,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         route: PlanRoute,
     ) -> Result<Self, Error> {
         let (digest, bytes) =
-            validate_request(deployment, tasks, objects, deadlines, storage, route)?;
+            validate_request(deployment, tasks, objects, deadlines, storage, route, None)?;
         Ok(Self {
             deployment,
             tasks,
@@ -447,6 +488,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             digest,
             bytes,
             storage,
+            checkpoint: None,
         })
     }
 
@@ -523,6 +565,9 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         bindings: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), Error> {
         local_preview::insert_plan_with(tx, self.tasks, bindings, |task| match task.retry {
+            _ if self.checkpoint == Some(&task.invocation.id) => {
+                placement::CompletionPin::PreviewDeferral(None)
+            }
             Some(retry) => placement::CompletionPin::PreviewRetry(Some(retry)),
             None => placement::CompletionPin::PreviewCutoff(
                 self.deadlines.get(&task.invocation.id.task).copied(),
@@ -547,8 +592,31 @@ fn validate_request(
     deadlines: &BTreeMap<String, i64>,
     storage: Storage,
     route: PlanRoute,
+    checkpoint: Option<&InvocationId>,
 ) -> Result<(String, Vec<u8>), Error> {
-    validate_preview_plan(tasks)?;
+    match checkpoint {
+        None => validate_preview_plan(tasks)?,
+        Some(root) => {
+            validate_checkpoint_preview_plan(tasks, root)?;
+            // The placed local-CAS consumer of managed objects: a scalar
+            // output, no classified retry or cutoff, and at least one
+            // predecessor that hands it a managed object.
+            validate(
+                storage == Storage::LocalCas
+                    && route == PlanRoute::Placed
+                    && deadlines.is_empty()
+                    && !objects.outputs.contains_key(&root.task)
+                    && tasks.iter().any(|task| {
+                        task.invocation.id == *root
+                            && task.retry.is_none()
+                            && task
+                                .predecessors
+                                .iter()
+                                .any(|name| objects.outputs.contains_key(name))
+                    }),
+            )?;
+        }
+    }
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
     // Linked local routes keep built-in JSON. A fresh local graph, configured
     // (shared or owned) or not, also accepts trusted pickle and packaged
@@ -779,12 +847,27 @@ impl RetainedPlan {
         }
     }
 
+    /// `checkpoint` is the loss policy of the placed object-input checkpoint
+    /// root: its first segment, continuation and (under `RetrySafe`) two
+    /// re-entries from the same committed checkpoint.
     pub(super) fn valid_attempt_history(
         &self,
         placed: bool,
         retry: Option<RetryPolicy>,
         epoch: i64,
+        checkpoint: Option<LossPolicy>,
     ) -> bool {
+        if let Some(policy) = checkpoint {
+            return self.local_cas()
+                && placed
+                && retry.is_none()
+                && epoch
+                    <= if policy == LossPolicy::RetrySafe {
+                        4
+                    } else {
+                        2
+                    };
+        }
         match retry {
             Some(policy) => {
                 self.allows_retry(placed)
@@ -866,7 +949,15 @@ impl RetainedPlan {
                     && placement::read_head_state(tx)?
                         .preview_revision()?
                         .is_some())
-            || !self.valid_attempt_history(locked.placement.is_some(), locked.retry, locked.epoch)
+            || !self.valid_attempt_history(
+                locked.placement.is_some(),
+                locked.retry,
+                locked.epoch,
+                locked
+                    .checkpoint_v1
+                    .then_some(locked.invocation.loss_policy),
+            )
+            || (locked.invocation.loss_policy == LossPolicy::RetrySafe && !locked.checkpoint_v1)
             || (self.runner_managed()
                 && locked.deadline_at_ms.is_some()
                 && locked.placement.is_some())
@@ -1047,7 +1138,8 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::SharedS3,
-                PlanRoute::Ordinary
+                PlanRoute::Ordinary,
+                None
             )
             .is_ok()
         );
@@ -1070,6 +1162,7 @@ mod tests {
                 &BTreeMap::new(),
                 Storage::LocalCas,
                 PlanRoute::Ordinary,
+                None
             )
             .is_ok()
         );
@@ -1083,6 +1176,7 @@ mod tests {
                 &exact,
                 Storage::LocalCas,
                 PlanRoute::Ordinary,
+                None
             )
             .is_ok()
         );
@@ -1094,6 +1188,7 @@ mod tests {
                 &exact,
                 Storage::LocalCas,
                 PlanRoute::Placed,
+                None
             )
             .is_err()
         );
@@ -1108,7 +1203,8 @@ mod tests {
                     &objects,
                     &invalid,
                     Storage::SharedS3,
-                    PlanRoute::Ordinary
+                    PlanRoute::Ordinary,
+                    None
                 ),
                 Err(Error::Rejected(Rejection::Invalid))
             ));
@@ -1121,7 +1217,8 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::SharedS3,
-                PlanRoute::Ordinary
+                PlanRoute::Ordinary,
+                None
             ),
             Err(Error::Rejected(Rejection::Invalid))
         ));

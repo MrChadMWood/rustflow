@@ -282,6 +282,78 @@ impl PostgresTasks {
         )
     }
 
+    /// Read the exact bound local-CAS object graph whose scalar-output
+    /// consumer is the authored checkpoint root, and its task cut for CAS
+    /// preflight of the retained object inputs.
+    #[doc(hidden)]
+    pub fn verify_local_object_checkpoint_placement(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: i64,
+        objects: &ObjectPlan,
+        consumer: &InvocationId,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        let pins = ObjectPlanPins::placed_local_checkpoint(
+            &self.deployment,
+            tasks,
+            objects,
+            self.object_storage,
+            consumer,
+        )?;
+        let bindings = encode_bindings(tasks, bindings)?;
+        self.inspect_preview(|tx| {
+            let head = placement::read_head_state(tx)?;
+            check_route(tx, &head, Some(expected), true, false)?;
+            if ordinary_deferral::root(tx)?.as_ref() != Some(consumer) {
+                return Err(Rejection::Conflict.into());
+            }
+            verify_replacement(tx, &self.deployment, tasks, &bindings, Some(&pins))
+        })
+    }
+
+    /// Install a bound local-CAS object graph whose scalar-output consumer of
+    /// a custom-codec object is the authored checkpoint root, or replace only
+    /// the policy for the exact task cut the caller's byte preflight checked.
+    #[doc(hidden)]
+    pub fn configure_local_object_checkpoint_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<(i64, &[TaskSnapshot])>,
+        snapshot: &PolicySnapshot,
+        inputs: (&ObjectPlan, &OrdinaryInputBindings, &InvocationId),
+    ) -> Result<(i64, BTreeMap<String, String>), Error> {
+        let (objects, by_task, consumer) = inputs;
+        let args = by_task.get(&consumer.task).ok_or(Rejection::Invalid)?;
+        validate(
+            !args.contains_key("checkpoint")
+                && args.values().any(|key| {
+                    objects.outputs.get(key).is_some_and(|codec| {
+                        codec.id == flow_model::ordinary_object::CodecId::Custom
+                    })
+                }),
+        )?;
+        let pins = ObjectPlanPins::placed_local_checkpoint(
+            &self.deployment,
+            tasks,
+            objects,
+            self.object_storage,
+            consumer,
+        )?;
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected.map(|(revision, _)| revision),
+            snapshot,
+            PlacedGraph::Json(PlacedJson {
+                pins,
+                checked_cut: expected.map(|(_, cut)| cut),
+                inputs: Some(by_task),
+            }),
+        )
+    }
+
     /// Install or replace the policy of an exact stock named JSON graph.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
@@ -315,8 +387,9 @@ impl PostgresTasks {
             PlacedGraph::Json(json) | PlacedGraph::Owned(_, Some(json)) => Some(json),
             _ => None,
         };
-        let checkpoint = match graph {
-            PlacedGraph::Scalar(checkpoint) => checkpoint,
+        let checkpoint = match &graph {
+            PlacedGraph::Scalar(checkpoint) => *checkpoint,
+            PlacedGraph::Json(json) => json.pins.checkpoint_root(),
             _ => None,
         };
         #[cfg(target_os = "linux")]

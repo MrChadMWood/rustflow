@@ -32,6 +32,42 @@ fn root_invocation(invocation: &flow_model::native_task::Invocation) -> bool {
             || invocation.output_contract == output_contract())
 }
 
+/// Whether the root is the placed scalar-output consumer of a retained
+/// local-CAS managed-object graph (`true`), or a scalar root with no object
+/// plan (`false`). Any other shape is not a checkpoint root.
+fn object_root(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+    head: Option<i64>,
+) -> Result<bool, Error> {
+    let pins = &invocation.invocation;
+    let Some(plan) = ordinary_object::read(tx, deployment)? else {
+        validate(
+            root_invocation(pins)
+                && pins.output_contract == output_contract()
+                && invocation.predecessors.is_empty(),
+        )
+        .map_err(|_| Error::Invariant)?;
+        return Ok(false);
+    };
+    // The object plan's own reader checks the pins, placement and the
+    // bounded checkpoint attempt history.
+    if !plan.local_cas()
+        || head.is_none()
+        || plan.codec(tx, invocation)?.is_some()
+        || !pins.is_valid()
+        || invocation.predecessors.is_empty()
+        || !invocation
+            .predecessors
+            .iter()
+            .any(|name| plan.objects.outputs.contains_key(name))
+    {
+        return Err(Error::Invariant);
+    }
+    Ok(true)
+}
+
 /// Loss policy applied when the root's dispatched attempt expires. A first
 /// segment has no committed checkpoint and the last permitted epoch has no
 /// further re-entry, so both stay held.
@@ -366,30 +402,30 @@ fn read(
     let head = placement::read_head_state(tx)?.preview_revision()?;
     if deployment.namespace != NAMESPACE
         || !invocation.ordinary
-        || !root_invocation(&invocation.invocation)
         || (invocation.invocation.loss_policy == LossPolicy::RetrySafe
             && invocation.deadline_at_ms.is_some())
-        || invocation.invocation.output_contract != output_contract()
-        || !invocation.predecessors.is_empty()
         || invocation.retry.is_some()
         || invocation.placement.is_some() != head.is_some()
         || (head.is_some() && invocation.deadline_at_ms.is_some())
         || !local_preview::has_marker(tx)?
         || local_preview::has_link(tx)?
-        || ordinary_object::exists(tx)?
         || !write_scope::matches_declaration(tx, id, None)?
         || worker_checkpoint::has_pin(tx, id)?
     {
         return Err(Error::Invariant);
     }
+    // Object inputs are the producers' immutable accepted receipts: the
+    // continuation's claim reads the same exact commits as the first segment.
+    // A managed-object graph pins its input bindings; a scalar root has none.
+    let objects = object_root(tx, deployment, invocation, head)?;
     if tx
         .query_opt(
             "SELECT 1 FROM flow_native_v1.local_preview_v1 p
              JOIN flow_native_v1.deployment d USING (singleton, incarnation)
-             WHERE singleton AND NOT linked AND NOT ordinary_inputs_sealed AND
+             WHERE singleton AND NOT linked AND ordinary_inputs_sealed = $2 AND
                (incarnation=$1 OR (NOT d.active AND EXISTS (
                   SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id=$1)))",
-            &[&deployment.incarnation],
+            &[&deployment.incarnation, &objects],
         )?
         .is_none()
     {

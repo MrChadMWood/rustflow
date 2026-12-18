@@ -24,14 +24,16 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                                          WHEN $6 IS NULL THEN i.output_contract IN ($1, $5)
                                          ELSE i.output_contract = $6 END
         AND (NOT i.retry_safe OR (
-            $8::boolean AND i.output_contract = $1 AND i.deadline_at_ms IS NULL
-            AND i.ordinary_retry_delay_ms IS NULL
+            i.deadline_at_ms IS NULL AND i.ordinary_retry_delay_ms IS NULL
             AND NOT i.named_only AND i.named_returns IS NULL
             -- A checkpoint root's deferred first epoch and expired
-            -- continuations are validated with its retained checkpoint.
-            AND (i.checkpoint_v1 OR (SELECT count(*) FROM flow_native_v1.attempt p
-                 WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
-                   AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0))))
+            -- continuations are validated with its retained checkpoint,
+            -- including the placed consumer of a managed-object graph.
+            AND (($8::boolean AND i.output_contract = $1
+                  AND (i.checkpoint_v1 OR (SELECT count(*) FROM flow_native_v1.attempt p
+                       WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
+                         AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0)))
+                 OR (i.checkpoint_v1 AND $4::bigint IS NOT NULL AND i.output_contract = $6))))
         -- A declared once-only task is ungated, Hold, unplaced, without
         -- retry, cutoff or checkpoint, and declares only complete asset scopes.
         AND CASE WHEN i.once_only THEN

@@ -108,9 +108,19 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
   not declared idempotent. It stays held for an operator on every route.
   Users who want a first-segment restart declare a separate RetrySafe task
   before the checkpoint task instead.
-- PostgreSQL scalar roots use `invocation_checkpoint_placement_v3`, which
-  admits `retry_safe` on `checkpoint_v1` roots, up to epoch 4, and the ready
-  state only at epochs 2–3 with no cutoff.
+- PostgreSQL uses `invocation_checkpoint_placement_v4`, which admits
+  `retry_safe` on `checkpoint_v1` roots, up to epoch 4, and the ready state
+  only at epochs 2–3 with no cutoff. A root with predecessors must be placed:
+  that is the configured local-CAS object consumer. Its object plan pins the
+  consumer as the checkpoint root (`ObjectPlanPins::placed_local_checkpoint`):
+  a scalar-output consumer with at least one custom-codec input, no retry or
+  deadline, under a configured local artifact root (not S3 or an owned
+  domain). `ordinary_deferral::object_root` revalidates the plan and its
+  pinned inputs before a deferral or continuation, and the continuation claim
+  reads the same immutable accepted predecessor receipts. The ignored
+  `configured_placement::object_checkpoint` tests in `local_preview_postgres`
+  cover Hold, epoch-3 re-entry with exact inputs, the stale epoch-2
+  completion, exact replay and the epoch-4 ceiling.
 - Restore: both checkpoint-history readers accept a scalar re-entered
   history, settled (accepted at epoch 2–4 after expired continuations) or
   waiting (ready at epoch 2–3 with every continuation expired). Expired
@@ -120,7 +130,9 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
   of holding it, and the re-entry is claimed afresh under the new
   incarnation. PostgreSQL recovery admits `retry_safe` only on the
   checkpoint root (`has_ordinary_loss_recovery`). Configured object-input
-  checkpoints still have no passive-copy route.
+  checkpoints still have no passive-copy route on either store: PostgreSQL
+  recovery status refuses a checkpoint graph with an object plan as an
+  unsupported format.
   `reentered_checkpoint_histories_restore_and_activate` (SQLite) and the
   ignored `reentered_checkpoint_cuts_restore_and_activate` (PostgreSQL)
   cover both cuts.
@@ -174,7 +186,7 @@ reopens through retained state, and lost live continuation authority follows
 the ordinary Hold path. A waiting cancellation preserves the ended fence.
 
 The PostgreSQL format requires `invocation_state_v4`,
-`invocation_absolute_cutoff_v2`, `invocation_checkpoint_placement_v3`,
+`invocation_absolute_cutoff_v2`, `invocation_checkpoint_placement_v4`,
 `attempt_state_v3`, the `checkpoint_v1` root pin and immutable
 `ordinary_deferral` evidence. Attach refuses the previous layout or a
 disabled deferral guard.
