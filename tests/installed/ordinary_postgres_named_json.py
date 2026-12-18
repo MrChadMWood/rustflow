@@ -341,7 +341,9 @@ def check_passive_linked_consumer(case, target, report, selected_blob, target_in
     faults = {
         "crossed": f"UPDATE flow_native_v1.preview_rerun_link SET plan = decode('{wrong_plan}', 'hex')",
         "bundle": "UPDATE flow_native_v1.acceptance SET bundle = decode('00', 'hex')",
-        "pending": drop_outcome + "DELETE FROM flow_native_v1.attempt; "
+        # Lifecycle instants reference attempts; drop them with the attempt.
+        "pending": drop_outcome + "DELETE FROM flow_native_v1.attempt_lifecycle; "
+                   "DELETE FROM flow_native_v1.attempt; "
                    "UPDATE flow_native_v1.invocation SET state = 'ready', epoch = 0",
         "held": drop_outcome + "UPDATE flow_native_v1.attempt SET state = 'held'; "
                 "UPDATE flow_native_v1.invocation SET state = 'held'",
