@@ -138,7 +138,13 @@ stale attempt or generation, a failed task or a hold with a recorded
 deliberate repeat is `ONCE_RECONCILE_DENIED` without a record. After
 `ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY` read `once-reconciliation` before
 acting. The SDK equivalents are `reconcile_once` (raising
-`OnceReconcileUnknown`) and `once_reconciliation_history`.
+`OnceReconcileUnknown`) and `once_reconciliation_history`. On PostgreSQL
+replace `"$DB"` with `--postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE"`
+(an owner-private socket, as for
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat));
+the `once-reconciliation` read then also takes `"$NAMESPACE" "$INCARNATION"`
+before the invocation, and `flow resume dag.py --postgres` continues the run.
+The SDK functions take a `PostgresRecoverySocket` in place of the path.
 
 **Deliberately retry it.** Record one deliberate repeat with
 `flow recovery repeat-once` (next sections), naming the derived replacement
@@ -160,16 +166,14 @@ cannot be reconciled or repeated: accepted outcomes are immutable.
 The admission belongs to the database. A new `flow run` against the same
 database is refused, but a different database is a separate deployment and
 does not see the hold. Keep one authoritative database per protected target.
-The declaration requires an unconfigured scalar SQLite `run`, `resume` or
-`rerun`, or an unconfigured scalar PostgreSQL `run` or `resume`. On
-PostgreSQL the admission, hold on loss, refusal of an automatic repeat and
-exact resume comparison behave as on SQLite. The native PostgreSQL store
-releases such a hold's exclusion without repeat and keeps its once guards;
-the installed
-[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat)
-command is not separately verified for these holds. `reconcile-once`, running a recorded `repeat-once`
-replacement on `flow resume`, and `flow rerun` are SQLite-only; on
-PostgreSQL a held once task stays held. Configured placement, managed outputs, artifacts,
+The declaration requires an unconfigured scalar `run`, `resume` or `rerun`
+on SQLite or dedicated Unix-socket PostgreSQL. On PostgreSQL the admission,
+hold on loss, refusal of an automatic repeat, exact resume comparison,
+`reconcile-once`, a recorded `repeat-once` replacement run by `flow resume
+--postgres` and adopted on success, a lost replacement's reconciliation,
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat),
+run-wide cancellation and `flow rerun --postgres` of unaffected tasks behave
+as on SQLite, with the same denial codes and records. Configured placement, managed outputs, artifacts,
 named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.

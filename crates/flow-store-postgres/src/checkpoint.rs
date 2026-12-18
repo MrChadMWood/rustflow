@@ -1140,6 +1140,14 @@ impl<'a> PreparedAcceptance<'a> {
                 )?;
         }
         end_attempt(tx, id, &attempt.id, "complete", "complete")?;
+        // A deliberate ordinary once replacement's success is also the
+        // original's accepted result, in this same transaction.
+        if id.run == preview_once::REPEAT_RUN
+            && completion.status == OutcomeStatus::Succeeded
+            && !preview_once::adopt(tx, deployment, &attempt.id, &completion.commit)?
+        {
+            return Err(Error::Invariant);
+        }
         Ok(Receipt {
             completion: completion.clone(),
         })

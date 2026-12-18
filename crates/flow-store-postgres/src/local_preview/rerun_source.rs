@@ -5,11 +5,13 @@ use flow_model::{
     ordinary_object::ObjectPlan,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_store::native_task::PreviewOnceScopes;
 use flow_store::native_task::{
     CommandError,
     local_preview::{PreviewRerun, PreviewRerunError, PreviewRetained, plan_preview_rerun},
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 impl PostgresTasks {
     /// Plan an explicit selection against the complete exact source DAG. This
@@ -52,6 +54,56 @@ impl PostgresTasks {
         include_upstream: bool,
         objects: Option<&ObjectPlan>,
     ) -> Result<PreviewRerun, Error> {
+        self.selection_inner(
+            tasks,
+            selected,
+            include_downstream,
+            include_upstream,
+            objects,
+            None,
+        )
+    }
+
+    /// Select from an exact unconfigured scalar plan with declared once-only
+    /// scopes, comparing every exact declaration. A selection that would
+    /// execute a once task again, directly or through expansion, is refused
+    /// before any target exists; unrelated tasks read its accepted value.
+    pub fn prepare_local_preview_once_selection(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
+        once: &PreviewOnceScopes,
+    ) -> Result<PreviewRerun, Error> {
+        validate_preview_plan(tasks)?;
+        local_preview::validate_once_plan(
+            &self.deployment,
+            tasks,
+            &BTreeMap::new(),
+            None,
+            &Default::default(),
+            once,
+        )?;
+        self.selection_inner(
+            tasks,
+            selected,
+            include_downstream,
+            include_upstream,
+            None,
+            Some(once),
+        )
+    }
+
+    fn selection_inner(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
+        objects: Option<&ObjectPlan>,
+        once: Option<&PreviewOnceScopes>,
+    ) -> Result<PreviewRerun, Error> {
         validate_preview_plan(tasks)?;
         let first = tasks[0].invocation;
 
@@ -87,13 +139,16 @@ impl PostgresTasks {
                 return Err(PreviewRerunError::Mismatch.into());
             }
             for task in tasks {
-                ordinary_retry::verify_preview_pins(
-                    tx,
-                    task.invocation,
-                    task.predecessors,
-                    task.retry,
-                    None,
-                )
+                match once.and_then(|once| once.get(&task.invocation.id.task)) {
+                    Some(writes) => local_preview::verify_once_pins(tx, task, writes),
+                    None => ordinary_retry::verify_preview_pins(
+                        tx,
+                        task.invocation,
+                        task.predecessors,
+                        task.retry,
+                        None,
+                    ),
+                }
                 .map_err(|error| match error {
                     Error::Rejected(Rejection::Stale | Rejection::Conflict) => {
                         PreviewRerunError::Mismatch.into()
@@ -120,6 +175,14 @@ impl PostgresTasks {
                     let row = tx.query_opt(LOOKUP, &[&commit])?.ok_or(Error::Invariant)?;
                     Ok(receipt(row, NAMESPACE).completion)
                 })?;
+            }
+            // Undeclared once tasks were refused by the exact pins above.
+            if let Some(task) = link
+                .tasks
+                .iter()
+                .find(|task| once.is_some_and(|once| once.contains_key(&task.name)))
+            {
+                return Err(PreviewRerunError::OnceOnly(task.name.clone()).into());
             }
             link.validate().map_err(PreviewRerunError::from)?;
             Ok(link)

@@ -398,6 +398,30 @@ pub(super) fn submit_bound_in(
     output_contract: Option<&str>,
     pin: Option<CompletionPin<'_>>,
 ) -> Result<bool, Error> {
+    // Only a recorded deliberate repeat submits an ordinary once replacement.
+    validate(invocation.id.run != preview_once::REPEAT_RUN)?;
+    submit_bound_any(
+        tx,
+        invocation,
+        placement,
+        predecessors,
+        writes,
+        output_contract,
+        pin,
+    )
+}
+
+/// `submit_bound_in` without the reserved-run check, for the derived
+/// replacement submitted with its deliberate repeat decision.
+pub(super) fn submit_bound_any(
+    tx: &mut impl TransactionSql,
+    invocation: &Invocation,
+    placement: Option<&[u8]>,
+    predecessors: &[String],
+    writes: Option<&flow_model::protected_admission::WriteSet>,
+    output_contract: Option<&str>,
+    pin: Option<CompletionPin<'_>>,
+) -> Result<bool, Error> {
     validate(
         materialization::is_late_pin(&invocation.output_contract)
             == matches!(&pin, Some(CompletionPin::LateReported)),

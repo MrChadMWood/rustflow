@@ -1,5 +1,8 @@
 SELECT r.run, r.revision, r.task, r.released, x.*, coalesce(a.succeeded, false) AS succeeded,
        (u.original_attempt IS NOT NULL OR du.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL) AS transferred,
+       EXISTS (SELECT 1 FROM flow_native_v1.once_reconciliation o
+               WHERE o.hold_generation = r.generation AND o.replacement_commit IS NOT NULL
+                 AND o.commit_id = a.commit_id) AS adopted,
        EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation k
                WHERE k.id = x.authority) AS authority_retained,
        (x.release_generation > r.generation

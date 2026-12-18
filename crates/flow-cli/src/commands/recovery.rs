@@ -122,11 +122,20 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
     }
     #[cfg(target_os = "linux")]
     if action == "once-reconciliation" {
-        let [db, run, revision, task] = rest else {
+        let (connection, rest) = connection(rest)?;
+        let [run, revision, task] = rest else {
             return Err(INVALID);
         };
         let id = protected_resolution::invocation(run, revision, task)?;
-        return protected_resolution::once_reconciliation_history(Path::new(db), &id).map(output);
+        return match connection {
+            Connection::Sqlite(path) => {
+                protected_resolution::once_reconciliation_history(path, &id)
+            }
+            Connection::Postgres(socket, deployment) => {
+                protected_resolution::postgres_once_reconciliation_history(&socket, deployment, &id)
+            }
+        }
+        .map(output);
     }
     if action == "repeat-once" {
         #[cfg(target_os = "linux")]

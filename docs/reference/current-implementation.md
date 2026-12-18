@@ -38,9 +38,13 @@ covers branching and tolerant joins, retry with a fixed delay and an
 exponential three-attempt budget, failure, held and `retry_safe` loss, repaired
 rerun, task and run-wide cancellation with a refused late completion, JSON,
 trusted pickle and packaged custom codec objects without placement, placed
-pickle, named JSON, placement, materialization and declared once-only scopes.
-These routes record identical outcomes on both stores; no compared route has
-an intended difference.
+pickle, named JSON, placement, materialization and declared once-only scopes,
+including their manual resolution: `reconcile-once`, a recorded `repeat-once`
+replacement run on resume and adopted on success, a lost replacement's
+reconciliation, `release-without-repeat`, run-wide cancellation after a
+recorded repeat, and `flow rerun` of unaffected tasks with once selections
+refused. These routes record identical outcomes on both stores; no compared
+route has an intended difference.
 
 On both stores a lost body or a refused late completion leaves the fence to
 lease expiry while queued independent work continues, and the run reports.
@@ -52,7 +56,7 @@ These remain outside the compared routes:
 
 | Area | SQLite | Dedicated PostgreSQL |
 | --- | --- | --- |
-| Once-only resolution | `reconcile-once`, a recorded `repeat-once` replacement run by `flow resume`, and `flow rerun` of unaffected tasks. [Scheduled ordinary roots](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root) also declare once scopes per occurrence. | A held once task stays held. The native store releases exclusion without repeat and keeps the once guards; reconciliation, replacement runs and rerun are not implemented. |
+| Scheduled once scopes | [Scheduled ordinary roots](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root) declare once scopes per occurrence. | Refused; ordinary once scopes and their resolution are compared above. |
 | Placed retry | `max_retries` 1–3 and exponential backoff | One fixed-delay retry |
 | Inbox delivery | `capture append-inbox-*` | `capture ordered-*`. These are separate journeys with no shared comparison. |
 

@@ -259,7 +259,8 @@ impl Control {
         id: &InvocationId,
         until: Instant,
     ) -> Result<Recovery, Error> {
-        validate(id.run == RUN && id.is_valid())?;
+        // A lost deliberate once replacement is held like its original.
+        validate((id.run == RUN || id.run == preview_once::REPEAT_RUN) && id.is_valid())?;
         self.command(until, |tx, deployment| {
             recover_expired_in(tx, deployment, id)
         })
