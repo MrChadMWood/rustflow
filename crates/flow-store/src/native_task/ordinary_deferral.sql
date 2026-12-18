@@ -23,6 +23,60 @@ BEGIN
     SELECT RAISE(ABORT, 'placed deferral root is immutable');
 END;
 
+-- The unconfigured scalar checkpoint root that declared RetrySafe at plan
+-- creation. Its declaration permits only re-entry from its committed
+-- checkpoint after a lost continuation; a lost first segment stays held.
+CREATE TABLE unplaced_reentry_root (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    run TEXT NOT NULL CHECK (run = 'local-preview-v1'),
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT;
+
+CREATE TRIGGER unplaced_reentry_root_scope BEFORE INSERT ON unplaced_reentry_root
+WHEN EXISTS (SELECT 1 FROM unplaced_reentry_root)
+  OR EXISTS (SELECT 1 FROM placed_deferral_root)
+  OR EXISTS (SELECT 1 FROM preview_placement)
+  OR EXISTS (SELECT 1 FROM preview_object_plan)
+  OR NOT EXISTS (
+      SELECT 1 FROM invocation i
+      WHERE (i.run, i.revision, i.task) = (NEW.run, NEW.revision, NEW.task)
+        AND i.retry_safe = 1 AND i.epoch = 0 AND i.state = 'ready'
+        AND i.placement IS NULL AND i.retry_delay_ms IS NULL
+        AND i.deadline_at_ms IS NULL AND i.predecessors = '[]'
+  )
+  OR EXISTS (
+      SELECT 1 FROM invocation i
+      WHERE i.run = NEW.run AND i.retry_safe = 1
+        AND (i.revision, i.task) != (NEW.revision, NEW.task)
+  )
+BEGIN
+    SELECT RAISE(ABORT, 'unplaced re-entry root requires one fresh unconfigured retry-safe root');
+END;
+
+CREATE TRIGGER unplaced_reentry_root_no_update BEFORE UPDATE ON unplaced_reentry_root
+BEGIN
+    SELECT RAISE(ABORT, 'unplaced re-entry root is immutable');
+END;
+
+CREATE TRIGGER unplaced_reentry_root_no_delete BEFORE DELETE ON unplaced_reentry_root
+BEGIN
+    SELECT RAISE(ABORT, 'unplaced re-entry root is immutable');
+END;
+
+CREATE TRIGGER unplaced_reentry_root_stays_unplaced BEFORE INSERT ON preview_placement
+WHEN EXISTS (SELECT 1 FROM unplaced_reentry_root)
+BEGIN
+    SELECT RAISE(ABORT, 'unplaced re-entry root cannot be placed');
+END;
+
+CREATE TRIGGER unplaced_reentry_root_stays_scalar BEFORE INSERT ON preview_object_plan
+WHEN EXISTS (SELECT 1 FROM unplaced_reentry_root)
+BEGIN
+    SELECT RAISE(ABORT, 'unplaced re-entry root is scalar');
+END;
+
 CREATE TABLE ordinary_deferral (
     run TEXT NOT NULL CHECK (run = 'local-preview-v1'),
     revision TEXT NOT NULL,

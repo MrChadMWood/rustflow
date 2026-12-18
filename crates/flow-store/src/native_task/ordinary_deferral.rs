@@ -156,11 +156,40 @@ pub(super) fn placed_root(tx: &Connection) -> Result<Option<InvocationId>> {
     Ok(root)
 }
 
-/// The placed root that declared `RetrySafe`. Its declaration authorizes
+/// The unconfigured scalar root that declared `RetrySafe` when its plan was
+/// created. Unlike a generic retry-safe task, it never restarts from the
+/// beginning: only a lost continuation re-enters its committed checkpoint.
+pub(super) fn unplaced_root(tx: &Connection) -> Result<Option<InvocationId>> {
+    if !enabled(tx)? {
+        return Ok(None);
+    }
+    let root = tx
+        .query_row(
+            "SELECT run, revision, task FROM unplaced_reentry_root",
+            [],
+            read_id,
+        )
+        .optional()?;
+    if root.as_ref().is_some_and(|id| !id.is_valid()) {
+        return Err(CommandError::Format);
+    }
+    Ok(root)
+}
+
+/// The durably identified checkpoint root whose `RetrySafe` declaration
+/// authorizes only re-entry: the placed root, or the unplaced scalar root.
+pub(super) fn checkpoint_root(tx: &Connection) -> Result<Option<InvocationId>> {
+    match (placed_root(tx)?, unplaced_root(tx)?) {
+        (Some(_), Some(_)) => Err(CommandError::Format),
+        (placed, unplaced) => Ok(placed.or(unplaced)),
+    }
+}
+
+/// The durable root that declared `RetrySafe`. Its declaration authorizes
 /// only re-entry from the committed checkpoint after a lost continuation.
 pub(super) fn reentry_root(tx: &Connection, stored: &StoredInvocation) -> Result<bool> {
     Ok(stored.invocation.loss_policy == LossPolicy::RetrySafe
-        && placed_root(tx)?.as_ref() == Some(&stored.invocation.id))
+        && checkpoint_root(tx)?.as_ref() == Some(&stored.invocation.id))
 }
 
 /// Loss policy applied when a dispatched attempt of a deferral root expires.
@@ -175,7 +204,7 @@ pub(super) fn expiry_policy(
         return Ok(stored.invocation.loss_policy);
     }
     let bound = bound(tx, &stored.invocation.id)?;
-    let root = placed_root(tx)?.as_ref() == Some(&stored.invocation.id);
+    let root = checkpoint_root(tx)?.as_ref() == Some(&stored.invocation.id);
     if !bound && !root {
         return Ok(LossPolicy::RetrySafe);
     }
@@ -399,8 +428,7 @@ fn plain_route(
         || (invocation.loss_policy != LossPolicy::Hold
             && (stored.retry.is_some()
                 || stored.deadline_at_ms.is_some()
-                || stored.placement.is_none()
-                || placed_root(tx)?.as_ref() != Some(id)))
+                || checkpoint_root(tx)?.as_ref() != Some(id)))
         || stored.all_done
         || super::named_returns::local_graph(tx)?
         || super::preview_rerun_target::read_link(tx)?.is_some()
@@ -426,6 +454,7 @@ fn plain_route(
             && placement::head(tx)?.is_none()
             && super::preview_placement::installed(tx)?.is_none()
             && placed_root(tx)?.is_none()
+            && unplaced_root(tx)?.is_none_or(|root| &root == id)
     };
     Ok(eligible
         && tx.query_row(
@@ -465,7 +494,8 @@ pub(super) fn present(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM ordinary_deferral)
                 OR EXISTS (SELECT 1 FROM attempt WHERE state = 'deferred')
-                OR EXISTS (SELECT 1 FROM placed_deferral_root)",
+                OR EXISTS (SELECT 1 FROM placed_deferral_root)
+                OR EXISTS (SELECT 1 FROM unplaced_reentry_root)",
         [],
         |r| r.get(0),
     )?)
@@ -671,7 +701,7 @@ pub(super) fn closed_prefix(
     if !(0..=4).contains(&through) {
         return Err(CommandError::Format);
     }
-    // Only a placed RetrySafe root re-enters after loss; plain_route binds it.
+    // Only the durable RetrySafe root re-enters after loss; plain_route binds it.
     let reentry = deferred && stored.invocation.loss_policy == LossPolicy::RetrySafe;
     let mut stmt = tx.prepare(
         "SELECT a.epoch, a.state, a.deadline, f.failed_at_ms, f.eligible_at_ms,

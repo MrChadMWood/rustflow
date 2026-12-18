@@ -1073,9 +1073,10 @@ impl Plan {
     }
 
     /// `loss_policy` on the deferral root permits only re-entry from its
-    /// committed checkpoint after a lost continuation: placed SQLite (scalar
-    /// root or custom-object consumer) or PostgreSQL, with no classified
-    /// retry or deadline. No other task in the plan may declare it.
+    /// committed checkpoint after a lost continuation: SQLite (an
+    /// unconfigured or placed scalar root, or a placed custom-object
+    /// consumer) or PostgreSQL, with no classified retry or deadline. No
+    /// other task in the plan may declare it.
     fn checkpoint_reentry(&self, ordinary: Option<OrdinaryExecution>) -> bool {
         let mut opted_in = self.tasks.iter().filter(|task| task.loss_policy.is_some());
         let (Some(root), None) = (opted_in.next(), opted_in.next()) else {
@@ -1085,7 +1086,8 @@ impl Plan {
             && root.retry.is_none()
             && root.deadline_at_ms.is_none()
             && match ordinary {
-                Some(OrdinaryExecution::Sqlite) => self.placement.is_some(),
+                // Unconfigured SQLite records the scalar root with the plan.
+                Some(OrdinaryExecution::Sqlite) => self.placement.is_some() || !self.artifacts,
                 Some(OrdinaryExecution::Postgres) => !self.artifacts,
                 None => false,
             }
@@ -3024,11 +3026,14 @@ mod tests {
                 {"name": "child", "inputs": {}, "after": ["root"]}
             ],
         });
-        // PostgreSQL scalar roots re-enter without placement; SQLite requires
-        // configured placement.
+        // Scalar roots re-enter with or without placement on either store;
+        // the unconfigured SQLite root is recorded with the plan.
         assert!(Plan::read_ordinary_postgres(&bytes(&scalar)[..]).is_ok());
-        assert!(Plan::read_ordinary_sqlite(&bytes(&scalar)[..]).is_err());
+        assert!(Plan::read_ordinary_sqlite(&bytes(&scalar)[..]).is_ok());
         assert!(Plan::read(&bytes(&scalar)[..]).is_err());
+        let mut artifacts = scalar.clone();
+        artifacts["artifacts"] = serde_json::json!(true);
+        assert!(Plan::read_ordinary_sqlite(&bytes(&artifacts)[..]).is_err());
         let mut placed = scalar.clone();
         placed["placement"] = serde_json::json!({"profiles": {"local": {}}});
         assert!(Plan::read_ordinary_sqlite(&bytes(&placed)[..]).is_ok());

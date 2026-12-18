@@ -90,12 +90,24 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
 - An epoch-one loss (no committed checkpoint) and an epoch-four loss stay
   held. The closed-prefix check requires each middle attempt to be `expired`
   without a classified failure, and the plan to have no retry or cutoff.
-- SQLite requires configured placement so the root is identified by
-  `placed_deferral_root`; it is excluded from the generic RetrySafe
-  loss-recovery graph. An object re-entry waits for a replacement placement
-  revision newer than every earlier attempt's. Unconfigured SQLite refuses
-  the declaration. No SQLite schema change: format 102 already stores
-  `retry_safe` and `expired`.
+- On SQLite the root is identified either by `placed_deferral_root`
+  (configured placement) or, for an unconfigured scalar plan, by the
+  immutable singleton `unplaced_reentry_root` (format 106). The unplaced row
+  is written only at fresh submission by `submit_local_preview_reentry_plan`,
+  and its insert trigger requires a fresh, ready, unplaced, retry-safe root
+  without predecessors, retry or cutoff, no other RetrySafe task, and no
+  placement, placed root or object plan; later placement or object-plan rows
+  are refused. Either root is excluded from the generic RetrySafe
+  loss-recovery graph (cold restart), so a checkpoint root never restarts
+  from its first segment. An object re-entry waits for a replacement
+  placement revision newer than every earlier attempt's. An unconfigured
+  plan with an artifact root (object checkpoints) still refuses the
+  declaration.
+- Lost first segment: epoch 1 has not committed a checkpoint, so there is
+  nothing to re-enter and re-running it would repeat effects the user has
+  not declared idempotent. It stays held for an operator on every route.
+  Users who want a first-segment restart declare a separate RetrySafe task
+  before the checkpoint task instead.
 - PostgreSQL scalar roots use `invocation_checkpoint_placement_v3`, which
   admits `retry_safe` on `checkpoint_v1` roots, up to epoch 4, and the ready
   state only at epochs 2–3 with no cutoff.
@@ -117,7 +129,11 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
 `ordinary_object::tests::checkpoint_reentry` unit test, and the ignored
 `local_preview_postgres` cases `checkpoint_root_reenters_after_lost_continuation`
 and `checkpoint_reentry_holds_first_segment_and_last_epoch` cover the native
-paths. The installed `tests/installed/ordinary_objects.py
+paths, both for the placed root and for the unconfigured SQLite root
+(`unplaced_*` cases). The installed `tests/installed/ordinary_deferral.py
+--reentry` selector kills the engine during an unconfigured SQLite
+continuation and verifies re-entry, the default hold, and a held first
+segment. The installed `tests/installed/ordinary_objects.py
 --placed-custom-checkpoint-worker-loss` selector SIGKILLs a real worker in
 the continuation of a placed custom-object checkpoint and verifies both the
 default hold and the opted-in re-entry; `tests/installed/ordinary_postgres_deferral.py

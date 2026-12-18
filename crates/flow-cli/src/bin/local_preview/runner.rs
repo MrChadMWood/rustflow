@@ -2622,6 +2622,20 @@ where
                 }
             } else {
                 match (mode, graph.deferral_root()) {
+                    // A RetrySafe checkpoint root is recorded with the plan,
+                    // so its declaration permits only checkpoint re-entry.
+                    (Mode::Run, Some(root))
+                        if tasks.iter().any(|task| {
+                            task.invocation.id == *root
+                                && task.invocation.loss_policy == LossPolicy::RetrySafe
+                        }) =>
+                    {
+                        store.sqlite_mut()?.submit_local_preview_reentry_plan(
+                            &tasks,
+                            environment,
+                            root,
+                        )?
+                    }
                     (Mode::Run, _) => store.submit_local_preview_plan(
                         &tasks,
                         environment,
