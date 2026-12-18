@@ -1655,7 +1655,6 @@ fn command() -> Result<u8> {
                     || plan.keyed_child.is_some()
                     || plan.monthly_window.is_some()
                     || plan.all_mapping.is_some()
-                    || stop_after_attempt
                     || expected_incarnation.is_some()
                     || plan
                         .placement
@@ -1687,22 +1686,22 @@ fn command() -> Result<u8> {
                         // codec, configured or unconfigured.
                         || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
                         // Placed graphs pin one fixed retry. The unconfigured
-                        // local CAS route pins the bounded retry budget; an
-                        // object store and a pre-provisioned launch take none.
+                        // route (local CAS, configured object store or a
+                        // pre-provisioned first launch) pins the bounded
+                        // retry budget.
                         || (plan.has_extended_retry() && plan.placement.is_some())
-                        || ((object_store.is_some() || expected_incarnation.is_some())
-                            && plan.placement.is_none()
-                            && plan.tasks.iter().any(|task| task.retry.is_some()))))
+                        // The pre-provisioned launch installs no terminal
+                        // rules or cutoffs: refuse rather than drop them.
+                        || (expected_incarnation.is_some()
+                            && (plan.has_all_done() || plan.has_deadlines()))))
             {
                 return Err(Error::Contract);
             }
-            // An unconfigured object graph keeps its managed storage with
-            // joins and cutoffs, on run, bounded run and exact resume; wire
-            // validation pinned that route.
-            let scheduled_objects = plan.has_objects()
-                && plan.placement.is_none()
-                && object_store.is_none()
-                && artifact_root.is_some();
+            // An unconfigured object graph keeps its managed storage (local
+            // CAS or a configured versioned bucket) with joins and cutoffs,
+            // on run, bounded run and exact resume; wire validation pinned
+            // that route.
+            let scheduled_objects = plan.has_objects() && plan.placement.is_none() && has_storage;
             if (plan.has_all_done()
                 && (plan.placement.is_some()
                     || ((plan.artifacts || artifact_root.is_some()) && !scheduled_objects)
@@ -1918,14 +1917,12 @@ fn command() -> Result<u8> {
                     // object graph in its bootstrap transaction.
                     if matches!(mode, Mode::Run)
                         && prepared.is_none()
-                        && let Some(objects) = graph
-                            .objects
-                            .as_ref()
-                            .filter(|_| graph.has_schedule() && object_store.is_none())
+                        && let Some(objects) =
+                            graph.objects.as_ref().filter(|_| graph.has_schedule())
                     {
                         let store = PostgresTasks::initialize_local_object_schedule(
                             endpoint.connect(false)?,
-                            flow_store_postgres::ManagedObjectStorage::LocalCas,
+                            storage.ok_or(Error::Contract)?,
                             &graph.submissions(),
                             objects,
                             None,
@@ -4862,9 +4859,12 @@ fn verify_predecessor_receipt(
     // Accepted history retains its original fence, even after restore.
     let accepted = match receipt.status {
         OutcomeStatus::Succeeded => true,
+        // A join settles on a definitive scalar failure or managed-object
+        // stage failure, as the native claim decided.
         OutcomeStatus::Failed => {
             rule.is_some_and(TerminalRule::accepts_failed_parent)
-                && receipt.outcome == failed_outcome()
+                && (receipt.outcome == failed_outcome()
+                    || ObjectFailure::from_digest(&receipt.outcome).is_some())
         }
     };
     if receipt.commit != evidence.commit

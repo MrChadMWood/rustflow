@@ -15,6 +15,13 @@ Faults fail closed with precise codes and no acceptance: an unversioned bucket,
 an unreadable, denied or unreachable store, a lost version, a substituted
 version and corrupt bytes (read back by acceptance or by a later runner's
 resume preflight), and a refused upload.
+
+An unplaced object graph on the same store pins all_done joins, past and
+future cutoffs and a classified retry: bounded runs on runner A and a resume on
+runner B finish it; the retried producer's accepted reference pins the version
+its third attempt uploaded, an upload whose acceptance read fails is never
+accepted (and a join still settles after it), and exact resume and source-free
+inspection repeat no body and no store I/O.
 """
 
 import argparse
@@ -26,6 +33,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from time import time_ns
 
 from local_preview import ROOT, require
 from ordinary_object_capabilities import codec_origin
@@ -135,13 +143,13 @@ class Host:
         env["PATH"] = os.pathsep.join((str(self.flow.parent), os.defpath))
         return env
 
-    def args(self, action, case, policy=None):
+    def args(self, action, case, policy=None, extra=()):
         args = [self.flow, action, case.source, "--postgres", "--object-store", self.config]
-        return args + (["--placement", policy] if policy is not None else [])
+        return args + (["--placement", policy] if policy is not None else []) + list(extra)
 
-    def invoke(self, label, action, case, policy=None, *, code=0, error=None):
+    def invoke(self, label, action, case, policy=None, *, code=0, error=None, extra=()):
         out = self.journey.command(
-            f"{self.name}: {label}", self.args(action, case, policy), cwd=case.cwd(self),
+            f"{self.name}: {label}", self.args(action, case, policy, extra), cwd=case.cwd(self),
             env=self.env(case.db), code=code, error=error, timeout=180,
         )
         if code == 2:
@@ -465,6 +473,166 @@ def check_faults(journey, a, minio, proxy):
     return results
 
 
+SCHEDULE = """\
+from pathlib import Path
+
+from flow_sdk.local import RetryTask, task
+
+
+def record(name):
+    # A test oracle shared by both runners, not product state.
+    path = Path(EFFECTS_DIR) / (name + ".effect")
+    with path.open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+    return path.read_text(encoding="utf-8").count("\\n")
+
+
+@task(output_codec="pickle", deadline_at_ms=FUTURE)
+def produce():
+    record("produce")
+    return ({"rows": [1, 2, 3]}, b"\\x00\\xff")
+
+
+@task(output_codec="json", retry={"delay_ms": 1, "max_retries": 2})
+def flaky():
+    if record("flaky") < 3:
+        raise RetryTask()
+    return {"attempts": 3}
+
+
+@task(output_codec="json")
+def doomed():
+    record("doomed")
+    return {"marker": "RF_DOOMED_UPLOAD"}
+
+
+@task(output_codec="json", deadline_at_ms=PAST)
+def late():
+    record("late")
+    return {"late": True}
+
+
+@task(inputs={"rows": "produce", "flaky": "flaky"}, output_codec="json")
+def total(rows, flaky):
+    record("total")
+    assert rows[1] == b"\\x00\\xff"
+    return {"sum": sum(rows[0]["rows"]) + flaky["attempts"]}
+
+
+@task(after=["doomed", "flaky", "total"], trigger_rule="all_done", output_codec="json",
+      deadline_at_ms=FUTURE)
+def summarize():
+    record("summarize")
+    return {"joined": True}
+
+
+@task(after=["late", "produce"], trigger_rule="all_done")
+def blocked():
+    record("blocked")
+    return True
+
+
+@task(inputs={"summary": "summarize", "total": "total"})
+def after_join(summary, total):
+    record("after_join")
+    return summary["joined"] and total["sum"] == 9
+"""
+
+
+def check_schedule(journey, a, b, minio, proxy):
+    """Joins, cutoffs and a classified retry on the unplaced S3 route."""
+    effects = journey.root / "schedule-effects"
+    effects.mkdir()
+    start = time_ns() // 1_000_000
+    future, past = start + 600_000, start - 1_000
+    case = Case(journey, "s3_schedule", SCHEDULE.replace("EFFECTS_DIR", repr(str(effects)))
+                .replace("FUTURE", str(future)).replace("PAST", str(past)))
+    for host in (a, b):
+        host.configure(proxy.endpoint, BUCKET, minio.user, minio.password)
+
+    def seen():
+        return {path.stem: path.read_text(encoding="utf-8").count("\n")
+                for path in sorted(effects.glob("*.effect"))}
+
+    before_versions = set(minio.versions(BUCKET, "rustflow/"))
+    # Only the doomed producer's upload is corrupted on its acceptance read.
+    proxy.mode = "corrupt-marked"
+    try:
+        # Runner A runs one bounded attempt per command; separately
+        # provisioned runner B finishes the graph.
+        bounded = a.invoke("bounded scheduled run", "run", case, code=1, extra=["--max-attempts", "1"])
+        require(sum(seen().values()) == 1, f"bounded run ran {seen()}")
+        require(bounded["tasks"]["late"]["status"] == "deadline_expired"
+                and bounded["tasks"]["late"].get("deadline_at_ms") == past,
+                f"a past cutoff was admitted: {bounded['tasks']['late']}")
+        a.invoke("bounded scheduled resume", "resume", case, code=1, extra=["--max-attempts", "1"])
+        require(sum(seen().values()) == 2, f"bounded resume ran {seen()}")
+        report = b.invoke("runner B finishes the schedule", "resume", case, code=1)
+    finally:
+        proxy.mode = "pass"
+    statuses = {name: task["status"] for name, task in report["tasks"].items()}
+    require(statuses == {
+        "after_join": "succeeded", "blocked": "blocked", "doomed": "failed",
+        "flaky": "succeeded", "late": "deadline_expired", "produce": "succeeded",
+        "summarize": "succeeded", "total": "succeeded",
+    }, f"unexpected schedule statuses: {statuses}")
+    tasks = report["tasks"]
+    require(tasks["after_join"]["value"] is True, f"join consumer value: {tasks['after_join']}")
+    require(tasks["doomed"].get("stage") == "output_write" and "object" not in tasks["doomed"],
+            f"an upload that failed its acceptance read was accepted: {tasks['doomed']}")
+    require(seen() == {"after_join": 1, "doomed": 1, "flaky": 3, "produce": 1, "summarize": 1,
+                       "total": 1}, f"unexpected body runs: {seen()}")
+    accepted = {}
+    for name, codec in (("produce", "pickle"), ("flaky", "json"), ("total", "json"),
+                        ("summarize", "json")):
+        require(tasks[name]["object"]["codec"]["id"] == codec, f"{name}: codec {tasks[name]}")
+        accepted[name] = check_s3_object(tasks[name], tasks[name]["object"]["codec"], minio)
+    # Exactly one new version per accepted object plus the doomed upload's
+    # orphan, which no acceptance names.
+    new = set(minio.versions(BUCKET, "rustflow/")) - before_versions
+    new_keys = {(key, version) for key, version, _ in new}
+    require(len(new) == 5 and set(accepted.values()) <= new_keys,
+            f"bucket versions do not match the accepted objects: {new} {accepted}")
+    [orphan] = new_keys - set(accepted.values())
+    bundles = journey.sql(case.db, "SELECT string_agg(convert_from(bundle, 'UTF8'), ' ') "
+                                   "FROM flow_native_v1.acceptance WHERE bundle IS NOT NULL")
+    require(orphan[1] not in bundles, "the doomed upload's version was accepted")
+    pins = journey.sql(case.db, (
+        "SELECT string_agg(concat_ws('|', task, epoch, deadline_at_ms), ',' ORDER BY task) "
+        "FROM flow_native_v1.invocation"
+    )).strip()
+    rows = set(pins.split(","))
+    require({"flaky|3", f"late|0|{past}", f"produce|1|{future}", f"summarize|1|{future}"} <= rows,
+            f"unexpected epochs or cutoffs: {pins}")
+    rules = journey.sql(case.db, "SELECT string_agg(task, ',' ORDER BY task) "
+                                 "FROM flow_native_v1.preview_all_done").strip()
+    require(rules == "blocked,summarize", f"unexpected join pins: {rules}")
+    require(case.accepted() == ["after_join", "flaky", "produce", "summarize", "total"],
+            f"unexpected accepted successes: {case.accepted()}")
+
+    # Exact resume on runner A repeats no body and reads no object.
+    state, runs, counts = case.state(), seen(), dict(proxy.counts)
+    again = a.invoke("exact schedule resume", "resume", case, code=1)
+    require(again == report and case.state() == state and seen() == runs,
+            "exact resume changed the report, native state or ran a body")
+    require(proxy.counts.get(("PUT", False), 0) == counts.get(("PUT", False), 0),
+            "exact resume uploaded an object")
+    # Source-free inspection with the store unreachable.
+    hidden = case.source.with_name(case.source.name + ".offline")
+    case.source.rename(hidden)
+    proxy.mode = "down"
+    try:
+        inspected = json.loads(journey.command(
+            "b: source-free schedule inspect", [b.flow, "inspect", "--postgres"],
+            cwd=case.cwd(b), env=b.env(case.db)))
+    finally:
+        proxy.mode = "pass"
+        hidden.rename(case.source)
+    require(inspected == report, "source-free inspection changed the report")
+    require(case.state() == state and seen() == runs, "inspection changed state or ran a body")
+    return statuses
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -501,6 +669,7 @@ def main():
                         "separately installed custom codec projects differ")
                 check_exchange(journey, a, b, minio, proxy, origin)
                 check_faults(journey, a, minio, proxy)
+                check_schedule(journey, a, b, minio, proxy)
             finally:
                 proxy.close()
             for host in (a, b):

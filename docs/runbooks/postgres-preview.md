@@ -108,8 +108,11 @@ codecs are built-in JSON v1, explicitly trusted pickle v1, or a packaged
 custom codec whose installed wheel origin the SDK pins. Object tasks can
 declare the bounded [classified retry](ordinary-retry.md) of the unconfigured
 scalar route (up to three retries with fixed or exponential backoff); a
-retried attempt that commits its object is accepted in one transaction. An
-object store and a pre-provisioned first launch take no retries:
+retried attempt that commits its object is accepted in one transaction. A
+run that keeps its objects in a [versioned S3 bucket](#share-managed-objects-through-a-versioned-s3-bucket)
+with `--object-store` instead of a local root takes the same budget, joins,
+cutoffs and `--max-attempts 1`; a pre-provisioned first launch takes the same
+budget but no joins or cutoffs:
 
 ```sh
 flow run dag.py --postgres --artifact-root /absolute/private/cas --max-attempts 1
@@ -150,9 +153,11 @@ native schema and active deployment but submits no tasks and registers no
 workers. The version-1 report gives the deployment `namespace`, `incarnation`
 and `active` state. The launch pin applies only to the first unconfigured
 ordinary built-in JSON v1 graph; inline scalar tasks can participate in
-that graph. The ordinary local worker, graph and result restrictions still
-apply, including no configured placement, retry, cutoff, or shared artifact
-provider on this route.
+that graph, and tasks can declare the bounded classified retry of the
+unconfigured route. The ordinary local worker, graph and result restrictions
+still apply. Before any state, the launch refuses configured placement,
+`all_done` joins, cutoffs and a shared artifact provider or object store;
+run such a graph with a normal fresh `flow run`.
 
 The exact active incarnation must still be pristine in the original database
 when the native transaction admits the graph. Competing launches can commit
@@ -281,13 +286,13 @@ lease remain separate. Resume the original database for execution.
 [Settled cutoff graphs can be deactivated and validated on an offline copy](ordinary-recovery.md#passive-validation-of-settled-scalar-cutoffs);
 activation of that copy is refused.
 
-An unconfigured object DAG run or resumed with `--artifact-root` pins the
-same cutoffs, applying them to managed object acceptance as well. Its cutoffs
+An unconfigured object DAG run or resumed with `--artifact-root` or
+`--object-store` pins the same cutoffs, applying them to managed object acceptance as well. Its cutoffs
 can share the plan with `all_done` joins (on the join or a parent) and with
 classified retries on other tasks, including `--max-attempts 1` bounded
 commands; a cutoff task still takes no retry. A parent accepted before its
 cutoff settles a join; one that expires unaccepted leaves it blocked.
-Placement and an object store refuse cutoffs on object plans.
+Placement refuses cutoffs on object plans.
 Configured scalar runs, linked runs, and materialization retain their separate
 execution limits.
 
@@ -546,13 +551,21 @@ references (all objects of one run use the same storage) without importing
 the source or codec packages.
 
 Supported scope: fresh `run` and exact `resume` of an ordinary Python or YAML
-required-success graph, unconfigured built-in JSON v1 or, with `--placement`,
-built-in JSON, trusted pickle v1 and a packaged custom codec, including
-per-slot interpreters, `retain_offline`, exact placement replacement and the
-fixed one-retry policy. The runner refuses, before writing state and with a
-diagnostic that starts `--object-store supports`, named outputs, raw byte artifacts, keyed, mapped, monthly or deferred graphs,
-owned domains, `--max-attempts`, `--config`, `--expect-incarnation`, linked
-reruns, `artifact-restore` and `recovery-copy`. A fenced database can be
+required-success graph with built-in JSON, trusted pickle v1 and a packaged
+custom codec. Without `--placement` the graph takes the same bounded
+[classified retries](ordinary-retry.md), `all_done` control joins,
+`deadline_at_ms` cutoffs and `--max-attempts 1` commands as a local artifact
+root: each attempt uploads its own version, and only the attempt that is
+accepted under its current fence (and cutoff) has its exact version pinned. An
+upload from an attempt that retried, lost its fence or failed its acceptance
+read stays an unreferenced version in the bucket and is never read. With
+`--placement` it supports per-slot interpreters, `retain_offline`, exact
+placement replacement and the fixed one-retry policy. The runner refuses,
+before writing state and with a diagnostic that starts
+`--object-store supports`, named outputs, raw byte artifacts, keyed, mapped,
+monthly or deferred graphs, owned domains, `--config`,
+`--expect-incarnation`, linked reruns, `artifact-restore` and
+`recovery-copy`. A fenced database can be
 dumped, loaded, validated and
 [activated with `--object-store`](ordinary-recovery.md#restore-objects-held-in-a-versioned-s3-bucket)
 under a fresh incarnation.

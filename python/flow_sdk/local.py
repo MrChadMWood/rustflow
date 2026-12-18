@@ -111,7 +111,7 @@ _S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
 _S3_VERSION = re.compile(r"[A-Za-z0-9._~+/=-]{1,1024}\Z")
 _OBJECT_STORE_SCOPE_ERROR = (
     "object_store requires PostgreSQL run or resume of an ordinary managed-object graph "
-    "without artifact_root, max_attempts, config, keyed_child or expected_incarnation"
+    "without artifact_root, config, keyed_child or expected_incarnation"
 )
 _OBJECT_FAILURE_STAGES = ("input_read", "decode", "encode", "size_limit", "output_write")
 _STATUSES = frozenset(
@@ -150,9 +150,8 @@ _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
     "PostgreSQL output_codec requires run/resume with --artifact-root and built-in JSON v1, "
-    "trusted pickle v1 or a packaged custom codec; retries need a local artifact root "
-    "(not an object store), and placement also accepts only a fixed one-retry policy and no "
-    "--max-attempts"
+    "trusted pickle v1 or a packaged custom codec (or --object-store instead of the root); "
+    "placement accepts only a fixed one-retry policy and no --max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
@@ -410,9 +409,9 @@ def task(
     Omit it for no deadline. Deadlines are supported for unconfigured scalar
     SQLite and dedicated PostgreSQL run or resume, where no task in the plan
     may declare assets or ``all_done``, and for an unconfigured managed-object
-    plan with a private artifact root on run, ``max_attempts`` run and resume,
-    where cutoffs, ``all_done`` joins and retries can share the plan (no
-    placement, object store or assets). PostgreSQL does not allow a deadline
+    plan with a private artifact root (or a PostgreSQL object store) on run,
+    ``max_attempts`` run and resume, where cutoffs, ``all_done`` joins and
+    retries can share the plan (no placement or assets). PostgreSQL does not allow a deadline
     and classified retry on the same task. On SQLite, a retry retains its
     original eligibility and cannot run at or after the deadline. Work that
     expires before admission reports ``deadline_expired``; an interrupted
@@ -2570,12 +2569,10 @@ def _execution_request(
         elif object_postgres and not named:
             # Both local backends accept the same trusted codecs, configured
             # or not. Placed PostgreSQL objects take one fixed retry; the
-            # unconfigured local artifact root takes the bounded budget, an
-            # object store none.
+            # unconfigured route (artifact root or object store) takes the
+            # bounded budget.
             if any(
-                "retry" in entry and (
-                    object_store or (placed_objects and len(entry["retry"]) > 1)
-                )
+                "retry" in entry and placed_objects and len(entry["retry"]) > 1
                 for entry in plan["tasks"]
             ):
                 raise ValueError(_PG_OBJECT_SCOPE_ERROR)
@@ -2605,11 +2602,11 @@ def _execution_request(
             and repair_source is None and placement is None)
     ):
         _reject_once(plan["tasks"])
-    # An unconfigured managed-object graph on either local backend can add
-    # control-only all_done joins and absolute cutoffs, with retries and
-    # max_attempts, on run and exact resume.
+    # An unconfigured managed-object graph on either local backend (or with
+    # a PostgreSQL object store) can add control-only all_done joins and
+    # absolute cutoffs, with retries and max_attempts, on run and exact resume.
     scheduled_objects = (
-        objects and not named and placement is None and not object_store
+        objects and not named and placement is None
         and command in ("run", "resume") and (unconfigured_object_sqlite or object_postgres)
     )
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
@@ -2670,7 +2667,6 @@ def _run_request(
             command not in ("run", "resume")
             or not postgres
             or artifact_root is not None
-            or max_attempts is not None
             or config is not None
             or keyed_child is not None
             or expected_incarnation is not None
@@ -3674,8 +3670,8 @@ def run(
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
     Unconfigured local Unix-socket PostgreSQL object runs with a private
-    artifact root accept classified retries (not on a cutoff task), cutoffs
-    and ``all_done`` joins. With one worker, ``max_attempts=1`` stops after one
+    artifact root or an object store accept classified retries (not on a
+    cutoff task), cutoffs and ``all_done`` joins. With one worker, ``max_attempts=1`` stops after one
     attempt on an object graph or a stock named JSON graph. This
     bound is per command and does not make an uncertain attempt retryable.
     Pass placement as a dict to choose eligible local workers by task group
@@ -3714,6 +3710,9 @@ def run(
     Each accepted object reference pins its exact provider version, and every
     read verifies that version, length and digest. Separately provisioned
     runners with the same database and configuration can continue the run.
+    Unplaced, it accepts the same classified retries, ``max_attempts=1``,
+    ``all_done`` joins and cutoffs as a private artifact root; a retried
+    attempt's accepted reference pins the version that attempt uploaded.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """

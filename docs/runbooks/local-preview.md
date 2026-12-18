@@ -227,15 +227,15 @@ and an unknown worker outcome does not permit another attempt.
 Managed object plans do not support generic inactive restore or
 asset/materialization declarations (`assets=` on an object plan is refused
 before any state). An unconfigured `flow run` or `flow resume` with a private
-artifact root, on SQLite or dedicated-socket PostgreSQL, can combine
+artifact root, on SQLite or dedicated-socket PostgreSQL (where a versioned S3
+`--object-store` can replace the root), can combine
 object-passing tasks with [`all_done` control joins](#run-a-control-join-after-a-known-failure)
 and `deadline_at_ms` cutoffs in one plan, beside classified retries and
 `--max-attempts 1`. A retried attempt that commits its object is accepted in
 one transaction under the task's cutoff; a task that reaches its cutoff
 unaccepted is never retried and never settles a join. PostgreSQL does not
-combine a cutoff and a retry on the same task. Placement, object stores,
-linked rerun or resume and named outputs keep refusing joins and cutoffs on
-object plans. The [PostgreSQL preview](postgres-preview.md) runs the same
+combine a cutoff and a retry on the same task. Placement, linked rerun or
+resume and named outputs keep refusing joins and cutoffs on object plans. The [PostgreSQL preview](postgres-preview.md) runs the same
 built-in JSON, trusted pickle and packaged custom codecs with local artifact
 storage on `run` and `resume`.
 Unconfigured built-in JSON plans without retry can use

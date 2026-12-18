@@ -187,7 +187,7 @@ fn check_retry_route(
         }
     } else {
         let plan = ordinary_object::read(tx, deployment)?
-            .filter(|plan| plan.allows_retry(placed))
+            .filter(ordinary_object::RetainedPlan::allows_retry)
             .ok_or(Rejection::Conflict)?;
         plan.codec(tx, invocation)?;
     }
