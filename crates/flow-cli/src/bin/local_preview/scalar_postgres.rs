@@ -193,6 +193,7 @@ impl Cohort {
         let deadlines = graph.deadlines();
         let terminal_rules = graph.terminal_rules();
         let checkpoint_root = graph.deferral_root();
+        let once = graph.once_scopes()?.unwrap_or_default();
         let inputs = (checkpoint_root.is_none()
             && deadlines.is_empty()
             && tasks
@@ -213,6 +214,7 @@ impl Cohort {
                         deadlines: &deadlines,
                         checkpoint_root,
                         terminal_rules: &terminal_rules,
+                        once: &once,
                     },
                     matches!(mode, Mode::Run),
                     until,
@@ -626,6 +628,7 @@ impl Worker {
         &mut self,
         id: &InvocationId,
         expected: PreviewSubmission<'_>,
+        once: bool,
         worker: &str,
         started: Instant,
         revision: Option<i64>,
@@ -670,7 +673,11 @@ impl Worker {
             (Route::PlacedCheckpoint, Some(revision)) => {
                 control.claim_placed_checkpoint(id, worker, LEASE_MS, revision, until)
             }
-            (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) => {
+            // A declared once-only task retains its guards with this claim.
+            (Route::Scalar, None) if once => {
+                control.claim_preview_once(id, worker, LEASE_MS, until)
+            }
+            (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) if !once => {
                 control.claim_ordinary(id, worker, LEASE_MS, until)
             }
             _ => return Err(Error::Contract),

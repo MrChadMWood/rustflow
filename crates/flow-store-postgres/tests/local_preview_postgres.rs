@@ -325,6 +325,7 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
                 deadlines: &deadlines,
                 checkpoint_root: None,
                 terminal_rules: &Default::default(),
+                once: &Default::default(),
             },
             fresh,
             Instant::now() + Duration::from_secs(5),
@@ -480,6 +481,7 @@ fn owned_exchange_round_trips_and_format_reverification() {
                 deadlines: &deadlines,
                 checkpoint_root: None,
                 terminal_rules: &Default::default(),
+                once: &Default::default(),
             },
             fresh,
             until(),
@@ -877,6 +879,7 @@ fn scalar_cutoff_fences_native_completion_and_renewal() {
                 deadlines,
                 checkpoint_root: None,
                 terminal_rules: &Default::default(),
+                once: &Default::default(),
             },
             fresh,
             Instant::now() + Duration::from_secs(5),
@@ -2797,4 +2800,209 @@ fn local_preview_run_cancellation_keeps_each_task_winner() {
         winners.push(winner);
     }
     println!("run cancellation target winners: {winners:?}");
+}
+
+/// Declared once-only scopes on the unconfigured scalar PostgreSQL preview:
+/// exact plan pins, first-admission readiness, a guarded claim, acceptance,
+/// hold on loss without an automatic repeat, and restore validation.
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
+fn preview_once_scopes_hold_on_loss_without_repeat() {
+    use flow_store::native_task::PreviewOnceScopes;
+    use flow_store_postgres::owned_control::{Acceptance, Control, PreviewSchedule};
+    use std::{collections::BTreeMap, path::Path, time::Instant};
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let mut config = url.parse::<tokio_postgres::Config>().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let until = || Instant::now() + Duration::from_secs(5);
+    let mut admin = connect(&url);
+    let [load, publish, plain] = ["load", "publish", "plain"].map(task);
+    let after_load = [load.id.task.clone()];
+    let submissions = [
+        PreviewSubmission {
+            invocation: &load,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &publish,
+            predecessors: &after_load,
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &plain,
+            predecessors: &[],
+            retry: None,
+        },
+    ];
+    let scope = |asset: &str, partition: Option<&str>| {
+        WriteSet::new(
+            StableKey::new(NAMESPACE).unwrap(),
+            &[WriteScope::Asset {
+                asset: StableKey::new(asset).unwrap(),
+                partition: partition.map(|p| StableKey::new(p).unwrap()),
+            }],
+        )
+        .unwrap()
+    };
+    let once: PreviewOnceScopes = BTreeMap::from([
+        ("load".into(), scope("wh:orders", Some("2026-11-29"))),
+        ("publish".into(), scope("wh:audit", None)),
+    ]);
+    let deadlines = BTreeMap::new();
+    let open = |once: &PreviewOnceScopes, fresh| {
+        Control::open_scalar_preview(
+            socket,
+            &config,
+            &submissions,
+            None,
+            PreviewSchedule {
+                deadlines: &deadlines,
+                checkpoint_root: None,
+                terminal_rules: &Default::default(),
+                once,
+            },
+            fresh,
+            until(),
+        )
+    };
+    // Overlapping, retried or retry-safe declarations are refused before state.
+    let overlap: PreviewOnceScopes = BTreeMap::from([
+        ("load".into(), scope("wh:orders", Some("2026-11-29"))),
+        ("publish".into(), scope("wh:orders", None)),
+    ]);
+    assert!(matches!(
+        open(&overlap, true),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let mut launcher = call(open(&once, true));
+    let deployment = launcher.deployment().clone();
+    // Resume compares every exact declaration; an edited or dropped one is a mismatch.
+    let edited: PreviewOnceScopes = BTreeMap::from([
+        ("load".into(), scope("wh:orders", Some("2026-11-30"))),
+        ("publish".into(), scope("wh:audit", None)),
+    ]);
+    let dropped: PreviewOnceScopes = BTreeMap::from([("load".into(), once["load"].clone())]);
+    for changed in [&edited, &dropped, &BTreeMap::new()] {
+        assert!(matches!(
+            open(changed, false),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    call(open(&once, false));
+
+    let attach = || {
+        call(Control::attach(
+            socket,
+            &config,
+            deployment.clone(),
+            until(),
+        ))
+    };
+    let mut commands = attach();
+    let mut acceptance = call(
+        Acceptance::attach(socket, &config, deployment.clone(), until())
+            .map(Acceptance::retain_after_stale_refusal),
+    );
+    let worker = call(commands.register_preview_worker("once-worker", until()));
+    let mut ready = call(commands.preview_ready(None, until())).ready;
+    ready.sort();
+    assert_eq!(ready, [load.id.clone(), plain.id.clone()]);
+    // Each route admits only its own invocations.
+    assert!(call(commands.claim_ordinary(&load.id, &worker, 30_000, until())).is_none());
+    assert!(call(commands.claim_preview_once(&plain.id, &worker, 30_000, until())).is_none());
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Integer(1)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = |admitted: &Admission| Completion {
+        commit: format!("local:{}", admitted.fence.attempt),
+        fence: admitted.fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let first = call(commands.claim_preview_once(&load.id, &worker, 30_000, until())).unwrap();
+    assert_eq!(first.fence.epoch, 1);
+    let guards: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.once_guard
+             WHERE asset = 'wh:orders' AND slice = '2026-11-29' AND attempt = $1",
+            &[&first.fence.attempt],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(guards, 1);
+    call(acceptance.complete_preview_inline(&completion(&first), Some(&bundle), until()));
+    // A succeeded once task is never admitted again.
+    assert!(call(commands.claim_preview_once(&load.id, &worker, 30_000, until())).is_none());
+
+    let lost = call(commands.claim_preview_once(&publish.id, &worker, 30_000, until())).unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE id = $1",
+            &[&lost.fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(
+        call(commands.preview_expired(until())),
+        [publish.id.clone()]
+    );
+    assert_eq!(
+        call(commands.recover_preview_expired(&publish.id, until())),
+        Recovery::Held
+    );
+    // The late completion of the lost attempt is refused; the owner survives.
+    assert!(matches!(
+        acceptance.complete_preview_inline(&completion(&lost), Some(&bundle), until()),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let other = call(commands.claim_ordinary(&plain.id, &worker, 30_000, until())).unwrap();
+    call(acceptance.complete_preview_inline(&completion(&other), Some(&bundle), until()));
+    // Hold on loss: never ready again and never re-admitted.
+    assert!(call(commands.preview_ready(None, until())).ready.is_empty());
+    assert!(call(commands.claim_preview_once(&publish.id, &worker, 30_000, until())).is_none());
+    assert!(!call(commands.preview_has_work(until())));
+    let snapshot = call(launcher.preview_snapshot(until()));
+    assert!(matches!(
+        state(&snapshot, "load"),
+        TaskState::Succeeded { .. }
+    ));
+    assert!(matches!(state(&snapshot, "publish"), TaskState::Held));
+    assert!(matches!(
+        state(&snapshot, "plain"),
+        TaskState::Succeeded { .. }
+    ));
+    let attempts: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.attempt WHERE task IN ('load', 'publish')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(attempts, 2);
+    call(open(&once, false));
+    drop((launcher, commands, acceptance));
+
+    // Inactive restore validates the guards against their single admission.
+    call(PostgresTasks::stage_restore(&mut admin, &deployment));
+    call(PostgresTasks::validate_restore(&mut admin, &deployment));
+    admin
+        .execute(
+            "DELETE FROM flow_native_v1.once_guard WHERE asset = 'wh:audit'",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &deployment),
+        Err(Error::Invariant)
+    ));
 }

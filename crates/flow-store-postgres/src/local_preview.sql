@@ -26,16 +26,26 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
             AND (SELECT count(*) FROM flow_native_v1.attempt p
                  WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
                    AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0)))
-        AND i.scope_count = 0
+        -- A declared once-only task is ungated, Hold, unplaced, without
+        -- retry, cutoff or checkpoint, and declares only complete asset scopes.
+        AND CASE WHEN i.once_only THEN
+                i.scope_count > 0 AND $4::bigint IS NULL AND $6::text IS NULL
+                AND i.output_contract = $1 AND NOT i.retry_safe AND i.epoch <= 1
+                AND i.ordinary_retry_delay_ms IS NULL AND i.deadline_at_ms IS NULL
+                AND NOT i.checkpoint_v1 AND NOT i.named_only AND i.named_returns IS NULL
+                AND i.scope_count = (SELECT count(*) FROM flow_native_v1.declared_write d
+                    WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task) AND d.kind = 'asset')
+                AND i.scope_count = (SELECT count(*) FROM flow_native_v1.declared_write d
+                    WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task))
+            ELSE i.scope_count = 0 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
+                        WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) END
         AND i.protected_binding IS NULL AND i.required_outputs IS NULL
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
-        AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
+        AND i.protected_consumption IS NULL AND NOT i.gated_dispatch
         AND (i.deadline_at_ms IS NULL OR (i.deadline_at_ms > 0 AND (
             $6::text IS NOT NULL OR ($8::boolean AND $4::bigint IS NULL AND i.output_contract = $1
                 AND (i.epoch <= 1 OR i.checkpoint_v1) AND NOT i.retry_safe AND i.ordinary_retry_delay_ms IS NULL
                 AND NOT i.named_only AND i.named_returns IS NULL))))
-        AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
-                        WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task))
         AND NOT EXISTS (
             SELECT 1 FROM flow_native_v1.attempt h
             JOIN flow_native_v1.worker w ON w.incarnation = h.worker
@@ -50,11 +60,14 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                  OR h.placement_revision > $4::bigint OR h.dispatch_gate IS NOT NULL
                  OR h.id !~ '^[a-zA-Z0-9_.:-]{1,128}$' OR h.worker !~ '^[a-zA-Z0-9_.:-]{1,128}$'
                  OR h.deadline_ms <= 0 OR h.deadline_ms > i.deadline_at_ms
-                 OR EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
-                            WHERE (r.run, r.revision, r.task, r.epoch) = (h.run, h.revision, h.task, h.epoch))
+                 OR (NOT i.once_only AND EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
+                            WHERE (r.run, r.revision, r.task, r.epoch) = (h.run, h.revision, h.task, h.epoch)))
                  OR EXISTS (SELECT 1 FROM flow_native_v1.protected_key k
                             WHERE (k.run, k.revision, k.task, k.epoch) = (h.run, h.revision, h.task, h.epoch))
-                 OR EXISTS (SELECT 1 FROM flow_native_v1.once_guard g WHERE g.attempt = h.id)))
+                 -- Only the single once admission retains guards.
+                 OR (i.once_only AND h.epoch <> 1)
+                 OR (EXISTS (SELECT 1 FROM flow_native_v1.once_guard g WHERE g.attempt = h.id)
+                     <> (i.once_only AND h.epoch = 1))))
        ) AS ordinary,
        (a.attempt = t.id AND NOT a.captured AND NOT a.reconciled AND a.consumption IS NULL
         AND a.bundled = a.succeeded AND a.bundled = (a.bundle IS NOT NULL)

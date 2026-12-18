@@ -247,6 +247,28 @@ impl Control {
         self.claim_request(request, until)
     }
 
+    /// Claim a declared once-only local-preview task: retain its once guards
+    /// and write reservation with the first and only admission.
+    pub fn claim_preview_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        validate(id.run == flow_store::native_task::local_preview::RUN)?;
+        let Some(request) = protected::ClaimRequest::new(
+            id,
+            worker,
+            lease_ms,
+            protected::ClaimRoute::Once { gated: false },
+        )?
+        else {
+            return Ok(None);
+        };
+        self.claim_request(request, until)
+    }
+
     fn claim_request(
         &mut self,
         request: protected::ClaimRequest<'_>,

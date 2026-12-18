@@ -3244,7 +3244,14 @@ where
     ) -> Result<Option<Admission>> {
         match self {
             Self::Standard(store) => Ok(store.claim(id, worker, child::LEASE_MS)?),
-            Self::Postgres(store) => store.claim(id, entry.submission(), worker, started, revision),
+            Self::Postgres(store) => store.claim(
+                id,
+                entry.submission(),
+                entry.task.once.is_some(),
+                worker,
+                started,
+                revision,
+            ),
         }
     }
 

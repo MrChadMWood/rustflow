@@ -108,8 +108,8 @@ _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _ONCE_SCOPE_ERROR = (
-    "once requires an unconfigured scalar SQLite run, resume or rerun without assets, "
-    "loss_policy, deadlines, control rules, checkpoints or managed outputs"
+    "once requires an unconfigured scalar SQLite or PostgreSQL run or resume, or a SQLite "
+    "rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs"
 )
 _ONCE_VALUE_ERROR = (
     'once requires a {"asset": KEY, "partition": KEY} mapping (partition optional) or a list '
@@ -129,8 +129,8 @@ _PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
     "PostgreSQL output_codec requires run/resume with --artifact-root and built-in JSON v1, "
-    "trusted pickle v1 or a packaged custom codec; only configured placement also accepts "
-    "a fixed one-retry policy, and there is no --max-attempts"
+    "trusted pickle v1 or a packaged custom codec; the unconfigured route runs them without "
+    "retries, and placement also accepts only a fixed one-retry policy and no --max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
@@ -2295,6 +2295,7 @@ def _execution_request(
         _reject_loss_policy(plan["tasks"])
     if not (
         unconfigured_scalar_sqlite
+        or unconfigured_scalar_postgres
         or (command == "rerun" and not postgres and artifact_root is None
             and repair_source is None and placement is None)
     ):

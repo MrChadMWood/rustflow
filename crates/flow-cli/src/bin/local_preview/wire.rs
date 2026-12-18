@@ -1026,13 +1026,13 @@ impl Plan {
         self.tasks.iter().any(|task| task.once.is_some())
     }
 
-    /// Once-only plans use the unconfigured scalar route only. Overlapping
-    /// declarations in one plan could never both be admitted.
+    /// Once-only plans use the unconfigured scalar SQLite or PostgreSQL route
+    /// only. Overlapping declarations in one plan could never both be admitted.
     fn validate_once(&self, ordinary: Option<OrdinaryExecution>, linked: bool) -> Result<()> {
         if !self.has_once() {
             return Ok(());
         }
-        let route = matches!(ordinary, Some(OrdinaryExecution::Sqlite)) || linked;
+        let route = ordinary.is_some() || linked;
         let mut seen: Vec<&OnceScope> = Vec::new();
         for scope in self
             .tasks
@@ -2165,7 +2165,7 @@ mod tests {
     }
 
     #[test]
-    fn once_scopes_are_exact_plan_pins_on_the_unconfigured_sqlite_route() {
+    fn once_scopes_are_exact_plan_pins_on_the_unconfigured_scalar_routes() {
         let raw = r#"{"version":1,"source":"...","tasks":[{"name":"root","inputs":{},"retry":{"delay_ms":5},"once":[{"asset":"wh:audit"},{"asset":"wh:orders","partition":"d1"}]}]}"#;
         let plan = Plan::read_ordinary_sqlite(raw.as_bytes()).unwrap();
         assert_eq!(plan.tasks[0].once.as_ref().unwrap().len(), 2);
@@ -2181,11 +2181,14 @@ mod tests {
                 .unwrap(),
             plan.digest().unwrap()
         );
-        for reader in [
-            Plan::read,
-            Plan::read_ordinary_postgres,
-            Plan::read_materialization,
-        ] {
+        assert_eq!(
+            Plan::read_ordinary_postgres(raw.as_bytes())
+                .unwrap()
+                .digest()
+                .unwrap(),
+            plan.digest().unwrap()
+        );
+        for reader in [Plan::read, Plan::read_materialization] {
             assert!(reader(raw.as_bytes()).is_err());
         }
         for invalid in [
@@ -2204,9 +2207,14 @@ mod tests {
                 Plan::read_ordinary_sqlite(raw.as_bytes()).is_err(),
                 "{invalid}"
             );
+            assert!(
+                Plan::read_ordinary_postgres(raw.as_bytes()).is_err(),
+                "{invalid}"
+            );
         }
         let overlap = r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{},"once":[{"asset":"wh"}]},{"name":"b","inputs":{},"once":[{"asset":"wh","partition":"p"}]}]}"#;
         assert!(Plan::read_ordinary_sqlite(overlap.as_bytes()).is_err());
+        assert!(Plan::read_ordinary_postgres(overlap.as_bytes()).is_err());
         for field in [
             r#""loss_policy":"retry_safe","#,
             r#""deadline_at_ms":1,"#,
@@ -2218,6 +2226,10 @@ mod tests {
                 .replace(r#""once":"#, &format!(r#"{field}"once":"#));
             assert!(
                 Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err(),
+                "{field}"
+            );
+            assert!(
+                Plan::read_ordinary_postgres(invalid.as_bytes()).is_err(),
                 "{field}"
             );
         }

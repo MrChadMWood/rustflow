@@ -4,6 +4,7 @@ use super::*;
 use flow_model::preview_submission::{
     PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan,
 };
+use flow_store::native_task::PreviewOnceScopes;
 use flow_store::native_task::local_preview::{
     MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState,
     artifact_output_contract, failure_state, input_bindings_digest, matches_scalar_failure,
@@ -166,6 +167,7 @@ impl PostgresTasks {
                 &BTreeMap::new(),
                 None,
                 &TerminalRules::new(),
+                None,
             )
         })
     }
@@ -191,6 +193,7 @@ impl PostgresTasks {
                 &BTreeMap::new(),
                 None,
                 &TerminalRules::new(),
+                None,
             )
         })
     }
@@ -326,8 +329,32 @@ pub(super) fn submit_plan_in(
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
     rules: &TerminalRules,
+    once: Option<&PreviewOnceScopes>,
 ) -> Result<(), Error> {
     prepare_fresh_plan(tx, deployment)?;
+    if let Some(once) = once {
+        validate_once_plan(deployment, tasks, deadlines, checkpoint, rules, once)?;
+        // Declared once-only tasks pin the ungated once route and their
+        // complete write declaration; they retain no retry policy.
+        for task in tasks {
+            let writes = once.get(&task.invocation.id.task);
+            if !placement::submit_bound_in(
+                tx,
+                task.invocation,
+                None,
+                task.predecessors,
+                writes,
+                None,
+                Some(match writes {
+                    Some(_) => placement::CompletionPin::Once { gated: false },
+                    None => placement::CompletionPin::PreviewRetry(task.retry),
+                }),
+            )? {
+                return Err(Rejection::Conflict.into());
+            }
+        }
+        return ordinary_inputs::pin(tx, deployment, &tasks[0].invocation.id.revision, inputs);
+    }
     insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
         if checkpoint == Some(&task.invocation.id) {
             return placement::CompletionPin::PreviewDeferral(
@@ -366,7 +393,11 @@ pub(super) fn verify_plan_in(
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
     rules: &TerminalRules,
+    once: Option<&PreviewOnceScopes>,
 ) -> Result<(), Error> {
+    if let Some(once) = once {
+        validate_once_plan(deployment, tasks, deadlines, checkpoint, rules, once)?;
+    }
     if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
     }
@@ -389,7 +420,24 @@ pub(super) fn verify_plan_in(
         return Err(Rejection::Conflict.into());
     }
     for task in tasks {
-        if task.invocation.loss_policy == LossPolicy::RetrySafe {
+        if let Some(writes) = once.and_then(|once| once.get(&task.invocation.id.task)) {
+            // The validated projection above admits only the ungated once
+            // route; compare every exact pin and the complete declaration.
+            let retained =
+                read_invocation(tx, &task.invocation.id, false)?.ok_or(Rejection::Stale)?;
+            if &retained.invocation != task.invocation
+                || retained.predecessors != task.predecessors
+                || !retained.once_only
+                || retained.gated_dispatch
+                || retained.retry.is_some()
+                || retained.placement.is_some()
+                || retained.deadline_at_ms.is_some()
+                || retained.checkpoint_v1
+                || !write_scope::matches_declaration(tx, &task.invocation.id, Some(writes))?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+        } else if task.invocation.loss_policy == LossPolicy::RetrySafe {
             // The validated scalar projection above checked the route and
             // expiry history. Also require the exact source and loss-policy pins.
             let retained =
@@ -408,6 +456,48 @@ pub(super) fn verify_plan_in(
                 deadlines.get(&task.invocation.id.task).copied(),
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Declared once-only scopes on the unconfigured scalar route, with the same
+/// rules as SQLite: complete asset scopes, Hold, no retry, no overlap, and no
+/// deadline, checkpoint or terminal-rule schedule in the same plan.
+fn validate_once_plan(
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+    deadlines: &BTreeMap<String, i64>,
+    checkpoint: Option<&InvocationId>,
+    rules: &TerminalRules,
+    once: &PreviewOnceScopes,
+) -> Result<(), Error> {
+    use flow_model::{once_admission::OnceAdmission, protected_admission::WriteScope};
+    validate(
+        deployment.namespace == NAMESPACE
+            && !once.is_empty()
+            && deadlines.is_empty()
+            && checkpoint.is_none()
+            && rules.is_empty(),
+    )?;
+    let mut declared: Vec<&flow_model::protected_admission::WriteSet> = Vec::new();
+    for (name, writes) in once {
+        let task = tasks
+            .iter()
+            .find(|task| &task.invocation.id.task == name)
+            .ok_or(Rejection::Invalid)?;
+        validate(
+            writes.namespace().as_str() == NAMESPACE
+                && task.retry.is_none()
+                && task.invocation.loss_policy == LossPolicy::Hold
+                && task.invocation.output_contract == output_contract()
+                && writes
+                    .scopes()
+                    .iter()
+                    .all(|scope| matches!(scope, WriteScope::Asset { .. }))
+                && OnceAdmission::for_writes(writes).is_ok()
+                && !declared.iter().any(|other| other.overlaps(writes)),
+        )?;
+        declared.push(writes);
     }
     Ok(())
 }
@@ -532,7 +622,13 @@ pub(super) fn has_work_in(
         || ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?
             .ready
             .iter()
+            .chain(&once_ready(tx)?)
             .any(|id| !uncovered.contains(&id.task)))
+}
+
+/// Ready declared once-only preview tasks, outside the ordinary ready index.
+pub(super) fn once_ready(tx: &mut impl TransactionSql) -> Result<Vec<InvocationId>, Error> {
+    Ok(ready_page(tx, include_str!("ready_once.sql"), None, MAX_TASKS)?.ready)
 }
 
 pub(super) fn snapshot_in(
