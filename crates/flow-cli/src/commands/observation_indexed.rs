@@ -8,6 +8,8 @@ pub(super) enum Operation<'a> {
     Init(&'a str),
     Register(&'a str, &'a Path, &'a Registration),
     Catalog(&'a str, &'a [Value]),
+    // Development command only; the stock operator steps mixed catalogs.
+    #[allow(dead_code, reason = "flow-local uses sealed_s3::step_catalog")]
     Step(&'a str, &'a str, &'a Path),
     Inspect(&'a str),
     Lineage(&'a str, &'a str),

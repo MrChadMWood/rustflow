@@ -346,6 +346,7 @@ dependencies = [
  "flow-store",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
 ]

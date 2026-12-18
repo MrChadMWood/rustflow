@@ -307,8 +307,8 @@ The runtime takes a deployment-owned `S3VersionReader`, not a URL, endpoint,
 credential, object key, or version supplied by a step request or an event. It
 uses the configured verifier for one bounded GET, checking workspace/bucket,
 provider-returned version, byte count and SHA-256 before projection. Missing,
-unverified or corrupt versions do not advance ingestion; they never fall back
-to latest. A committed intent and passive inspection resolve entirely from the
+unverified or corrupt versions never advance applied progress and never fall
+back to latest. A committed intent and passive inspection resolve entirely from the
 local journal. This does not reauthorize native work or show that remote bytes
 remain available.
 
@@ -322,13 +322,62 @@ fixes the only eligible bytes, later turns for that registration return
 `POISON_UNCHANGED` with `source_access:NOT_REQUIRED`, without another GET or
 parse; use a fresh registration for corrected bytes. Exact replay returns the
 original refusal. The local directory route refuses to adopt a sealed turn,
-including a sealed refusal. Transport, version, byte-count and digest failures
-still commit nothing, as above. A later sealed object can deliver older-dated
-events; publication order admits them and a late `START` or `OTHER` does not
-erase an earlier `COMPLETE`. The native regression
+including a sealed refusal. After the seal is applied, later turns record
+`CLOSED` without another GET, like a closed local generation.
+
+A transport, version, byte-count or digest failure (or an expired read
+deadline) does not identify the sealed bytes, so it is not a content
+judgement. It records a `POISON` turn with no capture, occurrences or
+projection whose retry object is `{source, sealed, access:
+"UNAVAILABLE_OR_UNVERIFIED", outcome, policy}`; the step reports
+`source_access:"UNAVAILABLE_OR_UNVERIFIED"`. Applied progress is unchanged and
+the fair cursor advances, so one unreachable or misbehaving bucket does not
+hold the other sources of a shared catalog. The retry object differs from the
+content refusal's, so the next turn of the same source repeats the exact GET:
+the same failure again records `POISON_UNCHANGED` against the first refusal,
+a different failure records a new `POISON`, and a verified read is applied in
+full. This mirrors an unavailable local head. No partial response is ever
+retained. A later sealed object can deliver older-dated events; publication
+order admits them and a late `START` or `OTHER` does not erase an earlier
+`COMPLETE`. The native regression
 `cargo test -p flow-runtime --test sealed_s3_observation` exercises these
-cases with an in-process exact-version reader and the stock verifier; the live
-HTTPS fixture below still enrolls only the single valid object.
+cases with an in-process exact-version reader and the stock verifier.
+
+### Stock installed route
+
+The wheel's `flow observation register-s3` seals one exact object version from
+an owner-private object file (`bucket`, `version_id`, `blob_digest`,
+`byte_count`, `frame_count`) in the stock fixed profile. The managed key is
+derived from the observation workspace and digest; registration makes no
+request. `flow observation step ... [DIRECTORY] --object-store FILE` steps a
+catalog of one or two local and/or sealed sources: the selected registration
+chooses the local directory or the configured client
+(`flow_runtime::s3_client`, shared with the installed managed-object store).
+The configuration file is owner-private JSON (`endpoint`, `bucket`,
+optional `region` and absolute `ca_file`, `access_key_id`,
+`secret_access_key`); credentials never come from argv, an event or the
+registration, and are never printed or journaled. Requests are path-style
+HTTP/1.1 with AWS Signature Version 4, HTTPS through rustls with the
+configured CA or system bundle, one connection per request, and a 30 second
+deadline per sealed read. Two sealed sources in a catalog must name different
+exact objects and registrations. See the
+[runbook](../runbooks/local-preview.md#read-sealed-objects-from-a-versioned-s3-compatible-bucket).
+
+`tests/installed/s3_observation.py WHEEL` verifies this route with only the
+installed wheel against a disposable versioned MinIO (cached image
+`minio/minio:RELEASE.2024-08-17T01-24-54Z`, loopback HTTP) and the
+fault-injecting relay in `tests/installed/minio_fixture.py`: all three event
+families, duplicate records, standard and unknown non-ASCII facets, similar
+producer/namespace/job/dataset names, a mixed local/S3 catalog with identical
+bytes kept as separately attributed occurrences, exact version selection while
+a newer version is latest, a partial tail and an invalid record (`POISON`, no
+valid prefix, no later GET), out-of-order and delayed delivery keeping
+`COMPLETE`, transport/version/digest failures of one source that do not hold
+the other source's turns, exact replay with the service and producer gone,
+and no credential bytes in outputs or the journal. It uses the fixture's
+administrative credentials as the product principal and does not exercise
+TLS or a least-privilege policy; the live HTTPS operator fixture below covers
+those for the private reader.
 
 ### Private Linux operator caller
 
@@ -367,8 +416,8 @@ its exact reference from the retained registration. The common private provider
 endpoint checks the binding and authenticates the provider role. The response
 reports `receipt`, `source_access` and `native_authority:false`. An absent
 response does not establish non-commit; inspect the intent. Exact replay can
-recover the original receipt without connecting. No public `flow` S3 selector
-or worker execution route is involved.
+recover the original receipt without connecting. This private caller uses
+neither the stock `flow observation` S3 route nor a worker execution route.
 
 For a live fixture, use the stock supervised HTTPS provider/CA and a fresh
 versioned bucket. Create a separate provider-side read-only principal granting
@@ -387,7 +436,7 @@ The live fixture owner supplies the launcher, registration setup, role
 credentials and protected socket;
 the no-service test substitutes only the deployment connection and does not
 qualify those provisioned boundaries. No arbitrary S3 keys, latest fallback,
-or installed live result are implied.
+or installed live result for this private caller are implied.
 
 #### Disposable installed verification (coordinator run)
 
