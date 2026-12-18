@@ -1200,7 +1200,9 @@ def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, p
         require(postgres.snapshot(db) == crossed_state, "refusal changed crossed history")
         postgres.sql(db, f"UPDATE {schema}invocation SET inputs = convert_from("
                          f"decode('{original_inputs}', 'hex'), 'UTF8') WHERE task = 'a_left'")
-        require(postgres.snapshot(db) == live_state, "original named input was not restored")
+        # The UPDATE moves the row physically; compare the dump as a set of lines.
+        require(sorted(postgres.snapshot(db)) == sorted(live_state),
+                "original named input was not restored")
     else:
         crossed = root / "crossed.sqlite"
         mutate_copy(db, crossed, "UPDATE invocation " + wrong_edge.format(schema=""))
