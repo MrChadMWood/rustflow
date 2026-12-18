@@ -1160,6 +1160,14 @@ Once activated, a replay cannot start a second capture. A settled handoff
 returns the original receipt without opening the snapshot. If using a
 version-2 plan, supply the pinned `--declaration` before claim.
 
+While the one attempt is unsettled or held, a repeated or concurrent handoff
+claims nothing and reads no snapshot. It prints no report and exits with the
+CONFLICT status 7 and `HANDOFF_ALREADY_CLAIMED`, naming the retained status.
+This also applies when two hosts hand off the same request at once and one
+loses the claim. If the winner is already accepted, the loser instead returns
+the winner's original receipt. Use `ordinary-receipt` to read the status
+without a handoff, and repeat the handoff to obtain the receipt once it settles.
+
 Manual and scheduled submission compete for one durable owner at each
 stock source position. A crossed plan or a second owner is refused. An
 accepted empty window advances only source progress and creates no landing.

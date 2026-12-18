@@ -176,6 +176,10 @@ pub(crate) enum Error {
     /// A selected landing is already consumed by another invocation of this
     /// inbox consumer; read from immutable accepted consumption.
     MemberConsumed,
+    /// Another attempt already owns this exact capture request and has not
+    /// been accepted (its retained status); this command claimed and read
+    /// nothing.
+    HandoffClaimed(&'static str),
     CaptureConfig,
     CaptureSnapshot,
     NotApproved,
@@ -190,6 +194,7 @@ impl Error {
             Self::OrderRefused(refusal) => refusal.code(),
             Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED",
             Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED",
+            Self::HandoffClaimed(_) => "HANDOFF_ALREADY_CLAIMED",
             _ => return 2,
         };
         flow_model::command::category(flow_model::Error(code)).1
@@ -273,6 +278,7 @@ impl Error {
             }
             Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the native store refused the declaration or claim, for example pins other than the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin, predicate or placement binding) or an unregistered worker",
             Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write; nothing was declared, reserved or delivered: a group member is already consumed by another delivery to this target",
+            Self::HandoffClaimed(status) => return format!("HANDOFF_ALREADY_CLAIMED: another attempt already owns this request and it is {status}; this command claimed nothing and read no source; repeat the handoff later to read its original receipt").into(),
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()
@@ -845,6 +851,10 @@ mod refusal_code_tests {
                 "ORDERED_DECLARATION_REFUSED",
             ),
             (Error::MemberConsumed, "INBOX_MEMBER_ALREADY_CONSUMED"),
+            (
+                Error::HandoffClaimed("unsettled"),
+                "HANDOFF_ALREADY_CLAIMED",
+            ),
         ] {
             assert_eq!(error.exit_code(), 7);
             assert!(error.message().starts_with(code));

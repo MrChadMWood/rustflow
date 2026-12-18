@@ -5,10 +5,12 @@ use flow_core::schedule::{
     ScheduleWake,
 };
 use flow_model::{
-    calendar::PinnedCalendar, native_task::trigger_run_id, native_trigger::TriggerCursor,
+    calendar::PinnedCalendar,
+    native_task::{Rejection, trigger_run_id},
+    native_trigger::TriggerCursor,
 };
 use flow_store::{
-    native_task::{SealedJsonSchedule, sealed_json_schedule_trigger},
+    native_task::{CommandError, SealedJsonSchedule, sealed_json_schedule_trigger},
     schedule_wake::{BatchOperands, DailyWakeStore, WakeInput, prepare_wake},
 };
 use std::io::Read;
@@ -139,13 +141,40 @@ pub(in crate::runner) fn execute(
             if declaration.is_none() {
                 return report_status(&issued.capture, &invocation.id, status);
             }
-            if !matches!(state, SealedJsonCaptureState::Unissued) {
-                return Err(Error::CompletionUnknown);
+            // An unsettled or held occurrence already has its one attempt.
+            if status != "unissued" {
+                return Err(Error::HandoffClaimed(status));
             }
             drop(reader);
             let mut writer = store::open_sqlite_worker(&db, &deployment)?;
             let admitted =
-                writer.claim_sealed_json_occurrence(&schedule, &occurrence, &operands)?;
+                match writer.claim_sealed_json_occurrence(&schedule, &occurrence, &operands) {
+                    Ok(admitted) => admitted,
+                    // A concurrent handoff of this occurrence may have claimed it
+                    // first. Report its retained outcome exactly as a repeat would:
+                    // the original receipt, or the definite conflict.
+                    Err(CommandError::Rejected(Rejection::Conflict)) => {
+                        drop(writer);
+                        let reader = store::open_sqlite_read_only(&db)?;
+                        return match reader.read_sealed_json_occurrence(
+                            &schedule,
+                            &occurrence,
+                            &operands,
+                        )? {
+                            SealedJsonCaptureState::Accepted(receipt, records) => {
+                                report_receipt(&issued.capture, &receipt, &records)
+                            }
+                            SealedJsonCaptureState::Unsettled => {
+                                Err(Error::HandoffClaimed("unsettled"))
+                            }
+                            SealedJsonCaptureState::Held => Err(Error::HandoffClaimed("held")),
+                            // Not this occurrence's admission (for example another
+                            // owner of the source position): the original refusal.
+                            SealedJsonCaptureState::Unissued => Err(Error::Native),
+                        };
+                    }
+                    Err(error) => return Err(error.into()),
+                };
             check_admission(&invocation, &admitted, &deployment)?;
             let receipt = complete_sqlite_claim(
                 &mut writer,

@@ -1480,6 +1480,14 @@ scheduled admission compete for that position; the first admission owns it,
 including while it is held. Only a fresh typed scheduled admission can read the
 source. A claimed read failure leaves a hold and cannot be repeated.
 
+A handoff with `--declaration` of an occurrence whose one attempt is unsettled
+or held claims nothing and reads no snapshot. It prints no report and exits
+with the CONFLICT status 7 and `HANDOFF_ALREADY_CLAIMED`, naming the retained
+status. The same applies to two concurrent handoffs of one occurrence: the
+one that loses the claim returns the winner's original receipt if it is
+already accepted, and otherwise exits 7. A position owned by a manual poll is
+still refused with status 2.
+
 To resolve an original receipt after a restart or lost acknowledgement, repeat
 `scheduled-poll` with the same evaluation, plan, and literal snapshot path,
 omitting `--declaration`. This is a read-only lookup; the snapshot, declaration,
