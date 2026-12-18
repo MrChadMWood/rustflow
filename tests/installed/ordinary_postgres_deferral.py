@@ -189,8 +189,8 @@ def check_reopen(pg, *, yaml=False):
     assert first["dependent"] == {"status": "pending"}
     assert first["z_independent"]["value"] is False
     native_before = pg.snapshot(case.db)
-    old = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
-    case.recovery("deactivate", old, code=2)
+    # Deactivating a waiting cut is allowed and is exercised, with its copy,
+    # validation and activation, by ordinary_checkpoint_restore.py.
     hidden = case.source.with_suffix(".hidden")
     case.source.rename(hidden)
     assert case.call("inspect") == first
@@ -209,7 +209,6 @@ def check_reopen(pg, *, yaml=False):
         case.manifest.write_text(manifest)
     assert pg.snapshot(case.db) == native_before
     wait_for(evidence[3])
-    case.recovery("deactivate", old, code=2)
     with ThreadPoolExecutor(max_workers=2) as contenders:
         reports = list(contenders.map(lambda _: case.call("resume"), range(2)))
     assert reports[0] == reports[1]
@@ -488,18 +487,35 @@ def check_passive_copy(case, report):
     assert case.recovery("validate", fresh, db=target) == case.recovery("status", db=target)
     case.recovery("validate", old, db=target, code=2)
     pg.sql("postgres", f"ALTER DATABASE {target} RESET default_transaction_read_only")
-    case.recovery("activate", fresh, db=target, code=2)
     case.recovery("copy", fresh, db=target, code=2)
     assert not case.recovery("status", db=target)["active"]
     assert retained(target) == native
 
-    pg.sql(target, """
-        ALTER TABLE flow_native_v1.ordinary_deferral DISABLE TRIGGER protect_checkpoint_bytes;
-        UPDATE flow_native_v1.ordinary_deferral SET checkpoint = '\\x7b7d';
-        ALTER TABLE flow_native_v1.ordinary_deferral ENABLE TRIGGER protect_checkpoint_bytes;
-    """)
+    def checkpoint(value):
+        pg.sql(target, f"""
+            ALTER TABLE flow_native_v1.ordinary_deferral DISABLE TRIGGER protect_checkpoint_bytes;
+            UPDATE flow_native_v1.ordinary_deferral SET checkpoint = '\\x{value}';
+            ALTER TABLE flow_native_v1.ordinary_deferral ENABLE TRIGGER protect_checkpoint_bytes;
+        """)
+
+    checkpoint(b"{}".hex())
     case.call("inspect", 2, env=pg.flow_env(target))
     case.recovery("validate", fresh, db=target, code=2)
+    case.recovery("activate", fresh, db=target, code=2)
+    checkpoint(CHECKPOINT_HEX)
+    assert retained(target) == native
+    if case.cutoff is not None:
+        # Restore never renews an absolute cutoff: the copy stays passive.
+        case.recovery("activate", fresh, db=target, code=2)
+        assert not case.recovery("status", db=target)["active"]
+        return
+    # A settled scalar checkpoint cut activates under a new incarnation
+    # and has nothing left to run.
+    activated = case.recovery("activate", fresh, db=target)
+    assert activated["active"] and activated["incarnation"] not in (old, fresh)
+    case.recovery("validate", old, db=target, code=2)
+    assert case.call("inspect", env=pg.flow_env(target)) == report
+    assert retained(target) == native
 
 
 def main():

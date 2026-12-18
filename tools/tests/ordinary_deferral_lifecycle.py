@@ -582,16 +582,35 @@ producers:
         self.assertEqual(local.recovery_validate(fresh, target), local.recovery_status(target))
         with self.assertRaises(local.LocalCommandError):
             local.recovery_validate(old, target)
-        with self.assertRaises(local.LocalCommandError):
-            local.recovery_activate(fresh, target)
         self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
         self.assertEqual(self.authority(), retained)
 
+        [(checkpoint,)] = self.read("SELECT hex(checkpoint) FROM ordinary_deferral")
         self.edit_retained("UPDATE ordinary_deferral SET checkpoint=x'7b7d'",
                            "ordinary_deferral_no_update")
         self.cli("inspect", 2)
         with self.assertRaises(local.LocalCommandError):
             local.recovery_validate(fresh, target)
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_activate(fresh, target)
+        self.edit_retained(f"UPDATE ordinary_deferral SET checkpoint=x'{checkpoint}'",
+                           "ordinary_deferral_no_update")
+        self.assertEqual(self.authority(), retained)
+        if self.read("SELECT 1 FROM invocation WHERE deadline_at_ms IS NOT NULL"):
+            # Restore never renews an absolute cutoff: the copy stays passive.
+            with self.assertRaises(local.LocalCommandError):
+                local.recovery_activate(fresh, target)
+            self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
+        else:
+            # A settled checkpoint cut activates under a new incarnation
+            # and has nothing left to run.
+            activated = local.recovery_activate(fresh, target)
+            self.assertTrue(activated["active"])
+            self.assertNotIn(activated["incarnation"], (old, fresh))
+            self.assertEqual(self.read("SELECT incarnation, active FROM deployment"),
+                             [(activated["incarnation"], 1)])
+            self.assertEqual(self.cli("inspect", 0), report)
+        self.assertEqual(self.authority(), retained)
         self.db = source_db
         self.edit_retained("DELETE FROM ordinary_deferral", "ordinary_deferral_no_delete")
         absent = target.with_suffix(".damaged")
