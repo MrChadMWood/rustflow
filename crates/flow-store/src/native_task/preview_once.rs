@@ -117,7 +117,7 @@ pub(super) fn is_preview_once(tx: &Connection, id: &InvocationId) -> Result<bool
 /// overlapping write reservation in its own transaction.
 pub(super) fn ready(conn: &Connection) -> Result<Vec<InvocationId>> {
     let mut stmt = conn.prepare(READY_SQL)?;
-    let ids = stmt.query_map([MAX_TASKS], read_id)?;
+    let ids = stmt.query_map([ROUTE_TASKS], read_id)?;
     let mut ready = Vec::new();
     for id in ids {
         let id = id?;

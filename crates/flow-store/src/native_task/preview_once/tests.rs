@@ -180,7 +180,7 @@ fn lost_once_scope_is_held_and_never_dispatched_again_while_independent_scopes_r
     );
 
     let worker = store.register_worker("worker").unwrap();
-    let ready = store.ready(None, MAX_TASKS).unwrap().ready;
+    let ready = store.ready(None, READY_PAGE).unwrap().ready;
     assert!(ready.contains(&seed.id) && ready.contains(&other.id) && !ready.contains(&held.id));
     let first = store
         .claim(&seed.id, &worker, LIVE_LEASE_MS)
@@ -195,7 +195,7 @@ fn lost_once_scope_is_held_and_never_dispatched_again_while_independent_scopes_r
     assert_eq!(state(&store, "protected"), "held");
     assert!(
         !store
-            .ready(None, MAX_TASKS)
+            .ready(None, READY_PAGE)
             .unwrap()
             .ready
             .contains(&held.id)
@@ -525,7 +525,7 @@ mod resolution {
         );
         verify(&graph);
         // Downstream reads the reconciled result through ordinary readiness.
-        let ready = graph.store.ready(None, MAX_TASKS).unwrap().ready;
+        let ready = graph.store.ready(None, READY_PAGE).unwrap().ready;
         assert_eq!(ready, vec![graph.child.id.clone()]);
         let child = graph
             .store
@@ -594,7 +594,14 @@ mod resolution {
         // Recording grants nothing: the hold stays, nothing is ready, and a
         // reconciliation cannot race the recorded decision.
         assert!(graph.store.inspect_hold(&held).unwrap().is_some());
-        assert!(graph.store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        assert!(
+            graph
+                .store
+                .ready(None, READY_PAGE)
+                .unwrap()
+                .ready
+                .is_empty()
+        );
         assert!(matches!(
             graph
                 .store

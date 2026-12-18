@@ -5,7 +5,7 @@ use flow_model::preview_submission::{
     PreviewSubmission, TerminalRules, validate_scalar_preview_plan,
 };
 use flow_store::native_task::local_preview::{
-    DeferralWork, MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
+    DeferralWork, OrdinaryInputBindings, READY_PAGE, RUN, TaskSnapshot, output_contract,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -276,7 +276,7 @@ impl Control {
     pub fn preview_expired(&mut self, until: Instant) -> Result<Vec<InvocationId>, Error> {
         self.snapshot(until, |tx, _| {
             require_active_snapshot(tx)?;
-            expired_in(tx, MAX_TASKS)
+            expired_in(tx, READY_PAGE)
         })
     }
 

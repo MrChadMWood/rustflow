@@ -23,7 +23,7 @@ use flow_model::{
 };
 use flow_store::native_task::{
     CommandError, SqliteTaskStore,
-    local_preview::MAX_TASKS,
+    local_preview::ROUTE_TASKS,
     mapped_window_sink::{
         MappedWindowMixedSink, MappedWindowSink, MappedWindowSinkEvidence, MappedWindowSinkPin,
         MappedWindowTwoDayEvidence, MappedWindowTwoDayPin, MappedWindowTwoDaySink,
@@ -45,7 +45,7 @@ const LIMITS: Limits = Limits {
     nodes: 4096,
     integer_digits: 20,
 };
-const MAX_MEMBERS: usize = MAX_TASKS as usize - 1;
+const MAX_MEMBERS: usize = ROUTE_TASKS as usize - 1;
 
 #[path = "ordinary_window/sparse.rs"]
 mod sparse;

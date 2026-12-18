@@ -137,6 +137,30 @@ CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE st
 CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHERE state = 'ready' AND once_only = 1 AND gated_dispatch = 1;
 CREATE INDEX invocation_extended_retry ON invocation (run, revision, task) WHERE retry_max > 1 OR retry_exponential = 1;
 CREATE INDEX invocation_deadline ON invocation (run, revision, task) WHERE deadline_at_ms IS NOT NULL;
+-- Separately configured budgets of one ordinary plan (flow_model bounds),
+-- recorded once after its submission for source-free inspection.
+CREATE TABLE preview_budgets (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    revision TEXT NOT NULL,
+    task_ms INTEGER NOT NULL CHECK (task_ms BETWEEN 1000 AND 86400000),
+    exchange_ms INTEGER NOT NULL CHECK (exchange_ms BETWEEN 1000 AND 60000),
+    staging_ms INTEGER NOT NULL CHECK (staging_ms BETWEEN 10 AND exchange_ms * 6)
+) STRICT;
+
+CREATE TRIGGER preview_budgets_no_update BEFORE UPDATE ON preview_budgets
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary plan budgets are immutable');
+END;
+
+CREATE TRIGGER preview_budgets_no_delete BEFORE DELETE ON preview_budgets
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary plan budgets are immutable');
+END;
+
+-- Route flags read per submitted task and per ready candidate stay index
+-- probes, so whole-plan submission and each ready page are linear in size.
+CREATE INDEX invocation_named ON invocation (run, revision) WHERE named_only OR named_returns IS NOT NULL;
+CREATE INDEX invocation_retry_safe ON invocation (run) WHERE retry_safe = 1;
 
 -- The full ordinary object descriptor map is installed after all invocations,
 -- within the same transaction. It closes the graph to incremental submission.
@@ -258,7 +282,7 @@ END;
 CREATE TABLE preview_environment (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     graph_revision TEXT NOT NULL CHECK (length(graph_revision) = 71),
-    task_count INTEGER NOT NULL CHECK (task_count BETWEEN 1 AND 64),
+    task_count INTEGER NOT NULL CHECK (task_count BETWEEN 1 AND 100000),
     report TEXT NOT NULL CHECK (length(CAST(report AS BLOB)) BETWEEN 1 AND 1024 AND json_valid(report))
 ) STRICT;
 

@@ -233,7 +233,7 @@ impl SqliteTaskStore {
              ORDER BY o.hold_generation LIMIT ?3",
         )?;
         let ids = stmt
-            .query_map(params![RUN, REPEAT_RUN, MAX_TASKS], read_id)?
+            .query_map(params![RUN, REPEAT_RUN, ROUTE_TASKS], read_id)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut pending = Vec::with_capacity(ids.len());
         for id in ids {

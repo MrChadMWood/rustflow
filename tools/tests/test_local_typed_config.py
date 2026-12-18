@@ -136,7 +136,7 @@ class TypedConfig(unittest.TestCase):
             (SOURCE, VALUES, "requires a checked ConfigSnapshot"),
             (SOURCE + "\ndef configuration():\n    return None\n", self.snapshot, "duplicate"),
             (SOURCE + "\nimport json as configuration\n", self.snapshot, "duplicate"),
-            (SOURCE + "#" * (local._SOURCE_LIMIT - len(SOURCE)), self.snapshot, "64 KiB"),
+            (SOURCE + "#" * (local._PLAN_SOURCE_LIMIT - len(SOURCE)), self.snapshot, "8 MiB"),
             (SOURCE + '\n@task(assets=["ns:later"])\ndef later():\n    return b""\n',
              self.snapshot, "output_codec cannot share a plan with asset declarations"),
             (SOURCE + '\n@task(after=["consume"], trigger_rule="on_failure")\n'

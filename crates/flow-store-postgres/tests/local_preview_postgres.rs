@@ -13,8 +13,8 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, PreviewRerunError, RUN, TaskSnapshot, TaskState, failed_outcome,
-    output_contract,
+    MAX_PLAN_TASKS, NAMESPACE, PreviewRerunError, READY_PAGE, RUN, TaskSnapshot, TaskState,
+    failed_outcome, output_contract,
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
@@ -439,7 +439,7 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
         Recovery::Ready
     );
     assert_eq!(
-        call(replacement.ready(None, MAX_TASKS)).ready,
+        call(replacement.ready(None, READY_PAGE)).ready,
         [retry_safe.id.clone()]
     );
 
@@ -1340,7 +1340,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
 
     // Model expiry between the runner's recovery scan and exit check without
     // depending on the wall clock or scheduler to hit the window.
-    assert!(call(first.expired(MAX_TASKS)).is_empty());
+    assert!(call(first.expired(READY_PAGE)).is_empty());
     admin
         .execute(
             "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE task = 'lost'",
@@ -1361,7 +1361,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         .unwrap()
         .get(0);
     assert_eq!(retained_state, "active");
-    assert_eq!(call(first.expired(MAX_TASKS)), vec![lost.id.clone()]);
+    assert_eq!(call(first.expired(READY_PAGE)), vec![lost.id.clone()]);
     assert_eq!(call(first.recover_expired(&lost.id)), Recovery::Held);
     assert!(call(first.claim(&lost.id, &one, 60_000)).is_none());
     assert!(!call(read.local_preview_has_work()));
@@ -1451,10 +1451,20 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         assert!(!call(read.local_preview_has_work()));
     }
 
+    // Past the whole-plan ceiling, a source-free read refuses rather than
+    // truncating. One submitted row is copied in bulk past the ceiling.
     let mut writer = call(PostgresTasks::open_local_preview(connect(url)));
-    for extra in 0..=MAX_TASKS - 5 {
-        call(writer.submit(&task(&format!("extra_{extra}"))));
-    }
+    call(writer.submit(&task("extra_0")));
+    admin
+        .execute(
+            "INSERT INTO flow_native_v1.invocation
+             SELECT (jsonb_populate_record(NULL::flow_native_v1.invocation,
+                     to_jsonb(i) || jsonb_build_object('task', 'bulk_' || g))).*
+             FROM flow_native_v1.invocation i, pg_catalog.generate_series(1, $1) g
+             WHERE i.task = 'extra_0'",
+            &[&i32::try_from(MAX_PLAN_TASKS).unwrap()],
+        )
+        .unwrap();
     assert!(matches!(
         read.local_preview_snapshot(),
         Err(Error::Invariant)
@@ -3322,4 +3332,119 @@ fn checkpoint_reentry_holds_first_segment_and_last_epoch() {
         call(store.cancel(&root.id)),
         Cancellation::HeldForRecovery
     ));
+}
+
+/// A plan at the documented default limit on PostgreSQL: one whole-plan
+/// submission, paged readiness with at most one page per poll, a linear
+/// number of polls for a reverse-named chain, exact verification and
+/// source-free inspection, and recorded plan budgets.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn local_preview_ten_thousand_task_plan_pages_and_records_budgets() {
+    use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, PreviewBudgets};
+    use std::time::Instant;
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_SCALE").expect("fresh fixture");
+    let total = DEFAULT_PLAN_TASKS;
+    // Root, fan, reverse-named chain behind the fan, joins at 64 upstreams.
+    let chain = total / 5;
+    let joins = 8;
+    let fan = total - 1 - chain - joins;
+    let mut plan: Vec<(String, Vec<String>)> = vec![("r".into(), vec![])];
+    for i in 0..fan {
+        plan.push((format!("f{i:06}"), vec!["r".into()]));
+    }
+    let mut previous = "r".to_string();
+    for i in (0..chain).rev() {
+        let name = format!("c{i:06}");
+        plan.push((name.clone(), vec![previous]));
+        previous = name;
+    }
+    for j in 0..joins {
+        let mut predecessors: Vec<String> =
+            (j * 64..j * 64 + 63).map(|i| format!("f{i:06}")).collect();
+        predecessors.push(previous.clone());
+        predecessors.sort();
+        plan.push((format!("j{j:02}"), predecessors));
+    }
+    let invocations: Vec<_> = plan.iter().map(|(name, _)| task(name)).collect();
+    let submissions: Vec<_> = invocations
+        .iter()
+        .zip(&plan)
+        .map(|(invocation, (_, predecessors))| PreviewSubmission {
+            invocation,
+            predecessors,
+            retry: None,
+        })
+        .collect();
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let started = Instant::now();
+    call(store.submit_local_preview_plan(&submissions));
+    let submit = started.elapsed();
+    let worker = call(store.register_worker("scale"));
+
+    let started = Instant::now();
+    let (mut after, mut done, mut polls, mut ran) = (None::<InvocationId>, 0, 0, false);
+    while done < total {
+        let page = call(store.ready(after.as_ref(), READY_PAGE));
+        polls += 1;
+        assert!(page.scanned <= READY_PAGE && page.ready.len() <= READY_PAGE as usize);
+        if let Some(id) = page.ready.first() {
+            let admitted = call(store.claim(id, &worker, 600_000)).unwrap();
+            succeed(&mut store, admitted, ReturnValue::Integer(1));
+            done += 1;
+            ran = true;
+            continue;
+        }
+        after = page.next;
+        if after.is_none() {
+            assert!(std::mem::take(&mut ran), "a sweep found no ready work");
+        }
+    }
+    let run = started.elapsed();
+    assert!(polls < 4 * total, "polls {polls} show a quadratic sweep");
+    assert!(!call(store.local_preview_has_work()));
+    call(store.verify_local_preview_plan(&submissions));
+    let started = Instant::now();
+    let snapshot = call(store.local_preview_snapshot());
+    let inspect = started.elapsed();
+    assert_eq!(snapshot.len(), total);
+    assert!(
+        snapshot
+            .iter()
+            .all(|row| matches!(row.state, TaskState::Succeeded { .. }))
+    );
+
+    // Budgets: recorded once beside the plan, replayed exactly, immutable.
+    let revision = &invocations[0].id.revision;
+    let budgets = PreviewBudgets {
+        task_ms: 120_000,
+        exchange_ms: 2_000,
+        staging_ms: 5_000,
+    };
+    assert_eq!(call(store.local_preview_budgets()), None);
+    call(store.record_local_preview_budgets(revision, budgets));
+    call(store.record_local_preview_budgets(revision, budgets));
+    assert!(matches!(
+        store.record_local_preview_budgets(
+            revision,
+            PreviewBudgets {
+                task_ms: 1_000,
+                ..budgets
+            }
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let view = call(PostgresTasks::inspect_local_preview(&mut connect(url)));
+    assert_eq!(view.budgets, Some(budgets));
+    assert!(
+        connect(url)
+            .execute(
+                "UPDATE flow_native_v1.local_preview_v1 SET task_budget_ms = 2000",
+                &[]
+            )
+            .is_err()
+    );
+    eprintln!(
+        "scale postgres: tasks={total} submit={submit:?} run={run:?} polls={polls} inspect={inspect:?}"
+    );
 }

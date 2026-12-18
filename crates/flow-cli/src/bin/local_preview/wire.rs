@@ -4,12 +4,13 @@ use flow_model::{
     native_task::{MAX_PREDECESSORS, valid_digest},
     ordinary_retry::RetryPolicy,
     partition::window::WeekStart,
+    preview_submission::PreviewBudgets,
     release::decode_hex,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::{
     keyed_children::{KeyedChildTemplate, MAX_KEYED_CHILD_BYTES},
-    local_preview::{MAX_TASKS, valid_preview_asset_key},
+    local_preview::{ROUTE_TASKS, valid_preview_asset_key},
     mapped_window_sink::MAX_MAPPED_DAYS,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -20,9 +21,34 @@ use std::{
     path::PathBuf,
 };
 
-const MAX_RUN_BYTES: usize = 512 * 1024;
+// One complete ordinary plan request: the source (and an optional repair
+// source) plus every task declaration up to the plan ceiling.
+const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
+/// Source bound of the specialized single-source routes (typed configuration,
+/// capture workspaces and YAML materialization).
 pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
-pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
+/// Source bound of one ordinary plan. Each attempt's task process receives
+/// and loads the whole source, so attempt cost grows with it.
+pub(super) const MAX_PLAN_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_REQUEST_BYTES: usize = MAX_PLAN_SOURCE_BYTES + 512 * 1024;
+/// Deployment setting for the configured ordinary plan task limit.
+pub(super) const PLAN_TASKS_ENV: &str = "RUSTFLOW_MAX_PLAN_TASKS";
+
+/// The configured task limit of one ordinary plan: `RUSTFLOW_MAX_PLAN_TASKS`
+/// (a decimal integer from 1 to the hard ceiling) or the default.
+pub(super) fn configured_task_limit() -> Result<usize> {
+    use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, MAX_PLAN_TASKS};
+    let Some(raw) = std::env::var_os(PLAN_TASKS_ENV) else {
+        return Ok(DEFAULT_PLAN_TASKS);
+    };
+    raw.to_str()
+        .filter(|text| {
+            !text.is_empty() && text.len() <= 6 && text.bytes().all(|b| b.is_ascii_digit())
+        })
+        .and_then(|text| text.parse::<usize>().ok())
+        .filter(|limit| (1..=MAX_PLAN_TASKS).contains(limit))
+        .ok_or(Error::PlanLimitConfig)
+}
 pub const MAX_ARTIFACT_BYTES: usize = 2048;
 // Hex output bytes plus envelope. The mapped v3 slot reply adds up to 31
 // day keys and one whole-asset key, about 50 bytes of framing per slot.
@@ -384,6 +410,14 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub empty_asset: Option<String>,
+    /// Plan-wide task, exchange and staging budgets. Omitted means the
+    /// defaults; a present value is part of the plan revision.
+    #[serde(
+        default,
+        deserialize_with = "present_budgets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub budgets: Option<PreviewBudgets>,
 }
 
 fn present_keyed_child<'de, D: Deserializer<'de>>(
@@ -623,6 +657,12 @@ fn present_placement<'de, D: Deserializer<'de>>(
     Object::<super::placement::Config>::deserialize(d).map(|Object(config)| Some(config))
 }
 
+fn present_budgets<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<PreviewBudgets>, D::Error> {
+    Object::<PreviewBudgets>::deserialize(d).map(|Object(budgets)| Some(budgets))
+}
+
 fn present_string<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<String>, D::Error> {
@@ -714,6 +754,7 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
+        plan.check_size(materialization)?;
         if ((plan.monthly_window.is_some() || plan.all_mapping.is_some())
             && !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite)))
             || (plan.monthly_window.is_some() && plan.all_mapping.is_some())
@@ -799,13 +840,12 @@ impl Plan {
         if plan.version != 1
             || !plan.valid_codec_origins(ordinary_execution)
             || plan.source.is_empty()
-            || plan.source.len() > MAX_SOURCE_BYTES
+            || plan.source.len() > MAX_PLAN_SOURCE_BYTES
             || plan.source.contains('\0')
             || plan.repair_source.as_ref().is_some_and(|source| {
-                source.is_empty() || source.len() > MAX_SOURCE_BYTES || source.contains('\0')
+                source.is_empty() || source.len() > MAX_PLAN_SOURCE_BYTES || source.contains('\0')
             })
             || plan.tasks.is_empty()
-            || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
             || (plan.tasks.iter().any(|task| task.loss_policy.is_some())
                 && !plan.checkpoint_reentry(ordinary_execution)
@@ -950,6 +990,57 @@ impl Plan {
                 Some(OrdinaryExecution::Postgres) => !self.artifacts,
                 None => false,
             }
+    }
+
+    /// Refuse a plan over the configured task limit, or a specialized-route
+    /// plan over its route bound, before any state is written.
+    fn check_size(&self, materialization: bool) -> Result<()> {
+        self.check_size_with(configured_task_limit()?, materialization)
+    }
+
+    /// Refuse, never truncate: the configured task limit, the specialized
+    /// route bound and the plan budgets, before anything is written.
+    fn check_size_with(&self, limit: usize, materialization: bool) -> Result<()> {
+        if self.tasks.len() > limit {
+            return Err(Error::PlanTooLarge(limit));
+        }
+        if self.tasks.len() > ROUTE_TASKS as usize && self.specialized_route(materialization) {
+            return Err(Error::RouteTooLarge);
+        }
+        if let Some(budgets) = self.budgets {
+            if !budgets.is_valid() {
+                return Err(Error::BudgetsInvalid);
+            }
+            // Budgets apply where the renewable ordinary supervisor runs.
+            if self.specialized_route(materialization) || (self.artifacts && !self.has_objects()) {
+                return Err(Error::BudgetsUnsupported);
+            }
+        }
+        Ok(())
+    }
+
+    /// Routes that read, stage or verify their whole graph per attempt keep
+    /// the measured specialized-route bound.
+    pub fn specialized_route(&self, materialization: bool) -> bool {
+        materialization
+            || self.placement.is_some()
+            || self.has_named()
+            || self.has_deferral()
+            || self.keyed_child.is_some()
+            || self.monthly_window.is_some()
+            || self.all_mapping.is_some()
+            || self.repair_source.is_some()
+            || self.requested_asset.is_some()
+            || self.requested_assets.is_some()
+            || self.completed_empty
+            || self.empty_asset.is_some()
+            || self.tasks.iter().any(|task| {
+                task.once.is_some()
+                    || !task.assets.is_empty()
+                    || task.subsettable
+                    || task.semantic_yield.is_some()
+                    || task.loss_policy.is_some()
+            })
     }
 
     pub fn has_deferral(&self) -> bool {
@@ -1188,34 +1279,62 @@ impl Plan {
         Ok(producers)
     }
 
+    /// Repeated ascending-name passes, each emitting every task whose
+    /// upstreams were emitted earlier (including earlier in the same pass).
+    /// Computed in linear time so a plan at the configured limit stays cheap.
     pub fn topological(&self) -> Result<Vec<&Task>> {
-        let mut pending = self
+        let by_name = self
             .tasks
             .iter()
-            .map(|task| (task.name.as_str(), (task, task.predecessors())))
+            .map(|task| (task.name.as_str(), task))
             .collect::<BTreeMap<_, _>>();
-        if pending.len() != self.tasks.len() {
+        if by_name.len() != self.tasks.len() {
             return Err(Error::Contract);
         }
-        let mut order = Vec::with_capacity(pending.len());
-        let mut seen = BTreeSet::new();
-        while !pending.is_empty() {
-            let size = pending.len();
-            pending.retain(|name, (task, predecessors)| {
-                if predecessors
-                    .iter()
-                    .all(|upstream| seen.contains(upstream.as_str()))
-                {
-                    seen.insert(*name);
-                    order.push(*task);
-                    false
-                } else {
-                    true
-                }
-            });
-            if pending.len() == size {
-                return Err(Error::Contract); // cycle or missing upstream
+        let mut waiting = BTreeMap::new();
+        let mut successors = BTreeMap::<&str, Vec<&str>>::new();
+        let mut now = BTreeSet::new();
+        for (name, task) in &by_name {
+            let upstreams = task
+                .predecessors()
+                .into_iter()
+                .map(|upstream| {
+                    by_name
+                        .get_key_value(upstream.as_str())
+                        .map(|(key, _)| *key)
+                        .ok_or(Error::Contract) // missing upstream
+                })
+                .collect::<Result<BTreeSet<_>>>()?;
+            if upstreams.is_empty() {
+                now.insert(*name);
             }
+            for upstream in &upstreams {
+                successors.entry(*upstream).or_default().push(*name);
+            }
+            waiting.insert(*name, upstreams.len());
+        }
+        let mut order = Vec::with_capacity(by_name.len());
+        let mut next = BTreeSet::new();
+        while let Some(name) = now.pop_first().or_else(|| {
+            now = std::mem::take(&mut next);
+            now.pop_first()
+        }) {
+            order.push(by_name[name]);
+            for successor in successors.get(name).into_iter().flatten() {
+                let count = waiting.get_mut(successor).ok_or(Error::Contract)?;
+                *count -= 1;
+                if *count == 0 {
+                    // Later in this pass, or at its position in the next one.
+                    if *successor > name {
+                        now.insert(*successor);
+                    } else {
+                        next.insert(*successor);
+                    }
+                }
+            }
+        }
+        if order.len() != by_name.len() {
+            return Err(Error::Contract); // cycle
         }
         Ok(order)
     }
@@ -2149,6 +2268,159 @@ mod tests {
         assert_eq!(join.name, "a_join");
         assert_eq!(join.predecessors(), ["b_gate", "z_data"]);
         assert_eq!(join.inputs.len(), 2);
+    }
+
+    fn chain_plan(count: usize, extra: &str) -> Plan {
+        Plan::read(chain_raw(count, extra).as_bytes()).unwrap()
+    }
+
+    fn chain_raw(count: usize, extra: &str) -> String {
+        let tasks = (0..count)
+            .map(|i| {
+                let after = if i == 0 {
+                    String::new()
+                } else {
+                    format!(r#""t{}""#, i - 1)
+                };
+                format!(r#"{{"name":"t{i}","inputs":{{}},"after":[{after}]}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]{extra}}}"#)
+    }
+
+    #[test]
+    fn plan_size_is_refused_above_the_limit_never_truncated() {
+        let plan = chain_plan(300, "");
+        assert!(plan.check_size_with(300, false).is_ok());
+        assert!(matches!(
+            plan.check_size_with(299, false),
+            Err(Error::PlanTooLarge(299))
+        ));
+        // A specialized route keeps the 64-task bound.
+        assert!(matches!(
+            plan.check_size_with(300, true),
+            Err(Error::RouteTooLarge)
+        ));
+        assert!(chain_plan(64, "").check_size_with(300, true).is_ok());
+        let message = Error::PlanTooLarge(299).message();
+        assert!(message.starts_with("PLAN_TOO_LARGE: the plan has more than 299 tasks"));
+        assert_eq!(plan.topological().unwrap().len(), 300);
+    }
+
+    #[test]
+    fn plan_budgets_are_validated_pinned_and_route_limited() {
+        let budgets = r#","budgets":{"task_ms":2000,"exchange_ms":1000,"staging_ms":6000}"#;
+        let plan = chain_plan(3, budgets);
+        assert_eq!(
+            plan.budgets,
+            Some(PreviewBudgets {
+                task_ms: 2_000,
+                exchange_ms: 1_000,
+                staging_ms: 6_000
+            })
+        );
+        assert!(plan.check_size_with(10, false).is_ok());
+        assert_ne!(plan.digest().unwrap(), chain_plan(3, "").digest().unwrap());
+        // Omitted budgets keep the v1 bytes and digest.
+        assert!(
+            !serde_json::to_string(&chain_plan(3, ""))
+                .unwrap()
+                .contains("budgets")
+        );
+        for invalid in [
+            r#","budgets":{"task_ms":2000,"exchange_ms":1000,"staging_ms":6001}"#,
+            r#","budgets":{"task_ms":999,"exchange_ms":1000,"staging_ms":10}"#,
+            r#","budgets":{"task_ms":2000,"exchange_ms":60001,"staging_ms":10}"#,
+        ] {
+            assert!(matches!(
+                Plan::read(chain_raw(3, invalid).as_bytes()),
+                Err(Error::BudgetsInvalid)
+            ));
+        }
+        for malformed in [
+            r#","budgets":{"task_ms":2000,"exchange_ms":1000}"#,
+            r#","budgets":{"task_ms":2000,"exchange_ms":1000,"staging_ms":10,"x":1}"#,
+            r#","budgets":[2000,1000,10]"#,
+            r#","budgets":null"#,
+        ] {
+            let tasks = r#"{"name":"t0","inputs":{}}"#;
+            let raw = format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]{malformed}}}"#);
+            assert!(Plan::read(raw.as_bytes()).is_err(), "{malformed}");
+        }
+        assert!(matches!(
+            plan.check_size_with(10, true),
+            Err(Error::BudgetsUnsupported)
+        ));
+    }
+
+    /// The former fixed-point passes, kept as the order oracle.
+    fn passes(plan: &Plan) -> Vec<String> {
+        let mut pending = plan
+            .tasks
+            .iter()
+            .map(|task| (task.name.clone(), task.predecessors()))
+            .collect::<BTreeMap<_, _>>();
+        let mut order = vec![];
+        let mut seen = BTreeSet::new();
+        while !pending.is_empty() {
+            pending.retain(|name, predecessors| {
+                if predecessors.iter().all(|upstream| seen.contains(upstream)) {
+                    seen.insert(name.clone());
+                    order.push(name.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        order
+    }
+
+    #[test]
+    fn linear_topological_order_matches_the_pass_order() {
+        // Deterministic pseudo-random DAGs: edges only from a hidden rank
+        // order that differs from name order, so passes interleave.
+        let mut state = 0x2545_f491_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        for _ in 0..200 {
+            let size = 1 + next(40) as usize;
+            let names = (0..size)
+                .map(|_| format!("t{:03}_{}", next(1000), next(1000)))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let mut ranked = names.clone();
+            for i in (1..ranked.len()).rev() {
+                ranked.swap(i, next(i as u64 + 1) as usize);
+            }
+            let tasks = ranked
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let after = (0..i)
+                        .filter(|_| next(4) == 0)
+                        .map(|j| format!("{:?}", ranked[j]))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(r#"{{"name":"{name}","inputs":{{}},"after":[{after}]}}"#)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let plan = read_tasks(&tasks).unwrap();
+            let linear = plan
+                .topological()
+                .unwrap()
+                .into_iter()
+                .map(|task| task.name.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(linear, passes(&plan), "{tasks}");
+        }
     }
 
     #[test]

@@ -2,8 +2,9 @@
 
 use super::{
     local_preview::{
-        MAX_TASKS, OrdinaryInputBindings, PreviewLinkedInputs, PreviewRerun, PreviewRerunError,
-        PreviewRerunTask, PreviewRetained, TaskSnapshot, TaskState, artifact_output_contract,
+        MAX_PLAN_TASKS, OrdinaryInputBindings, PreviewLinkedInputs, PreviewRerun,
+        PreviewRerunError, PreviewRerunTask, PreviewRetained, TaskSnapshot, TaskState,
+        artifact_output_contract,
     },
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins_once},
@@ -139,7 +140,7 @@ impl SqliteTaskStore {
             .query_row(
                 "SELECT (SELECT count(*) FROM (SELECT 1 FROM invocation WHERE run <> ?2 LIMIT ?1)),
                         EXISTS (SELECT 1 FROM placement_policy)",
-                params![MAX_TASKS + 1, super::preview_once::REPEAT_RUN],
+                params![MAX_PLAN_TASKS + 1, super::preview_once::REPEAT_RUN],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(CommandError::from)?;

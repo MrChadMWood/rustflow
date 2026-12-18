@@ -256,14 +256,19 @@ report without source or CAS access.
 
 ## Static source rules
 
-- The input is a regular UTF-8 file of at most 64 KiB. The planner validates
+- The input is a regular UTF-8 file of at most 8 MiB for an ordinary plan
+  (specialized routes such as placement, named returns, deferral, once,
+  keyed children, mapped windows and linked repair keep 64 KiB and 64 tasks,
+  refused natively with `PLAN_TOO_LARGE_FOR_ROUTE`). The planner validates
   syntax, declarations, bindings and the whole graph without importing source,
   executing it, or opening the database. The worker receives the exact decoded
   source text, including original line endings, not a path to reopen.
 - Module scope allows one leading docstring, absolute imports rooted in the
   standard library, unaliased imports of `task` and `RetryTask` from
-  `flow_sdk.local`, and synchronous function definitions. No relative or wildcard
-  imports, module assignments, classes, dynamic declarations, duplicate
+  `flow_sdk.local`, synchronous function definitions, the literal
+  `infer_inputs` Boolean and one literal `budgets` dictionary (see
+  [execution budgets](../runbooks/local-preview.md#graph-size-and-execution-budgets)).
+  No relative or wildcard imports, other module assignments, classes, dynamic declarations, duplicate
   bindings, or aliasing those SDK imports. Imports execute in the worker, not
   the planner. The planner does not test that a standard library import is
   available.
@@ -278,9 +283,12 @@ report without source or CAS access.
   helpers) cannot have defaults, annotations or type parameters. Nested
   decorators are unsupported. Use `inputs` or `after`, not direct calls, to
   depend on another task.
-- Source declares 1–64 tasks and at most 64 bindings per task. Module bindings
-  and function parameters use ASCII identifiers of at most 64 characters. The
-  local JSON request limit is 512 KiB.
+- Source declares 1 to the configured plan limit of tasks (default 10,000;
+  `RUSTFLOW_MAX_PLAN_TASKS` sets 1–100,000) and at most 64 bindings per task.
+  A larger plan is refused with `PLAN_TOO_LARGE` before any state is written;
+  it is never truncated. Module bindings and function parameters use ASCII
+  identifiers of at most 64 characters. Host/native JSON frames are at most
+  64 MiB.
 
 ## Trust and exclusions
 

@@ -366,7 +366,7 @@ fn configured_preview_rolls_back_invalid_publication_and_requires_exact_cas_pins
     ));
     assert_eq!(store.local_preview_placement_revision().unwrap(), None);
     assert_eq!(worker_count(&store), 0);
-    assert_eq!(store.ready(None, MAX_TASKS).unwrap().scanned, 0);
+    assert_eq!(store.ready(None, READY_PAGE).unwrap().scanned, 0);
 
     let (v1, _) = store
         .configure_local_preview(&plan, &bindings, None, &policy)
