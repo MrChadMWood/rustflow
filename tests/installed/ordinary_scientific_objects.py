@@ -326,6 +326,41 @@ def check_journey(root, flow, name, env, *, placed=False):
     print(f"PASS {name}: exact SQLite resume preserved the scientific object")
 
 
+def provisioned(wheel, wheelhouse, cases, placed):
+    """Run each case in its own fresh venv provisioned offline from the hash locks.
+
+    Follows the documented lane procedure: the wheel alone without dependencies,
+    then the case's stock wheels from ``wheelhouse`` with ``--require-hashes``.
+    """
+    abi = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    for name in cases:
+        lock = "polars" if name == "polars" else f"{abi}_{name}"
+        requirements = Path(__file__).resolve().with_name(
+            f"ordinary_scientific_{lock}_requirements.txt")
+        require(requirements.is_file(), f"no scientific lock for {lock}")
+        with tempfile.TemporaryDirectory(prefix="rf-scientific-venv-") as temp:
+            venv = Path(temp).resolve() / "venv"
+            require(not venv.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            subprocess.run([sys.executable, "-I", "-B", "-m", "venv", venv], check=True)
+            python = venv / "bin" / "python"
+            env = {**os.environ, "PIP_CONFIG_FILE": os.devnull}
+            pip = [python, "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
+            offline = ["install", "--quiet", "--no-index", "--no-cache-dir", "--only-binary=:all:"]
+            subprocess.run([*pip, *offline, "--no-deps", wheel], check=True, env=env)
+            subprocess.run([*pip, *offline, "--find-links", wheelhouse, "--require-hashes",
+                            "-r", requirements], check=True, env=env)
+            subprocess.run([*pip, "check"], check=True, env=env)
+            print(f"Provisioned {name} ({lock}) offline from {wheelhouse}", flush=True)
+            code = subprocess.run(
+                [python, "-E", "-s", "-B", Path(__file__).resolve(), "--case", name,
+                 *(["--placed"] if placed else [])],
+                check=False, env=env,
+            ).returncode
+            if code:
+                return code
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -336,12 +371,24 @@ def main():
     )
     parser.add_argument("--placed", action="store_true",
                         help="resume the original object in a replacement worker slot")
+    parser.add_argument(
+        "--provision", nargs=2, type=Path, metavar=("WHEEL", "WHEELHOUSE"),
+        help="create a fresh venv from this interpreter, install only the wheel and the "
+             "selected libraries from a local wheelhouse (no index), then run there",
+    )
     args = parser.parse_args()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
+    cases = list(dict.fromkeys(args.case or DEFAULT_CASES))
+    if args.provision:
+        wheel, wheelhouse = (path.resolve() for path in args.provision)
+        if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+            parser.error("provide an existing .whl outside this checkout")
+        if not wheelhouse.is_dir() or wheelhouse.is_relative_to(ROOT):
+            parser.error("provide a local wheelhouse directory outside this checkout")
+        return provisioned(wheel, wheelhouse, cases, args.placed)
     if sys.prefix == sys.base_prefix:
         parser.error("run with the Python interpreter from a fresh installed venv")
-    cases = list(dict.fromkeys(args.case or DEFAULT_CASES))
     try:
         with tempfile.TemporaryDirectory(prefix="rf-scientific-objects-") as temp:
             root = Path(temp).resolve()

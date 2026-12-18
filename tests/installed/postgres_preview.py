@@ -30,6 +30,8 @@ from preview_matrix import POSTGRES_IMAGE, check_postgres_version, expected_post
 DSN = "RUSTFLOW_POSTGRES_DSN"
 MIN_INT = -(2**63)
 MAX_INT = 2**63 - 1
+# Native renewal exchange budget of the local runner: LEASE_MS (35 s) / 7.
+RENEWAL_EXCHANGE_BUDGET_S = 5
 
 
 class Journey:
@@ -690,7 +692,11 @@ def check_scalar_renewal_ack(journey):
                 # A body result, even if it reaches the native reader while a
                 # renewal is in flight, cannot hand off after a lost ACK.
                 (cwd / "release").touch()
-                stdout, _ = proc.communicate(timeout=5)
+                # The runner must wait out its bounded renewal exchange budget
+                # (LEASE_MS / 7 = 5 s) before it can declare authority lost, so
+                # it exits about 5 s after the withheld ACK; allow a fixed
+                # margin for child teardown instead of racing the budget itself.
+                stdout, _ = proc.communicate(timeout=RENEWAL_EXCHANGE_BUDGET_S + 5)
                 require(proc.returncode == 2 and not stdout, "unacknowledged renewal published a report")
                 require(retired.wait(1), "renewal owner remained attached")
             finally:

@@ -1172,16 +1172,35 @@ def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, p
 
     wrong_edge = "SET inputs = (SELECT inputs FROM {schema}invocation WHERE task = 'consumer') WHERE task = 'a_left'"
     if postgres:
+        schema = "flow_native_v1."
+        # A database copy is not the physically bound active incarnation, so
+        # cancel refuses it before reading any task, crossed or not.
         crossed = db + "_crossed"
         postgres.sql("postgres", f"CREATE DATABASE {crossed} TEMPLATE {db}")
-        schema = "flow_native_v1."
         postgres.sql(crossed, f"UPDATE {schema}invocation " + wrong_edge.format(schema=schema))
         crossed_state = postgres.snapshot(crossed)
-        require(not invoke("refuse crossed named input", [flow, "cancel", "a_left", *storage],
+        require(not invoke("refuse cancel on an inactive copy", [flow, "cancel", "a_left", *storage],
                            selected_env=postgres.flow_env(crossed), code=2,
-                           error="could not confirm local preview cancellation"),
+                           error="native store failed"),
+                "inactive copy returned an acknowledgement")
+        require(postgres.snapshot(crossed) == crossed_state, "refusal changed the inactive copy")
+        # Cross the input in the active database itself so cancel reaches the
+        # native crossed-input refusal, then restore the exact original row.
+        live_state = postgres.snapshot(db)
+        original_inputs = postgres.sql(
+            db, f"SELECT encode(convert_to(inputs, 'UTF8'), 'hex') FROM {schema}invocation "
+                "WHERE task = 'a_left'").strip()
+        require(original_inputs, "missing original named input")
+        postgres.sql(db, f"UPDATE {schema}invocation " + wrong_edge.format(schema=schema))
+        crossed_state = postgres.snapshot(db)
+        require(crossed_state != live_state, "crossed input was not applied")
+        require(not invoke("refuse crossed named input", [flow, "cancel", "a_left", *storage],
+                           code=2, error="could not confirm local preview cancellation"),
                 "crossed input returned an acknowledgement")
-        require(postgres.snapshot(crossed) == crossed_state, "refusal changed crossed history")
+        require(postgres.snapshot(db) == crossed_state, "refusal changed crossed history")
+        postgres.sql(db, f"UPDATE {schema}invocation SET inputs = convert_from("
+                         f"decode('{original_inputs}', 'hex'), 'UTF8') WHERE task = 'a_left'")
+        require(postgres.snapshot(db) == live_state, "original named input was not restored")
     else:
         crossed = root / "crossed.sqlite"
         mutate_copy(db, crossed, "UPDATE invocation " + wrong_edge.format(schema=""))

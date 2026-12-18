@@ -446,6 +446,10 @@ def check_resume(case, codec, *, failure=None, stopped=None):
             end_receipts.keys() == {"producer", "consumer"},
             "consumer result was not accepted",
         )
+    # Ordinary object passing is task data, never asset coverage.
+    with closing(sqlite3.connect(Path(case.db).as_uri() + "?mode=ro", uri=True)) as con:
+        require(con.execute("SELECT count(*) FROM declared_write").fetchone()[0] == 0,
+                "ordinary object passing recorded asset coverage")
     case.inspect(finished)
     return finished
 
