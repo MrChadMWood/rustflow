@@ -97,6 +97,24 @@ fn history_origin(
     if recorded == 1 || (stageable && recorded == 2 && !active && staged) {
         return Ok((passive_origin(tx, deployment, active)?, true));
     }
+    // A deliberate activation always follows accepted work admitted under an
+    // earlier incarnation. A recorded identity with no such history is not
+    // an activation. Without a physical binding, an inactive load whose
+    // current identity admitted nothing must not also carry another unused
+    // identity: that is the shape of a staged copy with a foreign record.
+    validate(
+        tx.query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.attempt a
+                    JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+                    WHERE w.deployment <> $1)
+                AND ($2 OR EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE deployment = $1)
+                    OR NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation i
+                        WHERE i.id <> $1 AND NOT EXISTS (
+                            SELECT 1 FROM flow_native_v1.worker w WHERE w.deployment = i.id)))",
+            &[&deployment.incarnation, &active],
+        )?
+        .try_get(0)?,
+    )?;
     Ok((deployment.clone(), false))
 }
 
@@ -165,10 +183,11 @@ fn read_cut(
             && (failed_consumer.is_none() || accepted_tasks.len() == tasks.len()),
     )?;
     let rows = tx.query(
-        "SELECT c.commit_id, a.deadline_ms, o.pending
+        "SELECT c.commit_id, a.deadline_ms, o.pending, a.id, a.worker, w.deployment
          FROM flow_native_v1.acceptance c
          JOIN flow_native_v1.outcome_outbox o USING (commit_id)
          JOIN flow_native_v1.attempt a ON a.id = c.attempt
+         JOIN flow_native_v1.worker w ON w.incarnation = a.worker
          WHERE o.history_batch IS NULL ORDER BY c.task LIMIT $1",
         &[&(tasks.len() as i64 + 1)],
     )?;
@@ -203,6 +222,13 @@ fn read_cut(
             _ => return Err(Rejection::Conflict.into()),
         };
         let fence = &receipt.completion.fence.deployment;
+        // The receipt's own fence must name the stored attempt, its worker and
+        // the incarnation that worker was registered under.
+        validate(
+            receipt.completion.fence.attempt == row.try_get::<_, &str>(3)?
+                && receipt.completion.fence.worker_incarnation == row.try_get::<_, &str>(4)?
+                && fence.incarnation == row.try_get::<_, &str>(5)?,
+        )?;
         validate(
             receipt.completion.fence.invocation.task == task.name
                 && if single {
