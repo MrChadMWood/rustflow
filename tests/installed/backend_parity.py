@@ -252,17 +252,17 @@ def summary(value):
 
 # A packaged custom codec, pinned by its installed origin on both stores.
 CUSTOM_OBJECTS = PRELUDE + """
-from %(project)s.model import Point
-
 
 @task(output_codec={"id": "custom", "version": 1, "module": "%(project)s.codec", "max_bytes": 1024})
 def produce():
+    from %(project)s.model import Point
     mark("produce")
     return Point(-7, "exact")
 
 
 @task(inputs={"value": "produce"})
 def summary(value):
+    from %(project)s.model import Point
     mark("summary")
     assert type(value) is Point and value.y == "exact"
     return value.x

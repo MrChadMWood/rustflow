@@ -974,9 +974,7 @@ impl Plan {
     }
 
     fn valid_codec_origins(&self, execution: Option<OrdinaryExecution>) -> bool {
-        let modules: BTreeSet<_> = if matches!(execution, Some(OrdinaryExecution::Sqlite))
-            || (matches!(execution, Some(OrdinaryExecution::Postgres)) && self.placement.is_some())
-        {
+        let modules: BTreeSet<_> = if execution.is_some() {
             self.tasks
                 .iter()
                 .flat_map(|task| {
@@ -2081,10 +2079,19 @@ mod tests {
         let crossed = pinned.replace(r#"["pkg.codec","sha256:"#, r#"["pkg.wrong","sha256:"#);
         assert!(Plan::read_ordinary_sqlite(crossed.as_bytes()).is_err());
         assert!(Plan::read_ordinary_postgres(crossed.as_bytes()).is_err());
-        // Without placement, PostgreSQL derives no codec origin pin.
+        // Without placement, PostgreSQL still pins the custom output codec's
+        // origin; unconfigured SQLite objects derive no such pin.
         let unconfigured = pinned.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
         assert!(unconfigured.len() < pinned.len());
-        assert!(Plan::read_ordinary_postgres(unconfigured.as_bytes()).is_err());
+        assert_eq!(
+            Plan::read_ordinary_postgres(unconfigured.as_bytes())
+                .unwrap()
+                .codec_origins,
+            original.codec_origins
+        );
+        assert!(Plan::read_ordinary_sqlite(unconfigured.as_bytes()).is_err());
+        let unpinned = custom.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
+        assert!(Plan::read_ordinary_postgres(unpinned.as_bytes()).is_err());
     }
 
     #[test]
