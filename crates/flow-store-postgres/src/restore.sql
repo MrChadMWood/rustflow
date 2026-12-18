@@ -19,6 +19,9 @@ SELECT NOT EXISTS (
            WHEN 'cancel_held' THEN coalesce(bool_or(a.epoch = i.epoch AND a.state IN ('held', 'expired', 'retry_scheduled')), false)
            WHEN 'complete' THEN coalesce(bool_or(a.epoch = i.epoch AND a.state = 'complete' AND a.id = c.attempt), false)
            WHEN 'cancelled' THEN i.epoch = 0
+           -- A retained checkpoint whose continuation has not been dispatched.
+           WHEN 'deferral_waiting' THEN $2::boolean AND i.checkpoint_v1 AND i.epoch = 1
+               AND coalesce(bool_or(a.epoch = 1 AND a.state = 'deferred'), false)
            ELSE false END
        OR (i.state = 'complete') <> (c.attempt IS NOT NULL)
 ) AND NOT EXISTS (

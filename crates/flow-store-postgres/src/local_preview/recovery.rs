@@ -1,8 +1,9 @@
 //! Installed recovery for dedicated preview databases. Unconfigured and
 //! configured scalar graphs, stock local-CAS JSON cuts (configured or not) and
 //! stock named JSON cuts can be activated under a fresh incarnation. Linked
-//! JSON and scalar cutoff graphs support passive validation, and settled
-//! checkpoint and owned scalar graphs passive rekey.
+//! JSON and scalar cutoff graphs support passive validation, and owned scalar
+//! graphs passive rekey. Settled or waiting checkpoint graphs can be rekeyed
+//! passively and, without an absolute cutoff, activated.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -63,6 +64,12 @@ impl Preview {
                     || self.owned
                     || self.cutoff
                     || self.linked_json))
+    }
+
+    /// A settled or waiting scalar checkpoint cut without an absolute cutoff.
+    /// Its waiting continuation is claimed afresh under the new incarnation.
+    fn checkpoint_cut(&self) -> bool {
+        self.checkpoint && !self.cutoff
     }
 
     fn passive_only(&self) -> bool {
@@ -236,7 +243,7 @@ impl PostgresTasks {
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
-        if preview.json_cut() || preview.named_json {
+        if preview.json_cut() || preview.named_json || preview.checkpoint_cut() {
             require_inactive(&preview.deployment, expected, preview.active)?;
             // Hold the deployment lock while proving the exact retained
             // bytes, so no native writer can change the cut being activated.

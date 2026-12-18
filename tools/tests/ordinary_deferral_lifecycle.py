@@ -726,16 +726,34 @@ producers:
         finally:
             hidden.rename(worker)
 
-    def test_waiting_deferral_is_cancellable_and_restore_refuses(self):
+    def test_waiting_cut_with_cutoff_restores_passively(self):
+        self.author(delay=900)
+        first = self.incomplete(local.run, self.source, self.db)
+        self.assertEqual(first["poll"]["status"], "deferred")
+        before = self.authority()
+        [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
+        self.assertEqual(local.recovery_status(self.db)["incarnation"], incarnation)
+        local.recovery_deactivate(incarnation, self.db)
+        target = self.db.with_suffix(".restored")
+        staged = local.recovery_copy(self.db, target, incarnation)
+        fresh = staged["incarnation"]
+        self.assertNotEqual(fresh, incarnation)
+        self.assertEqual(local.recovery_validate(fresh, target), local.recovery_status(target))
+        # An absolute cutoff is never renewed by restore: the copy stays passive.
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_activate(fresh, target)
+        self.assertEqual(self.authority(), before)
+        source_db, self.db = self.db, target
+        self.assertEqual(self.authority(), before)
+        self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
+        self.db = source_db
+
+    def test_waiting_deferral_is_cancellable_and_cancelled_continuation_refuses_restore(self):
         self.author(delay=900)
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
         [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
-        with self.assertRaises(local.LocalCommandError):
-            local.recovery_deactivate(incarnation, self.db)
         wait_for(first["poll"]["eligible_at_ms"])
-        with self.assertRaises(local.LocalCommandError):
-            local.recovery_deactivate(incarnation, self.db)
         self.assertEqual(local.cancel("poll", self.db)["disposition"], "cancelled_before_dispatch")
         self.assertEqual(self.cli("inspect", 0)["poll"], {"status": "cancelled"})
         self.assertEqual(self.cli("resume", 1)["poll"], {"status": "cancelled"})
