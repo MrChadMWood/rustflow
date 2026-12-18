@@ -805,6 +805,15 @@ impl SqliteTaskStore {
             tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1", [&fence.attempt])?;
             tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run, revision, task) = (?1, ?2, ?3)",
                 params![id.run, id.revision, id.task])?;
+            // A deliberate ordinary once replacement's success is also the
+            // original's accepted result, in this same transaction.
+            #[cfg(target_os = "linux")]
+            if id.run == super::preview_once::REPEAT_RUN
+                && completion.status == OutcomeStatus::Succeeded
+                && !super::preview_once::adopt(tx, deployment, &fence.attempt, &completion.commit)?
+            {
+                return Err(CommandError::Format);
+            }
             Ok(Receipt { completion: completion.clone() })
         })
     }

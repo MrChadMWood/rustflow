@@ -180,6 +180,122 @@ fn activated_copy_refuses_live_source_authority() {
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
 #[test]
+#[ignore = "probe for the installed live-backup fixture, before deliberate activation"]
+fn restored_live_backup_refuses_original_authority() {
+    use flow_model::native_task::Fence;
+    use flow_store_postgres::owned_control::{Acceptance, Control};
+    use std::{path::Path, time::Instant};
+
+    let target = std::env::var("RUSTFLOW_TEST_P21_TARGET").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let original: Fence =
+        serde_json::from_str(&std::env::var("RUSTFLOW_TEST_P21_LIVE_FENCE").unwrap()).unwrap();
+    let mut config: tokio_postgres::Config = target.parse().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let until = || Instant::now() + Duration::from_secs(5);
+
+    // The loaded backup carries the original identity and its stored active
+    // flag, but it is not the database that installed that authority.
+    let (copied, active) = call(PostgresTasks::local_preview_recovery_status(&mut connect(
+        &target,
+    )));
+    assert!(
+        !active,
+        "a logically restored live backup reported active authority"
+    );
+    assert_eq!(copied, original.deployment);
+    // Attach is a passive identity check; every command must refuse.
+    let mut control = call(Control::attach(
+        socket,
+        &config,
+        original.deployment.clone(),
+        until(),
+    ));
+    let owned_claim = control.claim_ordinary(
+        &original.invocation,
+        &original.worker_incarnation,
+        1_000,
+        until(),
+    );
+    assert!(
+        matches!(owned_claim, Err(Error::Rejected(Rejection::Inactive))),
+        "original owned claim: {owned_claim:?}"
+    );
+    // A refused exchange retires its session; reattach for the next command.
+    let mut control = call(Control::attach(
+        socket,
+        &config,
+        original.deployment.clone(),
+        until(),
+    ));
+    let owned_renew = control.renew(&original, 1_000, until());
+    assert!(
+        matches!(owned_renew, Err(Error::Rejected(Rejection::Inactive))),
+        "original owned renewal: {owned_renew:?}"
+    );
+    let mut old = call(PostgresTasks::attach(
+        connect(&target),
+        original.deployment.clone(),
+    ));
+    let claim = old.claim(&original.invocation, &original.worker_incarnation, 1_000);
+    assert!(
+        matches!(claim, Err(Error::Rejected(Rejection::Inactive))),
+        "original worker claim: {claim:?}"
+    );
+    let renew = old.renew(&original, 1_000);
+    assert!(
+        matches!(renew, Err(Error::Rejected(Rejection::Inactive))),
+        "original renewal: {renew:?}"
+    );
+    let bundle = ResultBundle::new(
+        &original.deployment.namespace,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let late = Completion {
+        commit: format!("local:{}", original.attempt),
+        fence: original,
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let complete = old.complete_bundle(&late, &bundle);
+    assert!(
+        matches!(complete, Err(Error::Rejected(Rejection::Inactive))),
+        "original completion: {complete:?}"
+    );
+    let mut writer = call(Acceptance::attach(
+        socket,
+        &config,
+        late.fence.deployment.clone(),
+        until(),
+    ));
+    let accepted = writer.complete_preview_inline(&late, Some(&bundle), until());
+    assert!(
+        matches!(accepted, Err(Error::Rejected(Rejection::Inactive))),
+        "original owned acceptance: {accepted:?}"
+    );
+    let register = old.register_worker("survivor");
+    assert!(
+        matches!(register, Err(Error::Rejected(Rejection::Inactive))),
+        "original registration: {register:?}"
+    );
+    assert_eq!(call(old.lookup(&late.commit)), None);
+    println!(
+        "Live backup authority refused on inactive restore: owned claim/renew/accept=Inactive \
+         claim=Inactive renew=Inactive complete=Inactive register=Inactive; copy={} fence={} commit={}",
+        copied.incarnation,
+        serde_json::to_string(&late.fence).unwrap(),
+        late.commit,
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
 #[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
 fn retained_loss_policy_fences_expiry_and_exact_resume() {
     use flow_store_postgres::owned_control::{Control, PreviewSchedule};

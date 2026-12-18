@@ -336,8 +336,12 @@ fn validate(tx: &Connection, revision: &str, bindings: &OrdinaryInputBindings) -
             && !local_preview::loss_recovery_graph(tx)?
             && !named_returns::local_graph(tx)?,
     )?;
-    let mut invocations =
-        tx.prepare("SELECT run, revision, task, inputs, predecessors FROM invocation LIMIT ?1")?;
+    // A derived once replacement reuses its original's bound inputs and is
+    // checked against that original by `preview_once::validate_history`.
+    let mut invocations = tx.prepare(
+        "SELECT run, revision, task, inputs, predecessors FROM invocation
+         WHERE run <> 'local-preview-repeat-v1' LIMIT ?1",
+    )?;
     let mut rows = invocations.query([MAX_TASKS + 1])?;
     let mut count = 0;
     while let Some(row) = rows.next()? {

@@ -74,7 +74,10 @@ under separate registrations. It checks retained turn order, wrong-root
 refusal, unavailable/poison/closed turns, a healthy source applying late data
 while the other is blocked, and exact replay and per-source lineage receipts
 after removing both producer paths. Static publication still selects one
-explicit observation source at a time.
+explicit observation source at a time. A separate journey reports producers,
+namespaces, jobs and datasets that differ only by case, a trailing separator
+or whitespace. Each remains a distinct reported claim, run state and explicit
+lineage edge; nothing folds case, trims names or treats a producer as an alias.
 
 ## Recover a crashed local publisher
 
@@ -308,6 +311,24 @@ unverified or corrupt versions do not advance ingestion; they never fall back
 to latest. A committed intent and passive inspection resolve entirely from the
 local journal. This does not reauthorize native work or show that remote bytes
 remain available.
+
+Once the exact version is verified, its content is judged like a local
+segment. A partial final record, a malformed or unsupported event, or a frame
+count different from the seal records a `POISON` turn with the refusal code
+and no occurrences, capture bytes or projection; no valid prefix is applied
+and the source's applied progress is unchanged. The refusal advances the fair
+turn cursor, so other sources in the same catalog continue. Because the seal
+fixes the only eligible bytes, later turns for that registration return
+`POISON_UNCHANGED` with `source_access:NOT_REQUIRED`, without another GET or
+parse; use a fresh registration for corrected bytes. Exact replay returns the
+original refusal. The local directory route refuses to adopt a sealed turn,
+including a sealed refusal. Transport, version, byte-count and digest failures
+still commit nothing, as above. A later sealed object can deliver older-dated
+events; publication order admits them and a late `START` or `OTHER` does not
+erase an earlier `COMPLETE`. The native regression
+`cargo test -p flow-runtime --test sealed_s3_observation` exercises these
+cases with an in-process exact-version reader and the stock verifier; the live
+HTTPS fixture below still enrolls only the single valid object.
 
 ### Private Linux operator caller
 

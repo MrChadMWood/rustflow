@@ -5,8 +5,8 @@ use crate::{
 };
 use flow_core::partition::backfill_campaign::{
     AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
-    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, RegisteredDaySelection, Reprocessing,
-    StageProducer,
+    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, PredecessorPolicy, RegisteredDaySelection,
+    Reprocessing, StageProducer,
 };
 use flow_model::{
     Error,
@@ -24,7 +24,9 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         CommandError, SqliteTaskStore,
-        backfill_campaign::{CampaignApplyTarget, CampaignStageRepair, StagedDay},
+        backfill_campaign::{
+            CampaignApplyTarget, CampaignDayGate, CampaignStageRepair, DayOutcome, StagedDay,
+        },
     },
 };
 use serde::Deserialize;
@@ -64,6 +66,8 @@ struct Selection {
     admission: AdmissionPolicy,
     #[serde(default)]
     registered_source: Option<RegisteredSource>,
+    #[serde(default)]
+    predecessor: Option<PredecessorPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +159,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         ordering: campaign.ordering,
         admission: campaign.admission,
         registered_selection: None,
+        predecessor: campaign.predecessor,
     };
     let db = workspace.join("native.sqlite");
     validate_private_database(&db, uid)?;
@@ -332,6 +337,20 @@ fn apply(
 ) -> Result<Value, Error> {
     let key = campaign.trigger();
     let member = campaign.member(index).ok_or(INVALID)?;
+    match native(store.gate_daily_campaign_day(key, index))? {
+        CampaignDayGate::Proceed => {}
+        CampaignDayGate::WaitForRepair(predecessor) => {
+            return Ok(json!({"status":"waiting","predecessor":predecessor}));
+        }
+        CampaignDayGate::Settled(disposition) => {
+            let status = match disposition.outcome {
+                DayOutcome::StageFailed => "stage_failed",
+                DayOutcome::Skipped => "skipped",
+                DayOutcome::FailedBeforeExecution => "failed_before_execution",
+            };
+            return Ok(json!({"status":status,"disposition":disposition}));
+        }
+    }
     let Some((stage, value)) = native(store.daily_campaign_stage_result(key, index))? else {
         return Ok(json!({"status":"waiting"}));
     };

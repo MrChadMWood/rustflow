@@ -184,7 +184,31 @@ Replay of the same authorization is exact. Another authorization, a
 crossed commit or day, a successful stage, or cancellation refuses before
 any write. A repaired campaign is outside the inactive copy boundary below.
 
-Partial, failed, repaired, unresolved or mixed execution histories are outside this
+A campaign can declare a prior-day `predecessor` policy (format 100
+`daily_campaign_disposition`): `satisfied_by` is `task_success` (the previous
+member's stage succeeded and its day settled, including completed empty) or
+`materialization` (its stage accepted a materialization of the day slot that
+settled through a confirmed apply). `on_unsatisfied` is `wait_for_repair`,
+`skip` or `fail_before_execution`; the decision is the shared single-day
+`partition::predecessor::condition::decide` over the settled predecessor.
+The first selected member is the scope origin. Because a day reaches the
+frontier only after its predecessor settles, a running, held or unaccepted
+predecessor always waits. `gate_daily_campaign_day` decides the frontier day
+in one write: wait-for-repair reports the exact unsatisfied evidence and
+leaves the prefix; skip or failure before execution inserts the disposition
+and advances the prefix without preparing, reserving or dispatching an apply.
+Without wait-for-repair, a day whose own stage failed definitively (and has no
+issued repair) settles as `stage_failed`, so later days see a failed
+predecessor; a settled failure can no longer be repaired. A skip or failure
+before execution is not success, so it leaves the next day unsatisfied too.
+Apply preparation, claim and dispatch gating, and settlement recompute the
+same decision; a completed-empty day cannot settle past an unsatisfied
+materialization condition. Each retained disposition is recomputed from the
+immutable predecessor evidence on read; a crossed outcome or reason is a
+format error. Concurrent writers in separate processes return the one retained
+decision. An absent policy keeps the original declaration bytes and behavior.
+
+Partial, failed, repaired, disposed, unresolved or mixed execution histories are outside this
 passive boundary. Both the original's deactivation and the new identity fence
 native writes; neither establishes physical stop. Activation remains refused
 until there is supported old-side fencing and an exact destination handoff.
@@ -195,6 +219,7 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --la
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-repair
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --prior-day-policy
 ```
 
 #### Large campaign resume (R32-E)
@@ -831,6 +856,32 @@ inbox. It does not enable grouped sensors, checked-sensor scopes, the stock
 singleton orders merge, passive copies of grouped history, or PostgreSQL
 grouped execution.
 
+#### Stock PostgreSQL ordered destination
+
+`flow capture ordered-* --destination-postgres` replaces the local inbox file
+with an external PostgreSQL destination for strict plain delivery. The native
+side is unchanged: the same consumption kind, scope binding, ordered gate,
+dispatch authorization, hold and audited reconciliation. The adapter
+(`flow-cli` `ordinary_capture/remote_postgres.rs`) implements
+`LandingDestination` for `flow_runtime::capture_inbox::dispatch_ordered_local_landing`,
+which verifies the exact local landing bytes before reservation. Its
+`apply_once` writes those bytes and a receipt keyed by the stable operation in
+one destination transaction; `DestinationLookup` and
+`DestinationReconciliation` read them back through a separate, verified
+read-only lookup role. An ambiguous reply permits one lookup and never a
+second apply. Repeat delivery of a settled or held attempt returns before any
+destination connection. The destination schema and receipt are specified in
+[the destination format](../../formats/postgres-ordered-destination.md).
+
+Native cases: `cargo test -p flow-cli --bin flow-local remote_postgres --
+--include-ignored` with `RUSTFLOW_TEST_DESTINATION_POSTGRES` set to a
+disposable PostgreSQL 16 superuser keyword DSN over a private Unix socket
+(trust authentication). The ignored case drops the COMMIT reply through an
+in-test TCP proxy, reattaches by operation, refuses a second submission and
+an unavailable, denied or writable lookup role, and detects changed effect
+bytes. The installed journey is
+`tests/installed/ordinary_postgres_remote_destination.py WHEEL`.
+
 #### Retained capture freshness evidence
 
 Stock SQLite manual and scheduled captures atomically retain source progress and
@@ -1080,6 +1131,29 @@ pins, and complete `declared_write` set. `false` means no invocation; missing
 or conflicting evidence on a retained row refuses. A waiting, accepted, or
 held declaration can match: the read neither grants authority nor verifies
 destination finality.
+
+Both backends classify a definite order refusal as
+`OrderRefused(OrderRefusal)` (`flow_core::capture_order`) instead of a generic
+conflict. The edge is checked first from the request alone
+(`BatchOutOfOrder`), then the scope contract (`ContractMismatch`), then the
+verified order window and plan (`ScopeAlreadyInitial` for an initial request on
+a later batch, `PredecessorMissing` for a prior that is not the adjacent
+nonempty batch, `SelectionMismatch` for a group that skips a batch). Each
+check runs in the read-only matcher or inside the declaring transaction before
+any write, so that transaction rolls back. A claim-time recheck of a retained
+recipe keeps the generic conflict. The stock routes report the stable
+`ORDERED_*` codes (flow-model category CONFLICT, exit 7). The PostgreSQL route
+reports any other conflicting or invalid rejection from its read-only
+preflight, matcher, declaration or reservation, before a dispatch grant, as
+`ORDERED_DECLARATION_REFUSED` (also exit 7). A claim refused for a stale
+worker registration or inactive deployment reports the existing definite
+`worker registration or deployment is stale or absent`; the read-only matcher
+keeps the store failure for an inactive copy. A preflight selection error is
+`ORDERED_SELECTION_MISMATCH`. Every later failure, and every storage or
+transport failure, stays unconfirmed.
+`ordered_declaration_refusals_are_classified_before_any_write` covers SQLite
+(`flow-store` lib) and PostgreSQL 16.4 (`grouped_order_postgres`, run by
+`tools/test-grouped-order-cases.sh`).
 
 `PostgresTasks::resolve_ordered_s3_status` uses that same matcher and passive
 confirmation/hold readers in one snapshot, rather than combining results of
@@ -1747,8 +1821,37 @@ ordinary run is never resubmitted. Configured placement, managed objects,
 artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
 deferral, `loss_policy`, assets and extended retry budgets are refused with
 `once`. PostgreSQL, inactive recovery copy (`preview_recovery.sql` refuses
-once rows), backfill campaigns and deliberate-repeat recording are not part
-of this route.
+once rows) and backfill campaigns are not part of this route; schedule and
+backfill plan reads refuse `once` declarations.
+
+##### Manual resolution of a held ordinary once task
+
+Format 101 adds `once_reconciliation` (`preview_once.sql`,
+`preview_once/resolution.rs`). `reconcile_preview_once` records an
+operator-confirmed scalar result (`null`, boolean or integer) for the exact
+held attempt and hold generation of an unresolved or cancelled ordinary once
+invocation: one transaction inserts an `accepted` row whose commit is derived
+from the namespace, attempt and new resolution generation, marks the
+invocation succeeded, and writes the audited record (actor, reason, hold
+reason, digest). The once guard and reservation stay, so the body is never
+dispatched again; downstream readiness reads the accepted value. Accepted
+failures, holds with a recorded deliberate repeat, and changed replays are
+rejected.
+
+A deliberate repeat on this route must name the derived replacement
+`(local-preview-repeat-v1, REVISION, TASK)`; `record_once_recovery` submits it
+(`prepare_replacement`) with the original's definition, inputs, output
+contract and write set and no predecessors. Ordinary placement refuses that
+run. `flow resume` calls `pending_preview_once_repeats`, reserves each
+unused decision (`reserve_once_recovery`), requires a fresh
+`authorize_gated_dispatch` grant, runs the original's body with
+`preview_once_replacement_inputs` and completes on the replacement fence. A
+successful replacement completion also inserts the original's adopted
+`accepted` row (same digest and bundle) and an `once_reconciliation` record
+naming the replacement commit (`adopt`), atomically. A held replacement can be
+reconciled; that also resolves the original. Restore and open validation
+check every record, adoption and derived replacement (`validate_history`), and
+the write-scope highwater counts resolution generations.
 
 SQLite and PostgreSQL also provide trusted `submit_gated_once` and `reserve_gated_once`.
 The reservation persists guards and the reserved gate together; only a fresh,

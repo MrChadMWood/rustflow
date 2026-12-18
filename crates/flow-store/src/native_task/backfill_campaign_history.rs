@@ -65,6 +65,7 @@ pub(in crate::native_task) fn validate_history(
                             (SELECT 1 FROM daily_campaign c WHERE c.trigger_key = r.trigger_key))
             AND NOT EXISTS (SELECT 1 FROM daily_schedule_registration)
             AND NOT EXISTS (SELECT 1 FROM daily_campaign_stage_repair)
+            AND NOT EXISTS (SELECT 1 FROM daily_campaign_disposition)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
             AND NOT EXISTS (SELECT 1 FROM history_batch)",
         params![deployment.namespace, deployment.incarnation, original,

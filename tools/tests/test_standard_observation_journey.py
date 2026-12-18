@@ -1185,6 +1185,64 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
         self.assert_same_inspection(view)
         self.assert_no_execution()
 
+    def test_similar_producer_job_and_dataset_names_stay_distinct(self):
+        # R32-G: producers, namespaces, jobs and datasets that differ only by
+        # case, trailing separator or whitespace are separate reported claims.
+        # Nothing folds case, trims or treats one producer as an alias.
+        reg = self.register("jsonl")
+        variants = (
+            ("urn:test:emitter", "warehouse", "build", "orders"),
+            ("urn:test:Emitter", "Warehouse", "Build", "Orders"),
+            ("urn:test:emitter/", "warehouse ", "build ", "orders "),
+        )
+
+        def facet(ns, target):
+            return dict(_producer="urn:test:facet", _schemaURL=FACET+"1-0-0/LineageFacet.json#/$defs/LineageJobFacet",
+                        entries=[dict(namespace=ns, name=target, type="DATASET",
+                                      inputs=[dict(namespace=ns, name="source-dataset", type="DATASET")])])
+
+        records = []
+        for n, (producer, ns, job, dataset) in enumerate(variants, start=1):
+            run = {"runId": f"00000000-0000-0000-0000-00000000010{n}"}
+            records += [
+                event("JobEvent", job=dict(namespace=ns, name=job, facets={"lineage": facet(ns, dataset)})),
+                event("RunEvent", eventType="COMPLETE", run=run, job=dict(namespace=ns, name=job),
+                      outputs=[dict(namespace=ns, name=dataset)]),
+                event("DatasetEvent", dataset=dict(namespace=ns, name=dataset)),
+            ]
+            records[-3:] = [raw.replace(b'"producer":"urn:test:emitter"',
+                                        b'"producer":' + json.dumps(producer).encode()) for raw in records[-3:]]
+        raw = b"\n".join(records) + b"\n"
+        publish_openlineage_segment(self.source, reg, raw, locator="similar.jsonl", maximum_bytes=16384)
+        applied = self.step(4)["turn"]["record"]["payload"]["data"]
+        self.assertEqual(applied["status"], "APPLIED")
+        self.assertEqual(len(applied["occurrences"]), 9)
+        self.source.rename(self.root / "offline")
+
+        view = self.inspect()
+        rows = [alt for row in view["projection"] for alt in row["alternatives"] if "family" in alt["payload"]]
+        self.assertEqual(len(rows), 9)
+        reported = {(alt["payload"]["producer"], alt["payload"]["family"],
+                     tuple(alt["payload"]["job"] or alt["payload"]["dataset"])) for alt in rows}
+        self.assertEqual(reported, {
+            (producer, family, (ns, name))
+            for producer, ns, job, dataset in variants
+            for family, name in (("JobEvent", job), ("RunEvent", job), ("DatasetEvent", dataset))
+        })
+        states = {(tuple(row["context"][1]), row["context"][2]): row["state"]
+                  for row in view["diagnostics"]["contexts"] if row["context"][0] == "openlineage-run-state"}
+        self.assertEqual(states, {
+            ((ns, job), f"00000000-0000-0000-0000-00000000010{n}"): "COMPLETE"
+            for n, (_, ns, job, _) in enumerate(variants, start=1)
+        })
+        edges = {(claim["event_family"], (e["from"]["namespace"], e["from"]["name"]),
+                  (e["to"]["namespace"], e["to"]["name"]))
+                 for claim in self.lineage_snapshot()["edge_claims"] for e in claim["edges"]}
+        self.assertEqual(edges, {
+            ("JobEvent", (ns, "source-dataset"), (ns, dataset)) for _, ns, _, dataset in variants
+        })
+        self.assert_no_execution()
+
     def test_malformed_segment_does_not_commit_a_valid_prefix(self):
         reg = self.register("jsonl")
         original = event("RunEvent", eventType="COMPLETE", run=RUN, job=named("build")) + b"\n"

@@ -260,7 +260,11 @@ The same protected deliveries can be [placed](postgres-preview.md#place-the-orde
 `orders-merge` and `orders-inbox` tasks, and `ordered-deliver
 --worker-incarnation` claims under it with the same hard checks as ordinary
 placed tasks. A placement change or replacement worker never re-admits a
-held delivery.
+held delivery. A denied worker gets a `not_admitted` report with its
+`placement_denial`. A request out of the scope's order is refused before any
+write, with exit status 7 and a precise `ORDERED_*` code (see
+[ordered refusals](postgres-preview.md#deliver-a-stock-landing-to-the-fixed-local-inbox)); neither
+outcome is an unconfirmed delivery.
 
 Reconciliation is an operator transition, with no new business-task claim
 and no authority to repeat the effect. For an ordinary scheduled task's
@@ -749,3 +753,23 @@ Run the SQLite retry composition with
 `python3 -B tests/installed/ordinary_placed_json_retry.py /absolute/path/to/preview.whl`.
 Run the PostgreSQL retry composition with
 `python3 -B tests/installed/ordinary_postgres_placed_json_retry.py /absolute/path/to/preview.whl`.
+
+### Check the whole configurable-worker story (R32-K)
+
+`python3 -B tests/installed/ordinary_configurable_workers.py /absolute/path/to/preview.whl`
+(add `--postgres` for the private Unix-socket PostgreSQL 16 lane) runs one
+ordinary run through four placement revisions. Workers with distinct group
+profiles run `extract` and `load`; a task that prefers the busy loader falls back
+to the idle eligible extractor, never to the offline profile. Without any profile edit, `extract_more`
+is then added to `ingestion`. During admitted claims, one local worker that
+selects both groups replaces them, and `loaders` loses its capability. Finally
+the logical `local` slot restarts. Admitted tasks complete on their original
+fences and stale runners admit nothing. Accepted predecessors are consumed
+exactly, and an explicit revocation hold blocks its successor. Nothing reruns.
+The check also places one two-asset producer as a single invocation. On
+PostgreSQL it refuses a shared task beside an owned domain with its explanation,
+then hands the owned `load_tasks` domain to a restarted `loaders` slot while
+`load` is still admitted. Workers are local slots on one host.
+Shared/owned throughput is compared separately by
+`tools/ordinary_placement_measurement.py`
+([placement modes](../../benchmarks/ordinary-placement-modes.md)).

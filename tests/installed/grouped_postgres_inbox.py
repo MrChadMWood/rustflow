@@ -52,8 +52,10 @@ def journey(root, wheel, pg):
     def args(operation, *operands):
         return [pg.flow, "capture", operation, workspace, *operands]
 
-    def run(operation, *operands, code=0):
-        output = pg.command(operation, args(operation, *operands), env=env, code=code)
+    def run(operation, *operands, code=0, error=None):
+        if error is not None:
+            error = f"flow-local: {error}: ordered delivery refused before any"
+        output = pg.command(operation, args(operation, *operands), env=env, code=code, error=error)
         require(code == 0 or not output, "refused operation reported accepted output")
         return json.loads(output) if code == 0 else None
 
@@ -101,10 +103,10 @@ def journey(root, wheel, pg):
                     *(("--prior-plan", plans[prior]) if prior else ()),
                     *(("--grouped",) if grouped else ()))
 
-        def deliver(self, members, *, prior=None, grouped=None, worker=None, code=0):
+        def deliver(self, members, *, prior=None, grouped=None, worker=None, code=0, error=None):
             placed = ("--worker-incarnation", worker) if worker else ()
             return run("ordered-deliver", *self.pins(members, prior=prior, grouped=grouped), *placed,
-                       "--destination", self.destination, code=code)
+                       "--destination", self.destination, code=code, error=error)
 
         def rows(self):
             with closing(sqlite3.connect(f"{self.destination.as_uri()}?mode=ro", uri=True)) as inbox:
@@ -131,8 +133,9 @@ def journey(root, wheel, pg):
     # is not one strict delivery, a strict scope refuses the group contract
     # and a grouped scope refuses a strict delivery.
     run("ordered-deliver", *strict.pins([1, 2], grouped=False), "--destination", strict.destination, code=2)
-    strict.deliver([1, 2], grouped=True, code=2)
-    grouped.deliver([1], grouped=False, code=2)
+    # Contract mismatches are definite native refusals decided before any write.
+    strict.deliver([1, 2], grouped=True, code=7, error="ORDERED_CONTRACT_MISMATCH")
+    grouped.deliver([1], grouped=False, code=7, error="ORDERED_CONTRACT_MISMATCH")
     require(invocations("group-%") == 0 and invocations("orders-%") == 0
             and strict.rows() == [] and grouped.rows() == [],
             "a refused contract mismatch declared or applied a delivery")
@@ -145,7 +148,7 @@ def journey(root, wheel, pg):
     waiting = grouped.deliver([3, 4], prior=2)
     require(waiting["status"] == "not_admitted" and grouped.rows() == [] and epoch("group-3-4") == "0",
             f"a later group passed its unexecuted predecessor group: {waiting}")
-    grouped.deliver([1, 3], code=2)
+    grouped.deliver([1, 3], code=7, error="ORDERED_SELECTION_MISMATCH")
     require(invocations("group-1-3") == 0, "a skipping group was declared")
     first = grouped.deliver([1, 2])
     rows = grouped.rows()
@@ -281,7 +284,7 @@ def journey(root, wheel, pg):
             f"a group was admitted on the merge worker: {crossed}")
     # The placement binding is part of the retained group declaration: the
     # same group cannot be redeclared unplaced.
-    grouped.deliver([8, 9], prior=7, code=2)
+    grouped.deliver([8, 9], prior=7, code=7, error="ORDERED_DECLARATION_REFUSED")
     require(facts() == before and len(grouped.rows()) == 7,
             "a refused or redeclared group consumed an attempt, key, reservation, member or effect")
     placed = grouped.deliver([8, 9], prior=7, worker=workers["inbox-a"])

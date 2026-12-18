@@ -34,6 +34,15 @@ from .local import (
 )
 
 
+class ContractChange(ValueError):
+    """The edit changes a declaration or input/output contract, not only a body."""
+
+
+# Fixed replies: no source text, task name or parser error leaves this process.
+ACCEPTED = b"OK"
+CONTRACT_CHANGED = b"CONTRACT"
+
+
 def _suite_span(function, tokens, lines, offsets):
     first = function.body[0]
     # A greater line number alone would also accept `def f(): \\` followed
@@ -206,9 +215,11 @@ def _verify(raw):
     _reject_extended_retry(repaired_tasks.values())
     _reject_subsettable(original_tasks.values())
     _reject_subsettable(repaired_tasks.values())
-    if not names <= original_tasks.keys() or original_tasks != repaired_tasks:
+    if not names <= original_tasks.keys():
         raise ValueError("repair must preserve task declarations")
     _check_declarations(message["tasks"], original_tasks)
+    if original_tasks != repaired_tasks:
+        raise ContractChange("repair must preserve task declarations")
     for module in (original_code, repaired_code):
         for body in module.co_consts:
             if (
@@ -234,10 +245,13 @@ def main():
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             _verify(sys.stdin.buffer.read(_WIRE_LIMIT + 1))
-        sys.stdout.buffer.write(b"OK")
-        sys.stdout.buffer.flush()
+        reply = ACCEPTED
+    except ContractChange:
+        reply = CONTRACT_CHANGED
     except BaseException:
         return 2
+    sys.stdout.buffer.write(reply)
+    sys.stdout.buffer.flush()
     return 0
 
 

@@ -1,9 +1,13 @@
 #![cfg(target_os = "linux")]
 
-use flow_core::partition::backfill_campaign::{
-    AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
-    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, MAX_DECLARATION_BYTES, RegisteredDaySelection,
-    Reprocessing, StageProducer, local_apply_confirmation,
+use flow_core::{
+    capture_order::UnsatisfiedAction,
+    partition::backfill_campaign::{
+        AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
+        LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, MAX_DECLARATION_BYTES, PredecessorCondition,
+        PredecessorPolicy, RegisteredDaySelection, Reprocessing, StageProducer,
+        local_apply_confirmation,
+    },
 };
 use flow_model::{
     identity::blob_digest,
@@ -11,14 +15,17 @@ use flow_model::{
         ConsumptionConfirmation, ConsumptionScope, ProtectedConsumptionHistory,
         ProtectedConsumptionReconciliation, ReconcileConsumption,
     },
-    native_task::{Cancellation, LossPolicy, Recovery, TaskCommands},
+    native_task::{Cancellation, LossPolicy, Receipt, Recovery, TaskCommands},
     protected_admission::StableKey,
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         CommandError, SqliteTaskStore,
-        backfill_campaign::{CampaignApplyTarget, CampaignStageRepair, StagedDay},
+        backfill_campaign::{
+            CampaignApplyTarget, CampaignDayDisposition, CampaignDayGate, CampaignStageRepair,
+            DayOutcome, PredecessorBasis, StagedDay, UnsatisfiedPredecessor,
+        },
     },
 };
 use std::{
@@ -64,6 +71,7 @@ fn campaign(target: &CampaignApplyTarget) -> DailyCampaign {
         reprocessing: Reprocessing::AllSelected,
         ordering: ApplyOrdering::PreviousDayFromScopeOrigin,
         registered_selection: None,
+        predecessor: None,
         admission: AdmissionPolicy {
             request_page_days: 2,
             max_active_fetches: 2,
@@ -152,9 +160,9 @@ fn campaign_store_refuses_previous_ordinary_sqlite_format() {
     assert_eq!(
         raw.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
             .unwrap(),
-        99
+        101
     );
-    raw.pragma_update(None, "user_version", 98).unwrap();
+    raw.pragma_update(None, "user_version", 100).unwrap();
     drop(raw);
     assert!(matches!(
         SqliteTaskStore::open_read_only(&db),
@@ -1128,4 +1136,463 @@ fn authorized_stage_repair_keeps_failure_and_reopens_only_the_failed_day() {
             .issue_daily_campaign_stage_repair(key, 1, &different)
             .is_err()
     );
+}
+
+struct PolicyCampaign {
+    _scratch: Scratch,
+    db: PathBuf,
+    cas: LocalArtifacts,
+    campaign: DailyCampaign,
+}
+
+impl PolicyCampaign {
+    fn new(name: &str, policy: PredecessorPolicy) -> Self {
+        let scratch = Scratch::new(name);
+        let db = scratch.0.join("campaign.sqlite");
+        let namespace = "workspace:r128:f408e4db11eeed42cbbef7db64882fba";
+        let mut store = SqliteTaskStore::initialize(&db, namespace).unwrap();
+        let cas_path = scratch.0.join("cas");
+        fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
+        let cas = LocalArtifacts::initialize(&cas_path, namespace).unwrap();
+        let target = CampaignApplyTarget {
+            scope: ConsumptionScope::new(namespace, "merge", "target", "origin", NonZeroU64::MIN)
+                .unwrap(),
+            definition: blob_digest(b"protected destination"),
+            destination_identity: blob_digest(b"exact destination"),
+        };
+        let mut spec = campaign(&target).spec().clone();
+        spec.last_day = spec.first_day + 3;
+        spec.predecessor = Some(policy);
+        let campaign = DailyCampaign::prepare(spec).unwrap();
+        store.register_daily_campaign(&campaign, &target).unwrap();
+        let key = campaign.trigger();
+        let first = store
+            .queue_daily_campaign_page(key, &Default::default())
+            .unwrap()
+            .unwrap();
+        store
+            .queue_daily_campaign_page(key, &first)
+            .unwrap()
+            .unwrap();
+        Self {
+            _scratch: scratch,
+            db,
+            cas,
+            campaign,
+        }
+    }
+
+    fn key(&self) -> &str {
+        self.campaign.trigger()
+    }
+
+    /// Stage one day in its own fetch; `None` records a definitive failure.
+    fn stage(&self, store: &mut SqliteTaskStore, index: i64, rows: Option<&[u8]>) -> Receipt {
+        let invocation = store
+            .issue_daily_campaign_stage(self.key(), index)
+            .unwrap()
+            .unwrap();
+        let worker = store.register_worker("fetch").unwrap();
+        let admitted = store
+            .claim_daily_campaign_stage(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        match rows {
+            None => store
+                .reject_daily_campaign_stage_rows(&admitted.fence)
+                .unwrap(),
+            Some(b"[]") => store
+                .complete_daily_campaign_stage(
+                    &admitted.fence,
+                    &StagedDay::CompletedEmpty,
+                    &self.cas,
+                    deadline,
+                )
+                .unwrap(),
+            Some(bytes) => {
+                let value = StagedDay::Artifact {
+                    reference: self.cas.install(bytes, 8192, deadline).unwrap(),
+                };
+                store
+                    .complete_daily_campaign_stage(&admitted.fence, &value, &self.cas, deadline)
+                    .unwrap()
+            }
+        }
+    }
+
+    fn apply(&self, store: &mut SqliteTaskStore, index: i64, receipt: &Receipt) {
+        let commit = &receipt.completion.commit;
+        let plan = store
+            .prepare_daily_campaign_apply(self.key(), index, commit)
+            .unwrap()
+            .unwrap();
+        let worker = store.register_worker("dest").unwrap();
+        let fence = store
+            .reserve_daily_campaign_apply(&plan, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        let confirmation = ConsumptionConfirmation::for_intent(
+            &plan.intent,
+            &blob_digest(format!("destination receipt {index}").as_bytes()),
+            1,
+        )
+        .unwrap();
+        store
+            .confirm_daily_campaign_apply(&fence, &confirmation, |_| true)
+            .unwrap();
+        assert!(
+            store
+                .settle_daily_campaign_day(self.key(), index, commit)
+                .unwrap()
+        );
+    }
+
+    /// No apply invocation exists, and none can be prepared or settled.
+    fn assert_not_applied(&self, store: &mut SqliteTaskStore, index: i64, receipt: &Receipt) {
+        let commit = &receipt.completion.commit;
+        if receipt.completion.status == flow_model::native_task::OutcomeStatus::Succeeded {
+            assert!(
+                store
+                    .prepare_daily_campaign_apply(self.key(), index, commit)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            !store
+                .settle_daily_campaign_day(self.key(), index, commit)
+                .unwrap()
+        );
+        let raw = rusqlite::Connection::open(&self.db).unwrap();
+        let applies: i64 = raw
+            .query_row(
+                "SELECT count(*) FROM daily_campaign_apply WHERE member_index = ?1",
+                [index],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(applies, 0, "day {index} was prepared for apply");
+    }
+
+    fn settled(&self, store: &SqliteTaskStore) -> i64 {
+        store
+            .inspect_daily_campaign(self.key())
+            .unwrap()
+            .1
+            .settled_through
+    }
+}
+
+fn unsatisfied(
+    index: i64,
+    satisfied_by: PredecessorCondition,
+    evidence: PredecessorBasis,
+) -> UnsatisfiedPredecessor {
+    UnsatisfiedPredecessor {
+        index,
+        day: 20_000 + index,
+        satisfied_by,
+        evidence,
+    }
+}
+
+#[test]
+fn declared_failed_prior_day_skips_or_fails_later_days_across_writers_without_apply() {
+    for (action, outcome, basis) in [
+        (
+            UnsatisfiedAction::Skip,
+            DayOutcome::Skipped,
+            PredecessorBasis::Skipped,
+        ),
+        (
+            UnsatisfiedAction::FailBeforeExecution,
+            DayOutcome::FailedBeforeExecution,
+            PredecessorBasis::FailedBeforeExecution,
+        ),
+    ] {
+        let policy = PredecessorPolicy {
+            satisfied_by: PredecessorCondition::TaskSuccess,
+            on_unsatisfied: action,
+        };
+        let fixture = PolicyCampaign::new(&format!("prior-fail-{action:?}"), policy);
+        let key = fixture.key();
+        let mut first = SqliteTaskStore::open(&fixture.db).unwrap();
+        let day0 = fixture.stage(&mut first, 0, Some(br#"[{"key":"a","value":1}]"#));
+        let day1 = fixture.stage(&mut first, 1, None);
+        let day2 = fixture.stage(&mut first, 2, Some(br#"[{"key":"a","value":3}]"#));
+        // Later days cannot be decided before their predecessor settles.
+        assert_eq!(
+            first.gate_daily_campaign_day(key, 2).unwrap(),
+            CampaignDayGate::Proceed
+        );
+        fixture.assert_not_applied(&mut first, 2, &day2);
+        assert_eq!(
+            first.gate_daily_campaign_day(key, 0).unwrap(),
+            CampaignDayGate::Proceed
+        );
+        fixture.apply(&mut first, 0, &day0);
+        let failed = CampaignDayDisposition {
+            outcome: DayOutcome::StageFailed,
+            stage_commit: Some(day1.completion.commit.clone()),
+            predecessor: None,
+        };
+        assert_eq!(
+            first.gate_daily_campaign_day(key, 1).unwrap(),
+            CampaignDayGate::Settled(failed.clone())
+        );
+        // The settled failure can no longer be repaired into another history.
+        let authorization = CampaignStageRepair {
+            failed_stage_commit: day1.completion.commit.clone(),
+            replacement: blob_digest(b"[]"),
+            actor: "owner".into(),
+            reason: "late-repair".into(),
+        };
+        assert!(
+            first
+                .issue_daily_campaign_stage_repair(key, 1, &authorization)
+                .is_err()
+        );
+        drop(first);
+
+        // Day 2 is decided by two other writers racing in separate handles.
+        let barrier = Barrier::new(2);
+        let decisions: Vec<_> = thread::scope(|scope| {
+            let workers: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut other = SqliteTaskStore::open(&fixture.db).unwrap();
+                        barrier.wait();
+                        loop {
+                            match other.gate_daily_campaign_day(key, 2) {
+                                Err(CommandError::Sqlite(_)) => thread::yield_now(),
+                                result => break result.unwrap(),
+                            }
+                        }
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        let skipped = CampaignDayDisposition {
+            outcome,
+            stage_commit: None,
+            predecessor: Some(unsatisfied(
+                1,
+                PredecessorCondition::TaskSuccess,
+                PredecessorBasis::StageFailed {
+                    stage_commit: day1.completion.commit.clone(),
+                },
+            )),
+        };
+        assert_eq!(
+            decisions,
+            vec![CampaignDayGate::Settled(skipped.clone()); 2]
+        );
+        let mut later = SqliteTaskStore::open(&fixture.db).unwrap();
+        fixture.assert_not_applied(&mut later, 2, &day2);
+        // The cascade reaches a day whose own stage never ran.
+        let cascaded = CampaignDayDisposition {
+            outcome,
+            stage_commit: None,
+            predecessor: Some(unsatisfied(2, PredecessorCondition::TaskSuccess, basis)),
+        };
+        assert_eq!(
+            later.gate_daily_campaign_day(key, 3).unwrap(),
+            CampaignDayGate::Settled(cascaded.clone())
+        );
+        assert_eq!(fixture.settled(&later), 4);
+        drop(later);
+
+        let reader = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+        let (_, position, mut members, next) =
+            reader.inspect_daily_campaign_members(key, 0).unwrap();
+        members.extend(
+            reader
+                .inspect_daily_campaign_members(key, next.unwrap())
+                .unwrap()
+                .2,
+        );
+        assert_eq!(position.settled_through, 4);
+        let retained: Vec<_> = members.iter().map(|m| m.disposition.clone()).collect();
+        assert_eq!(
+            retained,
+            vec![None, Some(failed), Some(skipped), Some(cascaded)]
+        );
+        assert!(members[0].apply_commit.is_some() && members[2].apply_commit.is_none());
+        drop(reader);
+
+        // A crossed retained decision is not a reason the evidence supports.
+        let raw = rusqlite::Connection::open(&fixture.db).unwrap();
+        let crossed = if action == UnsatisfiedAction::Skip {
+            (
+                "failed_before_execution",
+                "skipped\"",
+                "failed_before_execution\"",
+            )
+        } else {
+            ("skipped", "failed_before_execution\"", "skipped\"")
+        };
+        assert_eq!(
+            raw.execute(
+                "UPDATE daily_campaign_disposition
+                 SET disposition = ?1, reason = CAST(replace(CAST(reason AS TEXT), ?2, ?3) AS BLOB)
+                 WHERE member_index = 2",
+                rusqlite::params![crossed.0, crossed.1, crossed.2],
+            )
+            .unwrap(),
+            1
+        );
+        drop(raw);
+        let reader = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+        assert!(reader.inspect_daily_campaign_members(key, 0).is_ok());
+        assert!(matches!(
+            reader.inspect_daily_campaign_members(key, 2),
+            Err(CommandError::Format)
+        ));
+    }
+}
+
+#[test]
+fn completed_empty_prior_day_separates_task_success_from_materialization() {
+    let rows = br#"[{"key":"a","value":1}]"#;
+    // Day 0 and day 1 complete empty; day 2 has rows.
+    let run = |policy: PredecessorPolicy| {
+        let fixture = PolicyCampaign::new(
+            &format!(
+                "prior-empty-{:?}-{:?}",
+                policy.satisfied_by, policy.on_unsatisfied
+            ),
+            policy,
+        );
+        let mut store = SqliteTaskStore::open(&fixture.db).unwrap();
+        let receipts = [
+            fixture.stage(&mut store, 0, Some(b"[]")),
+            fixture.stage(&mut store, 1, Some(b"[]")),
+            fixture.stage(&mut store, 2, Some(rows)),
+        ];
+        assert_eq!(
+            store.gate_daily_campaign_day(fixture.key(), 0).unwrap(),
+            CampaignDayGate::Proceed
+        );
+        assert!(
+            store
+                .settle_daily_campaign_day(fixture.key(), 0, &receipts[0].completion.commit)
+                .unwrap()
+        );
+        (fixture, store, receipts)
+    };
+
+    // Execution-based: the empty day satisfies the chain and day 2 applies.
+    let (fixture, mut store, receipts) = run(PredecessorPolicy {
+        satisfied_by: PredecessorCondition::TaskSuccess,
+        on_unsatisfied: UnsatisfiedAction::Skip,
+    });
+    for index in [1, 2] {
+        assert_eq!(
+            store.gate_daily_campaign_day(fixture.key(), index).unwrap(),
+            CampaignDayGate::Proceed
+        );
+    }
+    assert!(
+        store
+            .settle_daily_campaign_day(fixture.key(), 1, &receipts[1].completion.commit)
+            .unwrap()
+    );
+    fixture.apply(&mut store, 2, &receipts[2]);
+    assert_eq!(fixture.settled(&store), 3);
+
+    // Materialization-based, wait for repair: day 1 neither settles through
+    // its own empty stage nor lets day 2 prepare.
+    let (fixture, mut store, receipts) = run(PredecessorPolicy {
+        satisfied_by: PredecessorCondition::Materialization,
+        on_unsatisfied: UnsatisfiedAction::WaitForRepair,
+    });
+    let empty0 = unsatisfied(
+        0,
+        PredecessorCondition::Materialization,
+        PredecessorBasis::CompletedEmpty {
+            stage_commit: receipts[0].completion.commit.clone(),
+        },
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            store.gate_daily_campaign_day(fixture.key(), 1).unwrap(),
+            CampaignDayGate::WaitForRepair(empty0.clone())
+        );
+    }
+    fixture.assert_not_applied(&mut store, 1, &receipts[1]);
+    fixture.assert_not_applied(&mut store, 2, &receipts[2]);
+    assert_eq!(fixture.settled(&store), 1);
+    // The same wait refuses a nonempty frontier day's apply admission.
+    let policy = PredecessorPolicy {
+        satisfied_by: PredecessorCondition::Materialization,
+        on_unsatisfied: UnsatisfiedAction::WaitForRepair,
+    };
+    let nonempty = PolicyCampaign::new("prior-empty-nonempty-wait", policy);
+    let mut store = SqliteTaskStore::open(&nonempty.db).unwrap();
+    let empty = nonempty.stage(&mut store, 0, Some(b"[]"));
+    let staged = nonempty.stage(&mut store, 1, Some(rows));
+    assert!(
+        store
+            .settle_daily_campaign_day(nonempty.key(), 0, &empty.completion.commit)
+            .unwrap()
+    );
+    assert!(matches!(
+        store.gate_daily_campaign_day(nonempty.key(), 1).unwrap(),
+        CampaignDayGate::WaitForRepair(_)
+    ));
+    nonempty.assert_not_applied(&mut store, 1, &staged);
+    assert_eq!(nonempty.settled(&store), 1);
+
+    // Materialization-based, skip or fail: distinct recorded outcomes.
+    for (action, outcome, basis) in [
+        (
+            UnsatisfiedAction::Skip,
+            DayOutcome::Skipped,
+            PredecessorBasis::Skipped,
+        ),
+        (
+            UnsatisfiedAction::FailBeforeExecution,
+            DayOutcome::FailedBeforeExecution,
+            PredecessorBasis::FailedBeforeExecution,
+        ),
+    ] {
+        let (fixture, mut store, receipts) = run(PredecessorPolicy {
+            satisfied_by: PredecessorCondition::Materialization,
+            on_unsatisfied: action,
+        });
+        let empty0 = unsatisfied(
+            0,
+            PredecessorCondition::Materialization,
+            PredecessorBasis::CompletedEmpty {
+                stage_commit: receipts[0].completion.commit.clone(),
+            },
+        );
+        assert_eq!(
+            store.gate_daily_campaign_day(fixture.key(), 1).unwrap(),
+            CampaignDayGate::Settled(CampaignDayDisposition {
+                outcome,
+                stage_commit: None,
+                predecessor: Some(empty0.clone()),
+            })
+        );
+        let mut other = SqliteTaskStore::open(&fixture.db).unwrap();
+        assert_eq!(
+            other.gate_daily_campaign_day(fixture.key(), 2).unwrap(),
+            CampaignDayGate::Settled(CampaignDayDisposition {
+                outcome,
+                stage_commit: None,
+                predecessor: Some(unsatisfied(1, PredecessorCondition::Materialization, basis)),
+            })
+        );
+        fixture.assert_not_applied(&mut other, 2, &receipts[2]);
+        assert!(
+            !other
+                .settle_daily_campaign_day(fixture.key(), 1, &receipts[1].completion.commit)
+                .unwrap()
+        );
+        assert_eq!(fixture.settled(&store), 3);
+    }
 }

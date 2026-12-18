@@ -23,6 +23,7 @@ fn spec() -> DailyCampaignSpec {
             max_unsettled_stage_bytes: 4_999,
         },
         registered_selection: None,
+        predecessor: None,
     }
 }
 
@@ -304,4 +305,38 @@ fn staging_window_reserves_predecessor_room_and_never_includes_unrequested_days(
     assert_eq!(campaign.stage_window(30, &accepted), Ok(30..31));
     assert_eq!(campaign.stage_window(31, &accepted), Ok(31..31));
     assert_eq!(campaign.stage_window(32, &accepted), Err(INVALID));
+}
+
+#[test]
+fn predecessor_policy_is_part_of_the_retained_declaration() {
+    let plain = DailyCampaign::prepare(spec()).unwrap();
+    assert!(
+        !String::from_utf8_lossy(plain.canonical_bytes()).contains("predecessor"),
+        "an absent policy keeps the original declaration bytes"
+    );
+    let mut declared = spec();
+    declared.predecessor = Some(PredecessorPolicy {
+        satisfied_by: PredecessorCondition::Materialization,
+        on_unsatisfied: UnsatisfiedAction::Skip,
+    });
+    let declared = DailyCampaign::prepare(declared).unwrap();
+    assert_ne!(declared.pin(), plain.pin());
+    let text = String::from_utf8_lossy(declared.canonical_bytes()).into_owned();
+    assert!(
+        text.contains(
+            r#""predecessor":{"satisfied_by":"materialization","on_unsatisfied":"skip"}"#
+        )
+    );
+    let parsed: DailyCampaignSpec = serde_json::from_str(&text).unwrap();
+    assert_eq!(&parsed, declared.spec());
+    for refused in [
+        text.replace("\"skip\"", "\"retry\""),
+        text.replace("\"materialization\"", "\"data\""),
+        text.replace("\"on_unsatisfied\"", "\"extra\":1,\"on_unsatisfied\""),
+    ] {
+        assert!(
+            serde_json::from_str::<DailyCampaignSpec>(&refused).is_err(),
+            "{refused}"
+        );
+    }
 }

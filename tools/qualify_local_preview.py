@@ -109,6 +109,15 @@ INSTALLED_CAPTURE = tuple(
         "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
     )
 )
+# R32-H: a native exporter or stock pack is killed at each link boundary;
+# the wheel-installed history commands resume without loss or duplicate rows.
+INSTALLED_HISTORY = tuple(
+    cargo_test(case, f"-j 2 -p flow-store --lib {case} -- --ignored --test-threads=1")
+    for case in (
+        "wheel_installed_history_resumes_after_link_loss",
+        "wheel_installed_stock_pack_resumes_after_link_loss",
+    )
+)
 INSTALLED_MAPPED_SENSOR = cargo_test(
     "wheel-installed-mapped-sensor",
     "-j 2 -p flow-store --lib "
@@ -336,6 +345,10 @@ NATIVE = (
                 "artifact-verification",
                 "-p flow-store --test artifact_verification",
             ),
+            cargo_test(
+                "sealed-s3-observation",
+                "-p flow-runtime --test sealed_s3_observation",
+            ),
             cargo_test("child", "-p flow-cli --bin flow-local child::tests"),
             cargo_test("ordinary-object-model", "-p flow-model --lib ordinary_object::tests"),
             cargo_test("ordinary-object-store", "-p flow-store --lib native_task::ordinary_object::tests"),
@@ -400,6 +413,7 @@ JOURNEYS = (
             journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
+            journey("daily_backfill_campaign", "--prior-day-policy", name="daily_backfill_prior_day_policy"),
             journey("daily_backfill_registered_membership"),
             journey("daily_backfill_large_resume"),
             journey("daily_backfill_campaign", "--stage-restart", name="daily_backfill_stage_restart"),
@@ -488,6 +502,8 @@ JOURNEYS = (
                     "local_preview",
                     "ordinary_hold",
                     "control_dag",
+                    "ordinary_familiar_tasks",
+                    "ordinary_failure_reexecution",
                 ),
             )
         ),
@@ -530,6 +546,8 @@ JOURNEYS = (
                     "ordinary_placement",
                     "ordinary_worker_registration",
                     "ordinary_yaml_json",
+                    "ordinary_familiar_tasks",
+                    "ordinary_failure_reexecution",
                 ),
             ),
             journey("ordinary_recovery", "--postgres", "--live-source",
@@ -561,6 +579,8 @@ JOURNEYS = (
             journey("ordinary_postgres_preprovision", "--pairs", "1"),
             journey("ordinary_postgres_independent_hosts", name="postgres-independent-hosts"),
             journey("automation_independent_hosts", name="postgres-automation-independent-hosts"),
+            journey("backend_parity"),
+            journey("backend_parity", "--concurrent-kill", name="postgres-concurrent-kill"),
             journey("ordinary_fault_boundaries", "--cancel-race", name="fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--cancel-race", "--postgres", name="postgres-fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--run-cancel-race", name="fault-run-cancel-race"),
@@ -594,9 +614,12 @@ JOURNEYS = (
             journey("ordered_pending_postgres", "--case", "load-failure", name="postgres-ordered-load-failure"),
             journey("ordered_pending_postgres", "--case", "correction", name="postgres-ordered-correction"),
             journey("load_failure_pending"),
+            journey("ordinary_postgres_remote_destination", name="postgres-remote-destination"),
             journey("ordinary_shared_join"),
             journey("ordinary_route_claim_race"),
             postgres("ordinary_route_claim_race"),
+            journey("ordinary_configurable_workers"),
+            postgres("ordinary_configurable_workers"),
             postgres("ordinary_shared_join"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
@@ -1002,7 +1025,7 @@ class Gate:
         if script == "ordinary_postgres_preprovision.py":
             # This journey is pinned to the measured stock 16.4 fixture.
             args.extend(("--wheel-sha256", wheel_digest))
-        elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
+        elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
             args.extend(("--image", self.args.pg_image))
         log = lane / f"{spec.name}.log"
         with timed(f"{lane.name}/{spec.name} ({log})"):
@@ -1054,6 +1077,9 @@ class Gate:
             }
             for spec in INSTALLED_CAPTURE:
                 self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), capture)
+            for spec in INSTALLED_HISTORY:
+                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"),
+                           {"RF_M503_INSTALLED_FLOW": flow})
             spec = INSTALLED_MAPPED_SENSOR
             self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), {
                 "RF_MAPPED_SENSOR_INSTALLED_PYTHON": str(python),
@@ -1617,6 +1643,7 @@ def workspace_summary(reports):
 def inventory(installed_supplements=False):
     for phase, checks in (*NATIVE, *JOURNEYS, ("installed-timer", INSTALLED_TIMER),
                           ("installed-capture", INSTALLED_CAPTURE),
+                          ("installed-history", INSTALLED_HISTORY),
                           ("installed-mapped-sensor", (INSTALLED_MAPPED_SENSOR,)),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:

@@ -128,7 +128,7 @@ an error or a lost acknowledgement does not prove the intent failed to
 commit: inspect the store.
 
 Run-wide cancellation covers the unconfigured scalar preview graph on SQLite
-(format 99) and dedicated PostgreSQL. It refuses a store holding invocations
+(format 99 and later) and dedicated PostgreSQL. It refuses a store holding invocations
 outside the listed preview tasks, such as private named-return tasks, rather
 than leave any of them runnable. It neither stops bodies nor releases holds.
 

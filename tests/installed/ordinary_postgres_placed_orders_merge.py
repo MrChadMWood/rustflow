@@ -185,8 +185,15 @@ def journey(root, wheel, pg):
     require(unbound["status"] == "not_admitted"
             and unbound["placement_denial"] == {"code": "worker_not_accepted"},
             f"unplaced protected delivery was admitted under an active placement policy: {unbound}")
-    # An unregistered worker identity cannot claim.
-    deliver(first_pins, "0" * 32, code=2)
+    # An unregistered worker identity cannot claim: a definite refusal of the
+    # claim transaction, reported as such rather than as an unconfirmed one.
+    refusal = subprocess.run(
+        [pg.flow, "capture", "ordered-deliver", workspace, *first_pins,
+         "--worker-incarnation", "0" * 32, "--destination", destination],
+        env=env, cwd=pg.root, capture_output=True, text=True, timeout=60, check=False)
+    require(refusal.returncode == 2 and not refusal.stdout
+            and "worker registration or deployment is stale or absent" in refusal.stderr,
+            f"an unregistered worker was not refused definitely: {refusal}")
     require(facts() == before and attempts("orders-1") == "" and terminals() == 0
             and terminals(unplaced_merge) == 0,
             "a refused placed claim consumed an attempt, key, reservation or destination effect")

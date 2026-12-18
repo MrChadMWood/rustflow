@@ -232,7 +232,7 @@ def check_scope(case):
             )
             assert not case.cli(
                 "PostgreSQL refuses non-JSON codecs", "run", *case.execution,
-                code=2, error="requires built-in JSON v1",
+                code=2, error="the unconfigured route accepts built-in JSON v1",
             ).strip()
             assert case.snapshot() == before and not list(case.cas.iterdir())
             case.effects()

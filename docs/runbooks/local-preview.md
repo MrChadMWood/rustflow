@@ -983,6 +983,15 @@ Unsupported declarations such as
 `@task(protected=True)` are rejected before run creation or task execution.
 The preview makes no non-Linux platform claim.
 
+`tests/installed/ordinary_familiar_tasks.py WHEEL [--postgres]` installs only
+the wheel in a fresh venv and runs the familiar task story on SQLite or a
+disposable socket-only PostgreSQL 16: integer, `False` and `None` returns, one
+classified retry inside the run, a control-only `after` edge, a compaction
+task that declares no asset and records no write, an `all_done` join after a
+definitive branch failure, and a declared asset task through `flow
+materialize`. Each reaches ordinary success with that one command; no check,
+publication or approval command is involved.
+
 ### Capture the installed environment
 
 Run `flow environment` or call `flow_sdk.local.environment()` to get the same
@@ -1441,6 +1450,13 @@ workspace, alone or in another group, cannot be regrouped, and initializing
 another target incarnation does not reset that. Repeating the exact group
 command returns its original receipt. This route has no public lease-expiry
 recovery or reconciliation for a lost group delivery.
+
+Two group refusals are definite because they are decided before anything is
+written: members that are not adjacent nonempty landings in source order
+(`ORDERED_SELECTION_MISMATCH`), and a member that another group already
+consumed in this target (`INBOX_MEMBER_ALREADY_CONSUMED`). Each prints no
+report and exits with the CONFLICT status 7. Only `inbox delivery not
+confirmed` leaves a group delivery uncertain.
 
 #### Schedule one sealed JSON capture
 
@@ -2491,6 +2507,47 @@ does not reapply the input. `cancel PROFILE REASON` closes fresh admissions;
 it does not stop an already authorized process or erase its evidence.
 Stock scheduled catch-up and retained-occurrence selection remain available
 for their original schedule-owned decisions; they are not campaign paging.
+
+##### Declare what a failed or empty prior day means
+
+By default a failed day blocks every later day until it is repaired, and a
+completed-empty day lets the next day apply. To choose another response,
+add a `predecessor` object to `campaign` before `provision`:
+
+```json
+"predecessor": {"satisfied_by": "materialization", "on_unsatisfied": "skip"}
+```
+
+`satisfied_by` names what the previous selected day must have produced:
+
+- `task_success`: its stage succeeded and the day settled. A completed-empty
+  day counts.
+- `materialization`: its stage produced rows and their apply was confirmed.
+  A completed-empty day does not count.
+
+`on_unsatisfied` names what happens to the next day when the previous day
+failed, was skipped or failed before execution, or (for `materialization`)
+completed empty:
+
+- `wait_for_repair`: the day waits. `apply` returns `"status":"waiting"`
+  with a `predecessor` object naming the previous day and its evidence.
+- `skip`: `apply` records `"status":"skipped"` and settles the day.
+- `fail_before_execution`: `apply` records
+  `"status":"failed_before_execution"` and settles the day.
+
+A skipped or failed day is not a successful predecessor, so the following
+days receive the same decision. Neither outcome runs the day's apply or
+changes the destination. Under `skip` or `fail_before_execution`, a day
+whose own stage failed settles with `"status":"stage_failed"` when it
+reaches `apply`; that settled failure can no longer be repaired. A day
+whose predecessor is still unsettled, running or held always waits. The
+first selected day starts the scope and has no predecessor.
+
+`apply` from any process or installation sharing the workspace returns the
+one retained decision. `inspect` shows it as each member's `disposition`.
+The policy is part of the pinned declaration: a profile with another
+policy is refused. A campaign with a recorded disposition is outside the
+inactive restore copy.
 
 ##### Admit a campaign from registered sparse UTC days
 

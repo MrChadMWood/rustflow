@@ -140,6 +140,70 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
     )
 }
 
+/// A deployment-configured destination that writes the exact verified bytes
+/// of each selected local landing. `prepare_landings` receives them in
+/// selection order before reservation and must not act on the destination.
+pub trait LandingDestination: ProtectedDestination {
+    fn prepare_landings(&mut self, landings: Vec<(String, Vec<u8>)>) -> bool;
+}
+
+/// Strict ordered delivery of exact local landings to a caller-supplied
+/// destination (for example a remote database with its own receipt
+/// transaction). The native reservation and dispatch gate are unchanged:
+/// only a fresh grant permits the one destination call, and ambiguity
+/// permits at most one original-operation lookup, never a second apply.
+pub fn dispatch_ordered_local_landing<S: GatedConsumptionCommands, D: LandingDestination>(
+    store: &mut S,
+    destination: &mut D,
+    scope: &ConsumptionScope,
+    dispatch: Dispatch<'_, '_>,
+    artifacts: &LocalArtifacts,
+    deadline: Instant,
+    reserve: impl FnOnce(
+        &mut S,
+        &Dispatch<'_, '_>,
+        &ProtectedAdmission,
+        &ProtectedConsumptionIntent,
+    ) -> Result<Option<Fence>, S::Error>,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
+    if store.deployment().namespace != scope.namespace()
+        || dispatch.writes.namespace().as_str() != scope.namespace()
+    {
+        return Err(DispatchError::InvalidIntent(Error(
+            "LOCAL_LANDING_BINDING_MISMATCH",
+        )));
+    }
+    protected_consumption::dispatch_with_reservation(
+        store,
+        destination,
+        dispatch,
+        |destination, selection| {
+            let limit = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT;
+            if selection.scope() != scope {
+                return false;
+            }
+            let mut landings = Vec::new();
+            for input in selection
+                .batches()
+                .iter()
+                .flat_map(|batch| &batch.batch.materializations)
+            {
+                let mut bytes = Vec::new();
+                if input.artifact.s3_object().is_some()
+                    || artifacts
+                        .copy_verified(&input.artifact, &mut bytes, limit, deadline)
+                        .is_err()
+                {
+                    return false;
+                }
+                landings.push((input.id.clone(), bytes));
+            }
+            !landings.is_empty() && destination.prepare_landings(landings)
+        },
+        reserve,
+    )
+}
+
 /// Every selected exact input is a verified local landing within the limit.
 fn local_inputs_available(
     selection: &CaptureSelection,
