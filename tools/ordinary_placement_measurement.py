@@ -546,6 +546,64 @@ def crash_metrics(tasks, spans, original, crash_ns, end_ns):
     }
 
 
+def check_held_recovery(store, report, values, revision, trace, tasks):
+    """Check a crash recovery that ended with lost attempts held, not retried.
+
+    Under `retry_safe` a lost attempt whose completion was already prepared
+    stays held, and its consumers stay blocked. Every succeeded task must have
+    its exact value and one accepted epoch-1 attempt and receipt; every held
+    task one held epoch-1 attempt, no receipt and at most one body; every
+    blocked task a held ancestor, no attempt and no body.
+    """
+    require(report.get("placement_revision") == revision and report["tasks"].keys() == values.keys(),
+            "held recovery report has the wrong revision or coverage")
+    status = {name: row["status"] for name, row in report["tasks"].items()}
+    require(set(status.values()) <= {"succeeded", "held", "blocked"} and "held" in status.values(),
+            f"recovery exited 1 without a held task: {status}")
+    for name, row in report["tasks"].items():
+        if row["status"] == "succeeded":
+            require(type(row["value"]) is type(values[name]) and row["value"] == values[name],
+                    f"{name}: wrong result {row}")
+    held = sorted(name for name, value in status.items() if value == "held")
+    blocked = sorted(name for name, value in status.items() if value == "blocked")
+
+    def ancestors(name):
+        found = set()
+        for parent in tasks[name][2]:
+            found |= {parent} | ancestors(parent)
+        return found
+
+    require(all(ancestors(name) & set(held) for name in blocked), "a blocked task has no held ancestor")
+    prepared = "a.preview_completion IS NOT NULL" if store.backend == "postgres" else "0"
+    attempts = {}
+    for task, epoch, state, has_prepared in store.rows(
+        f"SELECT a.task, a.epoch, a.state, {prepared} FROM {store.schema}attempt a ORDER BY a.task, a.epoch"
+    ):
+        attempts.setdefault(task, []).append((epoch, state, has_prepared))
+    accepted = "complete" if store.backend == "postgres" else "accepted"
+    for name, value in status.items():
+        rows = attempts.get(name, [])
+        if value == "succeeded":
+            require([row[:2] for row in rows] == [("1", accepted)], f"{name}: expected one accepted attempt, got {rows}")
+        elif value == "held":
+            require([row[:2] for row in rows] == [("1", "held")], f"{name}: expected one held attempt, got {rows}")
+        else:
+            require(not rows, f"{name}: blocked task has an attempt {rows}")
+    if store.backend == "postgres":
+        receipts = {row[0] for row in store.rows("SELECT task FROM flow_native_v1.acceptance")}
+    else:
+        receipts = {row[0] for row in store.rows("SELECT task FROM accepted")}
+    require(receipts == {name for name, value in status.items() if value == "succeeded"},
+            "receipts differ from the succeeded tasks")
+    bodies = {path.name: len(path.read_text(encoding="ascii").splitlines()) for path in trace.iterdir()}
+    require(all(bodies.get(name, 0) == 1 for name, value in status.items() if value == "succeeded")
+            and all(bodies.get(name, 0) <= 1 for name in held) and not any(name in bodies for name in blocked),
+            f"body spans do not match the held outcome: {bodies}")
+    return {"held_tasks": held, "blocked_tasks": blocked,
+            "held_with_prepared_completion": sum(attempts[name][0][2] in ("t", "1") for name in held),
+            "held_bodies_finished": sum(bodies.get(name, 0) for name in held)}
+
+
 def check_placement(mode, takeover, tasks, original):
     slots = {name: row["worker_slot"] for name, row in tasks.items()}
     if mode == "single":
@@ -889,6 +947,7 @@ def sample(journey, index, round_, name, workload, source, values, shape="diamon
     probe = PostgresProbe(journey, store.db) if backend == "postgres" else None
     before = probe.counters() if probe else None
     load_before = os.getloadavg()
+    recovery_code = 0
     operations = {}
     cut_refusals = 0
     original = set()
@@ -914,8 +973,11 @@ def sample(journey, index, round_, name, workload, source, values, shape="diamon
             # attempts retry only after their leases expire.
             config.write_text(json.dumps(policy | {"expected_revision": 1}), encoding="utf-8")
             t0 = perf_counter_ns()
-            output = finish(popen((flow, "resume", dag, *store.storage, "--placement", config), cwd, store.env),
-                            f"{name} resume after crash")
+            recovery = popen((flow, "resume", dag, *store.storage, "--placement", config), cwd, store.env)
+            # Exit 1 is the documented hold: a lost attempt whose completion was
+            # already prepared stays held even under retry_safe. It is checked below.
+            output = finish(recovery, f"{name} resume after crash", codes=(0, 1))
+            recovery_code = recovery.returncode
             operations["recovery_resume"] = perf_counter_ns() - t0
             revision = json.loads(output)["placement_revision"]
         else:
@@ -969,6 +1031,20 @@ def sample(journey, index, round_, name, workload, source, values, shape="diamon
     after = probe.counters() if probe else None
     durability, details = store.durability()
     report = json.loads(output)
+    if recovery_code:
+        held = check_held_recovery(store, report, values, revision, trace, tasks_shape)
+        dag.unlink()
+        config.unlink()
+        inspected = finish(popen((flow, "inspect", *store.storage), cwd, store.env), f"{name} source-free inspect")
+        require(json.loads(inspected) == report, "source-free inspection differs from the held report")
+        return {
+            "index": index, "round": round_, "treatment": sample_name(name, workload, shape),
+            "placement_treatment": name, "workload": workload, "shape": shape, "backend": backend, "mode": mode,
+            "takeover": False, "event": event, "durability": durability, "outcome": "held",
+            "command_elapsed_ns": elapsed, "loadavg_before": load_before, "loadavg_after": load_after,
+            "crash": {**held, "crash_to_end_ns": end - crash, "operations_ns": operations,
+                      "lease_ms": PREVIEW_LEASE_MS},
+        }
     sizes = check_report(report, values, revision, workload, cas)
     assignments = store.assignments(mode == "owned", retry_lost=event == "crash")
     retried = {task for task, row in assignments.items() if row["accepted_epoch"] == 2}
@@ -1008,8 +1084,12 @@ def sample(journey, index, round_, name, workload, source, values, shape="diamon
 
 def summarize(samples):
     groups = {}
+    held = {}
     for row in samples:
-        groups.setdefault(row["treatment"], []).append(row)
+        if row.get("outcome") == "held":
+            held.setdefault(row["treatment"], []).append(row)
+        else:
+            groups.setdefault(row["treatment"], []).append(row)
 
     def med(rows, key):
         return median(key(row) for row in rows)
@@ -1094,6 +1174,16 @@ def summarize(samples):
                 rows, lambda r: r["native"]["lock_sampling"]["samples_with_lock_waiters"]
                 / r["native"]["lock_sampling"]["samples"])
         summary[name] = entry
+    for name, rows in held.items():
+        entry = summary.setdefault(name, {"workload": rows[0]["workload"], "shape": rows[0]["shape"],
+                                          "backend": rows[0]["backend"],
+                                          "placement_treatment": rows[0]["placement_treatment"], "samples": 0})
+        entry["held_recovery"] = {
+            "samples": len(rows),
+            "held_tasks": [r["crash"]["held_tasks"] for r in rows],
+            "held_with_prepared_completion": sum(r["crash"]["held_with_prepared_completion"] for r in rows),
+            "crash_to_end_ns": spread(r["crash"]["crash_to_end_ns"] for r in rows),
+        }
     return summary
 
 
@@ -1152,7 +1242,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, rounds, treatments, w
                                   else dags[(shape, workload)])
                 samples.append(sample(journey, len(samples) + 1, round_, name, workload, source, values, shape))
                 print(f"sample {len(samples)}/{len(plan)} {samples[-1]['treatment']}: "
-                      f"{samples[-1]['makespan_ns'] / 1e6:.0f} ms load {samples[-1]['loadavg_before'][0]:.1f}",
+                      f"{samples[-1]['command_elapsed_ns'] / 1e6:.0f} ms {samples[-1].get('outcome', 'completed')} load {samples[-1]['loadavg_before'][0]:.1f}",
                       file=sys.stderr, flush=True)
             loads["after_samples"] = os.getloadavg()
     require(file_sha(wheel) == digest, "wheel changed during collection")

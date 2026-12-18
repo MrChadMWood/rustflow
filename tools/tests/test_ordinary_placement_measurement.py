@@ -493,5 +493,52 @@ class PlacementMeasurementTests(unittest.TestCase):
         self.assertEqual(measure.sample_name("postgres/owned", "json-1m", "chain"), "postgres/owned@json-1m#chain")
         self.assertEqual(measure.sample_name("sqlite/shared", "scalar", "fanout"), "sqlite/shared#fanout")
 
+    def test_held_crash_recovery_is_checked_and_recorded(self):
+        shape = measure.SHAPES["chain"]
+        values = measure.expected_values(shape)
+        held, blocked = "h_c4", ["h_c5", "h_c6", "h_c7"]
+        report = {"version": 1, "placement_revision": 2, "tasks": {
+            name: ({"status": "held"} if name == held else {"status": "blocked"} if name in blocked
+                   else {"status": "succeeded", "value": values[name], "worker": "w"}) for name in shape}}
+        attempts = [(name, "1", "held" if name == held else "complete", "t" if name == held else "f")
+                    for name in shape if name not in blocked]
+        store = object.__new__(measure.Store)
+        store.backend, store.schema = "postgres", "flow_native_v1."
+
+        def rows(statement, attempts=attempts):
+            if "acceptance" in statement:
+                return [(name,) for name, _, state, _ in attempts if state == "complete"]
+            return attempts
+
+        store.rows = rows
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)
+            for name in shape:
+                if name not in blocked:
+                    (trace / name).write_text("1 2 3\n", encoding="ascii")
+            result = measure.check_held_recovery(store, report, values, 2, trace, shape)
+            self.assertEqual((result["held_tasks"], result["blocked_tasks"]), ([held], blocked))
+            self.assertEqual(result["held_with_prepared_completion"], 1)
+            # A blocked task that ran, a wrong value, or a held task with a retry all fail.
+            (trace / "h_c5").write_text("1 2 3\n", encoding="ascii")
+            with self.assertRaisesRegex(AssertionError, "body spans"):
+                measure.check_held_recovery(store, report, values, 2, trace, shape)
+            (trace / "h_c5").unlink()
+            wrong = {**report, "tasks": {**report["tasks"], "h_c1": {"status": "succeeded", "value": 0, "worker": "w"}}}
+            with self.assertRaisesRegex(AssertionError, "h_c1: wrong result"):
+                measure.check_held_recovery(store, wrong, values, 2, trace, shape)
+            store.rows = lambda statement: rows(statement, attempts + [(held, "2", "complete", "f")])
+            with self.assertRaisesRegex(AssertionError, "held attempt"):
+                measure.check_held_recovery(store, report, values, 2, trace, shape)
+            store.rows = rows
+            unrelated = {**report, "tasks": {**report["tasks"], "c_c3": {"status": "blocked"}}}
+            with self.assertRaisesRegex(AssertionError, "no held ancestor"):
+                measure.check_held_recovery(store, unrelated, values, 2, trace, shape)
+            done = {**report, "tasks": {**report["tasks"], held: {"status": "succeeded", "value": values[held]}}}
+            done["tasks"].update({name: {"status": "succeeded", "value": values[name]} for name in blocked})
+            with self.assertRaisesRegex(AssertionError, "without a held task"):
+                measure.check_held_recovery(store, {**done, "tasks": {**done["tasks"], "h_c7": {"status": "failed"}}},
+                                            values, 2, trace, shape)
+
 if __name__ == "__main__":
     unittest.main()
