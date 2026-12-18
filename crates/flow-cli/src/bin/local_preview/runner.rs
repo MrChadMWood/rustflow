@@ -5216,9 +5216,7 @@ fn lifecycle_report(
         .filter(|row| {
             matches!(
                 row.state,
-                TaskState::Failed { .. }
-                    | TaskState::Cancelled
-                    | TaskState::DeadlineExpired { .. }
+                TaskState::Failed { .. } | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
             )
         })
         .map(|row| row.name.as_str())
