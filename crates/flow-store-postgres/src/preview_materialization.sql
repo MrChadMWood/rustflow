@@ -7,6 +7,7 @@ ALTER TABLE flow_native_v1.invocation
     DROP CONSTRAINT invocation_ordinary_retry,
     ADD CONSTRAINT invocation_ordinary_retry CHECK (
         (state <> 'retry_waiting' OR (ordinary_retry_delay_ms IS NOT NULL AND epoch = 1))
+        AND ordinary_retry_max = 1 AND NOT ordinary_retry_exponential
         AND (ordinary_retry_delay_ms IS NULL OR (
             ordinary_retry_delay_ms BETWEEN 1 AND 60000 AND epoch <= 2
             AND run = 'local-materialization-v1' AND definition = revision

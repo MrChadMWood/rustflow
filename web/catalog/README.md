@@ -2159,7 +2159,13 @@ and a cached `postgres:16.4` image:
 
 The fixture publishes the original held merge and later its exact
 destination-confirmed no-op, alongside the independently confirmed audit.
-The second cut also includes the changed successor. For an explicit
+The second cut also includes the changed successor.
+Add `--worked-case` to run the same publication inside the composed R32-J
+story: the four windows are captured through retained PostgreSQL schedule
+wakes (v1 batch, explicit empty, v2 no-op, v2 change). The held merge is
+published after its lease expires. It then survives repeated and fresh-target
+requests and a PostgreSQL SIGKILL restart without another attempt. Only the
+original destination receipt settles it before the successor applies. For an explicit
 historical target read, add `"ordered_merge_destination": "/absolute/private/merge.sqlite"`
 to the private `flow catalog export-postgres` profile with `ordered_consumption`.
 This is the actual local SQLite inbox written by the stock ordered merge

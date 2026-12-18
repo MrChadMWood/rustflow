@@ -306,7 +306,6 @@ class LocalPlanSDK(unittest.TestCase):
                 if operation is local.resume:
                     placement["expected_revision"] = 1
                 cases.extend((
-                    (operation, (path,), {"postgres": True}),
                     (operation, (path, db), {"artifact_root": folder}),
                     (operation, (path, db), {"placement": placement}),
                 ))
@@ -319,6 +318,13 @@ class LocalPlanSDK(unittest.TestCase):
                     with self.subTest(command=operation.__name__, kwargs=kwargs, extended=extended):
                         with self.assertRaisesRegex(ValueError, "extended retry requires"):
                             operation(*args, **kwargs)
+                # Unconfigured scalar PostgreSQL pins the same extended policy.
+                for command in ("run", "resume"):
+                    _, frame = local._run_request(path, None, 1, postgres=True, command=command)
+                    self.assertEqual(
+                        json.loads(frame)["tasks"][0]["retry"],
+                        json.loads("{" + f'"delay_ms":25, {extended}' + "}"),
+                    )
             native.assert_not_called()
             self.assertFalse(db.exists())
             self.assertFalse(target.exists())
@@ -535,15 +541,22 @@ class LocalPlanSDK(unittest.TestCase):
                         local.plan(path)
             path.write_text(source, encoding="utf-8")
             for command, args, kwargs in (
-                (local.run, (path, None), {"postgres": True}),
-                (local.resume, (path, None), {"postgres": True}),
                 (local.run, (path, db), {"artifact_root": Path(folder) / "cas"}),
+                (local.run, (path, None), {"postgres": True, "artifact_root": Path(folder) / "cas"}),
             ):
                 with self.subTest(command=command.__name__, **kwargs):
                     with self.assertRaisesRegex(ValueError, "once requires an unconfigured"):
                         command(*args, **kwargs)
             native.assert_not_called()
             self.assertFalse(db.exists())
+            # The unconfigured scalar PostgreSQL route carries the same pins.
+            for command in ("run", "resume"):
+                with self.subTest(postgres=command):
+                    _, frame = local._run_request(path, None, 1, postgres=True, command=command)
+                    self.assertEqual(
+                        {entry["name"]: entry.get("once") for entry in json.loads(frame)["tasks"]},
+                        {name: entry["once"] for name, entry in tasks.items()},
+                    )
         with self.assertRaisesRegex(ValueError, "once requires"):
             local.task(once={"asset": ""})
 

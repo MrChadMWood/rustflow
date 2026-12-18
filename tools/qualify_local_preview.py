@@ -215,6 +215,7 @@ NATIVE = (
                     ("OBJECT_PLAN", "object_plan"),
                     ("OBJECT_CUTOFF", "object_cutoff"),
                     ("COMBINED_FORMAT", "combined_format"),
+                    ("LOCAL_CODECS", "local_codecs"),
                 ),
                 completion_fixture=True,
             ),
@@ -409,12 +410,15 @@ JOURNEYS = (
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
             journey("ordinary_monthly_window"),
+            journey("project_d_mixed_partitions"),
             journey("ordinary_dynamic_membership"),
             journey("ordinary_all_mapping"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
             journey("daily_backfill_campaign", "--prior-day-policy", name="daily_backfill_prior_day_policy"),
             journey("daily_backfill_registered_membership"),
+            journey("daily_backfill_large_resume"),
+            journey("daily_backfill_campaign", "--stage-restart", name="daily_backfill_stage_restart"),
             journey("manual_policy_bypass"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_landing_schema"),
@@ -576,6 +580,7 @@ JOURNEYS = (
             ),
             journey("ordinary_postgres_preprovision", "--pairs", "1"),
             journey("ordinary_postgres_independent_hosts", name="postgres-independent-hosts"),
+            journey("automation_independent_hosts", name="postgres-automation-independent-hosts"),
             journey("backend_parity"),
             journey("backend_parity", "--concurrent-kill", name="postgres-concurrent-kill"),
             journey("ordinary_fault_boundaries", "--cancel-race", name="fault-cancel-race"),
@@ -617,6 +622,8 @@ JOURNEYS = (
             postgres("ordinary_route_claim_race"),
             journey("ordinary_configurable_workers"),
             postgres("ordinary_configurable_workers"),
+            # Stock S3 OpenLineage route against a disposable versioned MinIO.
+            journey("s3_observation", name="s3-observation-route"),
             postgres("ordinary_shared_join"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
@@ -625,6 +632,10 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_orders_merge", "--scheduled",
                 name="postgres-scheduled-orders-merge",
+            ),
+            journey(
+                "ordinary_postgres_orders_merge", "--scheduled", "--once-cases",
+                name="postgres-worked-case-orders-merge",
             ),
             journey(
                 "ordinary_postgres_orders_merge", "--sensor-paged",
@@ -1403,6 +1414,10 @@ class Gate:
                         )
                         self.command(
                             (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel),
+                            log,
+                        )
+                        self.command(
+                            (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel, "--worked-case"),
                             log,
                         )
                         self.command(

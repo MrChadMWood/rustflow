@@ -4,6 +4,7 @@ use super::*;
 use flow_model::preview_submission::{
     PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan,
 };
+use flow_store::native_task::PreviewOnceScopes;
 use flow_store::native_task::local_preview::{
     MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState,
     artifact_output_contract, failure_state, input_bindings_digest, matches_scalar_failure,
@@ -166,6 +167,7 @@ impl PostgresTasks {
                 &BTreeMap::new(),
                 None,
                 &TerminalRules::new(),
+                None,
             )
         })
     }
@@ -191,6 +193,7 @@ impl PostgresTasks {
                 &BTreeMap::new(),
                 None,
                 &TerminalRules::new(),
+                None,
             )
         })
     }
@@ -318,6 +321,7 @@ impl PostgresTasks {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn submit_plan_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -326,8 +330,32 @@ pub(super) fn submit_plan_in(
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
     rules: &TerminalRules,
+    once: Option<&PreviewOnceScopes>,
 ) -> Result<(), Error> {
     prepare_fresh_plan(tx, deployment)?;
+    if let Some(once) = once {
+        validate_once_plan(deployment, tasks, deadlines, checkpoint, rules, once)?;
+        // Declared once-only tasks pin the ungated once route and their
+        // complete write declaration; they retain no retry policy.
+        for task in tasks {
+            let writes = once.get(&task.invocation.id.task);
+            if !placement::submit_bound_in(
+                tx,
+                task.invocation,
+                None,
+                task.predecessors,
+                writes,
+                None,
+                Some(match writes {
+                    Some(_) => placement::CompletionPin::Once { gated: false },
+                    None => placement::CompletionPin::PreviewRetry(task.retry),
+                }),
+            )? {
+                return Err(Rejection::Conflict.into());
+            }
+        }
+        return ordinary_inputs::pin(tx, deployment, &tasks[0].invocation.id.revision, inputs);
+    }
     insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
         if checkpoint == Some(&task.invocation.id) {
             return placement::CompletionPin::PreviewDeferral(
@@ -358,6 +386,7 @@ pub(super) fn submit_plan_in(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_plan_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -366,7 +395,11 @@ pub(super) fn verify_plan_in(
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
     rules: &TerminalRules,
+    once: Option<&PreviewOnceScopes>,
 ) -> Result<(), Error> {
+    if let Some(once) = once {
+        validate_once_plan(deployment, tasks, deadlines, checkpoint, rules, once)?;
+    }
     if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
     }
@@ -389,7 +422,24 @@ pub(super) fn verify_plan_in(
         return Err(Rejection::Conflict.into());
     }
     for task in tasks {
-        if task.invocation.loss_policy == LossPolicy::RetrySafe {
+        if let Some(writes) = once.and_then(|once| once.get(&task.invocation.id.task)) {
+            // The validated projection above admits only the ungated once
+            // route; compare every exact pin and the complete declaration.
+            let retained =
+                read_invocation(tx, &task.invocation.id, false)?.ok_or(Rejection::Stale)?;
+            if &retained.invocation != task.invocation
+                || retained.predecessors != task.predecessors
+                || !retained.once_only
+                || retained.gated_dispatch
+                || retained.retry.is_some()
+                || retained.placement.is_some()
+                || retained.deadline_at_ms.is_some()
+                || retained.checkpoint_v1
+                || !write_scope::matches_declaration(tx, &task.invocation.id, Some(writes))?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+        } else if task.invocation.loss_policy == LossPolicy::RetrySafe {
             // The validated scalar projection above checked the route and
             // expiry history. Also require the exact source and loss-policy pins.
             let retained =
@@ -412,6 +462,48 @@ pub(super) fn verify_plan_in(
     Ok(())
 }
 
+/// Declared once-only scopes on the unconfigured scalar route, with the same
+/// rules as SQLite: complete asset scopes, Hold, no retry, no overlap, and no
+/// deadline, checkpoint or terminal-rule schedule in the same plan.
+fn validate_once_plan(
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+    deadlines: &BTreeMap<String, i64>,
+    checkpoint: Option<&InvocationId>,
+    rules: &TerminalRules,
+    once: &PreviewOnceScopes,
+) -> Result<(), Error> {
+    use flow_model::{once_admission::OnceAdmission, protected_admission::WriteScope};
+    validate(
+        deployment.namespace == NAMESPACE
+            && !once.is_empty()
+            && deadlines.is_empty()
+            && checkpoint.is_none()
+            && rules.is_empty(),
+    )?;
+    let mut declared: Vec<&flow_model::protected_admission::WriteSet> = Vec::new();
+    for (name, writes) in once {
+        let task = tasks
+            .iter()
+            .find(|task| &task.invocation.id.task == name)
+            .ok_or(Rejection::Invalid)?;
+        validate(
+            writes.namespace().as_str() == NAMESPACE
+                && task.retry.is_none()
+                && task.invocation.loss_policy == LossPolicy::Hold
+                && task.invocation.output_contract == output_contract()
+                && writes
+                    .scopes()
+                    .iter()
+                    .all(|scope| matches!(scope, WriteScope::Asset { .. }))
+                && OnceAdmission::for_writes(writes).is_ok()
+                && !declared.iter().any(|other| other.overlaps(writes)),
+        )?;
+        declared.push(writes);
+    }
+    Ok(())
+}
+
 fn empty_control_input_pin() -> Result<String, Error> {
     input_bindings_digest(&BTreeMap::new()).map_err(|_| Error::Invariant)
 }
@@ -426,9 +518,6 @@ pub(super) fn validate_control_plan(
     let empty = empty_control_input_pin()?;
     validate(
         rules.len() <= tasks.len()
-            && !tasks
-                .iter()
-                .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
             && rules.keys().all(|join| {
                 tasks.iter().any(|task| {
                     task.invocation.id.task == *join
@@ -535,7 +624,13 @@ pub(super) fn has_work_in(
         || ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?
             .ready
             .iter()
+            .chain(&once_ready(tx)?)
             .any(|id| !uncovered.contains(&id.task)))
+}
+
+/// Ready declared once-only preview tasks, outside the ordinary ready index.
+pub(super) fn once_ready(tx: &mut impl TransactionSql) -> Result<Vec<InvocationId>, Error> {
+    Ok(ready_page(tx, include_str!("ready_once.sql"), None, MAX_TASKS)?.ready)
 }
 
 pub(super) fn snapshot_in(
@@ -868,7 +963,11 @@ fn read_tasks_at(
         let attempt: Option<&str> = row.try_get("attempt_state")?;
         let commit: Option<&str> = row.try_get("commit_id")?;
         let has_prepared: bool = row.try_get("prepared_completion")?;
-        let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
+        let policy = ordinary_retry::decode_policy(
+            row.try_get("ordinary_retry_delay_ms")?,
+            row.try_get("ordinary_retry_max")?,
+            row.try_get("ordinary_retry_exponential")?,
+        )?;
         let retry_safe: bool = row.try_get("retry_safe")?;
         let terminal_rule = row
             .try_get::<_, Option<i32>>("terminal_rule")?
@@ -899,28 +998,36 @@ fn read_tasks_at(
         {
             return Err(Error::Invariant);
         }
-        let scheduled = row
-            .try_get::<_, Option<bool>>("scheduled")?
-            .unwrap_or(false);
-        let eligible = if scheduled {
-            let recorded = row.try_get("retry_recorded_ms")?;
-            let eligible = row.try_get("retry_eligible_ms")?;
-            if policy.and_then(|p| p.eligible_after(recorded)) != Some(eligible) {
+        // Each retry audit is checked against the pinned policy for its own
+        // ordinal (the epoch of the failed attempt).
+        let audit = |scheduled: &str, recorded: &str, eligible: &str, ordinal: i64| {
+            if !row.try_get::<_, Option<bool>>(scheduled)?.unwrap_or(false) {
+                return Ok::<_, Error>(None);
+            }
+            let recorded = row.try_get(recorded)?;
+            let eligible = row.try_get(eligible)?;
+            if policy.and_then(|p| p.eligible_for_retry(recorded, ordinal)) != Some(eligible) {
                 return Err(Error::Invariant);
             }
-            Some(eligible)
-        } else {
-            None
+            Ok(Some(eligible))
         };
-        if epoch == 2 && !retry_safe && !checkpoint {
+        let eligible = audit("scheduled", "retry_recorded_ms", "retry_eligible_ms", epoch)?;
+        if epoch >= 2 && !retry_safe && !checkpoint {
+            let prior = audit(
+                "prior_scheduled",
+                "prior_recorded_ms",
+                "prior_eligible_ms",
+                epoch - 1,
+            )?;
             let deadline: i64 = row.try_get("deadline_ms")?;
-            if eligible.is_none_or(|at| deadline <= at) {
+            if prior.is_none_or(|at| deadline <= at) {
                 return Err(Error::Invariant);
             }
         }
-        // Classified retry has a fixed bound. Loss recovery can fence several
-        // expired dispatches under the same invocation without spending it.
-        let attempted = epoch == 1 || epoch == 2 || (retry_safe && epoch > 0);
+        // Classified retry has the pinned bound. Loss recovery can fence
+        // several expired dispatches under the same invocation without spending it.
+        let budget = policy.map_or(1, |p| i64::from(p.max_retries));
+        let attempted = (1..=budget.max(1) + 1).contains(&epoch) || (retry_safe && epoch > 0);
         let state = match (epoch, invocation, attempt, commit) {
             (0, "ready", None, None)
                 if let Some(deadline_at_ms) =
@@ -944,10 +1051,14 @@ fn read_tasks_at(
             (1, "deferral_waiting", Some("deferred"), None) => TaskState::Deferred {
                 eligible_at_ms: wake.ok_or(Error::Invariant)?,
             },
-            (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
-                eligible_at_ms: eligible.ok_or(Error::Invariant)?,
-            },
-            (1, "held" | "cancel_held", Some("retry_scheduled"), None) => TaskState::Held,
+            (1.., "retry_waiting", Some("retry_scheduled"), None) if epoch <= budget => {
+                TaskState::RetryWaiting {
+                    eligible_at_ms: eligible.ok_or(Error::Invariant)?,
+                }
+            }
+            (1.., "held" | "cancel_held", Some("retry_scheduled"), None) if epoch <= budget => {
+                TaskState::Held
+            }
             (_, "active", Some("active"), None)
                 if attempted && row.try_get::<_, i64>("deadline_ms")? > now =>
             {

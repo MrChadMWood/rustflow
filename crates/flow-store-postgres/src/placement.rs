@@ -437,8 +437,18 @@ pub(super) fn submit_bound_in(
         }
         _ => (None, None),
     };
-    validate(retry.is_none_or(|policy| policy.is_valid() && !policy.is_extended()))?;
+    // Callers authorize an extended budget or backoff only on the fresh
+    // unconfigured scalar route; a placed binding never carries one.
+    validate(
+        retry.is_none_or(|policy| {
+            policy.is_valid() && (!policy.is_extended() || placement.is_none())
+        }),
+    )?;
     let delay = retry.map(|policy| policy.delay_ms as i32);
+    let retry_max = retry.map_or(1, |policy| i16::from(policy.max_retries));
+    let retry_exponential = retry.is_some_and(|policy| {
+        policy.backoff == flow_model::ordinary_retry::RetryBackoff::Exponential
+    });
     let (
         capture_contract,
         consumption_contract,
@@ -476,10 +486,10 @@ pub(super) fn submit_bound_in(
     let [run, rev, task] = params(&invocation.id);
     let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
     let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms, named_returns, named_only, deadline_at_ms, checkpoint_v1)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms, named_returns, named_only, deadline_at_ms, checkpoint_v1, ordinary_retry_max, ordinary_retry_exponential)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay, &named, &named.is_some(), &cutoff, &checkpoint],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay, &named, &named.is_some(), &cutoff, &checkpoint, &retry_max, &retry_exponential],
             )?;
     if written == 0 {
         let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;

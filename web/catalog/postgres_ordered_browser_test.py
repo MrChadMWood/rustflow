@@ -153,6 +153,30 @@ def publisher(pg, directory, cuts, target_observations):
     return publish
 
 
+def keep_reader_socket_private(pg):
+    """Restart the persistent fixture server with the reader's socket rules.
+
+    The published reader requires an owner-private socket directory, but the
+    container's server must be able to recreate its socket after a crash.
+    """
+    crash_and_reopen = pg.crash_and_reopen
+
+    def reopen():
+        private = pg.socket.stat().st_mode & 0o777 == 0o700
+        if private:
+            pg.socket.chmod(0o777)
+        crash_and_reopen()
+        if private:
+            uid = pg.root.stat().st_uid
+            pg.socket.chmod(0o700)
+            pg.command("privatize reopened fixture socket", [
+                *pg.docker, "exec", pg.name, "sh", "-ec",
+                f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
+            ])
+
+    pg.crash_and_reopen = reopen
+
+
 def browse(directory, cuts, target_observations):
     first, second = cuts
     active = directory / HEAD
@@ -299,6 +323,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
+    parser.add_argument(
+        "--worked-case", action="store_true",
+        help="R32-J: capture through retained schedule wakes, keep the held merge across lease "
+             "expiry, a PostgreSQL restart and refused repeats, then publish the same two cuts",
+    )
     args = parser.parse_args()
     docker = shutil.which("docker")
     assert docker
@@ -309,12 +338,18 @@ def main():
             catalog.mkdir(mode=0o700)
             cuts = []
             target_observations = []
-            with pg.server(args.image):
+            if args.worked_case:
+                keep_reader_socket_private(pg)
+            with pg.server(args.image, persistent=args.worked_case):
                 journey(pg.root, args.wheel.resolve(strict=True), pg,
-                        publish=publisher(pg, catalog, cuts, target_observations))
+                        publish=publisher(pg, catalog, cuts, target_observations),
+                        scheduled=args.worked_case, restart_held=args.worked_case,
+                        once_cases=args.worked_case)
         assert not pg.root.exists()
         browse(catalog, cuts, target_observations)
-    print("PASS ordered held/no-op/changed/audit catalog with native SQLite merge provenance, stopped exact GET")
+    variant = " from scheduled capture with a restarted, unrepeatable hold" if args.worked_case else ""
+    print("PASS ordered held/no-op/changed/audit catalog with native SQLite merge provenance, "
+          f"stopped exact GET{variant}")
 
 
 if __name__ == "__main__":

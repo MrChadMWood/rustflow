@@ -226,6 +226,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
              AND g.highwater = (SELECT count(*) FROM write_reservation) + (SELECT count(*) FROM hold_release)
                              + (SELECT count(*) FROM consumption_reconciliation)
                              + (SELECT count(*) FROM held_resolution)
+                             + (SELECT count(*) FROM once_reconciliation)
             AND g.highwater >= coalesce((SELECT max(generation) FROM write_reservation), 0)
             AND g.highwater >= coalesce((SELECT max(release_generation) FROM hold_release), 0)
              AND g.highwater >= coalesce((SELECT max(resolution_generation) FROM consumption_reconciliation), 0)
@@ -264,7 +265,9 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
                    AND i.retry_delay_ms IS NOT NULL AND r.released = 0
                    AND EXISTS (SELECT 1 FROM preview_retry_failure f
                         WHERE (f.run,f.revision,f.task,f.epoch) = (i.run,i.revision,i.task,i.epoch))))
-               OR ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL) + (du.attempt IS NOT NULL) + (ou.hold_generation IS NOT NULL)) > 1
+               -- An original that adopted its deliberate replacement's result
+               -- counts once, through the transfer.
+               OR ((coalesce(a.succeeded, 0) = 1 AND ou.hold_generation IS NULL) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL) + (du.attempt IS NOT NULL) + (ou.hold_generation IS NOT NULL)) > 1
                OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL OR u.attempt IS NOT NULL OR du.attempt IS NOT NULL OR ou.hold_generation IS NOT NULL)))
         UNION ALL SELECT 1 FROM declared_write
         WHERE name GLOB '*[^a-zA-Z0-9_.:-]*' OR slice GLOB '*[^a-zA-Z0-9_.:-]*'

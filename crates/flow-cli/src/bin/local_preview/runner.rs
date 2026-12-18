@@ -11,13 +11,13 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store::native_task::PreviewOnceScopes;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
     PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
     TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
+use flow_store::native_task::{PreviewOnceScopes, SqliteTaskStore};
 use flow_store::{
     native_artifacts::LocalArtifacts, native_task::keyed_children::KeyedChildInspection,
 };
@@ -1582,8 +1582,9 @@ fn command() -> Result<u8> {
                         || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
-                        || !(plan.is_json_object_plan()
-                            || (plan.placement.is_some() && plan.is_placed_object_plan()))
+                        // Built-in JSON, trusted pickle or a pinned custom
+                        // codec, configured or unconfigured.
+                        || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
                         || plan.has_extended_retry()
                         || (plan.placement.is_none()
                             && plan.tasks.iter().any(|task| task.retry.is_some()))))
@@ -1596,12 +1597,11 @@ fn command() -> Result<u8> {
                     || artifact_root.is_some()
                     || (matches!(backend, Backend::Postgres)
                         && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
+                // An extended scalar budget runs on the unconfigured route of
+                // either local store; objects keep their own retry checks.
                 || (plan.has_extended_retry()
                     && !plan.has_objects()
-                    && (!matches!(backend, Backend::Sqlite(_))
-                        || plan.placement.is_some()
-                        || plan.artifacts
-                        || artifact_root.is_some()))
+                    && (plan.placement.is_some() || plan.artifacts || artifact_root.is_some()))
             {
                 return Err(Error::Contract);
             }
@@ -1717,6 +1717,10 @@ fn command() -> Result<u8> {
                         &graph,
                         cas.as_ref(),
                         |store, workers| {
+                            if matches!(mode, Mode::Resume) && graph.once_scopes()?.is_some() {
+                                let mut owner = store::open_sqlite_worker(&db, store.deployment())?;
+                                run_once_replacements(&mut owner, &python, &graph)?;
+                            }
                             run_workers(
                                 &store,
                                 &python,
@@ -2741,8 +2745,12 @@ fn run_postgres_workers(
         },
         uncertain,
     ) {
-        if cas.is_none() && !uncertain(&error) {
+        if cas.is_none()
+            && (!uncertain(&error)
+                || (cohort.unconfigured_scalar() && graph.deferral_root().is_none()))
+        {
             // Preserve the scalar route's bounded report on definitive refusal.
+            // The unconfigured scalar route reports durable state like SQLite.
             cohort.report(link)?;
         }
         return Err(error);
@@ -3308,7 +3316,14 @@ where
     ) -> Result<Option<Admission>> {
         match self {
             Self::Standard(store) => Ok(store.claim(id, worker, child::LEASE_MS)?),
-            Self::Postgres(store) => store.claim(id, entry.submission(), worker, started, revision),
+            Self::Postgres(store) => store.claim(
+                id,
+                entry.submission(),
+                entry.task.once.is_some(),
+                worker,
+                started,
+                revision,
+            ),
         }
     }
 
@@ -3725,6 +3740,22 @@ where
                 }
             };
             if let Err(error) = result {
+                if postgres
+                    && named_acceptance.is_none()
+                    && revision.is_none()
+                    && deferral.is_none()
+                    && !managed
+                    && !store.retired()
+                {
+                    // Unconfigured scalar PostgreSQL, as on SQLite: no
+                    // completion is unconfirmed (a lost or failed body, or a
+                    // definitive stale refusal) and this worker's renewal and
+                    // acceptance owners are intact. Leave this fence alone;
+                    // under Hold, expiry cannot admit a repeat. Other ready
+                    // tasks still finish while native expiry settles it.
+                    exchange_error = Some(error);
+                    break;
+                }
                 if postgres || named_acceptance.is_some() {
                     // The bounded owner retires. The cohort only stops other
                     // workers when this was not a definitive stale refusal.
@@ -3796,6 +3827,91 @@ where
             thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Run each recorded, unused deliberate repeat of an ordinary once task
+/// exactly through its native fence: reserve the recorded replacement, take
+/// a fresh gate grant, run the original's body on the original's pinned
+/// inputs and accept the result on the replacement fence. Native acceptance
+/// makes the original adopt that result. A lost or uncertain replacement
+/// stays held; nothing here retries or cancels it.
+fn run_once_replacements(
+    store: &mut SqliteTaskStore,
+    python: &Path,
+    graph: &Graph<'_>,
+) -> Result<()> {
+    let pending = store.pending_preview_once_repeats()?;
+    // A cancelled run starts no work, including a recorded repeat.
+    if pending.is_empty() || store.local_preview_run_cancellation()?.is_some() {
+        return Ok(());
+    }
+    let worker = store.register_worker("local-once-replacement")?;
+    for decision in pending {
+        let original = &decision.original.summary.invocation;
+        let entry = graph
+            .by_name
+            .get(original.task.as_str())
+            .map(|&index| &graph.entries[index])
+            .filter(|entry| entry.invocation.id == *original && entry.task.once.is_some())
+            .ok_or(Error::Native)?;
+        let inputs = store.preview_once_replacement_inputs(original)?;
+        let started = Instant::now();
+        let lease_until_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::Native)?
+            .as_millis() as i64
+            + i64::from(child::LEASE_MS);
+        let Some(fence) = store.reserve_once_recovery(&decision, &worker, child::LEASE_MS)? else {
+            continue;
+        };
+        if fence.invocation != decision.replacement || !store.authorize_gated_dispatch(&fence)? {
+            // No grant: nothing may run. The reservation stays held.
+            continue;
+        }
+        // Inputs and the child launch use the original's exact plan entry;
+        // only acceptance uses the replacement's fence.
+        let input_claim = Admission {
+            fence: flow_model::native_task::Fence {
+                invocation: original.clone(),
+                ..fence.clone()
+            },
+            invocation: entry.invocation.clone(),
+            lease_until_ms,
+            predecessors: inputs,
+        };
+        let result = execute(
+            &*store,
+            child::Launch::Direct(python),
+            entry,
+            &input_claim,
+            Preparation::Legacy(started),
+            None,
+            None,
+        )?;
+        let (value, stage) = match result {
+            AttemptResult::Finished(value, _) => (Some(value), None),
+            AttemptResult::Failed(stage) => (None, stage),
+            // A deliberate repeat is one attempt; a classified retry is a failure.
+            AttemptResult::Retryable => (None, None),
+            AttemptResult::Deferred { .. } => return Err(Error::Contract),
+        };
+        let claim = Admission {
+            fence,
+            invocation: entry.invocation.clone(),
+            lease_until_ms,
+            predecessors: vec![],
+        };
+        finish(
+            store,
+            &claim,
+            value,
+            stage,
+            None,
+            None,
+            Publication::Legacy(started),
+        )?;
+    }
+    Ok(())
 }
 
 fn check_claim(entry: &Entry<'_>, claim: &Admission) -> Result<()> {

@@ -316,6 +316,12 @@ fn submissions<'a>(
         })
         .collect::<Vec<_>>();
     validate_preview_plan(&tasks)?;
+    // A linked target keeps the fixed one-retry policy only.
+    validate(
+        !tasks
+            .iter()
+            .any(|task| task.retry.is_some_and(|policy| policy.is_extended())),
+    )?;
     if link.objects.is_none() {
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
     }

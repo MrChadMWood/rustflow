@@ -30,6 +30,7 @@ impl Control {
         Ok(Self {
             deployment,
             session: Some(session),
+            retain_on_stale: false,
         })
     }
 

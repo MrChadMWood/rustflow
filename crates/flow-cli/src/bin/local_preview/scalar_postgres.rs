@@ -193,6 +193,7 @@ impl Cohort {
         let deadlines = graph.deadlines();
         let terminal_rules = graph.terminal_rules();
         let checkpoint_root = graph.deferral_root();
+        let once = graph.once_scopes()?.unwrap_or_default();
         let inputs = (checkpoint_root.is_none()
             && deadlines.is_empty()
             && tasks
@@ -213,6 +214,7 @@ impl Cohort {
                         deadlines: &deadlines,
                         checkpoint_root,
                         terminal_rules: &terminal_rules,
+                        once: &once,
                     },
                     matches!(mode, Mode::Run),
                     until,
@@ -319,6 +321,11 @@ impl Cohort {
             route,
             completed: None,
         })
+    }
+
+    /// The unconfigured scalar route (not placement, objects or approvals).
+    pub(super) fn unconfigured_scalar(&self) -> bool {
+        self.route == Route::Scalar
     }
 
     pub(super) fn report(&mut self, link: Option<&PreviewRerun>) -> Result<u8> {
@@ -482,19 +489,23 @@ impl Worker {
         let attach = |name| {
             ReservedControl::attach_with(pool, None, |until| {
                 Acceptance::attach(socket, &config_for(name), deployment.clone(), until)
+                    .map(Acceptance::retain_after_stale_refusal)
             })
         };
         Ok(Self {
             commands: RefCell::new(ReservedControl::attach_with(pool, None, |until| {
                 Control::attach(socket, &config_for("commands"), deployment.clone(), until)
             })?),
-            renewal: RefCell::new(ReservedControl::attach_unix(
-                pool,
-                socket,
-                &config_for("renewal"),
-                deployment.clone(),
-                None,
-            )?),
+            renewal: RefCell::new(
+                ReservedControl::attach_unix(
+                    pool,
+                    socket,
+                    &config_for("renewal"),
+                    deployment.clone(),
+                    None,
+                )?
+                .retain_after_body_failure(),
+            ),
             acceptance: attach("acceptance")?,
             readback: RefCell::new(attach("readback")?),
             retired: false,
@@ -503,8 +514,10 @@ impl Worker {
         })
     }
 
+    /// Whether this worker can no longer claim: its acceptance owner retired
+    /// on an unconfirmed exchange, or its renewal owner cannot supervise.
     pub(super) fn retired(&self) -> bool {
-        self.retired
+        self.retired || !self.renewal.borrow().is_live()
     }
 
     pub(super) fn register_worker(&mut self, worker: &str) -> Result<String> {
@@ -615,6 +628,7 @@ impl Worker {
         &mut self,
         id: &InvocationId,
         expected: PreviewSubmission<'_>,
+        once: bool,
         worker: &str,
         started: Instant,
         revision: Option<i64>,
@@ -659,7 +673,11 @@ impl Worker {
             (Route::PlacedCheckpoint, Some(revision)) => {
                 control.claim_placed_checkpoint(id, worker, LEASE_MS, revision, until)
             }
-            (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) => {
+            // A declared once-only task retains its guards with this claim.
+            (Route::Scalar, None) if once => {
+                control.claim_preview_once(id, worker, LEASE_MS, until)
+            }
+            (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) if !once => {
                 control.claim_ordinary(id, worker, LEASE_MS, until)
             }
             _ => return Err(Error::Contract),
@@ -815,13 +833,16 @@ impl Worker {
     }
 
     fn accepted_response<T>(&mut self, result: std::result::Result<T, PgError>) -> Result<T> {
-        result.map_err(|error| {
-            // A successful exact readback can confirm the result, but cannot
-            // make this worker's required acceptance owner usable again.
-            self.retired = true;
-            match error {
-                PgError::Rejected(Rejection::Stale) => Error::CompletionStale,
-                _ => Error::CompletionUnknown,
+        result.map_err(|error| match error {
+            // A definitive stale-fence refusal rolled back with an
+            // acknowledgement; the acceptance owner stays usable for this
+            // worker's later, separately fenced completions.
+            PgError::Rejected(Rejection::Stale) => Error::CompletionStale,
+            _ => {
+                // A successful exact readback can confirm the result, but cannot
+                // make this worker's required acceptance owner usable again.
+                self.retired = true;
+                Error::CompletionUnknown
             }
         })
     }

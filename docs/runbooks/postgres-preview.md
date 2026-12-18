@@ -95,8 +95,11 @@ incomplete and can be resumed after the reported eligibility time.
 
 ## Stop and resume an ordinary JSON graph
 
-For a fresh, unconfigured built-in JSON v1 graph, use an empty dedicated
-database, an existing private local CAS directory, and one worker:
+For a fresh, unconfigured object graph, use an empty dedicated database, an
+existing private local CAS directory, and one worker. As on SQLite, the
+codecs are built-in JSON v1, explicitly trusted pickle v1, or a packaged
+custom codec whose installed wheel origin the SDK pins; the unconfigured
+route runs object tasks without retries:
 
 ```sh
 flow run dag.py --postgres --artifact-root /absolute/private/cas --max-attempts 1
@@ -444,8 +447,8 @@ The SDK pins the installed custom codec's wheel origin, and the runner derives
 the same `decoder:…`, `project:…` and `artifact:managed` requirements as on
 SQLite ([placement rules](ordinary-placement.md)). Pickle and custom decoding
 execute trusted code; use them only with trusted producers, packages and
-artifact storage. Unconfigured and linked PostgreSQL objects remain built-in
-JSON. Use a dedicated database and the same private CAS for run and
+artifact storage. Unconfigured PostgreSQL objects accept the same codecs
+without placement; linked PostgreSQL objects remain built-in JSON. Use a dedicated database and the same private CAS for run and
 exact resume. See [placed JSON](local-preview.md#place-a-python-json-object-graph)
 for the command and replacement contract. The replacement verifies required
 accepted input bytes outside SQL and rechecks the exact task cut in the
@@ -1422,12 +1425,24 @@ placeholders. The scenarios cover:
 
 - a branching DAG with a tolerant `all_done` join, a definitive failure and
   a blocked consumer;
-- an explicit retry with an early and an eligible resume;
-- a lost body that is held, and a `retry_safe` lost body that is replaced;
+- an explicit retry with an early and an eligible resume, and a three-attempt
+  exponential retry budget;
+- a lost body that is held in the same run while independent work finishes,
+  and a `retry_safe` lost body that is replaced;
 - a repaired linked rerun;
-- task and run-wide cancellation;
-- built-in JSON objects, trusted pickle under configured placement, named
-  JSON outputs, placement routes and an asset materialization.
+- task and run-wide cancellation, including a refused late completion after
+  which queued independent work still runs;
+- built-in JSON, trusted pickle and packaged custom codec objects without
+  placement, trusted pickle under configured placement, named JSON outputs,
+  placement routes and an asset materialization;
+- a declared once-only scope that is held after loss and never repeated.
+
+An unconfigured scalar worker keeps its renewal and acceptance owners after a
+lost body whose renewals were acknowledged, or after a definitive stale
+refusal of a late completion whose rollback was acknowledged. As on SQLite,
+it leaves that fence to lease expiry and finishes other ready work, and the
+run reports. Any unacknowledged exchange still retires the owner, and the
+run then exits `2` without a report.
 
 Accepted values, outcome digests, artifact digests, attempt epochs and states,
 and refusal codes must be equal. The only allowed differences are listed in

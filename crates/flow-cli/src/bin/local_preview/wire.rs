@@ -10,6 +10,7 @@ use flow_model::{
 use flow_store::native_task::{
     keyed_children::{KeyedChildTemplate, MAX_KEYED_CHILD_BYTES},
     local_preview::{MAX_TASKS, valid_preview_asset_key},
+    mapped_window_sink::MAX_MAPPED_DAYS,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{
@@ -23,7 +24,9 @@ const MAX_RUN_BYTES: usize = 512 * 1024;
 pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 2048;
-pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 1024;
+// Hex output bytes plus envelope. The mapped v3 slot reply adds up to 31
+// day keys and one whole-asset key, about 50 bytes of framing per slot.
+pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 2048;
 
 use flow_model::ordinary_object::{
     AttemptFailure, CodecId, ObjectCodec, ObjectFailure, ObjectPlan, ResourceFailure,
@@ -468,6 +471,9 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 pub(super) struct MonthlyTwoDayPublication {
     pub(super) civil: MonthlyPublication,
     pub(super) second_day_start_local_seconds: i64,
+    /// Optional later days of the same civil asset, after the second day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) further_day_start_local_seconds: Vec<i64>,
     pub(super) unpartitioned_asset: String,
 }
 
@@ -974,16 +980,17 @@ impl Plan {
     }
 
     fn valid_codec_origins(&self, execution: Option<OrdinaryExecution>) -> bool {
-        let modules: BTreeSet<_> = if matches!(execution, Some(OrdinaryExecution::Sqlite))
-            || (matches!(execution, Some(OrdinaryExecution::Postgres)) && self.placement.is_some())
-        {
+        let modules: BTreeSet<_> = if execution.is_some() {
             self.tasks
                 .iter()
                 .flat_map(|task| {
                     task.named_outputs.values().chain(
-                        task.output_codec
-                            .iter()
-                            .filter(|_| self.placement.is_some()),
+                        // PostgreSQL pins custom codec origins on both its
+                        // configured and unconfigured object routes.
+                        task.output_codec.iter().filter(|_| {
+                            self.placement.is_some()
+                                || matches!(execution, Some(OrdinaryExecution::Postgres))
+                        }),
                     )
                 })
                 .filter_map(|codec| codec.module.as_deref())
@@ -1023,13 +1030,13 @@ impl Plan {
         self.tasks.iter().any(|task| task.once.is_some())
     }
 
-    /// Once-only plans use the unconfigured scalar route only. Overlapping
-    /// declarations in one plan could never both be admitted.
+    /// Once-only plans use the unconfigured scalar SQLite or PostgreSQL route
+    /// only. Overlapping declarations in one plan could never both be admitted.
     fn validate_once(&self, ordinary: Option<OrdinaryExecution>, linked: bool) -> Result<()> {
         if !self.has_once() {
             return Ok(());
         }
-        let route = matches!(ordinary, Some(OrdinaryExecution::Sqlite)) || linked;
+        let route = ordinary.is_some() || linked;
         let mut seen: Vec<&OnceScope> = Vec::new();
         for scope in self
             .tasks
@@ -1390,7 +1397,7 @@ impl<'de, const BY_SLOT: bool> de::Visitor<'de> for Outputs<BY_SLOT> {
         self,
         mut map: A,
     ) -> std::result::Result<Self::Value, A::Error> {
-        let max_slots = if BY_SLOT { 3 } else { 4 };
+        let max_slots = if BY_SLOT { MAX_MAPPED_DAYS + 1 } else { 4 };
         let min_slots = if BY_SLOT { 3 } else { 2 };
         let mut outputs = BTreeMap::new();
         let mut total = 0;
@@ -1408,7 +1415,7 @@ impl<'de, const BY_SLOT: bool> de::Visitor<'de> for Outputs<BY_SLOT> {
         }
         if outputs.len() < min_slots {
             return Err(de::Error::custom(if BY_SLOT {
-                "mapped materialization requires three exact slots"
+                "mapped materialization requires at least three exact slots"
             } else {
                 "materialization batch requires at least two outputs"
             }));
@@ -1840,6 +1847,54 @@ mod tests {
     }
 
     #[test]
+    fn a_full_month_of_mapped_day_slots_fits_the_reply_bound() {
+        // Thirty-one days and the whole asset, with every inline byte used.
+        let mut expected: BTreeMap<String, &str> = (0..MAX_MAPPED_DAYS as i64)
+            .map(|day| {
+                (
+                    format!("civil-day:{}", 1730419200 + day * 86400),
+                    "daily:total",
+                )
+            })
+            .collect();
+        expected.insert("whole-asset".into(), "summary:total");
+        let entries = |share: usize| {
+            expected
+                .keys()
+                .enumerate()
+                .map(|(index, key)| {
+                    let size = if index == 0 { share } else { 0 };
+                    format!(r#""{key}":{{"bytes_hex":"{}"}}"#, "00".repeat(size))
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let frame = |share| {
+            format!(
+                r#"{{"version":3,"status":"succeeded","slots":{{{}}}}}"#,
+                entries(share)
+            )
+        };
+        let full = frame(MAX_ARTIFACT_BYTES);
+        assert!(full.len() <= MAX_REPLY_BYTES);
+        assert!(matches!(
+            parse_mapped_slots_reply(full.as_bytes(), &expected),
+            Ok(AttemptReply::Materialized(rows)) if rows.len() == MAX_MAPPED_DAYS + 1
+        ));
+        assert!(
+            parse_mapped_slots_reply(frame(MAX_ARTIFACT_BYTES + 1).as_bytes(), &expected).is_err()
+        );
+        // A thirty-third slot is refused even when every key is well formed.
+        let mut extra = expected.clone();
+        extra.insert("civil-day:1733097600".into(), "daily:total");
+        let over = frame(0).replace(
+            r#""whole-asset""#,
+            r#""civil-day:1733097600":{"bytes_hex":""},"whole-asset""#,
+        );
+        assert!(parse_mapped_slots_reply(over.as_bytes(), &extra).is_err());
+    }
+
+    #[test]
     fn asset_producer_bindings_are_unique_and_pin_the_plan() {
         let plain = read_tasks(r#"{"name":"a","inputs":{}}"#).unwrap();
         let left = read_tasks(r#"{"name":"a","inputs":{},"assets":["ns:z","ns:a/x"]}"#).unwrap();
@@ -2078,10 +2133,19 @@ mod tests {
         let crossed = pinned.replace(r#"["pkg.codec","sha256:"#, r#"["pkg.wrong","sha256:"#);
         assert!(Plan::read_ordinary_sqlite(crossed.as_bytes()).is_err());
         assert!(Plan::read_ordinary_postgres(crossed.as_bytes()).is_err());
-        // Without placement, PostgreSQL derives no codec origin pin.
+        // Without placement, PostgreSQL still pins the custom output codec's
+        // origin; unconfigured SQLite objects derive no such pin.
         let unconfigured = pinned.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
         assert!(unconfigured.len() < pinned.len());
-        assert!(Plan::read_ordinary_postgres(unconfigured.as_bytes()).is_err());
+        assert_eq!(
+            Plan::read_ordinary_postgres(unconfigured.as_bytes())
+                .unwrap()
+                .codec_origins,
+            original.codec_origins
+        );
+        assert!(Plan::read_ordinary_sqlite(unconfigured.as_bytes()).is_err());
+        let unpinned = custom.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
+        assert!(Plan::read_ordinary_postgres(unpinned.as_bytes()).is_err());
     }
 
     #[test]
@@ -2162,7 +2226,7 @@ mod tests {
     }
 
     #[test]
-    fn once_scopes_are_exact_plan_pins_on_the_unconfigured_sqlite_route() {
+    fn once_scopes_are_exact_plan_pins_on_the_unconfigured_scalar_routes() {
         let raw = r#"{"version":1,"source":"...","tasks":[{"name":"root","inputs":{},"retry":{"delay_ms":5},"once":[{"asset":"wh:audit"},{"asset":"wh:orders","partition":"d1"}]}]}"#;
         let plan = Plan::read_ordinary_sqlite(raw.as_bytes()).unwrap();
         assert_eq!(plan.tasks[0].once.as_ref().unwrap().len(), 2);
@@ -2178,11 +2242,14 @@ mod tests {
                 .unwrap(),
             plan.digest().unwrap()
         );
-        for reader in [
-            Plan::read,
-            Plan::read_ordinary_postgres,
-            Plan::read_materialization,
-        ] {
+        assert_eq!(
+            Plan::read_ordinary_postgres(raw.as_bytes())
+                .unwrap()
+                .digest()
+                .unwrap(),
+            plan.digest().unwrap()
+        );
+        for reader in [Plan::read, Plan::read_materialization] {
             assert!(reader(raw.as_bytes()).is_err());
         }
         for invalid in [
@@ -2201,9 +2268,14 @@ mod tests {
                 Plan::read_ordinary_sqlite(raw.as_bytes()).is_err(),
                 "{invalid}"
             );
+            assert!(
+                Plan::read_ordinary_postgres(raw.as_bytes()).is_err(),
+                "{invalid}"
+            );
         }
         let overlap = r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{},"once":[{"asset":"wh"}]},{"name":"b","inputs":{},"once":[{"asset":"wh","partition":"p"}]}]}"#;
         assert!(Plan::read_ordinary_sqlite(overlap.as_bytes()).is_err());
+        assert!(Plan::read_ordinary_postgres(overlap.as_bytes()).is_err());
         for field in [
             r#""loss_policy":"retry_safe","#,
             r#""deadline_at_ms":1,"#,
@@ -2215,6 +2287,10 @@ mod tests {
                 .replace(r#""once":"#, &format!(r#"{field}"once":"#));
             assert!(
                 Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err(),
+                "{field}"
+            );
+            assert!(
+                Plan::read_ordinary_postgres(invalid.as_bytes()).is_err(),
                 "{field}"
             );
         }

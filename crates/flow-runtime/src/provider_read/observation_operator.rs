@@ -138,10 +138,10 @@ fn provisioned_observation_turn_accepts_exact_bytes_and_replays_offline() {
     // Substitute only the connected provider peer. The real request encoder,
     // response verification and journal are used for both replies.
     let object = artifact.s3_object().unwrap();
-    let attempt = |reply: &[u8]| {
+    let attempt = |frame: &serde_json::Value, reply: &[u8]| {
         let (caller, provider) = pair();
         send_packet(&provider, reply, &[&fd]);
-        let result = operator::apply(&frame, 2, |path, roles, workspace, bucket| {
+        let result = operator::apply(frame, 2, |path, roles, workspace, bucket| {
             let endpoint = ProviderReadEndpoint::new(path, roles, workspace, bucket)?;
             endpoint.1.replace(Some(caller));
             Ok(endpoint)
@@ -162,20 +162,28 @@ fn provisioned_observation_turn_accepts_exact_bytes_and_replays_offline() {
         result
     };
     {
-        let wrong = attempt(b"RFG2Dnewer-version");
-        assert_eq!(wrong.unwrap_err().0, "ARTIFACT_IO");
+        // A different returned version is an access refusal: it is recorded
+        // at the frame's turn intent without bytes or applied progress, so
+        // the catalog's fair cursor is not held; the next turn retries.
+        let wrong = attempt(&frame, b"RFG2Dnewer-version").unwrap();
+        assert_eq!(wrong["source_access"], "UNAVAILABLE_OR_UNVERIFIED");
         let snapshot = Snapshot::open(&path, &p).unwrap();
-        assert_eq!(
-            snapshot.observation_intent(&turn).unwrap_err().0,
-            "OBSERVATION_INTENT_MISSING"
-        );
+        let refused = snapshot.observation_intent(&turn).unwrap();
+        let d = &refused["record"]["payload"]["data"];
+        assert_eq!(d["status"], "POISON");
+        assert_eq!(d["retry_key"]["outcome"], "ARTIFACT_IO");
+        assert_eq!(d["occurrences"], json!([]));
+        assert_eq!(d["capture_bytes"], "");
         let handoff = snapshot
             .indexed_lineage_snapshot(&catalog, &source)
             .unwrap();
-        assert!(handoff["latest_source_turn"].is_null());
+        assert_eq!(handoff["latest_source_turn"]["status"], "POISON");
         assert!(handoff["applied_progress"].is_null());
     }
-    let accepted = attempt(b"RFG2Dsealed+v/1=").unwrap();
+    let turn = intent(5);
+    let mut frame = frame;
+    frame["turn_intent"] = json!(turn);
+    let accepted = attempt(&frame, b"RFG2Dsealed+v/1=").unwrap();
     assert_eq!(accepted["source_access"], "EXACT_VERSION");
     assert_eq!(accepted["native_authority"], false);
 

@@ -583,6 +583,7 @@ impl SqliteTaskStore {
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
                  LEFT JOIN preview_all_done j USING (run, revision, task)
+                 WHERE i.run <> ?5
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
             let mut rows = stmt.query(params![
@@ -593,7 +594,8 @@ impl SqliteTaskStore {
                 objects
                     .as_ref()
                     .map_or(artifact_contract.as_str(), |plan| plan.digest.as_str()),
-                configured.is_some()
+                configured.is_some(),
+                super::preview_once::REPEAT_RUN,
             ])?;
             let mut matched_expected = expected.is_none();
             let mut matched_binding = binding.is_none();

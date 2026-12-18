@@ -610,8 +610,16 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
 
 
+_MAX_MAPPED_DAYS = 31
+
+
 def _mapped_slots(slots):
-    if type(slots) is not dict or len(slots) != 3 or "whole-asset" not in slots:
+    # Two or more civil days of one asset (at most a month) and one whole asset.
+    if (
+        type(slots) is not dict
+        or not 3 <= len(slots) <= _MAX_MAPPED_DAYS + 1
+        or "whole-asset" not in slots
+    ):
         raise ValueError("invalid mapped slots")
     days = []
     for key, asset in slots.items():
@@ -623,13 +631,13 @@ def _mapped_slots(slots):
         if prefix != "civil-day" or not 1 <= len(day) <= 20 or str(int(day)) != day:
             raise ValueError("invalid mapped slot day")
         days.append(asset)
-    if days[0] != days[1] or days[0] == slots["whole-asset"]:
+    if len(set(days)) != 1 or days[0] == slots["whole-asset"]:
         raise ValueError("invalid mapped slot assets")
     return slots
 
 
 class _MappedSlots(tuple):
-    """Three exact plan-local slot keys, not a set of asset names."""
+    """The exact plan-local slot keys, not a set of asset names."""
 
 
 class _YieldSlots(tuple):

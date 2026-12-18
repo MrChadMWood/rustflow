@@ -68,9 +68,9 @@ commands refuse opted-in graphs, including activation of an inactive dump/load.
 
 ## Require manual recovery for a once-only scope
 
-On Linux with SQLite, declare the asset or partition a task's effect covers
-when RustFlow must never start it again automatically after it may have
-acted:
+On Linux with SQLite or a dedicated local PostgreSQL 16 database (`--postgres`),
+declare the asset or partition a task's effect covers when RustFlow must
+never start it again automatically after it may have acted:
 
 ```python
 from flow_sdk.local import task
@@ -112,16 +112,61 @@ Inspect and resolve the hold with the commands in the next section:
 local-preview-v1 "$REVISION" "$TASK"`, and `release-without-repeat` to
 release exclusion while keeping the once admission. The revision is the
 `parent_revision` reported by `flow rerun ... --dry-run` for an unaffected task.
-No command in this release authorizes another attempt of a once scope on
-this route: the route submits no replacement invocation, so
-`flow recovery repeat-once` refuses it with `DELIBERATE_REPEAT_DENIED`.
-Reconcile the external effect yourself and keep or release the hold.
+Resolve a held once task in one of two ways; neither stops an old process.
+
+**The effect completed: reconcile its result without running it again.**
+After checking the destination, record the task's result (`null`, `true`,
+`false` or a 64-bit integer) for the exact held attempt and generation:
+
+```sh
+flow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" \
+  local-preview-v1 "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" "$VALUE" \
+  "$ACTOR" "$REASON" --json
+flow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" "$TASK" --json
+flow resume dag.py --db "$DB"
+```
+
+One native transaction accepts that value as the task's result and records
+the actor, reason, original attempt and scopes, and a new resolution
+generation. The once admission is kept, so the task never runs again. The
+next `flow resume` runs downstream tasks with the reconciled value. An exact
+replay returns the retained record; a different value, actor or reason, a
+stale attempt or generation, a failed task or a hold with a recorded
+deliberate repeat is `ONCE_RECONCILE_DENIED` without a record. After
+`ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY` read `once-reconciliation` before
+acting. The SDK equivalents are `reconcile_once` (raising
+`OnceReconcileUnknown`) and `once_reconciliation_history`.
+
+**Deliberately retry it.** Record one deliberate repeat with
+`flow recovery repeat-once` (next sections), naming the derived replacement
+`local-preview-repeat-v1 "$REVISION" "$TASK"`; any other replacement is
+denied. Recording submits that replacement with the original's definition,
+inputs, output contract and scopes, but runs nothing. The next `flow resume`
+on the original source and database reserves the replacement under the
+recorded decision, takes a fresh dispatch grant and runs the task body once
+on the original's pinned inputs. Concurrent resumes cannot run it twice, and
+the decision cannot be used again. When the replacement succeeds, the same
+native transaction accepts its value as the original task's result
+(`once-reconciliation` reports `adopt_deliberate_repeat` with the
+replacement receipt) and downstream tasks use it. If the replacement is lost
+it stays held under its own selector (`local-preview-repeat-v1`); reconcile
+that hold with `reconcile-once` to resolve both, as no further repeat is
+allowed. A failed replacement, or a once task whose failure was accepted,
+cannot be reconciled or repeated: accepted outcomes are immutable.
 
 The admission belongs to the database. A new `flow run` against the same
 database is refused, but a different database is a separate deployment and
 does not see the hold. Keep one authoritative database per protected target.
 The declaration requires an unconfigured scalar SQLite `run`, `resume` or
-`rerun`: PostgreSQL, configured placement, managed outputs, artifacts,
+`rerun`, or an unconfigured scalar PostgreSQL `run` or `resume`. On
+PostgreSQL the admission, hold on loss, refusal of an automatic repeat and
+exact resume comparison behave as on SQLite. The native PostgreSQL store
+releases such a hold's exclusion without repeat and keeps its once guards;
+the installed
+[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat)
+command is not separately verified for these holds. `reconcile-once`, running a recorded `repeat-once`
+replacement on `flow resume`, and `flow rerun` are SQLite-only; on
+PostgreSQL a held once task stays held. Configured placement, managed outputs, artifacts,
 named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.
@@ -226,8 +271,9 @@ The record is stored separately from any release: the full original hold and
 scopes, deployment, named replacement, actor, reason and the risk label.
 Recording does not release exclusion, reserve the replacement or start
 anything, and a queued repeat stays blocked. The decision is spent by one
-explicit replacement run through the trusted native replacement worker; this
-release has no public command that runs the replacement body. After that run,
+explicit replacement run. On the [ordinary once route](#require-manual-recovery-for-a-once-only-scope)
+`flow resume` runs it; for other gated once originals only the trusted native
+replacement worker runs it. After that run,
 or after a different decision, further repeat decisions on the hold are
 denied, and the original and other queued repeats stay refused.
 
