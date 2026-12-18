@@ -42,9 +42,11 @@ class Handler(SimpleHTTPRequestHandler):
     def _record(self):
         self.seen.append((self.command, self.path))
 
+    shipped = False  # serve the app files the export itself carries
+
     def translate_path(self, path):
         name = path.split("?", 1)[0].split("#", 1)[0].lstrip("/")
-        if name in APP_FILES:
+        if name in APP_FILES and not self.shipped:
             return str(DIST / name)
         return super().translate_path(path)
 
@@ -66,7 +68,13 @@ class Handler(SimpleHTTPRequestHandler):
 @contextmanager
 def server(directory):
     seen = []
-    handler = functools.partial(type("H", (Handler,), {"seen": seen}), directory=str(directory))
+    shipped = all((Path(directory) / f).is_file() for f in APP_FILES)
+    if shipped:
+        # An export published by `flow catalog` carries the app: it must be
+        # exactly the committed build, and it is what the browser loads.
+        for f in APP_FILES:
+            assert (Path(directory) / f).read_bytes() == (DIST / f).read_bytes(), f"shipped {f} differs from dist/"
+    handler = functools.partial(type("H", (Handler,), {"seen": seen, "shipped": shipped}), directory=str(directory))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as httpd:
         t = threading.Thread(target=httpd.serve_forever, daemon=True)
         t.start()
@@ -303,7 +311,8 @@ def demo(args):
 def real(args):
     ev = Path(args.evidence)
     label = args.label
-    report = {"mode": "real", "label": label, "export": str(args.export)}
+    report = {"mode": "real", "label": label, "export": str(args.export),
+              "app_shipped_by_export": all((Path(args.export) / f).is_file() for f in APP_FILES)}
     root = json.loads((Path(args.export) / "catalog-v1.json").read_text())["data"]
     with server(args.export) as (base, seen), sync_playwright() as pw:
         s = Session(pw, base, seen, ev, label)
