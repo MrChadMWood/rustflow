@@ -3141,7 +3141,13 @@ unshare --user --map-root-user --map-auto --mount --propagation private --pid --
 This mapped control uses the installed package and its Python interpreter with
 the separately built sidecar. It covers a missed-day skip, a running then held
 Python producer, a settled Python failure, and a failed prior day repaired by
-its exact preapproved scheduled Python replacement. It uses one local SQLite
+its exact preapproved scheduled Python replacement. A fifth run makes the
+prior-day root a once-only loader (`once=` keyed by `occurrence.period`). Its
+lost acknowledgement holds the scope; its relaunch and another schedule's
+`wake-once` of the same day are refused with `DAILY_TASK_ONCE_SCOPE_HELD`, and
+the merge waits. After `flow recovery reconcile-once`, the reconciled success
+satisfies the policy and the merge applies, while the other schedule's wake is
+refused with `DAILY_TASK_ONCE_SCOPE_RETAINED`. It uses one local SQLite
 workspace and does not exercise two-node scheduling or general backfills.
 
 ### Native trigger acceptance
