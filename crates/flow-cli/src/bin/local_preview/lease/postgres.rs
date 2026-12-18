@@ -281,8 +281,7 @@ fn renew(control: &mut Control, claim: &Admission, window: Window) -> Result<Win
             .map_err(|error| match error {
                 PgError::Rejected(Rejection::Stale) => Error::LeaseRenewalStale,
                 // The exchange itself, not the lease window, ran out.
-                _ if sent.elapsed() >= budget => Error::ExchangeBudget,
-                _ => Error::LeaseLost,
+                _ => window.exchange_failure(sent),
             })
     })
 }

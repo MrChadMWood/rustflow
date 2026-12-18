@@ -4726,7 +4726,10 @@ Invalid values are refused before any state is written with
 exact resume uses the same values and a changed declaration is a different
 plan. Configured budgets are also recorded beside the plan and shown as
 `budgets` by `flow inspect`, including on a restored store; an omitted
-declaration uses the defaults and is not shown.
+declaration uses the defaults and is not shown. Without a declaration, a
+renewal that cannot be confirmed keeps the established lost-lease outcome
+rather than naming `EXCHANGE_BUDGET_EXCEEDED`. On SQLite, a budget refusal
+also prints the run report showing the attempt as held.
 
 Before publishing a result, the runner joins the renewal operation and may
 refresh the same fence once to leave time for native acceptance. The final
