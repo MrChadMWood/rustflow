@@ -628,7 +628,14 @@ mod tests {
             .batch_execute(
                 "CREATE ROLE catalog_hold_reader NOLOGIN;
             GRANT USAGE ON SCHEMA flow_native_v1 TO catalog_hold_reader;
-            GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO catalog_hold_reader",
+            -- Only the hold relations: no history-only table (once reconciliation).
+            GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.attempt,
+                flow_native_v1.worker, flow_native_v1.acceptance, flow_native_v1.invocation,
+                flow_native_v1.write_reservation, flow_native_v1.write_exclusion_release,
+                flow_native_v1.dispatch_gate_seal, flow_native_v1.non_start_use,
+                flow_native_v1.deliberate_repeat, flow_native_v1.deliberate_repeat_use,
+                flow_native_v1.once_recovery_use, flow_native_v1.declared_write
+                TO catalog_hold_reader",
             )
             .unwrap();
         let mut reader = connect("catalog_holds");
