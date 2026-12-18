@@ -17,7 +17,9 @@ async function loadRun(app: App, id: string, deployment: string | null) {
   let invocations: Invocation[] | null = null;
   const direct = await app.src.relatedAll<Attempt>(run, "attempts", MAX);
   if (direct) attempts = direct.rows;
-  const members = await app.src.relatedAll<InvocationRef | Invocation>(run, "invocations", 500);
+  // The run's attempts relation is enough for this page (design §10: at most
+  // five files); invocations are read only to reach attempts without it.
+  const members = attempts ? null : await app.src.relatedAll<InvocationRef | Invocation>(run, "invocations", 500);
   if (members) {
     // 1.1 exports list full invocation resources; older ones list refs.
     const isResource = (r: InvocationRef | Invocation): r is Invocation => typeof r.deployment === "object";

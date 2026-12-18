@@ -497,7 +497,9 @@ def perf(args):
         # the last task; the budget applies to the first one with >= 2,000 nodes.
         last_task = "task_%04d" % (root["collections"]["tasks"]["total"] - 1)
         runs_l = []
-        for focus_task, depth in ((last_task, "3"), (last_task, "all"), ("task_0100", "all"), ("task_0010", "all"), ("task_0001", "all")):
+        # --no-lineage: an export without the synthetic task_NNNN lineage
+        # (for example a projector scale export) skips the layout budget.
+        for focus_task, depth in () if args.no_lineage else ((last_task, "3"), (last_task, "all"), ("task_0100", "all"), ("task_0010", "all"), ("task_0001", "all")):
             p.goto(base + "app.html#/")
             p.evaluate("delete document.documentElement.dataset.layoutMs")
             p.goto(base + f"app.html#/lineage?focus=task~{focus_task}~&depth={depth}")
@@ -508,10 +510,11 @@ def perf(args):
             if runs_l[-1]["nodes"] >= 2000:
                 break
         report["lineage_layouts"] = runs_l
-        s.shot("lineage-large")
-        p.reload()
-        p.wait_for_function("() => (document.documentElement.dataset.layoutMs||'').includes(':')", timeout=180000)
-        report["lineage_cached"] = p.evaluate("document.documentElement.dataset.layoutMs")
+        if not args.no_lineage:
+            s.shot("lineage-large")
+            p.reload()
+            p.wait_for_function("() => (document.documentElement.dataset.layoutMs||'').includes(':')", timeout=180000)
+            report["lineage_cached"] = p.evaluate("document.documentElement.dataset.layoutMs")
         metrics = {m["name"]: m["value"] for m in cdp.send("Performance.getMetrics")["metrics"]}
         report["js_heap_used_mb"] = round(metrics.get("JSHeapUsedSize", 0) / 1e6, 1)
         s.shot("overview")
@@ -524,7 +527,7 @@ def perf(args):
         "entity_pages_le_5_files_excluding_root": all(b[k]["files_excluding_root"] <= 5 for k in ("asset_page", "run_page", "worker_page")),
         "entity_pages_le_300KB_gzip": all(b[k]["data_bytes_gzip"] <= 300_000 for k in ("asset_page", "run_page", "worker_page")),
         "search_le_100ms": max(b["search_ms"]) <= 100,
-        "layout_2000_nodes_le_2s": any(r["nodes"] >= 2000 and float(r["layout_ms"].split(":")[0]) <= 2000 for r in b["lineage_layouts"]),
+        "layout_2000_nodes_le_2s": None if args.no_lineage else any(r["nodes"] >= 2000 and float(r["layout_ms"].split(":")[0]) <= 2000 for r in b["lineage_layouts"]),
         "scroll_ge_50fps": b["runs_scroll"]["fps"] >= 50,
         "heap_le_300MB": b["js_heap_used_mb"] <= 300,
     }
@@ -541,6 +544,7 @@ def main():
     ap.add_argument("export", type=Path)
     ap.add_argument("--evidence", type=Path, required=True)
     ap.add_argument("--label", default="real")
+    ap.add_argument("--no-lineage", action="store_true", help="perf: skip the synthetic lineage layout budget")
     args = ap.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     for f in APP_FILES:
