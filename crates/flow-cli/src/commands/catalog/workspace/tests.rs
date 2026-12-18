@@ -304,6 +304,37 @@ fn retained_predecessors_project_as_declared_edges_not_data_inputs() {
 }
 
 #[test]
+fn runs_of_one_source_that_reuse_task_names_keep_their_own_edges() {
+    let mut source = sources().pop().unwrap();
+    source.data_bindings = "retained-predecessors";
+    source.runs = ["approved:adhoc", "approved:nightly"]
+        .map(|run| CatalogWorkspaceRun {
+            run: run.into(),
+            receipts: ["extract", "report"].map(|t| receipt(run, t, true)).into(),
+        })
+        .into();
+    source.partitions.clear();
+    source.edges = ["approved:adhoc", "approved:nightly"]
+        .map(|run| {
+            let mut e = edge(run, "report", "rows", "extract");
+            e.input = None;
+            e
+        })
+        .into();
+    let projection = project("g1", vec![source]).unwrap();
+    for run in ["approved:adhoc", "approved:nightly"] {
+        let detail = lookup(&projection, "task", &format!("task/aaaa/{run}/report"));
+        let targets: Vec<_> = detail["lineage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["target"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(targets, [format!("task/aaaa/{run}/extract")]);
+    }
+}
+
+#[test]
 fn contradictory_or_crossed_sources_refuse_the_whole_generation() {
     let refuse = |change: &dyn Fn(&mut Vec<CatalogWorkspaceSource>)| {
         let mut s = sources();

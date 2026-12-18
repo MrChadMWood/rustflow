@@ -1104,7 +1104,7 @@ function workspaceDetail(kind, v, root) {
             && lineage.every(e => (r.data_bindings === "retained-predecessors"
                     ? edge(e, ["declared"], "reported") && e.source === "Retained predecessor (DATA input or ordering)"
                     : edge(e, ["supplied"], "reported") && /^DATA input [a-zA-Z0-9_.:-]+$/.test(e.source))
-                && incarnation(e.target) === r.incarnation && e.target !== v.id && e.mapping === null);
+                && e.target.startsWith(`task/${r.incarnation}/${r.run}/`) && e.target !== v.id && e.mapping === null);
     }
     if (kind === "run") return typeof v?.id === "string" && v.id.startsWith("run/")
         && lineage.every(e => edge(e, ["execution"], "verified") && e.mapping === null

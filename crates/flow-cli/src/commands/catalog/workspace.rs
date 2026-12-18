@@ -143,7 +143,8 @@ pub(super) fn project(
             .remove("captured_at");
         let bytes = serde_json::to_vec(&evidence).map_err(|_| INVALID)?;
         let cut = identity::blob_digest(&bytes);
-        let mut lineage_by_task = BTreeMap::<&str, Vec<Value>>::new();
+        // Keyed by run and task: runs of one source reuse task names.
+        let mut lineage_by_task = BTreeMap::<(&str, &str), Vec<Value>>::new();
         for edge in &source.edges {
             // A named binding is supplied DATA; a bare retained predecessor
             // is only a declared dependency (DATA input or ordering).
@@ -154,7 +155,7 @@ pub(super) fn project(
                     "Retained predecessor (DATA input or ordering)".into(),
                 ),
             };
-            lineage_by_task.entry(edge.consumer.task.as_str()).or_default().push(json!({
+            lineage_by_task.entry((edge.consumer.run.as_str(), edge.consumer.task.as_str())).or_default().push(json!({
                 "kind":kind,"source":source_text,
                 "evidence_id":edge.upstream_commit,"at":null,"confidence":"reported",
                 "mapping":null,"target":task_id(incarnation, &edge.upstream.run, &edge.upstream.task)?,
@@ -178,7 +179,7 @@ pub(super) fn project(
                     "accepted failure"
                 };
                 let upstream = lineage_by_task
-                    .remove(invocation.task.as_str())
+                    .remove(&(run.run.as_str(), invocation.task.as_str()))
                     .unwrap_or_default();
                 if attempts.len() > MAX_DETAIL_ROWS || upstream.len() > MAX_DETAIL_ROWS {
                     return Err(UNAVAILABLE);

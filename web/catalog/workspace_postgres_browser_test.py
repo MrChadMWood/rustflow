@@ -106,7 +106,7 @@ def check_export(catalog, deployments):
     tasks = {r["id"]: r for r in rows["task"]}
     run = f"task/{inc['ws_approved']}/approved:nightly"
     report = member(catalog, tasks[f"{run}/report"]["detail"])
-    assert sorted(e["target"] for e in report["lineage"]) == [f"{run}/enrich", f"{run}/extract"]
+    assert sorted(e["target"] for e in report["lineage"]) == [f"{run}/enrich", f"{run}/extract"], report
     assert all(e["kind"] == "declared" and e["confidence"] == "reported" for e in report["lineage"])
     hops = [f"{run}/{t}" for t in ("enrich", "clean", "extract")]
     return root, asset["id"], key, hops
