@@ -462,6 +462,14 @@ receipt again, on a new fence. The producer is not rerun. Source-free
 inspection needs neither the decoder nor the artifact root; passive copy
 refuses this graph.
 
+If a continuation's worker is lost, the consumer is held by default. With
+`deferral="checkpoint_v1", loss_policy="retry_safe"` on the consumer, a
+resume with a newer replacement policy waits out the lost lease, fences that
+attempt and
+[re-enters the same checkpoint](ordinary-resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
+with the input decoded from the original receipt on a new fence. The
+producer is not rerun and the consumer is accepted at most once.
+
 ### Pass one slot from two named outputs on SQLite
 
 An unconfigured local SQLite Python run can have one producer with two

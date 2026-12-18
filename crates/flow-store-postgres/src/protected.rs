@@ -302,7 +302,9 @@ impl<'a> ClaimRequest<'a> {
             if !invocation.checkpoint_v1 {
                 return Err(Rejection::Conflict.into());
             }
-            if invocation.state != "deferral_waiting" {
+            if invocation.state != "deferral_waiting"
+                && !ordinary_deferral::reentry_ready(&invocation)
+            {
                 return Ok(None);
             }
         } else {

@@ -560,6 +560,23 @@ pub(super) fn validate_request(
     validate_ordinary_request(deployment, invocation, retry, None, false)
 }
 
+/// The placed scalar checkpoint root: `RetrySafe` without a classified retry
+/// permits only re-entry from its committed checkpoint.
+pub(super) fn validate_checkpoint_request(
+    deployment: &Deployment,
+    invocation: &Invocation,
+    retry: Option<RetryPolicy>,
+) -> Result<()> {
+    require(!retry.is_some_and(|policy| policy.is_extended()))?;
+    validate_ordinary_request(
+        deployment,
+        invocation,
+        retry,
+        None,
+        invocation.loss_policy == LossPolicy::RetrySafe,
+    )
+}
+
 fn validate_ordinary_request(
     deployment: &Deployment,
     invocation: &Invocation,

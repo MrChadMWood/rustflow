@@ -633,7 +633,10 @@ impl SqliteTaskStore {
                 let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
                 let retry_safe: bool = row.get(26)?;
+                // Only the placed checkpoint root may re-enter after loss.
+                let reentry = retry_safe && placed_root.as_ref() == Some(&id);
                 if (retry_safe
+                    && !reentry
                     && (!loss_recovery
                         || retry.is_some()
                         || row.get::<_, Option<i64>>(21)?.is_some()))
@@ -700,12 +703,18 @@ impl SqliteTaskStore {
                 let commit: Option<String> = row.get(7)?;
                 let bytes: Option<Vec<u8>> = row.get(8)?;
                 let epoch: i64 = row.get(10)?;
-                if retry_safe {
+                if retry_safe && !reentry {
                     validate_loss_prefix(tx, &id, epoch, at)?;
                 }
-                if (!retry_safe
-                    && epoch
-                        > i64::from(retry.map_or(0, |p| p.max_retries)) + 1 + i64::from(deferred))
+                if (reentry
+                    && (retry.is_some()
+                        || epoch > super::ordinary_deferral::MAX_REENTRY_EPOCH
+                        || (epoch > 1 && !deferred)))
+                    || (!retry_safe
+                        && epoch
+                            > i64::from(retry.map_or(0, |p| p.max_retries))
+                                + 1
+                                + i64::from(deferred))
                     || (authored_deferral
                         && (artifacts
                             || !row.get::<_, bool>(20)?
@@ -746,8 +755,20 @@ impl SqliteTaskStore {
                 };
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
                     ("ready", None, None, None) if epoch == 0 => pending(),
-                    ("ready", Some("expired"), None, None) if retry_safe => pending(),
+                    // A lost continuation of the placed RetrySafe root: the
+                    // next segment re-enters the same committed checkpoint.
+                    ("ready", Some("expired"), None, None) if reentry && deferred => expired
+                        .map_or(
+                            TaskState::Deferred {
+                                eligible_at_ms: wake.ok_or(CommandError::Format)?,
+                            },
+                            |deadline_at_ms| TaskState::DeadlineExpired { deadline_at_ms },
+                        ),
+                    ("ready", Some("expired"), None, None) if retry_safe && !reentry => pending(),
                     ("cancelled", None, None, None) if epoch == 0 => TaskState::Cancelled,
+                    ("cancelled", Some("expired"), None, None) if reentry && deferred => {
+                        TaskState::Cancelled
+                    }
                     ("cancelled", Some("deferred" | "retry_failed"), None, None) if deferred => {
                         TaskState::Cancelled
                     }
@@ -770,8 +791,19 @@ impl SqliteTaskStore {
                     {
                         TaskState::InFlight
                     }
-                    ("claimed", Some("dispatch"), None, None) if retry_safe => pending(),
-                    ("held" | "cancel_held", Some("expired"), None, None) if retry_safe => {
+                    ("claimed", Some("dispatch"), None, None)
+                        if reentry
+                            && epoch < super::ordinary_deferral::MAX_REENTRY_EPOCH
+                            && epoch > 1 =>
+                    {
+                        pending()
+                    }
+                    ("claimed", Some("dispatch"), None, None) if retry_safe && !reentry => {
+                        pending()
+                    }
+                    ("held" | "cancel_held", Some("expired"), None, None)
+                        if retry_safe && !reentry =>
+                    {
                         TaskState::Held
                     }
                     ("claimed", Some("dispatch"), None, None)
@@ -962,10 +994,19 @@ impl SqliteTaskStore {
     }
 }
 
+/// An unconfigured graph whose tasks may run again after loss. The placed
+/// checkpoint root's `RetrySafe` declaration only permits re-entry from its
+/// committed checkpoint and does not make its graph a loss-recovery graph.
 pub(super) fn loss_recovery_graph(tx: &Connection) -> Result<bool> {
+    let root = if super::ordinary_deferral::enabled(tx)? {
+        "AND NOT EXISTS (SELECT 1 FROM placed_deferral_root r
+             WHERE (r.run, r.revision, r.task) = (i.run, i.revision, i.task))"
+    } else {
+        ""
+    };
     Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND retry_safe = 1)
-            AND EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?2)",
+        &format!("SELECT EXISTS (SELECT 1 FROM invocation i WHERE i.run = ?1 AND i.retry_safe = 1 {root})
+            AND EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?2)"),
         params![RUN, NAMESPACE],
         |row| row.get(0),
     )?)

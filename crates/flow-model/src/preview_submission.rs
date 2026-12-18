@@ -22,7 +22,17 @@ pub struct PreviewSubmission<'a> {
 /// The store must verify its preview authority, reserved run and output
 /// contract, and absence of existing invocations in the submission transaction.
 pub fn validate_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, false, None)
+    validate_plan(tasks, false, None, None)
+}
+
+/// A checkpoint root may declare `RetrySafe` without a classified retry: it
+/// authorizes only re-entry from its committed checkpoint after a lost
+/// continuation. Every other task must keep the default hold.
+pub fn validate_checkpoint_preview_plan(
+    tasks: &[PreviewSubmission<'_>],
+    root: &crate::native_task::InvocationId,
+) -> Result<(), Rejection> {
+    validate_plan(tasks, false, None, Some(root))
 }
 
 /// The named root has a separate output contract. Callers must authenticate the
@@ -34,19 +44,20 @@ pub fn validate_named_preview_plan(
     if tasks.len() < 2 || tasks[0].invocation != producer {
         return Err(Rejection::Invalid);
     }
-    validate_plan(tasks, false, Some(producer))
+    validate_plan(tasks, false, Some(producer), None)
 }
 
 /// Structural validation for the unconfigured ordinary scalar route.
 /// The caller must check the reserved namespace and scalar output contract.
 pub fn validate_scalar_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, true, None)
+    validate_plan(tasks, true, None, None)
 }
 
 fn validate_plan(
     tasks: &[PreviewSubmission<'_>],
     allow_loss_recovery: bool,
     named_root: Option<&Invocation>,
+    checkpoint_root: Option<&crate::native_task::InvocationId>,
 ) -> Result<(), Rejection> {
     let Some(first) = tasks.first() else {
         return Err(Rejection::Invalid);
@@ -67,7 +78,8 @@ fn validate_plan(
         let id = &invocation.id;
         if !invocation.is_valid()
             || (invocation.loss_policy == LossPolicy::RetrySafe
-                && (!allow_loss_recovery || task.retry.is_some()))
+                && ((!allow_loss_recovery && checkpoint_root != Some(id))
+                    || task.retry.is_some()))
             || id.run != pins.id.run
             || id.revision != pins.id.revision
             || invocation.definition != id.revision
@@ -157,7 +169,7 @@ pub fn is_approved_run(run: &str) -> bool {
 /// plan rules, an approved run, no classified retry, Hold or retry-safe loss.
 /// The caller checks the scalar output contract and the stored invocations.
 pub fn validate_approved_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, true, None)?;
+    validate_plan(tasks, true, None, None)?;
     if !is_approved_run(&tasks[0].invocation.id.run)
         || tasks.iter().any(|task| task.retry.is_some())
     {

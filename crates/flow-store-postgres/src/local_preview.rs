@@ -1071,7 +1071,19 @@ fn read_tasks_at(
                 TaskState::DeadlineExpired { deadline_at_ms }
             }
             (0, "ready", None, None) => TaskState::Queued,
-            (_, "ready", Some("expired"), None) if retry_safe => TaskState::Queued,
+            // A lost continuation of a retry-safe checkpoint root waits to
+            // re-enter its committed checkpoint.
+            (2..=3, "ready", Some("expired"), None) if retry_safe && checkpoint => {
+                TaskState::Deferred {
+                    eligible_at_ms: wake.ok_or(Error::Invariant)?,
+                }
+            }
+            (2..=3, "cancelled", Some("expired"), None)
+                if retry_safe && checkpoint && wake.is_some() =>
+            {
+                TaskState::Cancelled
+            }
+            (_, "ready", Some("expired"), None) if retry_safe && !checkpoint => TaskState::Queued,
             (0, "cancelled", None, None) => TaskState::Cancelled,
             (1, "cancelled", Some("deferred"), None) if wake.is_some() => TaskState::Cancelled,
             (1, "deferral_waiting", Some("deferred"), None)
@@ -1098,8 +1110,17 @@ fn read_tasks_at(
             {
                 TaskState::InFlight
             }
-            (_, "active", Some("active"), None) if retry_safe && !has_prepared => TaskState::Queued,
-            (_, "held" | "cancel_held", Some("expired"), None) if retry_safe => TaskState::Held,
+            (2..=3, "active", Some("active"), None)
+                if retry_safe && checkpoint && !has_prepared =>
+            {
+                TaskState::Queued
+            }
+            (_, "active", Some("active"), None) if retry_safe && !checkpoint && !has_prepared => {
+                TaskState::Queued
+            }
+            (_, "held" | "cancel_held", Some("expired"), None) if retry_safe && !checkpoint => {
+                TaskState::Held
+            }
             (_, "active", Some("active"), None)
             | (_, "held" | "cancel_held", Some("held"), None)
                 if attempted =>

@@ -115,7 +115,7 @@ impl SqliteTaskStore {
             if !objects.uses_builtin_codecs() || source.iter().any(|task| task.retry.is_some()) {
                 return Err(PreviewRerunError::Mismatch);
             }
-            super::ordinary_object::validate_request(&self.deployment, source, objects)
+            super::ordinary_object::validate_request(&self.deployment, source, objects, None)
                 .map_err(|_| PreviewRerunError::Mismatch)?;
         } else {
             for task in source {
