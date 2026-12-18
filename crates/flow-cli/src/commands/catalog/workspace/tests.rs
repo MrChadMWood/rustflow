@@ -363,6 +363,35 @@ fn collections_and_relations_page_beyond_one_page() {
 }
 
 #[test]
+fn equal_keys_stay_in_one_derived_shard() {
+    let mut source = sources().pop().unwrap();
+    source.partitions.clear();
+    source.edges.clear();
+    source.runs = (0..12)
+        .map(|n| {
+            let run = format!("r{n:02}");
+            CatalogWorkspaceRun {
+                receipts: vec![receipt(&run, "same", true)],
+                run,
+            }
+        })
+        .collect();
+    let projection = project("g1", vec![source]).unwrap();
+    let ranges = projection.root["data"]["derived"]["id_index"]["invocations"]
+        .as_array()
+        .unwrap();
+    // One exact key is one shard, however many runs reuse the task name.
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(
+        file(&projection, &ranges[0]["ref"])["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        12
+    );
+}
+
+#[test]
 fn native_attempt_states_map_to_the_public_lifecycle() {
     for (native, status) in [
         ("retry_failed", "failed"),

@@ -1,15 +1,17 @@
-"""Browse one multi-run workspace catalog from stock SQLite sources with RustFlow stopped.
+"""Browse one multi-run rustflow.read/1 export from stock SQLite sources with RustFlow stopped.
 
 Usage: CATALOG_BROWSER_PYTHON -B web/catalog/workspace_browser_test.py INSTALLED_FLOW
 
 The installed wheel builds four dedicated native databases: a weekly two-day
 partitioned publication, its stopped (held) sibling, a dependent scalar
 materialization chain and an ordinary four-task DAG. `flow catalog
-export-workspace` seals every accepted run of all four into one generation.
-With the databases, sources and artifact stores renamed offline, Chromium on
-a plain static server searches runs, tasks and assets, inspects partitions,
-traverses three lineage hops, and looks up one old run with exactly one index
-shard and one detail page.
+export-workspace` seals every accepted run of all four into one generation of
+the versioned read model: paged collections, point-read resources, paged
+relations and a derived ID index. With the databases, sources and artifact
+stores renamed offline, Chromium on a plain static server finds runs,
+invocations, assets and workers, inspects civil-day partitions, traverses
+three lineage hops, and reads one old run through one index shard, its
+resource and its first relation page.
 """
 
 import hashlib

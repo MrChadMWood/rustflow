@@ -1562,10 +1562,10 @@ reads every accepted run of up to eight dedicated databases of one workspace
 materialization chain), each through its SELECT-only Unix-socket reader in one
 `REPEATABLE READ` read-only snapshot, and seals one static generation. Each
 profile has exactly `version`, `socket_dir`, `socket_owner_uid`, `port`,
-`database`, `reader_role`, `namespace` and `deployment_incarnation`. Task
-inputs are the retained predecessor lists (`predecessor`, not proof of reads);
-accepted materializations are keyed by native asset binding. The export is the
-versioned `rustflow.workspace-catalog/1` read model. See
+`database`, `reader_role`, `namespace` and `deployment_incarnation`. Lineage
+edges are the retained predecessor lists (`declared`, not proof of reads);
+accepted materializations are identified by native asset binding. The export
+is the versioned `rustflow.read/1` read model. See
 [the catalog README](../../web/catalog/README.md#from-one-postgresql-deployment).
 
 ## Publish exact local ordered merge evidence
