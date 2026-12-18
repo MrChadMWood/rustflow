@@ -230,6 +230,10 @@ def browse(host, raw, root, asset, key, hops, inc, evidence):
 
             # One old run: its index leaf and its pack, at most five files.
             adhoc = ex.get("runs", {"type": "run", "id": "approved:adhoc", "deployment": inc})
+            # The app shell reads the open-holds listing once, asynchronously,
+            # for its navigation badge; let it finish so only this run's
+            # reads are counted.
+            page.wait_for_load_state("networkidle")
             before = len(seen)
             visit(s, f"#/runs/approved%3Aadhoc?d={inc}")
             browser_test.wait_ready(page)
