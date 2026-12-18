@@ -16,7 +16,10 @@ directory and native store:
    holds across lease expiry, refuses its own relaunch and another schedule's
    backfill of that day while the backfill's other day proceeds, and is
    settled by one deliberate repeat, a reconciliation and a release without
-   repeat (`schedule_operator` installed fixture, using this installation).
+   repeat; a second schedule's wake refuses a day whose once scope is already
+   retained, and an occurrence that lost its scope to another schedule after
+   admission is cancelled before dispatch (`schedule_operator` installed
+   fixtures, using this installation).
 
 The parts share the installation, not a native store: the capture, campaign
 and scheduled-root routes are separate routes.
@@ -35,7 +38,10 @@ from local_preview import ROOT, require
 from noop_merge_consumption import verify as verify_noop
 from ordinary_retry import install_sqlite_venv
 
-ONCE_FIXTURE = "scheduled_once::wheel_installed_scheduled_once_hold_survives_backfill_and_resolves"
+ONCE_FIXTURES = (
+    "scheduled_once::wheel_installed_scheduled_once_hold_survives_backfill_and_resolves",
+    "scheduled_once::wheel_installed_wake_refuses_once_blocked_occurrence_and_cancels_lost_race",
+)
 
 
 def part(root, name):
@@ -48,7 +54,8 @@ def scheduled_once(flow):
     result = subprocess.run(
         [
             "cargo", "test", "--offline", "--locked", "-j", "2", "-p", "flow-cli",
-            "--test", "schedule_operator", ONCE_FIXTURE, "--", "--ignored", "--exact",
+            "--test", "schedule_operator", "scheduled_once::", "--", "--ignored",
+            "--test-threads", "1",
         ],
         cwd=ROOT,
         env={**os.environ, "RF_M405_INSTALLED_FLOW": str(flow)},
@@ -58,7 +65,8 @@ def scheduled_once(flow):
     )
     print(result.stdout, end="", flush=True)
     result.check_returncode()
-    require(f"{ONCE_FIXTURE} ... ok" in result.stdout, "scheduled once fixture did not pass")
+    for fixture in ONCE_FIXTURES:
+        require(f"{fixture} ... ok" in result.stdout, f"{fixture} did not pass")
 
 
 def main():

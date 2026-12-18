@@ -1849,6 +1849,19 @@ whose exclusion was released without repeat (`hold_release`) as settled, so
 the next occurrence can be admitted; the guard remains. Restore validation
 accepts a bound root's asset-only scopes on an ordinary schedule.
 
+The CLI checks `scheduled_once_scope` before `wake-once` and `backfill-launch`
+admit a request (`refuse_retained_once`). Admission itself does not reserve
+once scopes; the guard appears at the first claim. So another schedule can
+still claim an overlapping scope between a wake's admission and this root's
+claim. `cancel_scheduled_once_conflict` settles that root. In one write
+transaction it requires an existing schedule-admitted root bound to exactly
+the given set (`once_only`, ungated, `write_scope::matches_declaration`), at
+epoch 0 with no attempt row, whose overlapping guard belongs to another
+invocation. It then sets the state to `cancelled`, which `settled` already
+accepts as cancelled before dispatch. A cancelled root with the same blocker
+is an exact replay. `scheduled_root_cancelled` is the passive read used by
+`resolve-task`. No format change.
+
 Resolution reuses the ordinary once records. `reconcile_preview_once`
 accepts a scheduled original or its replacement in a non-preview namespace. A
 deliberate repeat must name `scheduled_replacement_id` (`trigger-repeat-v1:`
