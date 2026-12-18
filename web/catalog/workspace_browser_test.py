@@ -176,7 +176,10 @@ def check_export(catalog, sources, reply):
     assert [s["deployment"]["id"] for s in cuts] == sorted(inc.values())
     by = {s["deployment"]["id"]: s for s in cuts}
     assert by[inc["week"]]["input_route"] == "mapped_window_sink" and by[inc["week"]]["counts"]["materializations"] == 3
-    assert by[inc["held"]]["counts"]["materializations"] == 0 and by[inc["held"]]["counts"]["invocations"] == 4
+    # Every retained invocation is exported, accepted or not: the held
+    # sibling's unresolved total is blocked behind one open recovery hold.
+    assert by[inc["held"]]["counts"]["materializations"] == 0 and by[inc["held"]]["counts"]["invocations"] == 5
+    assert by[inc["held"]]["counts"]["holds"] == 1
     assert by[inc["chain"]]["input_route"] == "materialization_dag"
     assert by[inc["dag"]]["input_route"] == "ordinary_inputs"
     assert all(s["backend"] == "sqlite" for s in cuts)
@@ -186,7 +189,7 @@ def check_export(catalog, sources, reply):
         (inc["week"], "local-preview-v1"), (inc["held"], "local-preview-v1"),
         (inc["dag"], "local-preview-v1"), (inc["chain"], "local-materialization-v1")])
     invocations = collection(catalog, root, "invocations")
-    assert len(invocations) == 4 + 5 + 3 + 4
+    assert len(invocations) == 5 + 5 + 3 + 4
     attempts = collection(catalog, root, "attempts")
     assert {a["status"] for a in attempts} <= {"succeeded", "failed", "unknown_effects", "blocked", "running"}
     workers = collection(catalog, root, "workers")
@@ -199,7 +202,8 @@ def check_export(catalog, sources, reply):
     [dimension] = daily["partitioning"]["dimensions"]
     assert dimension["kind"] == "civil_day" and dimension["calendar_contract"].startswith("contract:sha256:")
     rows = listing(catalog, daily["links"]["materializations"])
-    assert [m["partition_key"] for m in rows] == list(DAYS)
+    # Newest accepted first; both days were accepted by one receipt.
+    assert sorted(m["partition_key"] for m in rows) == list(DAYS)
     revision = next(i["revision"] for i in invocations if i["deployment"]["id"] == inc["week"])
     total_ref = inv(inc["week"], "local-preview-v1", revision, "total")
     assert all(m["producer"] == total_ref for m in rows)
@@ -208,8 +212,13 @@ def check_export(catalog, sources, reply):
     inputs = listing(catalog, total["links"]["inputs"])
     assert sorted(e["evidence"]["parameter"] for e in inputs) == ["early", "late", "opening", "reference"]
     assert all(e["layer"] == "execution" and e["to"] == total_ref for e in inputs)
-    held_ids = {i["task"] for i in invocations if i["deployment"]["id"] == inc["held"]}
-    assert "b_fold_early" in held_ids and "total" not in held_ids
+    held = {i["task"]: i for i in invocations if i["deployment"]["id"] == inc["held"]}
+    assert held["b_fold_early"]["status"] == "succeeded"
+    assert held["total"]["status"] == "blocked" and held["total"]["accepted_attempt"] is None
+    [hold] = collection(catalog, root, "recovery_holds")
+    assert hold["state"] == "open" and hold["reason"] == "prior_dispatch_unresolved"
+    assert hold["invocation"]["task"] == "total" and hold["deployment"]["id"] == inc["held"]
+    assert len(hold["scopes"]) == 3
     sales = resource(catalog, root, "assets", ASSET, {"type": "asset", "id": ASSET})
     assert sales["partitioning"] == {"dimensions": []}
     [m] = listing(catalog, sales["links"]["materializations"])

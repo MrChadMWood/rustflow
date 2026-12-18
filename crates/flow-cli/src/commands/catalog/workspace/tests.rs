@@ -255,7 +255,14 @@ fn sources() -> Vec<CatalogWorkspaceSource> {
         attempt: "attempt-local-preview-v1-early-1".into(),
         reason: "accepted_failure",
         release: None,
-        writes: vec![("asset".into(), "sales:totals".into(), String::new())],
+        writes: vec![
+            ("asset".into(), "sales:totals".into(), String::new()),
+            (
+                "asset".into(),
+                "asset_key:sha256:native".into(),
+                "east".into(),
+            ),
+        ],
     }];
     chain.triggers = vec![CatalogWorkspaceTrigger {
         key: "nightly".into(),
@@ -518,6 +525,14 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
     assert_eq!(holds[0]["state"], "open");
     assert_eq!(holds[0]["reason"], "accepted_failure");
     assert_eq!(holds[0]["scope"]["asset"]["id"], "sales:totals");
+    // A scope naming no exported asset keeps its native name, and never
+    // creates an asset.
+    assert_eq!(
+        holds[0]["scopes"][1]["asset_key"],
+        "asset_key:sha256:native"
+    );
+    assert_eq!(holds[0]["scopes"][1]["partition_key"], "east");
+    assert_eq!(collection(&projection, "assets").len(), 4);
     let automations = collection(&projection, "automations");
     assert_eq!(automations[0]["kind"], "schedule");
     assert_eq!(automations[0]["target"]["id"], "raw");

@@ -14,6 +14,7 @@ non-GET request or cross-origin request.
 """
 
 import argparse
+import re
 import functools
 import gzip
 import json
@@ -324,9 +325,15 @@ def real(args):
         wait_ready(p, "Catalog")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
         s.shot("catalog")
+        before = len(seen)
         p.locator(".vbody .vrow a.link").first.click()
         wait_ready(p)
         expect(p.get_by_role("heading", name="Latest materializations")).to_be_visible()
+        p.wait_for_load_state("networkidle")
+        # Design §10 budget: an entity page reads at most five files.
+        asset_files = [path for _, path in seen[before:] if "/generations/" in path]
+        report["asset_page_files"] = len(asset_files)
+        assert len(asset_files) <= 5, asset_files
         s.shot("asset")
         p.get_by_role("link", name="Partitions").click()
         wait_ready(p)
@@ -334,8 +341,8 @@ def real(args):
         p.goto(base + "app.html#/runs")
         wait_ready(p, "Runs")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
-        # Status is not evaluated by this exporter: must say so, never "none".
-        expect(p.get_by_text("not evaluated").first).to_be_visible()
+        # Run status is exported (a public lifecycle status per run).
+        expect(p.locator(".vbody .vrow").first).to_contain_text(re.compile("succeeded|failed|running|blocked|queued|cancelled"))
         s.shot("runs")
         p.locator(".vbody .vrow a.link.mono").first.click()
         wait_ready(p)
@@ -357,7 +364,10 @@ def real(args):
         s.shot("cluster")
         p.goto(base + "app.html#/recovery")
         wait_ready(p, "Recovery holds")
-        expect(p.get_by_text("Recovery holds are not evaluated by this export")).to_be_visible()
+        # Holds are exported: the page never claims they were not evaluated.
+        expect(p.get_by_text("Recovery holds are not evaluated by this export")).to_have_count(0)
+        if label == "sqlite":
+            expect(p.locator("main").get_by_text("prior dispatch unresolved", exact=False).first).to_be_visible()
         p.goto(base + "app.html#/export")
         wait_ready(p, "Export")
         expect(p.get_by_text(root["id"])).to_be_visible()

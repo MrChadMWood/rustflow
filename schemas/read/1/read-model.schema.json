@@ -573,8 +573,8 @@
       "required": ["type", "id", "state", "scope"],
       "properties": {
         "state": {"type": "string", "enum": ["open", "resolved"]},
-        "scope": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}},
-        "scopes": {"description": "1.1: every declared write of the hold; 'scope' is the first.", "type": ["array", "null"], "items": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}}},
+        "scope": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "asset_key": {"description": "1.1: the native asset scope name when it is not an exported asset ID.", "type": ["string", "null"]}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}},
+        "scopes": {"description": "1.1: every declared write of the hold; 'scope' is the first.", "type": ["array", "null"], "items": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "asset_key": {"description": "1.1: the native asset scope name when it is not an exported asset ID.", "type": ["string", "null"]}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}}},
         "task": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "invocation": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/invocation_ref"}]},

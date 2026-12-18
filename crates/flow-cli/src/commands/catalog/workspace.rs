@@ -656,12 +656,14 @@ fn project_into(
         }
         for (k, hold) in s.holds.iter().enumerate() {
             for (kind, name, _) in &hold.writes {
-                if kind == "asset" {
-                    assets.entry(name.clone()).or_default().holds.push((si, k));
-                    let asset = assets.get_mut(name).ok_or(INVALID)?;
-                    if asset.key.is_none() {
-                        asset.key = Some(name.clone());
-                    }
+                // A hold names the asset as its write scope does (often the
+                // native asset_key ID); it decorates an exported asset of
+                // that ID and never creates one.
+                if kind == "asset"
+                    && let Some(asset) = assets.get_mut(name)
+                    && asset.holds.last() != Some(&(si, k))
+                {
+                    asset.holds.push((si, k));
                 }
             }
         }
@@ -911,7 +913,12 @@ fn project_into(
             let id = hold.generation.to_string();
             let href = json!({"type":"recovery_hold","id":id,"deployment":inc});
             let scope = |(kind, name, slice): &(String, String, String)| {
-                if kind == "asset" {
+                if kind == "asset" && !assets.contains_key(name) {
+                    // Not an exported asset ID: keep the native scope name.
+                    json!({"asset_key":name,
+                        "partition_key":if slice.is_empty() {Value::Null} else {json!(slice)},
+                        "resource":null})
+                } else if kind == "asset" {
                     json!({"asset":asset_ref(name),
                         "partition_key":if slice.is_empty() {Value::Null} else {json!(slice)},
                         "resource":null})
