@@ -5203,20 +5203,52 @@ fn report_inspection(
 }
 
 /// Recorded lifecycle instants as JSON. A run is finished when no attempt is
-/// live and every task is terminal; its finish is its last recorded end.
+/// live and every task is terminal or blocked by an unsuccessful required
+/// predecessor; its finish is its last recorded end.
 fn lifecycle_report(
     lifecycle: flow_model::native_lifecycle::LifecycleSnapshot,
     tasks: &[TaskSnapshot],
 ) -> serde_json::Value {
-    let settled = tasks.iter().all(|row| {
-        !matches!(
-            row.state,
-            TaskState::Queued
-                | TaskState::InFlight
-                | TaskState::RetryWaiting { .. }
-                | TaskState::Deferred { .. }
-                | TaskState::Held
-        )
+    // Queued work without a follow-up rule is blocked once a predecessor
+    // cannot succeed; propagate that through the graph.
+    let mut unsuccessful: BTreeSet<&str> = tasks
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.state,
+                TaskState::Failed { .. }
+                    | TaskState::Cancelled
+                    | TaskState::DeadlineExpired { .. }
+            )
+        })
+        .map(|row| row.name.as_str())
+        .collect();
+    loop {
+        let blocked: Vec<&str> = tasks
+            .iter()
+            .filter(|row| {
+                matches!(row.state, TaskState::Queued)
+                    && row.terminal_rule.is_none()
+                    && !unsuccessful.contains(row.name.as_str())
+                    && row
+                        .predecessors
+                        .iter()
+                        .any(|name| unsuccessful.contains(name.as_str()))
+            })
+            .map(|row| row.name.as_str())
+            .collect();
+        if blocked.is_empty() {
+            break;
+        }
+        unsuccessful.extend(blocked);
+    }
+    let settled = tasks.iter().all(|row| match row.state {
+        TaskState::Queued => unsuccessful.contains(row.name.as_str()),
+        TaskState::InFlight
+        | TaskState::RetryWaiting { .. }
+        | TaskState::Deferred { .. }
+        | TaskState::Held => false,
+        _ => true,
     });
     let runs: Vec<_> = lifecycle
         .runs

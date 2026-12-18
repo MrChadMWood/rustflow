@@ -1773,6 +1773,38 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn report_line_is_split_redacted_and_never_decides_the_outcome() {
+        let reply = br#"{"version":1,"status":"failed"}"#;
+        let mut framed = reply.to_vec();
+        framed.extend_from_slice(
+            br#"
+{"started_at_ms":10,"finished_at_ms":12,"cpu_ms":1,"peak_rss_bytes":4096,"error":{"type":"ValueError","message":"bad\npassword=hunter2"}}"#,
+        );
+        assert_eq!(split_report(framed), reply);
+        assert!(matches!(parse_reply(reply).unwrap(), AttemptReply::Failed));
+        let report = take_report().unwrap();
+        assert!(take_report().is_none());
+        let failed = report.attempt_report(true);
+        assert!(failed.is_valid());
+        assert_eq!(
+            failed.failure_message.as_deref(),
+            Some("ValueError: bad password=[REDACTED]")
+        );
+        assert_eq!(report.attempt_report(false).failure_message, None);
+        // No line, a malformed line, or unknown fields leave no report.
+        for tail in [
+            &b""[..],
+            b"\n{",
+            b"\n{\"started_at_ms\":1,\"finished_at_ms\":2,\"extra\":0}",
+        ] {
+            let mut framed = reply.to_vec();
+            framed.extend_from_slice(tail);
+            assert_eq!(split_report(framed), reply);
+            assert!(take_report().is_none());
+        }
+    }
+
     fn read_tasks(tasks: &str) -> Result<Plan> {
         Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())
     }

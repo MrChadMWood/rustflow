@@ -106,7 +106,7 @@ The JSON report has `version: 1`, `read_at_ms`, and `runs`, `workers` and
   otherwise the host name. Use 1 to 253 letters, digits, `_`, `.`, `:` or `-`.
 - Each run has `created_at_ms`, `started_at_ms` and `finished_at_ms`.
   `finished_at_ms` is the last attempt end once no attempt is live and every
-  task is terminal.
+  task has finished or is blocked by a predecessor that did not succeed.
 
 A failure message is `Type: message`, at most 1,024 bytes, and contains no
 traceback. Before storage, control, line-break and invisible characters

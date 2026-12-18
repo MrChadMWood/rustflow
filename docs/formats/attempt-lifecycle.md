@@ -156,7 +156,8 @@ invocation and attempt counts, `created_at_ms` (first submission),
 
 `flow inspect --attempts` (`flow-local inspect-attempts`) writes `version`,
 `clock`, `read_at_ms`, `runs` (with `finished_at_ms` set once no attempt is
-live and every task is terminal), `workers` and `attempts` as JSON.
+live and every task is terminal or blocked by an unsuccessful predecessor),
+`workers` and `attempts` as JSON.
 
 ## Restore validation
 
