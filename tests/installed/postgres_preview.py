@@ -399,6 +399,7 @@ def check_failure(journey):
         "wrong task executions",
     )
     retained = journey.snapshot(db)
+    check_postgres_failure_retention(journey, db, cwd, env, {"fails": "Error"}, retained)
     # Keep valid source for the refused run; a missing source could mask a bug.
     journey.command("same database rerun", run, cwd=cwd, env=env, code=2)
     require(journey.snapshot(db) == retained, "rerun modified an existing database")
@@ -406,6 +407,32 @@ def check_failure(journey):
     journey.inspect(db, cwd, expected, retained)
     require(effects.read_bytes() == initial, "rerun or inspect repeated task effects")
     require(not (cwd / "blocked.effect").exists(), "blocked task executed")
+
+
+def check_postgres_failure_retention(journey, db, cwd, env, expected, retained=None):
+    """The exception survives only as the redacted attempt failure message."""
+    from failure_retention import (
+        check_attempt_failures, check_postgres_retention, failure_message,
+    )
+
+    retained = journey.snapshot(db) if retained is None else retained
+    # Search bytea values too: pg_dump writes them as hex.
+    tokens = [*journey.sentinels, *(token.encode().hex() for token in journey.sentinels)]
+    require(
+        not any(token in line for line in retained for token in tokens),
+        "task output, a secret or credential-shaped exception text was retained",
+    )
+    attempts = journey.command(
+        "attempt inspect", [journey.flow, "inspect", "--attempts", "--postgres"],
+        cwd=cwd, env=env,
+    )
+    counts = check_attempt_failures(attempts, expected)
+    messages = {failure_message(kind) for kind in expected.values()}
+    require(
+        check_postgres_retention(retained, messages) == sum(counts.values()),
+        "the failure messages were not retained exactly once per attempt",
+    )
+    require(journey.snapshot(db) == retained, "attempt inspection wrote to the run")
 
 
 def check_bad_endpoint(journey):
