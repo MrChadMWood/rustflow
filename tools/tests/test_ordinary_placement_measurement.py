@@ -530,7 +530,21 @@ class PlacementMeasurementTests(unittest.TestCase):
             store.rows = lambda statement: rows(statement, attempts + [(held, "2", "complete", "f")])
             with self.assertRaisesRegex(AssertionError, "held attempt"):
                 measure.check_held_recovery(store, report, values, 2, trace, shape)
+            # Another lost attempt may be fenced and retried beside the held one.
+            retried = [row for row in attempts if row[0] != "h_c1"] + [("h_c1", "1", "expired", "f"),
+                                                                        ("h_c1", "2", "complete", "t")]
+            store.rows = lambda statement: rows(statement, retried)
+            (trace / "h_c1").write_text("1 2 3\n4 5 6\n", encoding="ascii")
+            self.assertEqual(measure.check_held_recovery(store, report, values, 2, trace, shape)
+                             ["lost_attempts_retried"], 1)
+            (trace / "h_c2").write_text("1 2 3\n4 5 6\n", encoding="ascii")
+            with self.assertRaisesRegex(AssertionError, "body spans"):
+                measure.check_held_recovery(store, report, values, 2, trace, shape)
+            (trace / "h_c2").write_text("1 2 3\n", encoding="ascii")
             store.rows = rows
+            with self.assertRaisesRegex(AssertionError, "body spans"):
+                measure.check_held_recovery(store, report, values, 2, trace, shape)
+            (trace / "h_c1").write_text("1 2 3\n", encoding="ascii")
             unrelated = {**report, "tasks": {**report["tasks"], "c_c3": {"status": "blocked"}}}
             with self.assertRaisesRegex(AssertionError, "no held ancestor"):
                 measure.check_held_recovery(store, unrelated, values, 2, trace, shape)

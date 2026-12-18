@@ -550,8 +550,10 @@ def check_held_recovery(store, report, values, revision, trace, tasks):
     """Check a crash recovery that ended with lost attempts held, not retried.
 
     Under `retry_safe` a lost attempt whose completion was already prepared
-    stays held, and its consumers stay blocked. Every succeeded task must have
-    its exact value and one accepted epoch-1 attempt and receipt; every held
+    stays held, and its consumers stay blocked. Other lost attempts may still
+    be fenced and retried. Every succeeded task must have its exact value and
+    one accepted attempt and receipt (epoch 1, or an expired epoch 1 and an
+    accepted epoch 2 with at most two bodies); every held
     task one held epoch-1 attempt, no receipt and at most one body; every
     blocked task a held ancestor, no attempt and no body.
     """
@@ -584,7 +586,8 @@ def check_held_recovery(store, report, values, revision, trace, tasks):
     for name, value in status.items():
         rows = attempts.get(name, [])
         if value == "succeeded":
-            require([row[:2] for row in rows] == [("1", accepted)], f"{name}: expected one accepted attempt, got {rows}")
+            require([row[:2] for row in rows] in ([("1", accepted)], [("1", "expired"), ("2", accepted)]),
+                    f"{name}: expected one accepted attempt, got {rows}")
         elif value == "held":
             require([row[:2] for row in rows] == [("1", "held")], f"{name}: expected one held attempt, got {rows}")
         else:
@@ -596,12 +599,15 @@ def check_held_recovery(store, report, values, revision, trace, tasks):
     require(receipts == {name for name, value in status.items() if value == "succeeded"},
             "receipts differ from the succeeded tasks")
     bodies = {path.name: len(path.read_text(encoding="ascii").splitlines()) for path in trace.iterdir()}
-    require(all(bodies.get(name, 0) == 1 for name, value in status.items() if value == "succeeded")
+    retried = {name for name, rows in attempts.items() if len(rows) == 2}
+    require(all(1 <= bodies.get(name, 0) <= (2 if name in retried else 1)
+                for name, value in status.items() if value == "succeeded")
             and all(bodies.get(name, 0) <= 1 for name in held) and not any(name in bodies for name in blocked),
             f"body spans do not match the held outcome: {bodies}")
     return {"held_tasks": held, "blocked_tasks": blocked,
             "held_with_prepared_completion": sum(attempts[name][0][2] in ("t", "1") for name in held),
-            "held_bodies_finished": sum(bodies.get(name, 0) for name in held)}
+            "held_bodies_finished": sum(bodies.get(name, 0) for name in held),
+            "lost_attempts_retried": len(retried)}
 
 
 def check_placement(mode, takeover, tasks, original):
