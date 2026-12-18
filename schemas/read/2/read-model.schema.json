@@ -215,6 +215,7 @@
       },
       "allOf": [
         {"if": {"properties": {"name": {"const": "id_index"}}}, "then": {"required": ["collection"], "properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/id_index_row"}}}}},
+        {"if": {"properties": {"name": {"const": "invocation_pages"}}}, "then": {"required": ["subject"], "properties": {"subject": {"$ref": "#/$defs/ref"}, "data": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["first", "last", "ref"], "properties": {"first": {"type": "object", "required": ["revision", "task"], "properties": {"revision": {"$ref": "#/$defs/native_id"}, "task": {"$ref": "#/$defs/native_id"}}}, "last": {"type": "object", "required": ["revision", "task"], "properties": {"revision": {"$ref": "#/$defs/native_id"}, "task": {"$ref": "#/$defs/native_id"}}}, "ref": {"$ref": "#/$defs/cursor"}}}}}}},
         {"if": {"properties": {"name": {"const": "id_index_ranges"}}}, "then": {"required": ["collection"], "properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/id_index_range"}}}}},
         {"if": {"properties": {"name": {"const": "asset_summary"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/asset_summary"}}}},
         {"if": {"properties": {"name": {"const": "open_work"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/attempt"}}}}},
@@ -455,7 +456,8 @@
         "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
         "revisions": {"description": "native revisions whose invocations share this run ID.", "type": ["array", "null"], "items": {"$ref": "#/$defs/native_id"}},
         "by_status": {"description": "invocation count per public status.", "type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
-        "links": {"$ref": "#/$defs/links"}
+        "plan_budgets": {"description": "The task, exchange and staging budgets (milliseconds) recorded beside the run's plan revision; null when none was recorded or the store keeps them outside the exported schema.", "oneOf": [{"type": "null"}, {"type": "object", "required": ["revision", "task_ms", "exchange_ms", "staging_ms"], "properties": {"revision": {"$ref": "#/$defs/native_id"}, "task_ms": {"$ref": "#/$defs/count"}, "exchange_ms": {"$ref": "#/$defs/count"}, "staging_ms": {"$ref": "#/$defs/count"}}}]},
+        "links": {"description": "attempts and invocations (the first page each); invocation_pages when the invocations relation has more than one page.", "$ref": "#/$defs/links"}
       }
     },
     "attempt": {

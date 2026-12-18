@@ -5,8 +5,8 @@ use flow_model::native_task::{
 use flow_store::native_task::{
     CatalogWorkspaceAttempt, CatalogWorkspaceCheck, CatalogWorkspaceEvaluation,
     CatalogWorkspaceHold, CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle,
-    CatalogWorkspacePartition, CatalogWorkspaceReceipt, CatalogWorkspaceTrigger,
-    CatalogWorkspaceWorker,
+    CatalogWorkspacePartition, CatalogWorkspacePlanBudgets, CatalogWorkspaceReceipt,
+    CatalogWorkspaceTrigger, CatalogWorkspaceWorker,
 };
 
 struct Scratch(PathBuf);
@@ -113,6 +113,7 @@ fn source(incarnation: &str, mut items: Vec<Work>) -> CatalogWorkspaceSource {
         holds: Vec::new(),
         triggers: Vec::new(),
         trigger_runs: BTreeMap::new(),
+        plan_budgets: Vec::new(),
     };
     for (n, w) in items.into_iter().enumerate() {
         let epoch = w.attempts.len() as i64;
@@ -868,6 +869,60 @@ fn a_run_reads_from_one_pack_and_cursors_name_earlier_bodies() {
 }
 
 #[test]
+fn a_maximum_plan_run_exports_and_finds_each_invocation_through_its_pages() {
+    // One run of MAX_PLAN_TASKS (100,000) tasks, one attempt each: no
+    // refusal, and an invocation is one page-range read and one page.
+    let tasks = flow_model::preview_submission::MAX_PLAN_TASKS;
+    let items: Vec<Work> = (0..tasks)
+        .map(|t| work("big", &format!("task_{t:06}"), Some(true)))
+        .collect();
+    let mut s = source("aaaa", items);
+    s.plan_budgets = vec![CatalogWorkspacePlanBudgets {
+        run: "big".into(),
+        revision: s.invocations[0].id.revision.clone(),
+        task_ms: 1000,
+        exchange_ms: 2000,
+        staging_ms: 3000,
+    }];
+    let projection = project("g1", vec![s]).unwrap();
+    let run = get(
+        &projection,
+        "runs",
+        &json!({"type":"run","id":"big","deployment":"aaaa"}),
+    );
+    assert_eq!(run["counts"]["invocations"], tasks);
+    assert_eq!(run["plan_budgets"]["task_ms"], 1000);
+    let ranges = file(&projection, &run["links"]["invocation_pages"]);
+    let ranges = ranges["data"].as_array().unwrap();
+    assert!(ranges.len() >= tasks / RELATION_ROWS);
+    let want = "task_077777";
+    let hit = ranges
+        .iter()
+        .find(|r| {
+            r["first"]["task"].as_str().unwrap() <= want
+                && want <= r["last"]["task"].as_str().unwrap()
+        })
+        .unwrap();
+    let page = file(&projection, &hit["ref"]);
+    assert!(
+        page["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["task"] == want)
+    );
+    // A run of one page lists no ranges.
+    let small = project("g1", sources()).unwrap();
+    let one = get(
+        &small,
+        "runs",
+        &json!({"type":"run","id":"local-materialization-v1","deployment":"aaaa"}),
+    );
+    assert!(one["links"].get("invocation_pages").is_none());
+    assert!(one["plan_budgets"].is_null());
+}
+
+#[test]
 fn id_indexes_are_unique_and_two_level_at_scale() {
     let mut files = Files::memory("g1");
     let run = files.resource(&json!({"type":"run"})).unwrap();
@@ -1129,7 +1184,14 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
 #[ignore = "explicit schema fixture for web/app/tools/validate.ts"]
 fn workspace_schema_fixture() {
     let output = PathBuf::from(std::env::var_os("WORKSPACE_EXPORT_DIR").unwrap());
-    publish(&output, sources()).unwrap();
+    // One more source holds a run of several invocation pages, so the
+    // fixture carries `invocation_pages`.
+    let wide = (0..450)
+        .map(|t| work("wide", &format!("task_{t:03}"), Some(true)))
+        .collect();
+    let mut all = sources();
+    all.push(source("cccc", wide));
+    publish(&output, all).unwrap();
 }
 
 /// Beta-scale measurement (design §10): `$SCALE_RUNS` runs of ten

@@ -100,7 +100,7 @@ read-only snapshot:
 | Collection | Resource and relations |
 | --- | --- |
 | `deployments` | `deployment`; relation `runs` (refs) |
-| `runs` | `run` (status, trigger, revisions, `created_at`/`started_at`/`finished_at`, counts, `by_status`); relations `invocations` (full invocation resources) and `attempts` |
+| `runs` | `run` (status, trigger, revisions, `created_at`/`started_at`/`finished_at`, counts, `by_status`, `plan_budgets`); relations `invocations` (full invocation resources in revision and task order) and `attempts` |
 | `tasks` | `task` (one per deployment and task name: definition digests, retry budget, counts); relation `attempts`, newest first |
 | `workers` | `worker` (logical ID, runtime, host, capacity, registration, last activity); relation `attempts`, newest first |
 | `assets` | `asset` (partitioning, producer, checks, `summary`); relations `materializations`, `coverage_records`, `partitions`, `check_results` |
@@ -128,7 +128,14 @@ index leaf, the asset and the summary from one pack).
 
 An invocation is addressed by its ref through the run index: the reader
 finds the run `{type: "run", id: ref.run, deployment: ref.deployment}` and
-the row of its `invocations` relation with the same revision and task. A
+the row of its `invocations` relation with the same revision and task. When
+that relation has more than one page (a run of up to 100,000 tasks has about
+500), `run.links.invocation_pages` names a derived `invocation_pages` body
+listing each page as `{first, last, ref}` with `{revision, task}` bounds, so
+the reader reads that body and one page.
+
+`plan_budgets` is `{revision, task_ms, exchange_ms, staging_ms}`, the budgets
+recorded beside the run's plan revision (SQLite stock plans), or null. A
 live API answers `GET /v1/invocations/...` with that row as a `resource`.
 
 ### Statuses

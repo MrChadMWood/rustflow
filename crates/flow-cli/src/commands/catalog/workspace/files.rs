@@ -318,8 +318,21 @@ impl Files {
         head: &[(&str, Value)],
         count: usize,
         size: usize,
-        mut row: impl FnMut(usize) -> Result<Value, Error>,
+        row: impl FnMut(usize) -> Result<Value, Error>,
     ) -> Result<BodyId, Error> {
+        let pages = self.chain_pages(kind, head, count, size, row)?;
+        pages.first().map(|(_, id)| *id).ok_or(INVALID)
+    }
+
+    /// As `chain`, returning every page in order with the rows it holds.
+    pub(super) fn chain_pages(
+        &mut self,
+        kind: &str,
+        head: &[(&str, Value)],
+        count: usize,
+        size: usize,
+        mut row: impl FnMut(usize) -> Result<Value, Error>,
+    ) -> Result<Vec<(std::ops::Range<usize>, BodyId)>, Error> {
         // Pass 1: row sizes (and, while small, the rows themselves).
         let mut lengths = Vec::with_capacity(count);
         let mut arena: Option<Vec<u8>> = Some(Vec::new());
@@ -368,6 +381,7 @@ impl Files {
         }
         // Pass 2: seal from the last page so each `next` names an earlier body.
         let mut next: Option<BodyId> = None;
+        let mut sealed = Vec::with_capacity(chunks.len());
         for (number, range) in chunks.iter().enumerate().rev() {
             let mut members = head_bytes.clone();
             members.extend_from_slice(b",\"data\":[");
@@ -386,9 +400,12 @@ impl Files {
             let page = json!({"number":number + 1,"size":size,"count":range.len(),
                 "total":count,"next":next.map_or(Value::Null, cursor)});
             serde_json::to_writer(&mut members, &page).map_err(|_| INVALID)?;
-            next = Some(self.add_raw(&members)?);
+            let id = self.add_raw(&members)?;
+            sealed.push((range.clone(), id));
+            next = Some(id);
         }
-        next.ok_or(INVALID)
+        sealed.reverse();
+        Ok(sealed)
     }
 
     pub(super) fn page_rows(

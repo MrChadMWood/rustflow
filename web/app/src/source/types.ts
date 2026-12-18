@@ -123,6 +123,7 @@ export interface Run extends Resource {
   status?: string | null; coverage?: string | null;
   created_at?: Instant | null; started_at?: Instant | null; finished_at?: Instant | null; duration_ms?: number | null;
   counts?: Record<string, number> | null;
+  plan_budgets?: { revision: string; task_ms: number; exchange_ms: number; staging_ms: number } | null;
 }
 
 export interface PlacementCandidate { worker: Ref; eligible: boolean; reason: string; summary?: string | null }

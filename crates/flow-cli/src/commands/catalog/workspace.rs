@@ -602,12 +602,18 @@ struct RunAt {
     si: usize,
     ri: usize,
     invocations: BodyId,
+    /// Page ranges of the invocations relation when it has several pages.
+    invocation_pages: Option<BodyId>,
     attempts: BodyId,
 }
 
 /// A run's links as cursors.
 fn run_links(run: &RunAt) -> Value {
-    json!({"attempts":cursor(run.attempts),"invocations":cursor(run.invocations)})
+    let mut links = json!({"attempts":cursor(run.attempts),"invocations":cursor(run.invocations)});
+    if let Some(pages) = run.invocation_pages {
+        links["invocation_pages"] = cursor(pages);
+    }
+    links
 }
 
 /// Pure projection of already-read sources into packed bodies. No store or
@@ -742,8 +748,37 @@ fn project_into(
         }
         let rref = run_ref(inc, run.name);
         // Members as full invocation resources, so a run page needs no
-        // point read per invocation.
-        let invocations = files.relation(&rref, "invocations", &members)?;
+        // point read per invocation. They are in (revision, task) order; a
+        // run of more than one page adds the page ranges, so one invocation
+        // of a 100,000-task run is one index read and one page.
+        let pages = files.chain_pages(
+            "page",
+            &[
+                ("subject", rref.clone()),
+                ("relation", json!("invocations")),
+            ],
+            members.len(),
+            RELATION_ROWS,
+            |i| Ok(members[i].clone()),
+        )?;
+        let invocations = pages.first().map(|(_, id)| *id).ok_or(INVALID)?;
+        let key = |i: usize| json!({"revision":members[i]["revision"],"task":members[i]["task"]});
+        let invocation_pages = if pages.len() > 1 {
+            let ranges: Vec<Value> = pages
+                .iter()
+                .map(|(range, id)| {
+                    json!({"first":key(range.start),"last":key(range.end - 1),"ref":cursor(*id)})
+                })
+                .collect();
+            Some(files.derived(
+                "invocation_pages",
+                json!(["runs"]),
+                Value::Array(ranges),
+                &[("subject", rref.clone())],
+            )?)
+        } else {
+            None
+        };
         drop(members);
         let tries: Vec<usize> = run
             .invocations
@@ -761,6 +796,7 @@ fn project_into(
             si,
             ri,
             invocations,
+            invocation_pages,
             attempts,
         };
         let body = files.resource(&run_json(src, ri, Some(&run_links(&at)))?)?;
@@ -1487,8 +1523,19 @@ fn run_json(src: &Src<'_>, ri: usize, links: Option<&Value>) -> Result<Value, Er
             None => json!({"source":null,"actor":null}),
         }
     });
+    // Recorded plan budgets of this run's plan revision; null when the
+    // store recorded none for it.
+    let budgets = s
+        .plan_budgets
+        .iter()
+        .find(|b| b.run == run.name && revisions.contains(b.revision.as_str()))
+        .map(|b| {
+            json!({"revision":b.revision,"task_ms":b.task_ms,"exchange_ms":b.exchange_ms,
+                "staging_ms":b.staging_ms})
+        });
     let mut data = json!({"type":"run","id":run.name,"deployment":deployment_ref(src.inc),
         "job":null,"trigger":trigger,"partition_key":null,"revisions":revisions,
+        "plan_budgets":budgets,
         "status":run.status,"coverage":"complete",
         "created_at":at(run.created)?,"started_at":at(run.started)?,
         "finished_at":at(run.finished)?,"duration_ms":span(run.started, run.finished),

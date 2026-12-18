@@ -207,6 +207,9 @@ fn read_workspace_at(
         holds,
         triggers,
         trigger_runs,
+        // Plan budgets live beside the stock local preview, outside the
+        // native schema this SELECT-only reader is granted.
+        plan_budgets: Vec::new(),
     };
     validate(source.validate())?;
     for n in bundled {

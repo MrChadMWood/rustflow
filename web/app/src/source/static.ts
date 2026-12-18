@@ -15,7 +15,8 @@ export const ROOT_FILE = "catalog-v1.json";
 export const CLIENT_DERIVE_MAX = 5000;
 /** Parsed packs kept in memory (each at most 2 MiB of JSON). */
 export const PACK_CACHE = 48;
-/** Pages of a run's invocations relation scanned for one invocation. */
+/** Pages of a run's invocations relation scanned for one invocation when
+ *  the run lists no page ranges or the ref names no revision. */
 const INVOCATION_PAGES = 50;
 
 interface Envelope { schema: string; generation: string; kind: string; [k: string]: unknown }
@@ -199,8 +200,22 @@ export class StaticSource implements Source {
     if (!ref.run) return null;
     const run = await this.get<Resource>(ref.deployment ? { type: "run", id: ref.run, deployment: ref.deployment } : { type: "run", id: ref.run });
     if (!run) return null;
-    let p = await this.related<Invocation>(run, "invocations");
-    for (let n = 0; p && n < INVOCATION_PAGES; n++) {
+    // A run of several pages lists each page's (revision, task) range, in
+    // the relation's order; without a revision the task's pages are scanned.
+    type Key = { revision: string; task: string };
+    type Range = { first: Key; last: Key; ref: Cursor };
+    const ranges = await this.derived<Range[]>(run.links?.invocation_pages, "invocation_pages");
+    let start: Cursor | undefined;
+    if (ranges && Array.isArray(ranges) && ref.revision && ref.task) {
+      const at = (k: Key) => [k.revision, k.task] as const;
+      const want = [ref.revision, ref.task] as const;
+      const le = (a: readonly [string, string], b: readonly [string, string]) => a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1]);
+      const hit = ranges.find(r => le(at(r.first), want) && le(want, at(r.last)));
+      if (!hit) return null;
+      start = hit.ref;
+    }
+    let p = await this.related<Invocation>(run, "invocations", start ? { cursor: start } : undefined);
+    for (let n = 0; p && n < (start ? 1 : INVOCATION_PAGES); n++) {
       for (const row of p.data) {
         if (row && row.type === "invocation" && matches({ type: "invocation", deployment: row.deployment?.id, run: row.run?.id, revision: row.revision, task: row.task }, ref)) {
           checkRecord(row, "invocation", "invocation");
