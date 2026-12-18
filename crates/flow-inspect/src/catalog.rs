@@ -70,6 +70,9 @@ pub enum PageKind {
     ReceiptLineage,
     ObservedIndex,
     ObservedDetail,
+    /// Workspace catalog task entities (R32-M5-02).
+    TaskIndex,
+    TaskDetail,
 }
 
 impl PageKind {
@@ -82,6 +85,8 @@ impl PageKind {
             Self::ReceiptLineage => ("receipt-lineage", "run"),
             Self::ObservedIndex => ("index", "observed"),
             Self::ObservedDetail => ("detail", "observed"),
+            Self::TaskIndex => ("index", "task"),
+            Self::TaskDetail => ("detail", "task"),
         }
     }
 }

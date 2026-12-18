@@ -290,6 +290,13 @@ def main(argv=None):
     export_capture.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_capture.add_argument("run", metavar="RUN", help="exact retained consumer run")
     export_capture.add_argument("--pins", metavar="PROFILE", required=True)
+    export_workspace = catalog_commands.add_parser(
+        "export-workspace",
+        help="publish every accepted run of up to eight native SQLite databases as one catalog",
+        allow_abbrev=False,
+    )
+    export_workspace.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
+    export_workspace.add_argument("dbs", metavar="DB", nargs="+", help="owner-private native SQLite database")
     check_sqlite = catalog_commands.add_parser(
         "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
     )
@@ -1599,6 +1606,13 @@ def main(argv=None):
             if options.attested_capture_pins is not None:
                 args.extend(("--attested-capture-pins", options.attested_capture_pins))
             request = args, None
+        elif options.command == "catalog" and options.operation == "export-workspace":
+            if len(options.dbs) > 8:
+                export_workspace.error("select at most eight native SQLite databases")
+            request = [
+                "__catalog_export_workspace_sqlite", os.path.abspath(options.directory),
+                *(os.path.abspath(db) for db in options.dbs),
+            ], None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [
                 "__catalog_check_sqlite",

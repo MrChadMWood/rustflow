@@ -71,6 +71,8 @@ mod receipt_lineage;
 mod reconciled_sensor;
 #[cfg(target_os = "linux")]
 mod retained_ancestry;
+#[cfg(target_os = "linux")]
+mod workspace;
 
 #[derive(Clone, Copy)]
 enum NativeBackend {
@@ -130,6 +132,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         && verb == "invocation-sqlite"
     {
         return invocation_detail::execute(keys);
+    }
+    #[cfg(target_os = "linux")]
+    if let [verb, destination, dbs @ ..] = args
+        && verb == "export-workspace-sqlite"
+    {
+        return workspace::export(Path::new(destination), dbs, false);
     }
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
@@ -271,6 +279,17 @@ pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error>
     )
     .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
     export_sqlite(db, Path::new(destination), run, rest, true)
+}
+
+/// Installed entry point: one multi-run workspace catalog from owner-private
+/// native SQLite sources.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn export_workspace_installed(args: &[OsString]) -> Result<Value, Error> {
+    let [destination, dbs @ ..] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    workspace::export(Path::new(destination), dbs, true)
 }
 
 fn export_sqlite(

@@ -2,6 +2,9 @@
 const FORMAT = "rustflow.static-catalog/1";
 const LIMIT = 65536;
 const KINDS = ["asset", "run", "observed"];
+const WORKSPACE_KINDS = [...KINDS, "task"];
+// Workspace lineage targets name their collection by ID prefix.
+export const workspaceKind = id => id.startsWith("task/") ? "task" : id.startsWith("run/") ? "run" : "asset";
 const generation = s => typeof s === "string" && s.length > 0 && s.length <= 48 && !/[^a-z0-9-]/.test(s);
 export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-zA-Z0-9_.:/-]/.test(s);
 const text = s => typeof s === "string" && s.trim().length > 0 && s.length <= 2048;
@@ -363,6 +366,8 @@ function rootSchema(v) {
     const fields = ["format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation"];
     if (v != null && Object.hasOwn(v, "packed_layout")) fields.push("packed_layout");
     if (v != null && Object.hasOwn(v, "postgres_archive_retention")) fields.push("postgres_archive_retention");
+    const workspace = v != null && Object.hasOwn(v, "workspace_sources");
+    if (workspace) fields.push("workspace_sources");
     check(shape(v, ...fields)
         && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
     const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
@@ -377,8 +382,26 @@ function rootSchema(v) {
         && nullable(text, c.archive_watermark) && nullable(text, c.observed_watermark));
     check(list(v.archives, 32, r => reference(r, gen, "manifests", Number.MAX_SAFE_INTEGER))
         && new Set(v.archives.map(r => r.path)).size === v.archives.length);
-    check(shape(i, ...KINDS));
-    for (const kind of KINDS) {
+    const kinds = workspace ? WORKSPACE_KINDS : KINDS;
+    check(shape(i, ...kinds));
+    if (workspace) {
+        // Several independent native sources, each pinned by its own read cut.
+        // Entity IDs are namespaced so equal stock run IDs cannot collide.
+        const source = s => shape(s, "incarnation", "read_cut", "captured_at", "runs", "receipts",
+            "materializations", "data_bindings") && entityId(s.incarnation) && hex(s.read_cut)
+            && uint(s.captured_at) && [s.runs, s.receipts, s.materializations].every(uint)
+            && ["mapped-window-sink", "materialization-dag", "ordinary-inputs", "not-retained"].includes(s.data_bindings);
+        const sources = v.workspace_sources;
+        check(v.mode === "export" && n.cut_kind === "selected-native-sha256" && n.incarnation === "multi-source"
+            && list(sources, 8, source) && sources.length > 0
+            && sources.every((s, k) => k === 0 || sources[k - 1].incarnation < s.incarnation)
+            && v.observation === null && v.archives.length === 0 && i.observed.length === 0
+            && i.run.every(p => p.first.startsWith("run/") && p.last.startsWith("run/"))
+            && i.task.every(p => p.first.startsWith("task/") && p.last.startsWith("task/"))
+            && i.asset.every(p => /^(asset|binding)\//.test(p.first) && /^(asset|binding)\//.test(p.last)),
+        "Invalid workspace catalog root");
+    }
+    for (const kind of kinds) {
         check(list(i[kind], 32, p => shape(p, "first", "last", "ref") && entityId(p.first) && entityId(p.last)
             && p.first <= p.last && reference(p.ref, gen, "pages", LIMIT)));
         check(i[kind].every((p, k, a) => k === 0 || a[k - 1].last < p.first), "Overlapping catalog ranges");
@@ -1060,6 +1083,37 @@ function receiptDirectory(run, root, isPage) {
             && run.attempts[i].status === `accepted success (task ${pin.task})`);
 }
 
+// Workspace details: attributed edges only between namespaced entities of
+// the same source. Supplied DATA edges stay "reported"; receipts "verified".
+function workspaceDetail(kind, v, root) {
+    const incarnation = id => id.split("/")[1];
+    const edge = (e, kinds, confidence) => e !== null && typeof e === "object"
+        && kinds.includes(e.kind) && e.confidence === confidence
+        && typeof e.target === "string" && e.target.startsWith("task/") && nativeKey(e.evidence_id ?? "")
+        && e.at === null;
+    const lineage = Array.isArray(v?.lineage) ? v.lineage : [];
+    if (kind === "task") {
+        const r = v?.receipt;
+        return shape(r, "workspace", "incarnation", "run", "revision", "task", "attempt", "epoch", "commit",
+            "outcome", "accepted", "run_entity", "data_bindings")
+            && r.workspace === root.native.workspace && v.id === `task/${r.incarnation}/${r.run}/${r.task}`
+            && r.run_entity === `run/${r.incarnation}/${r.run}` && v.label === r.task
+            && root.workspace_sources.some(s => s.incarnation === r.incarnation && s.data_bindings === r.data_bindings)
+            && [r.run, r.revision, r.task, r.attempt, r.commit].every(nativeKey) && digest(r.outcome)
+            && nonnegativeI64(r.epoch) && ["accepted success", "accepted failure"].includes(r.accepted)
+            && lineage.every(e => edge(e, ["supplied"], "reported") && incarnation(e.target) === r.incarnation
+                && e.target !== v.id && /^DATA input [a-zA-Z0-9_.:-]+$/.test(e.source) && e.mapping === null);
+    }
+    if (kind === "run") return typeof v?.id === "string" && v.id.startsWith("run/")
+        && lineage.every(e => edge(e, ["execution"], "verified") && e.mapping === null
+            && e.target.startsWith(`task/${v.id.slice(4)}/`));
+    if (kind === "asset") return typeof v?.id === "string" && /^(asset|binding)\//.test(v.id)
+        && Array.isArray(v.partitions) && v.partitions.length === lineage.length
+        && lineage.every((e, k) => edge(e, ["execution"], "verified")
+            && e.mapping === `partition ${v.partitions[k]?.key} <- producer task output`);
+    return false;
+}
+
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
@@ -1070,7 +1124,8 @@ function catalogAt(root, base) {
     const gen = root.generation;
     const isPage = r => reference(r, gen, "pages", LIMIT);
     const page = async (ref, type, kind) => {
-        check(KINDS.includes(kind) && isPage(ref), "Invalid catalog page reference");
+        check((root.workspace_sources ? WORKSPACE_KINDS : KINDS).includes(kind) && isPage(ref),
+            "Invalid catalog page reference");
         const envelope = await readJson(new URL(ref.path, base), ref);
         check(shape(envelope, "format", "generation", "type", "kind", "data") && envelope.format === FORMAT
             && envelope.generation === gen && envelope.type === type && envelope.kind === kind,
@@ -1165,7 +1220,8 @@ function catalogAt(root, base) {
             const hasAttestedCapture = runField("attested_capture");
             const hasSuppliedInputs = kind === "asset" && v !== null && typeof v === "object"
                 && Object.hasOwn(v, "supplied_inputs");
-            const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
+            const fields = ["id", "label", "source_url", kind === "run" || kind === "task" ? "attempts" : "partitions", "status", "lineage"];
+            if (kind === "task") fields.push("receipt");
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
             if (hasCaptureWindow) fields.push("capture_window");
@@ -1187,7 +1243,8 @@ function catalogAt(root, base) {
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
-            check(kind === "run" ? nullable(a => list(a, 64, attempt), v.attempts)
+            if (root.workspace_sources) check(workspaceDetail(kind, v, root), "Invalid workspace catalog detail");
+            check(kind === "run" || kind === "task" ? nullable(a => list(a, 64, attempt), v.attempts)
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
             if (hasTransform) {

@@ -1,4 +1,4 @@
-import {entityId, openCatalog} from "./source.js";
+import {entityId, openCatalog, workspaceKind} from "./source.js";
 
 const el = id => document.getElementById(id);
 const add = (parent, tag, text) => {
@@ -759,6 +759,13 @@ async function start() {
         }
         el("observed-option").hidden = el("observed-option").disabled = false;
     }
+    if (root.workspace_sources) {
+        for (const s of root.workspace_sources) {
+            field(summary, "Native source (independent read cut)",
+                `${s.incarnation} / ${s.read_cut} — ${s.runs} runs, ${s.receipts} accepted receipts, ${s.materializations} materializations; DATA bindings: ${s.data_bindings}`);
+        }
+        el("task-option").hidden = el("task-option").disabled = false;
+    }
     for (const ref of root.archives) add(el("manifests"), "li", `${ref.path} — sha256:${ref.sha256} — ${ref.size} bytes`);
     if (!root.archives.length) add(el("manifests"), "li", "No manifest references pinned.");
 
@@ -830,6 +837,19 @@ async function start() {
             if (p.source_schema !== undefined) field(info, "Source schema digest", p.source_schema);
             field(info, "Checks", p.checks === null ? null : p.checks.join("; ") || "None reported");
         });
+        else if (kind === "task") {
+            const r = v.receipt;
+            add(detail, "h3", "Accepted task receipt");
+            const pins = add(detail, "dl", "");
+            field(pins, "Run", `${r.run} @ ${r.incarnation}`);
+            field(pins, "Revision", r.revision);
+            field(pins, "Attempt", `${r.attempt} (epoch ${r.epoch})`);
+            field(pins, "Commit", r.commit);
+            field(pins, "Outcome digest", r.outcome);
+            field(pins, "Accepted", r.accepted);
+            field(pins, "DATA bindings retained by", r.data_bindings);
+            list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
+        }
         else if (kind === "run") {
             if (v.packed_history) list(detail, "Verified packed outcomes", v.packed_history, (li, group) => {
                 add(li, "strong", group.batch_id);
@@ -882,7 +902,8 @@ async function start() {
             });
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
-        list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
+        list(detail, root.workspace_sources && kind === "run" ? "Accepted task receipts in this run"
+            : "Upstream lineage evidence", v.lineage, (li, e) => {
             const fields = add(li, "dl", "");
             field(fields, "Target", e.target);
             field(fields, "Evidence kind", e.kind);
@@ -891,7 +912,8 @@ async function start() {
             field(fields, "Time", e.at);
             field(fields, "Confidence", e.confidence);
             field(fields, "Partition mapping", e.mapping);
-            const upstreamKind = kind === "observed" ? "observed" : "asset";
+            const upstreamKind = kind === "observed" ? "observed"
+                : root.workspace_sources && e.target !== null ? workspaceKind(e.target) : "asset";
             if (e.target === null) add(li, "p", "Target identity is unknown.");
             else if (rangeFor(upstreamKind, e.target) < 0) add(li, "p", "Target not in snapshot index.");
             else if (trail.some(entry => entry.kind === upstreamKind && entry.id === e.target)) add(li, "p", "Already on this lineage path.");
