@@ -3155,6 +3155,9 @@ def _report(
             or (running and not tasks)
         ):
             raise ValueError
+        # Passive PostgreSQL reads learn the run's object storage from the
+        # report itself; every object of one report uses the same storage.
+        object_backends = set()
         child_ids = set()
         if "keyed_children" in fields:
             from ._local_keyed import check_report
@@ -3234,9 +3237,16 @@ def _report(
                     raise ValueError
                 # Configured PostgreSQL object reports (with a placement
                 # revision) may carry trusted pickle or custom codecs.
+                s3 = s3_objects
+                if s3 is None:
+                    s3 = (type(obj) is dict and type(obj.get("artifact")) is dict
+                          and obj["artifact"].get("backend") == "s3")
+                    object_backends.add(s3)
+                    if len(object_backends) != 1:
+                        raise ValueError
                 codec = _check_object_reference(
                     obj, json_only=json_objects_only and "placement_revision" not in fields,
-                    s3=s3_objects,
+                    s3=s3,
                 )
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
@@ -3417,6 +3427,8 @@ def inspect(db=None, *, postgres=False):
         json_objects_only=postgres,
         allow_named=True,
         allow_keyed=not postgres,
+        # A configured PostgreSQL run may retain versioned S3 references.
+        s3_objects=None if postgres else False,
     )
 
 

@@ -1,4 +1,9 @@
-"""Verify live and retained launch diagnostics and relocated SQLite resume."""
+"""Verify live and retained launch diagnostics and relocated SQLite resume.
+
+`--lifecycle` extends the same relocated-install journey with variable-duration
+tasks, Python objects, a long task beyond the fixed lease, distinct budgets and
+the largest accepted graph (see ordinary_environment_lifecycle.py).
+"""
 
 import argparse
 import json
@@ -314,6 +319,8 @@ def check_journey(root, wheel):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--lifecycle", action="store_true",
+                        help="run the variable-duration, object, budget and graph-size journey")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -325,11 +332,24 @@ def main():
         with tempfile.TemporaryDirectory(prefix="rf-environment-") as temp:
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            check_journey(root, wheel)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+            if args.lifecycle:
+                from ordinary_environment_lifecycle import run
+
+                versions, measured = run(root, wheel)
+            else:
+                check_journey(root, wheel)
+    except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
         print(f"FAIL installed environment: {error}", file=sys.stderr)
         return 1
 
+    if args.lifecycle:
+        print("measured: " + json.dumps(measured, sort_keys=True), flush=True)
+        print("tested versions (this run only): " + json.dumps(versions, sort_keys=True)
+              + "; one host, local SQLite, separate venvs at different paths", flush=True)
+        print("support direction (not a test result): CPython 3.13+ and PostgreSQL 16+",
+              flush=True)
+        print(f"PASS installed environment lifecycle: {wheel}")
+        return 0
     print(f"PASS installed environment: {wheel}")
     return 0
 

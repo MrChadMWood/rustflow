@@ -358,9 +358,16 @@ object, one `decoder:<codec>-v<version>` per decoded object input, and
 `project:<origin digest>` for each custom codec module the task encodes or
 decodes, using the verified installed-wheel origin pin. Authored `requires`
 and profile `capabilities` cannot use these namespaces. Local slots share the
-verified runtime, so a profile provides every derived label unless its
+verified artifact access, so a profile provides every derived label unless its
 `object_access` list withholds some; it cannot add a label the graph does not
-require (`crates/flow-cli/src/bin/local_preview/placement.rs`). The denial rolls back the
+require (`crates/flow-cli/src/bin/local_preview/placement.rs`). The project
+label is measured: the launcher's bounded runtime probe of each online slot
+also pins every graph custom codec module in that slot's interpreter without
+importing it, and a slot whose environment holds a different codec package
+version (or none) does not provide `project:<origin digest>`. Its custom codec
+work is denied with `MissingCapability` before dispatch instead of failing the
+pinned load after a claim (`placement/runtime_probe.rs`). Offline profiles are
+measured when a later command brings them online. The denial rolls back the
 whole claim transaction: the invocation stays ready at epoch zero with no
 attempt, lease or dispatch, and repeating the denied claim changes nothing.
 The same worker can still claim its compatible work, and a compatible worker

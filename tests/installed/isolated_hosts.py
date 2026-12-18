@@ -30,8 +30,17 @@ SIGSTOP/SIGCONT every process of a host. Processes started with
 LD_PRELOAD shim built for this run; ``set_clock`` shifts them for that host
 only (it does not change any real clock).
 
-Nothing outside the lab changes except the disposable PostgreSQL container,
-which uses the existing ``postgres_preview.Journey`` socket-only fixture.
+Optional S3 service: ``s3_bridge`` runs *before* ``reexec_in_lab`` in the
+real network namespace and relays a private Unix socket to one loopback TCP
+port, where a disposable MinIO container is published later from inside the
+lab. The bridge dies with the lab (parent-death signal). ``Lab.s3_host`` then
+starts an S3 host that relays TCP 9000 on its declared address to that socket,
+so worker hosts reach the bucket only through the declared S3 endpoint, as
+they reach the database only through the declared database endpoint.
+
+Nothing outside the lab changes except the disposable PostgreSQL (and, when
+used, MinIO) containers; PostgreSQL uses the existing ``postgres_preview.Journey``
+socket-only fixture.
 """
 
 import json
@@ -55,6 +64,10 @@ CHECKOUT = Path(__file__).resolve().parents[2]
 SUBNET = "10.77.0"
 DB_ADDRESS = f"{SUBNET}.10"
 PORT = 5432
+S3_ADDRESS = f"{SUBNET}.11"
+S3_PORT = 9000
+S3_ENDPOINT = f"http://{S3_ADDRESS}:{S3_PORT}"
+S3_SOCKET = "s3.sock"
 UNSHARE_LAB = (
     "unshare", "--user", "--map-root-user", "--net", "--mount", "--propagation", "private",
     "--pid", "--fork", "--kill-child", "--mount-proc",
@@ -145,6 +158,40 @@ def reexec_in_lab():
                                 os.path.abspath(sys.argv[0]), *sys.argv[1:]], env)
 
 
+def s3_bridge(directory):
+    """Before entering the lab: relay ``directory/s3.sock`` to a reserved loopback port.
+
+    Returns the port to publish MinIO on from inside the lab. The relay
+    connects per accepted connection, so MinIO may start later. It receives
+    SIGKILL when this process (which becomes the lab's ``unshare``) exits.
+    """
+    require(not in_lab(), "start the S3 bridge before entering the lab")
+    require(shutil.which("socat") is not None, "socat is required")
+    import ctypes
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    directory = Path(directory)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def die_with_parent():
+        libc.prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+
+    subprocess.Popen(
+        ["socat", f"UNIX-LISTEN:{directory / S3_SOCKET},fork,mode=0600,unlink-early",
+         f"TCP:127.0.0.1:{port},connect-timeout=3,nodelay"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        preexec_fn=die_with_parent, env={"PATH": os.defpath},
+    )
+    until = monotonic() + 10
+    while not (directory / S3_SOCKET).exists():
+        require(monotonic() < until, "S3 bridge did not start")
+        sleep(0.02)
+    return port
+
+
 def run(args, **kwargs):
     kwargs.setdefault("check", True)
     kwargs.setdefault("capture_output", True)
@@ -219,6 +266,11 @@ def host_init(name, own, hide, relay, own_root=False):
             "socat", f"TCP-LISTEN:{PORT},bind={DB_ADDRESS},fork,reuseaddr,nodelay",
             "UNIX-CONNECT:/run/host/.s.PGSQL.5432",
         ]
+    elif relay == "s3":
+        args = [
+            "socat", f"TCP-LISTEN:{S3_PORT},bind={S3_ADDRESS},fork,reuseaddr,nodelay",
+            f"UNIX-CONNECT:/run/host/{S3_SOCKET}",
+        ]
     else:
         os.makedirs("/run/host/pg", 0o700, exist_ok=True)
         args = [
@@ -227,11 +279,11 @@ def host_init(name, own, hide, relay, own_root=False):
         ]
     relay_proc = subprocess.Popen(args, stdin=subprocess.DEVNULL)
     until = monotonic() + 10
-    probe = f"/run/host/pg/.s.PGSQL.{PORT}" if relay != "db" else None
+    probe = f"/run/host/pg/.s.PGSQL.{PORT}" if relay not in ("db", "s3") else None
     while probe and not os.path.exists(probe):
         require(relay_proc.poll() is None and monotonic() < until, "host relay did not start")
         sleep(0.02)
-    if relay == "db":
+    if relay in ("db", "s3"):
         sleep(0.2)
         require(relay_proc.poll() is None, "database relay did not start")
     print("ready", flush=True)
@@ -250,6 +302,9 @@ class Host:
         if relay == "db":
             # The database host's only private file view is the socket directory.
             self.dir = lab.socket_dir
+        elif relay == "s3":
+            # Likewise the S3 host sees only the bridge socket directory.
+            self.dir = lab.s3_dir
         else:
             self.dir = lab.root / "hosts" / name
             self.dir.mkdir(parents=True, mode=0o700)
@@ -269,8 +324,8 @@ class Host:
         run(["ip", "link", "add", self.port, "type", "veth", "peer", "name", "eth0",
              "netns", f"/proc/{self.pid}/ns/net"])
         run(["ip", "link", "set", self.port, "master", "br0", "up"])
-        if relay != "db":
-            # Workers cannot reach each other, only the non-isolated DB port.
+        if relay == "worker":
+            # Workers cannot reach each other, only the non-isolated service ports.
             run(["bridge", "link", "set", "dev", self.port, "isolated", "on"])
         self.nsenter(["sh", "-ec",
                       f"ip link set lo up; ip addr add {address}/24 dev eth0; ip link set eth0 up"],
@@ -421,6 +476,7 @@ class Lab:
         self.root = Path(root)
         self.hosts = {}
         self.socket_dir = None
+        self.s3_dir = None
         self.shim = None
         run(["ip", "link", "set", "lo", "up"])
         run(["ip", "link", "add", "br0", "type", "bridge"])
@@ -429,6 +485,13 @@ class Lab:
     def database_host(self, socket_dir):
         self.socket_dir = Path(socket_dir)
         host = Host(self, "db-host", DB_ADDRESS, "db")
+        self.hosts[host.name] = host
+        return host
+
+    def s3_host(self, bridge_dir):
+        """Serve the pre-lab S3 bridge (see ``s3_bridge``) at ``S3_ENDPOINT``."""
+        self.s3_dir = Path(bridge_dir)
+        host = Host(self, "s3-host", S3_ADDRESS, "s3")
         self.hosts[host.name] = host
         return host
 
@@ -489,7 +552,7 @@ print(json.dumps({
     "own_files": sorted(os.listdir("/run/host")),
 }))
 """
-        workers = [h for h in self.hosts.values() if h.name != "db-host"]
+        workers = [h for h in self.hosts.values() if h.name not in ("db-host", "s3-host")]
         report = {"lab": {"ns": {k: os.readlink(f"/proc/self/ns/{k}") for k in ("net", "mnt", "pid", "user")}}}
         for host in workers:
             peers = [p.address for p in workers if p is not host]
