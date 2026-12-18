@@ -368,7 +368,9 @@ def task(
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
     Omit it for no deadline. Deadlines are supported for unconfigured scalar
-    SQLite and dedicated PostgreSQL run or resume, and no task in the plan may
+    SQLite and dedicated PostgreSQL run or resume, and for a fresh
+    unconfigured managed-object plan with a private artifact root (no retry,
+    ``max_attempts``, placement or object store); no task in the plan may
     declare assets or ``all_done``. PostgreSQL does not allow a deadline and
     classified retry on the same task. On SQLite, a retry retains its original
     eligibility and cannot run at or after the deadline. Work that expires
@@ -1142,12 +1144,13 @@ def _plan(
             raise ValueError("deferral requires one scalar root or one supported custom object consumer")
     if _has_objects(tasks.values()) and (
         has_asset_declaration
-        or any(
-            not options.keys().isdisjoint(("trigger_rule", "deadline_at_ms", "subsettable"))
-            for options in tasks.values()
-        )
+        or any("subsettable" in options for options in tasks.values())
     ):
-        raise ValueError("output_codec cannot share a plan with assets, all_done or deadlines")
+        raise ValueError("output_codec cannot share a plan with asset declarations")
+    if _has_objects(tasks.values()) and any(
+        options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
+    ):
+        raise ValueError("output_codec plans support only the all_done trigger rule")
     if has_asset_declaration and any(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
@@ -2310,14 +2313,24 @@ def _execution_request(
             and repair_source is None and placement is None)
     ):
         _reject_once(plan["tasks"])
+    # A fresh unconfigured managed-object graph on either local backend can
+    # add control-only all_done joins or absolute cutoffs (not both).
+    scheduled_objects = (
+        objects and not named and placement is None and not object_store
+        and command in ("run", "resume") and (unconfigured_object_sqlite or object_postgres)
+    )
+    if scheduled_objects and max_attempts is not None and any(
+        "deadline_at_ms" in entry or "trigger_rule" in entry for entry in plan["tasks"]
+    ):
+        raise ValueError("max_attempts does not support all_done or deadline_at_ms")
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
             plan["tasks"],
             extended_retry=(placed_objects and not object_postgres) or unconfigured_scalar_postgres,
-            scalar_postgres=unconfigured_scalar_postgres,
+            scalar_postgres=unconfigured_scalar_postgres or scheduled_objects,
             allow_all_done=(
-                unconfigured_scalar_postgres
-                and yaml is None
+                (unconfigured_scalar_postgres or scheduled_objects)
+                and (yaml is None or scheduled_objects)
                 and not any(entry.get("assets") for entry in plan["tasks"])
             ),
         )
@@ -3313,7 +3326,8 @@ def run(
     the same compatible Python and installed packages on SQLite run/resume.
     Installed custom codecs require SQLite or configured placement.
     Unconfigured PostgreSQL managed objects use built-in JSON v1.
-    ``deadline_at_ms`` requires unconfigured scalar execution.
+    ``deadline_at_ms`` and ``all_done`` (not both) require unconfigured
+    execution without retry; object plans cannot declare assets.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful

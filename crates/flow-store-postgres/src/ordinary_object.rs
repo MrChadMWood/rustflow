@@ -4,7 +4,7 @@ use super::*;
 use flow_model::{
     identity::blob_digest,
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
-    preview_submission::{PreviewSubmission, validate_preview_plan},
+    preview_submission::{PreviewSubmission, TerminalRules, validate_preview_plan},
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::OrdinaryInputBindings;
@@ -110,9 +110,88 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(), Error> {
-        let plan =
-            ObjectPlanPins::local_json(&self.deployment, tasks, objects, self.object_storage)?;
+        self.submit_local_object_schedule(tasks, objects, inputs, &NO_RULES, &NO_DEADLINES)
+    }
+
+    /// Install a fresh unconfigured runner-managed object graph with optional
+    /// immutable absolute Unix-ms cutoffs. A cutoff bounds admission, the
+    /// claim lease and acceptance, including managed staging; it does not
+    /// prove a dispatched body stopped. Graphs with control-only `all_done`
+    /// joins are installed by `initialize_local_object_schedule`.
+    #[doc(hidden)]
+    pub fn submit_local_object_schedule(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<(), Error> {
+        // Terminal rules are pinned only with the original incarnation: a
+        // join graph must use `initialize_local_object_schedule`.
+        validate(rules.is_empty())?;
+        let plan = ObjectPlanPins::scheduled(
+            &self.deployment,
+            tasks,
+            objects,
+            self.object_storage,
+            rules,
+            deadlines,
+        )?;
         self.command(|tx| submit_local_json_in(tx, plan, inputs))
+    }
+
+    /// Initialize a fresh dedicated preview and install a scheduled
+    /// runner-managed object graph in the same transaction. Terminal rules
+    /// can only be pinned while the original incarnation is created, so a
+    /// graph with `all_done` joins must use this bootstrap. A join receives
+    /// no result data and settles on each parent's accepted object or scalar
+    /// success or definitive scalar or object stage failure.
+    #[cfg(feature = "unix-control")]
+    #[doc(hidden)]
+    pub fn initialize_local_object_schedule(
+        mut client: Client,
+        storage: ManagedObjectStorage,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<Self, Error> {
+        let mut tx = transaction(&mut client)?;
+        let deployment = local_preview::initialize_preview(&mut tx, None)?;
+        let plan =
+            ObjectPlanPins::scheduled(&deployment, tasks, objects, storage, rules, deadlines)?;
+        submit_local_json_in(&mut tx, plan, inputs)?;
+        tx.commit()?;
+        Ok(Self {
+            client: RefCell::new(client),
+            deployment,
+            object_storage: storage,
+            report: Default::default(),
+        })
+    }
+
+    /// Verify the exact scheduled graph, with its retained rules and cutoffs,
+    /// and return the same read-only cut for input preflight.
+    #[doc(hidden)]
+    pub fn verify_local_object_schedule(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        let pins = ObjectPlanPins::scheduled(
+            &self.deployment,
+            tasks,
+            objects,
+            self.object_storage,
+            rules,
+            deadlines,
+        )?;
+        self.inspect_preview(|tx| pins.verify_retained_with_inputs(tx, inputs))
     }
 
     /// Verify the exact tagged local JSON graph on an active deployment and
@@ -220,12 +299,44 @@ pub(super) struct ObjectPlanPins<'a, 'plan> {
     deployment: &'a Deployment,
     tasks: &'a [PreviewSubmission<'plan>],
     deadlines: &'a BTreeMap<String, i64>,
+    rules: &'a TerminalRules,
     digest: String,
     bytes: Vec<u8>,
     storage: Storage,
 }
 
+static NO_RULES: TerminalRules = TerminalRules::new();
+
 impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
+    /// A fresh unconfigured runner-managed graph with optional joins or cutoffs.
+    pub(super) fn scheduled(
+        deployment: &'a Deployment,
+        tasks: &'a [PreviewSubmission<'plan>],
+        objects: &ObjectPlan,
+        storage: ManagedObjectStorage,
+        rules: &'a TerminalRules,
+        deadlines: &'a BTreeMap<String, i64>,
+    ) -> Result<Self, Error> {
+        let mut pins = Self::validate_for(
+            deployment,
+            tasks,
+            objects,
+            deadlines,
+            storage.into(),
+            PlanRoute::Ordinary,
+        )?;
+        validate(rules.is_empty() || deadlines.is_empty())?;
+        if !rules.is_empty() {
+            #[cfg(all(unix, feature = "unix-control"))]
+            local_preview::validate_control_plan(tasks, rules)?;
+            #[cfg(not(all(unix, feature = "unix-control")))]
+            return Err(Rejection::Invalid.into());
+            validate(rules.values().all(|rule| !rule.is_hook()))?;
+        }
+        pins.rules = rules;
+        Ok(pins)
+    }
+
     pub(super) fn local_json(
         deployment: &'a Deployment,
         tasks: &'a [PreviewSubmission<'plan>],
@@ -325,6 +436,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             deployment,
             tasks,
             deadlines,
+            rules: &NO_RULES,
             digest,
             bytes,
             storage,
@@ -353,7 +465,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         self.verify_retained_with_inputs(tx, None)
     }
 
-    fn verify_retained_with_inputs(
+    pub(super) fn verify_retained_with_inputs(
         &self,
         tx: &mut impl TransactionSql,
         inputs: Option<&OrdinaryInputBindings>,
@@ -367,7 +479,12 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         }
         let snapshot =
             local_preview::read_tasks_with_objects(tx, self.deployment, None, Some(&plan))?;
-        if snapshot.len() != self.tasks.len() {
+        if snapshot.len() != self.tasks.len()
+            || !snapshot
+                .iter()
+                .filter_map(|task| task.terminal_rule.map(|rule| (&task.name, rule)))
+                .eq(self.rules.iter().map(|(name, &rule)| (name, rule)))
+        {
             return Err(Rejection::Conflict.into());
         }
         for task in self.tasks {
@@ -389,7 +506,8 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         {
             return Err(Rejection::Conflict.into());
         }
-        self.insert(tx, &BTreeMap::new())
+        self.insert(tx, &BTreeMap::new())?;
+        local_preview::insert_terminal_rules(tx, &self.tasks[0].invocation.id.revision, self.rules)
     }
 
     pub(super) fn insert(
@@ -429,9 +547,11 @@ fn validate_request(
     // (shared or owned) or not, also accepts trusted pickle and packaged
     // custom codecs: the exact codec pins and the trusted runner's origin
     // pins are verified with the same local CAS acceptance on either route.
+    // Runner-managed cutoffs belong to the fresh unconfigured route only.
     validate(
         storage == Storage::SharedS3
-            || (deadlines.is_empty() && (route != PlanRoute::Linked || local_codecs(objects))),
+            || ((deadlines.is_empty() || route == PlanRoute::Ordinary)
+                && (route != PlanRoute::Linked || local_codecs(objects))),
     )?;
     // Linked revisions read the original local CAS; configured S3 graphs
     // support fresh run, exact resume and placement, not linked execution.
@@ -696,7 +816,9 @@ impl RetainedPlan {
                 locked.retry.is_some(),
                 locked.epoch,
             )
-            || (self.runner_managed() && locked.deadline_at_ms.is_some())
+            || (self.runner_managed()
+                && locked.deadline_at_ms.is_some()
+                && locked.placement.is_some())
             || locked.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !write_scope::matches_declaration(tx, &pins.id, None)?
         {

@@ -224,9 +224,14 @@ repeat a task body that raises `RetryTask`. Exact resume preserves the retry
 budget, eligibility time, and codec pins. Stage failures are not retryable,
 and an unknown worker outcome does not permit another attempt.
 
-Managed object plans do not support generic inactive restore,
-asset/materialization declarations,
-`all_done`, or deadlines. The [PostgreSQL preview](postgres-preview.md) separately supports
+Managed object plans do not support generic inactive restore or
+asset/materialization declarations (`assets=` on an object plan is refused
+before any state). A fresh unconfigured `flow run` with a private artifact
+root, on SQLite or dedicated-socket PostgreSQL, can combine object-passing
+tasks with [`all_done` control joins](#run-a-control-join-after-a-known-failure)
+or with `deadline_at_ms` cutoffs, but not both in one plan, and without retry
+or `max_attempts`. Placement, object stores, linked rerun or resume and named
+outputs keep refusing joins and cutoffs on object plans. The [PostgreSQL preview](postgres-preview.md) separately supports
 built-in JSON with local artifact storage on `run` and `resume`, without retry.
 Unconfigured built-in JSON plans without retry can use
 [linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql).
@@ -291,8 +296,8 @@ nested expansion are outside this route.
 ### Run a control join after a known failure
 
 `after` normally requires successful completion. For a control-only join in an
-unconfigured scalar Python DAG on SQLite or dedicated-socket PostgreSQL, opt
-in to `all_done`:
+unconfigured scalar Python DAG, or a fresh unconfigured managed-object DAG, on
+SQLite or dedicated-socket PostgreSQL, opt in to `all_done`:
 
 ```python
 @task(after=["extract", "validate"], trigger_rule="all_done")
@@ -309,7 +314,10 @@ resume preserves the rule and accepted receipts.
 The join itself cannot declare inputs, retries, or assets. The preview refuses
 other trigger rules and does not combine `all_done` with artifact mode,
 configured placement, materialization, linked rerun or resume, or deadlines
-anywhere in the plan. PostgreSQL also excludes asset declarations and passive
+anywhere in the plan. In a managed-object plan a parent's accepted object or a
+definitive body or object stage failure (input read, decode, encode, output
+write, size limit) settles it; the join may itself declare `output_codec` and
+its dependants read its object normally. PostgreSQL also excludes asset declarations and passive
 restore of these graphs. The same rule is available in
 [ordinary scalar YAML on SQLite](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
 

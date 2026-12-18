@@ -176,13 +176,34 @@ class ObjectTests(unittest.TestCase):
             ):
                 with self.assertRaises(ValueError):
                     call()
-            for option in (
-                "assets=[]", "assets=['ns:a']",
-                "after=['root'], trigger_rule='all_done'", "deadline_at_ms=1",
-            ):
+            for option in ("assets=[]", "assets=['ns:a']"):
                 self.source.write_text(_SOURCE.replace("@task\ndef scalar", f"@task({option})\ndef scalar"))
                 with self.subTest(option=option), self.assertRaisesRegex(ValueError, "cannot share"):
                     local.run(self.source, self.db, artifact_root=self.root)
+            self.source.write_text(_SOURCE.replace(
+                "@task\ndef scalar", "@task(after=['root'], trigger_rule='on_failure')\ndef scalar",
+            ))
+            with self.assertRaisesRegex(ValueError, "only the all_done trigger rule"):
+                local.run(self.source, self.db, artifact_root=self.root)
+            # A fresh unconfigured graph pins all_done joins or cutoffs; other
+            # object routes keep refusing them before any native state.
+            for option in ("after=['root'], trigger_rule='all_done'", "deadline_at_ms=1"):
+                self.source.write_text(_SOURCE.replace("@task\ndef scalar", f"@task({option})\ndef scalar"))
+                for launch in (
+                    lambda: local.run(self.source, self.db, artifact_root=self.root),
+                    lambda: local.resume(self.source, self.db, artifact_root=self.root),
+                    lambda: local.run(self.source, postgres=True, artifact_root=self.root),
+                ):
+                    with self.subTest(option=option), self.assertRaises(AssertionError):
+                        launch()
+                for refused in (
+                    lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1),
+                    lambda: local.run(self.source, self.db, artifact_root=self.root,
+                                      placement={"profiles": {"local": {}}}),
+                    lambda: local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root),
+                ):
+                    with self.subTest(option=option), self.assertRaises(ValueError):
+                        refused()
             self.source.write_text(_SOURCE.replace('output_codec="json"', 'output_codec="pickle"'))
             for launch in (local.run, local.resume):
                 # Unconfigured PostgreSQL passes the SDK scope gate for pickle, as SQLite does.

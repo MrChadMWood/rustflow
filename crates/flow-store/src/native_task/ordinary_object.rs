@@ -1,11 +1,12 @@
 //! Immutable SQLite pins for the ordinary object-return preview.
 
-use super::{local_preview, preview_retry::verify_pins, *};
+use super::{local_preview, *};
 use flow_model::{
     ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan},
-    preview_submission::{PreviewSubmission, validate_preview_plan},
+    preview_submission::{PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan},
     result_bundle::ResultBundle,
 };
+use std::collections::BTreeMap;
 
 const MAX_PLAN_BYTES: usize = 65_536;
 
@@ -46,7 +47,36 @@ impl SqliteTaskStore {
         environment: Option<&local_preview::PreviewEnvironment>,
         inputs: Option<&local_preview::OrdinaryInputBindings>,
     ) -> Result<()> {
+        self.submit_local_object_schedule(
+            tasks,
+            objects,
+            environment,
+            inputs,
+            &TerminalRules::new(),
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Install a fresh unconfigured object graph with optional control-only
+    /// `all_done` joins or absolute Unix-ms task cutoffs, in the same
+    /// transaction as its descriptor map. A join receives no result data and
+    /// settles on each parent's accepted object or scalar success or its
+    /// definitive (scalar or object stage) failure. A cutoff bounds admission
+    /// and acceptance, including managed staging; it is not a lease, exchange
+    /// or staging budget. As on the scalar route, one plan does not combine
+    /// joins with cutoffs.
+    #[doc(hidden)]
+    pub fn submit_local_object_schedule(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        environment: Option<&local_preview::PreviewEnvironment>,
+        inputs: Option<&local_preview::OrdinaryInputBindings>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<()> {
         let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        validate_schedule(tasks, rules, deadlines)?;
         self.write(|tx, deployment| {
             local_preview::require_fresh(tx)?;
             for task in tasks {
@@ -60,6 +90,22 @@ impl SqliteTaskStore {
                 )?(tx, deployment)?;
             }
             insert(tx, &tasks[0].invocation.id.revision, &digest, &bytes)?;
+            let revision = &tasks[0].invocation.id.revision;
+            for (task, rule) in rules {
+                tx.execute(
+                    "INSERT INTO preview_all_done (run, revision, task, rule) VALUES (?1, ?2, ?3, ?4)",
+                    params![local_preview::RUN, revision, task, *rule as i32],
+                )?;
+            }
+            for (task, deadline) in deadlines {
+                if tx.execute(
+                    "UPDATE invocation SET deadline_at_ms = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
+                    params![local_preview::RUN, revision, task, deadline],
+                )? != 1
+                {
+                    return Err(CommandError::Format);
+                }
+            }
             if let Some(environment) = environment {
                 environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
             }
@@ -85,7 +131,28 @@ impl SqliteTaskStore {
         objects: &ObjectPlan,
         inputs: Option<&local_preview::OrdinaryInputBindings>,
     ) -> Result<()> {
+        self.verify_local_object_schedule(
+            tasks,
+            objects,
+            inputs,
+            &TerminalRules::new(),
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Verify the retained graph, descriptor map, join rules and exact cutoff
+    /// presence and values in one snapshot. Omitting a retained pin conflicts.
+    #[doc(hidden)]
+    pub fn verify_local_object_schedule(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        inputs: Option<&local_preview::OrdinaryInputBindings>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<()> {
         let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        validate_schedule(tasks, rules, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         if super::keyed_children::present(&tx)? {
@@ -96,15 +163,59 @@ impl SqliteTaskStore {
         if !retained.matches_pins(&tasks[0].invocation.id.revision, &digest, &bytes)
             || read.tasks.len() != tasks.len()
             || read.inputs.as_ref() != inputs
+            || !read
+                .tasks
+                .iter()
+                .filter_map(|task| task.terminal_rule.map(|rule| (&task.name, rule)))
+                .eq(rules.iter().map(|(name, &rule)| (name, rule)))
         {
             return Err(Rejection::Conflict.into());
         }
         for task in tasks {
-            verify_pins(&tx, task.invocation, task.predecessors, task.retry, None)?;
+            let name = &task.invocation.id.task;
+            preview_retry::verify_scheduled_pins(
+                &tx,
+                task.invocation,
+                task.predecessors,
+                task.retry,
+                rules.contains_key(name),
+                deadlines.get(name).copied(),
+            )?;
         }
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Joins are control-only `all_done` tasks with at least one parent, no
+/// retry and no bound inputs; cutoffs name existing hold-policy tasks. The
+/// combined plan keeps the scalar route's exclusion of joins with cutoffs.
+fn validate_schedule(
+    tasks: &[PreviewSubmission<'_>],
+    rules: &TerminalRules,
+    deadlines: &BTreeMap<String, i64>,
+) -> Result<()> {
+    let empty = local_preview::input_bindings_digest(&BTreeMap::new())?;
+    require(
+        rules.len() <= tasks.len()
+            && (rules.is_empty() || deadlines.is_empty())
+            && deadlines.len() <= tasks.len(),
+    )?;
+    require(rules.iter().all(|(join, rule)| {
+        *rule == TerminalRule::AllDone
+            && tasks.iter().any(|task| {
+                task.invocation.id.task == *join
+                    && !task.predecessors.is_empty()
+                    && task.invocation.inputs == empty
+                    && task.retry.is_none()
+            })
+    }))?;
+    require(deadlines.iter().all(|(key, deadline)| {
+        *deadline > 0
+            && tasks.iter().any(|task| {
+                task.invocation.id.task == *key && task.invocation.loss_policy == LossPolicy::Hold
+            })
+    }))
 }
 
 pub(super) fn insert(tx: &Connection, revision: &str, digest: &str, bytes: &[u8]) -> Result<()> {
@@ -263,8 +374,10 @@ impl RetainedPlan {
                 !self.supports_placement() || installed.graph_revision != self.revision
             })
             || (self.linked && stored.retry.is_some())
-            || stored.all_done
-            || stored.deadline_at_ms.is_some()
+            // Joins and cutoffs belong to the fresh unconfigured graph only.
+            || ((stored.all_done || stored.deadline_at_ms.is_some())
+                && (self.linked || stored.placement.is_some()))
+            || stored.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !preview_retry::ordinary_route(conn, id)?
         {
             return Err(CommandError::Format);

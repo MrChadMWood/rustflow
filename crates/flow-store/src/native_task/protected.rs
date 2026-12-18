@@ -539,7 +539,9 @@ impl SqliteTaskStore {
                 if deployment.namespace != local_preview::NAMESPACE
                     || id.run != local_preview::RUN
                     || invocation.definition != id.revision
-                    || invocation.output_contract != local_preview::output_contract()
+                    || invocation.output_contract
+                        != super::ordinary_object::read(tx)?
+                            .map_or_else(local_preview::output_contract, |plan| plan.digest)
                     || invocation.loss_policy != LossPolicy::Hold
                 {
                     return Err(CommandError::Format);
