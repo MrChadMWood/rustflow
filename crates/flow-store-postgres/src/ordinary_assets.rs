@@ -199,7 +199,9 @@ mod plan {
     };
     use flow_store::native_task::{
         OrdinaryAssetTasks,
-        local_preview::{OrdinaryInputBindings, TaskSnapshot, artifact_output_contract},
+        local_preview::{
+            OrdinaryInputBindings, ROUTE_TASKS, TaskSnapshot, artifact_output_contract,
+        },
     };
     use std::collections::BTreeMap;
 
@@ -219,7 +221,8 @@ mod plan {
             .map(|(task, contract)| (task.clone(), contract.digest()))
             .collect();
         validate_asset_preview_plan(tasks, &contracts)?;
-        validate(deployment.namespace == NAMESPACE)?;
+        // An asset graph keeps the specialized 64-task route bound.
+        validate(deployment.namespace == NAMESPACE && tasks.len() <= ROUTE_TASKS as usize)?;
         let mut shared = None;
         for task in tasks {
             let invocation = task.invocation;

@@ -99,7 +99,10 @@ fn validate(
         .map(|(task, contract)| (task.clone(), contract.digest()))
         .collect();
     validate_asset_preview_plan(tasks, &contracts)?;
-    require(deployment.namespace == NAMESPACE)?;
+    // An asset graph keeps the specialized 64-task route bound.
+    require(
+        deployment.namespace == NAMESPACE && tasks.len() <= local_preview::ROUTE_TASKS as usize,
+    )?;
     let mut shared = None;
     for task in tasks {
         let invocation = task.invocation;
