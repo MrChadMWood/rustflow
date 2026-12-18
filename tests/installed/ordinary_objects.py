@@ -1572,8 +1572,8 @@ def check_placed_custom_checkpoint_reentry(root, flow, python, env):
     require(reentered[1] not in (lost[1], claims[("consumer", 1)][1])
             and reentered[3:5] == (3, "after") and lost[3:5] == (2, "segment"),
             f"re-entry did not use a new fence in the replacement cohort: {after[2]}")
-    accepted = [row for row in after[3] if row[2] == "consumer"]
-    require(len(after[3]) == 2 and len(accepted) == 1,
+    accepted = [row for row in after[3] if row[3] == "consumer"]
+    require(len(after[3]) == 2 and len(accepted) == 1 and accepted[0][4] == 3,
             f"expected exactly one accepted consumer publication: {after[3]}")
     require(blob.read_bytes() == exact, "re-entry changed the accepted object")
     check_effects(case.cwd, {"producer": 1, "first": 1, "second": 2})

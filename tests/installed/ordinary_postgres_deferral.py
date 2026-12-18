@@ -299,7 +299,7 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
 
 def check_reentry(pg):
     """A lost continuation of a retry-safe root re-enters its checkpoint once."""
-    case = Case(pg, "checkpoint_reentry", delay=500, budget=None, continuation=REENTRY,
+    case = Case(pg, "checkpoint_reentry", delay=3000, budget=None, continuation=REENTRY,
                 option=', loss_policy="retry_safe"')
     assert case.call("run", 1)["z_independent"]["value"] is False
     evidence, writer = case.deferred()
