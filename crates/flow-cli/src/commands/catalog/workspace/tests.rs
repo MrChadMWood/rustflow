@@ -618,6 +618,11 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
     assert_eq!(root["generation"], next["generation"]);
     // The same native evidence yields the same selected cut.
     assert_eq!(root["data"]["cut"]["digest"], first["cut"]);
+    // The read-model web app ships beside the legacy reader, byte for byte.
+    for (name, bytes) in READ_APP {
+        assert_eq!(fs::read(output.join(name)).unwrap(), bytes, "{name}");
+    }
+    assert!(output.join("index.html").is_file());
 
     // Too many sources, a missing source, or a duplicated source refuse
     // before any staging.

@@ -108,9 +108,10 @@ def pre_endpoint_controls(journey, native, python, source, cas):
              "no --max-attempts"),
         ):
             journey.command("SDK selector refusal", args, env=env, code=2, error=error)
+        # Unconfigured PostgreSQL object graphs accept trusted pickle v1 and
+        # origin-pinned custom codecs (ordinary_object_capabilities.py --postgres
+        # and the S3 lane); only these remain refused before the endpoint.
         for label, options, error in (
-            ("pickle", '"pickle"', "built-in JSON v1"),
-            ("custom", '{"id": "custom", "module": "never_imported"}', "built-in JSON v1"),
             ("retry", '"json", retry={"delay_ms": 1}', "without retries"),
             ("deadline", '"json", deadline_at_ms=1', "cannot share"),
             ("asset", '"json", assets=["ns:out"]', "cannot share"),
@@ -145,16 +146,11 @@ def pre_endpoint_controls(journey, native, python, source, cas):
              {"repair_source": SOURCE}, {}),
             ("run", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {}),
-            ("run", storage, {}, {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),
-            ("run", storage, {}, {"output_codec": {
-                "id": "custom", "version": 1, "max_bytes": 64, "module": "never_imported"
-            }}),
             ("run", storage, {}, {"retry": {"delay_ms": 1}}),
             ("run", storage, {}, {"deadline_at_ms": 1}),
             ("resume", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("resume", [*storage, "--max-attempts", "1"],
              {"placement": {**placement, "expected_revision": 1}}, {}),
-            ("resume", storage, {}, {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),
             ("resume", storage, {}, {"retry": {"delay_ms": 1}}),
             ("resume", storage, {}, {"deadline_at_ms": 1}),
         ):

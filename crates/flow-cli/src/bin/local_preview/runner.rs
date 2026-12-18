@@ -2854,12 +2854,18 @@ fn run_postgres_workers(
         },
         uncertain,
     ) {
+        // An unacknowledged renewal or completion exchange leaves authority
+        // or acceptance unconfirmed: report nothing and keep its precise error.
+        let unconfirmed = matches!(error, Error::LeaseLost | Error::CompletionUnknown);
         if cas.is_none()
             && (!uncertain(&error)
-                || (cohort.unconfigured_scalar() && graph.deferral_root().is_none()))
+                || (cohort.unconfigured_scalar()
+                    && graph.deferral_root().is_none()
+                    && !unconfirmed))
         {
             // Preserve the scalar route's bounded report on definitive refusal.
-            // The unconfigured scalar route reports durable state like SQLite.
+            // The unconfigured scalar route reports durable state like SQLite
+            // after a lost or failed body whose exchanges were acknowledged.
             cohort.report(link)?;
         }
         return Err(error);
