@@ -268,7 +268,11 @@ pub(super) fn read_local_accepted(
         validate_accepted_storage(tx, &row, &deployment.namespace, Storage::LocalPreview)?;
     if let Some((receipt, _)) = &retained {
         let completion = &receipt.completion;
-        if completion.fence.deployment != *deployment
+        // The fence names its worker's recorded incarnation. After a
+        // deliberate restore activation, an accepted producer keeps the
+        // earlier incarnation that admitted it; callers that require one
+        // original authority compare the fence themselves.
+        if completion.fence.deployment.namespace != deployment.namespace
             || completion.fence.invocation.run != RUN
             || completion.fence.epoch != 1
             || completion.commit != format!("local:{}", completion.fence.attempt)

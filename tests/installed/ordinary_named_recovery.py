@@ -104,16 +104,17 @@ def check(root, flow, env, *, yaml):
         finally:
             backup.replace(path)
 
-    # Pending and failed runs cannot be deactivated by this route. Inject
-    # inactive snapshots to ensure the copy proof independently rejects both.
+    # A failed run cannot be deactivated by this route; inject an inactive
+    # snapshot to ensure the copy proof independently rejects it. A pending
+    # never-dispatched consumer is a recoverable cut, restored and activated by
+    # ordinary_restore_activation.py.
     for name, value, options in (
-        ("pending", "ok", ["--max-attempts", "1"]),
         ("failed", "missing", []),
     ):
         unsettled = root / (name + ".sqlite")
         mode.write_text(value, encoding="utf-8")
         run = invoke("run", *authoring, "--db", unsettled, *artifact_args, *options, code=1)
-        require(run["tasks"]["consumer"]["status"] == ("pending" if name == "pending" else "blocked"),
+        require(run["tasks"]["consumer"]["status"] == "blocked",
                 f"fixture did not reach {name} state")
         with closing(sqlite3.connect(unsettled.as_uri() + "?mode=ro", uri=True)) as reader:
             (incarnation,) = reader.execute("SELECT incarnation FROM deployment").fetchone()
@@ -129,7 +130,7 @@ def check(root, flow, env, *, yaml):
         require(not list(root.glob(target.name + "*")), "unsettled copy published a target")
         require(db_snapshot(inactive_unsettled, ignore_empty_wal=True) == before,
                 "unsettled copy changed history")
-    check_effects(root, {"producer": 3, "consumer": 1})
+    check_effects(root, {"producer": 2, "consumer": 1})
     mode.unlink()
 
     # The source files are absent during copy and validation, and the CAS is
@@ -157,11 +158,13 @@ def check(root, flow, env, *, yaml):
 
     for path, raw in files.items():
         path.write_bytes(raw)
+    # Both stay passive here; ordinary_restore_activation.py covers deliberate
+    # activation under a fresh incarnation. A stale pin never activates.
     for args in (original_args, target_args):
-        invoke("recovery-activate", *args, *expect, *artifact_args, code=2)
+        invoke("recovery-activate", *args, "--expect-incarnation", "stale", *artifact_args, code=2)
         invoke("resume", *authoring, *args, *artifact_args, code=2)
     require(history(original) == retained == history(target), "passive operations changed history")
-    check_effects(root, {"producer": 3, "consumer": 1})
+    check_effects(root, {"producer": 2, "consumer": 1})
 
 
 def main():

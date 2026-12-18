@@ -1,6 +1,8 @@
-//! Installed recovery for dedicated preview databases, with passive validation
-//! of settled configured or linked JSON and scalar cutoff graphs, and passive
-//! rekey of settled checkpoint, owned scalar and stock named JSON graphs.
+//! Installed recovery for dedicated preview databases. Unconfigured scalar
+//! graphs and stock local-CAS JSON cuts (configured or not) can be activated
+//! under a fresh incarnation. Linked JSON and scalar cutoff graphs support
+//! passive validation, and settled checkpoint, owned scalar and stock named
+//! JSON graphs passive rekey.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -34,11 +36,27 @@ struct Preview {
     linked_json: bool,
     checkpoint: bool,
     named_json: bool,
+    managed_json: bool,
+    objects: bool,
 }
 
 impl Preview {
+    /// A stock local-CAS JSON cut, configured or not, whose activation needs
+    /// its complete object proof rather than the scalar recovery history.
+    fn json_cut(&self) -> bool {
+        self.managed_json
+            || (self.placed.is_some()
+                && self.objects
+                && !(self.named_json
+                    || self.checkpoint
+                    || self.owned
+                    || self.cutoff
+                    || self.linked_json))
+    }
+
     fn passive_only(&self) -> bool {
         self.placed.is_some()
+            || self.managed_json
             || self.cutoff
             || self.linked_json
             || self.checkpoint
@@ -54,7 +72,7 @@ impl Preview {
             Ok(BTreeMap::new())
         } else if self.named_json {
             let cut = if let Some(head) = self.placed {
-                named_json::read_placed(tx, &self.deployment, head)?
+                named_json::read_placed(tx, &self.deployment, head, self.active)?
             } else {
                 named_json::read(tx, &self.deployment, self.active)?
             };
@@ -62,8 +80,10 @@ impl Preview {
         } else if self.checkpoint {
             checkpoint_history::read(tx, &self.deployment, self.active)?;
             Ok(BTreeMap::new())
-        } else if let Some(head) = self.placed {
-            placed_json::validate_settled(tx, &self.deployment, head)
+        } else if self.json_cut() || self.placed.is_some() {
+            // A configured scalar cut is checked by the same reader, which
+            // refuses it because it retains no object proof.
+            placed_json::validate_settled(tx, &self.deployment, self.placed)
         } else if self.cutoff {
             scalar_cutoff::validate_settled(tx, &self.deployment)?;
             Ok(BTreeMap::new())
@@ -168,7 +188,8 @@ impl PostgresTasks {
         tx.commit()?;
         // Validation proves the pinned bytes for the captured inactive cut.
         // It is not an activation grant and does not hold SQL open during CAS reads.
-        if copied.placed.is_some() || copied.linked_json || copied.named_json {
+        if copied.placed.is_some() || copied.linked_json || copied.named_json || copied.managed_json
+        {
             verify_json_objects(&references, cas)?;
         } else {
             verify_objects(references, cas)?;
@@ -188,6 +209,20 @@ impl PostgresTasks {
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
+        if preview.json_cut() || preview.named_json {
+            require_inactive(&preview.deployment, expected, preview.active)?;
+            // Hold the deployment lock while proving the exact retained
+            // bytes, so no native writer can change the cut being activated.
+            verify_json_objects(&preview.validate_history(&mut tx)?, cas)?;
+            let mut activated = preview;
+            activated.deployment = rekey_preview(&mut tx, activated.deployment, true)?;
+            activated.active = true;
+            // The fresh authority reads the same history, attributed to the
+            // incarnations that admitted it.
+            activated.validate_history(&mut tx)?;
+            tx.commit()?;
+            return Ok(activated.deployment);
+        }
         if preview.passive_only() {
             return Err(Error::UnsupportedFormat);
         }
@@ -331,7 +366,9 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     }
     let linked_json =
         placed.is_none() && rerun_target::read_link(tx)?.is_some_and(|link| link.objects.is_some());
-    if placed.is_none() && !linked_json && ordinary_object::exists(tx)? {
+    let objects = ordinary_object::exists(tx)?;
+    let managed_json = placed.is_none() && !linked_json && !named_json && objects;
+    if managed_json && (cutoff || checkpoint || rerun_target::check_link_presence(tx)?) {
         return Err(Error::UnsupportedFormat);
     }
     Ok(Preview {
@@ -343,6 +380,8 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         linked_json,
         checkpoint,
         named_json,
+        managed_json,
+        objects,
     })
 }
 
@@ -437,7 +476,12 @@ pub(crate) fn validate_inactive_placed_named_metadata(
 ) -> Result<(), Error> {
     let preview = recovery_identity(tx)?;
     validate(preview.deployment == *target && !preview.active && preview.named_json)?;
-    named_json::read_placed(tx, target, preview.placed.ok_or(Rejection::Conflict)?)?;
+    named_json::read_placed(
+        tx,
+        target,
+        preview.placed.ok_or(Rejection::Conflict)?,
+        false,
+    )?;
     Ok(())
 }
 
