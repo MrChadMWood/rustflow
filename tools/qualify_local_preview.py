@@ -215,6 +215,7 @@ NATIVE = (
                     ("OBJECT_PLAN", "object_plan"),
                     ("OBJECT_CUTOFF", "object_cutoff"),
                     ("COMBINED_FORMAT", "combined_format"),
+                    ("LOCAL_CODECS", "local_codecs"),
                 ),
                 completion_fixture=True,
             ),

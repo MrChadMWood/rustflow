@@ -321,6 +321,7 @@ impl PostgresTasks {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn submit_plan_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -385,6 +386,7 @@ pub(super) fn submit_plan_in(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_plan_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,

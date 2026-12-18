@@ -2456,7 +2456,7 @@ fn extended_retry_spends_pinned_budget_with_backoff() {
     ));
     call(store.submit_local_preview_plan(&plan));
     call(store.verify_local_preview_plan(&plan));
-    let mut edited = plan.clone();
+    let mut edited = plan;
     edited[0].retry = Some(RetryPolicy {
         backoff: RetryBackoff::Fixed,
         ..backoff
@@ -2954,7 +2954,7 @@ fn preview_once_scopes_hold_on_loss_without_repeat() {
         .unwrap();
     assert_eq!(
         call(commands.preview_expired(until())),
-        [publish.id.clone()]
+        std::slice::from_ref(&publish.id)
     );
     assert_eq!(
         call(commands.recover_preview_expired(&publish.id, until())),
