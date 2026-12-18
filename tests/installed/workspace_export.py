@@ -66,18 +66,19 @@ def export_postgres(journey, database, cwd, destination):
         journey.flow, "catalog", "export-workspace-postgres", destination, profile], cwd=cwd))
 
 
-# Run-local identities and instants; a deployment differs per backend.
+# Run-local identities; a deployment differs per backend. Instants (`*_at`)
+# and durations are dropped too.
 DROPPED = {
     "deployment", "links", "summary", "commit", "from_commit", "to_commit", "attempt",
-    "accepted_attempt", "outcome_digest", "captured_at", "read_cut", "backend", "watermarks",
-    "created_at", "started_at", "finished_at", "submitted_at", "accepted_at", "duration_ms",
+    "accepted_attempt", "outcome_digest", "read_cut", "backend", "watermarks", "duration_ms",
     "latest_materialization", "worker", "workers",
 }
 
 
 def scrub(value):
     if isinstance(value, dict):
-        return {k: scrub(v) for k, v in sorted(value.items()) if k not in DROPPED}
+        return {k: scrub(v) for k, v in sorted(value.items())
+                if k not in DROPPED and not k.endswith("_at")}
     if isinstance(value, list):
         return [scrub(v) for v in value]
     return value
