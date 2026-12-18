@@ -630,15 +630,35 @@ pub(super) fn read_registered_slot(
     incarnation: &str,
     lock: bool,
 ) -> Result<String, Error> {
-    let slot: String = tx.query_opt(
-        &format!("SELECT logical_id FROM flow_native_v1.worker WHERE incarnation = $1 AND deployment = $2{}",
+    Ok(read_registered_worker(tx, deployment, incarnation, lock)?.0)
+}
+
+/// A claimant's locked slot and its retained runtime observation, read in one
+/// statement so the claim's runtime check costs no extra round trip.
+pub(super) fn registered_worker(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    incarnation: &str,
+) -> Result<(String, Option<String>), Error> {
+    read_registered_worker(tx, deployment, incarnation, true)
+}
+
+fn read_registered_worker(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    incarnation: &str,
+    lock: bool,
+) -> Result<(String, Option<String>), Error> {
+    let row = tx.query_opt(
+        &format!("SELECT logical_id, runtime FROM flow_native_v1.worker WHERE incarnation = $1 AND deployment = $2{}",
             if lock { " FOR SHARE" } else { "" }),
         &[&incarnation, &deployment.incarnation],
-    )?.ok_or(Rejection::Stale)?.try_get(0)?;
+    )?.ok_or(Rejection::Stale)?;
+    let slot: String = row.try_get(0)?;
     if !valid_key(&slot) {
         return Err(Error::Invariant);
     }
-    Ok(slot)
+    Ok((slot, row.try_get(1)?))
 }
 
 /// Declared policy alone for inspection and admitted-attempt validation.
@@ -671,6 +691,18 @@ pub(super) fn check_claim(
     slot: &str,
 ) -> Result<(), Error> {
     let observed = read_registered_runtime(tx, incarnation)?;
+    check_claim_observed(tx, revision, invocation, incarnation, slot, observed)
+}
+
+/// `check_claim` with the claimant's runtime already read by `registered_worker`.
+pub(super) fn check_claim_observed(
+    tx: &mut impl TransactionSql,
+    revision: Option<i64>,
+    invocation: &LockedInvocation,
+    incarnation: &str,
+    slot: &str,
+    observed: Option<String>,
+) -> Result<(), Error> {
     let Some(revision) = revision else {
         let reasons = flow_core::worker_policy::prebound::check_runtime(
             invocation.placement.as_deref(),

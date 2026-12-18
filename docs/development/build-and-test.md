@@ -209,13 +209,50 @@ trusted Linux x86-64 host, a Python 3.11+ runner, ordinary GIL-enabled CPython
 3.13 and 3.14 with venv/pip and pidfds, cached offline Cargo inputs, and local
 Docker with preloaded `postgres:16.4` and
 `minio/minio:RELEASE.2024-08-17T01-24-54Z` images. No image pulls, prebuilt wheel,
-shared venv, live database DSN or existing object store are accepted. Native PG
-and installed PG journeys use dedicated socket-only clusters/stores; the MinIO
-checks use disposable containers, dynamically assigned loopback ports, and the
-inactive dump/restore sequence. Installed PostgreSQL journeys from different
-interpreter lanes can overlap, but each owns its own cluster, socket, databases,
-and teardown. The native PostgreSQL and MinIO checks finish before the wheel
-lanes start.
+shared venv, live database DSN or existing object store are accepted. Installed
+PG journeys use dedicated socket-only clusters/stores. Installed PostgreSQL
+journeys from different interpreter lanes can overlap, but each owns its own
+cluster, socket, databases, and teardown. The native PostgreSQL and MinIO checks
+finish before the wheel lanes start.
+
+### Native PostgreSQL phases
+
+The native PostgreSQL tests run on a disposable `postgres:16.4` server reachable
+only through a Unix socket. The server runs as the invoking user behind a 0700
+socket directory, with `fsync`, `full_page_writes` and `synchronous_commit` on
+(the gate checks them; preview completion refuses a server without durable
+commits). Each test is one `--exact` Cargo invocation with its own fresh
+databases, passed as `RUSTFLOW_TEST_POSTGRES[_KEY]` DSNs together with
+`RUSTFLOW_TEST_POSTGRES_SOCKET`. `tools/native_postgres_cases.py` lists the cases:
+
+- `native-postgres` (tmpfs data): the flow-store-postgres integration tests,
+  including the restore cases. A restore case dumps its seeded source, disallows
+  connections to it and restores into a fresh database before the test, as
+  `tools/test-native-postgres.sh` does. A loopback relay test gets its own
+  TCP-only container; the library owned-control, lease and prepared-inventory
+  tests that initialize the `postgres` database each get a fresh server. The
+  catalog, remote-destination and exclusion-release tests receive the socket
+  directory under their own variable names.
+- `native-postgres-restart` (retained data): four tests seed state, the server
+  is killed and restarted once, and four tests check what survived.
+- `native-minio`: the S3 result, inactive-restore and ordered-capture tests.
+  Each chain gets a fresh versioned MinIO on a loopback port; the restore case
+  reuses its source's store.
+
+`tools/tests/test_qualify_local_preview.py` scans the test sources. It fails
+when an ignored flow-store-postgres test is neither registered nor listed with
+its dedicated driver (`DEDICATED`, for example the installed stale-fence probes,
+TLS, peer-mapped roles and two-host fixtures), or when a registered test reads
+a fixture variable the gate does not set. To run one case, or a whole phase,
+with the cases its databases depend on:
+
+```sh
+python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" --rehearse native-postgres \
+  --out-dir "$QUALIFICATION_ROOT" --cargo-target-dir "$NATIVE_TARGET" --tmp-dir "$FIXTURE_SCRATCH"
+```
+
+The three phases took about 2, 0.5 and 0.2 minutes of test time on a built
+target (see the rehearsal records for the exact cut).
 
 Use `--list` for the exact inventory: format, workspace Clippy, focused native
 tests (including the live PostgreSQL and exact S3 acceptance/restore tests),

@@ -10,7 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tools import native_postgres_cases as cases
 from tools import qualify_local_preview as qualify
+from tools.tests import rust_ignored_inventory
 
 
 class QualificationTests(unittest.TestCase):
@@ -294,7 +296,7 @@ class QualificationTests(unittest.TestCase):
                 "LOCAL_CODECS": "local_codecs",
             },
         )
-        self.assertTrue(spec.completion_fixture)
+        self.assertEqual(spec.loopback, "COMPLETION_ADDR")
 
     def test_completion_fixture_refuses_non_loopback_port_and_releases_container(self):
         for endpoint in ("127.0.0.1:39214", "0.0.0.0:39214"):
@@ -652,51 +654,119 @@ class QualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Python release version"):
                 self.gate.wheel_lane("3.13", "/mock/cpython")
 
+    def fake_server(self, events):
+        class Journey:
+            def __init__(self, root, docker):
+                self.root, self.docker, self.name = root, [docker], root.name
+                self.socket = root / "sock"
+                self.socket_file = self.socket / ".s.PGSQL.5432"
+
+            @contextlib.contextmanager
+            def server(self, image, **options):
+                events.append(("server", self.name, options))
+                try:
+                    yield "160004"
+                finally:
+                    events.append(("server-removed", self.name))
+
+            def command(self, label, args, **kwargs):
+                events.append(("command", tuple(map(str, args))))
+
+            def sql(self, db, statement):
+                events.append(("sql", db, statement))
+                return "on\n" if statement.startswith("SHOW") else ""
+
+            def crash_and_reopen(self):
+                events.append(("restart", self.name))
+
+            def flow_env(self, db):
+                return {"RUSTFLOW_POSTGRES_DSN": f"host='{self.socket}' dbname={db}"}
+
+        return SimpleNamespace(Journey=Journey, DSN="RUSTFLOW_POSTGRES_DSN")
+
     def test_restore_commands_and_fixture_cleanup_on_failed_check(self):
-        def fake(argv, log, **kwargs):
-            if "run" in argv:
-                cidfile = argv[argv.index("--cidfile") + 1]
-                cidfile.write_text(cidfile.name)
-            if "port" in argv:
-                return SimpleNamespace(returncode=0, stdout="127.0.0.1:43120\n")
-            if "SHOW server_version_num" in argv:
-                return SimpleNamespace(returncode=0, stdout="160004\n")
-            return SimpleNamespace(returncode=0)
+        events, endpoints = [], iter(("http://127.0.0.1:43120", "http://127.0.0.1:43121"))
+
+        @contextlib.contextmanager
+        def minio(root, label="minio"):
+            events.append(("minio", label))
+            try:
+                yield next(endpoints)
+            finally:
+                events.append(("minio-removed", label))
 
         specs = dict(qualify.NATIVE)["native-minio"]
         with (
-            patch.object(self.gate, "command", side_effect=fake) as command,
+            patch.dict(qualify.sys.modules, {"postgres_preview": self.fake_server(events)}),
+            patch.object(self.gate, "minio", side_effect=minio),
             patch.object(
-                self.gate,
-                "check",
-                side_effect=[None, subprocess.CalledProcessError(7, "mock")],
+                self.gate, "check",
+                side_effect=[None, None, subprocess.CalledProcessError(7, "mock")],
             ) as check,
         ):
             with self.assertRaises(subprocess.CalledProcessError):
-                self.gate.native_minio("native-minio", specs)
-        argv = [call.args[0] for call in command.call_args_list]
+                self.gate.native_postgres("native-minio", specs, minio=True)
+        (server,) = [event for event in events if event[0] == "server"]
+        self.assertEqual(server[2]["owner_private"], True)
+        self.assertEqual(server[2]["persistent"], False)
         self.assertEqual(
-            [row[-1] for row in argv if "rm" in row], ["minio", "postgres"]
+            [event for event in events if event[0] in ("minio", "minio-removed", "server-removed")],
+            [("minio", f"minio-{specs[0].name}"), ("minio-removed", f"minio-{specs[0].name}"),
+             ("minio", f"minio-{specs[2].name}"), ("minio-removed", f"minio-{specs[2].name}"),
+             ("server-removed", server[1])],
         )
-        restore = [row for row in argv if "pg_restore" in row][0]
+        commands = [event[1] for event in events if event[0] == "command"]
+        created = " ".join(next(c for c in commands if "CREATE DATABASE native_s3_result" in c))
+        self.assertIn("CREATE DATABASE native_fixture_destination", created)
+        self.assertNotIn("native_s3_restored", created)
+        restore = next(c for c in commands if "pg_restore" in c)
         self.assertIn("--single-transaction", restore)
         self.assertIn("--exit-on-error", restore)
-        self.assertTrue(
-            any(
-                "ALLOW_CONNECTIONS false" in arg
-                for row in argv
-                for arg in map(str, row)
-            )
-        )
-        for call, db in zip(
-            check.call_args_list,
-            ("native_s3_result", "native_s3_restored"),
-            strict=True,
+        self.assertIn("--dbname=native_s3_restored", restore)
+        self.assertIn(("sql", "postgres", "ALTER DATABASE native_s3_result ALLOW_CONNECTIONS false"),
+                      events)
+        first, restored, ordered = (call.args[2] for call in check.call_args_list)
+        self.assertTrue(first["RUSTFLOW_TEST_POSTGRES"].endswith("dbname=native_s3_result"))
+        self.assertTrue(restored["RUSTFLOW_TEST_POSTGRES"].endswith("dbname=native_s3_restored"))
+        # A restore reads its source's objects; a new chain gets a fresh store.
+        self.assertEqual(first["RUSTFLOW_TEST_MINIO"], restored["RUSTFLOW_TEST_MINIO"])
+        self.assertEqual(ordered["RUSTFLOW_TEST_MINIO"], "http://127.0.0.1:43121")
+        # A fresh private directory inside the fixture root, removed with it.
+        scratch = Path(ordered["RUSTFLOW_TEST_ORDERED_SCRATCH"])
+        self.assertEqual(scratch.parent.name, server[1])
+        self.assertFalse(scratch.exists())
+        self.assertTrue(first["RUSTFLOW_TEST_POSTGRES_SOCKET"].endswith("/sock/.s.PGSQL.5432"))
+
+    def test_restart_phase_keeps_data_and_restarts_once_before_continuations(self):
+        events = []
+        specs = dict(qualify.NATIVE)["native-postgres-restart"]
+        with (
+            patch.dict(qualify.sys.modules, {"postgres_preview": self.fake_server(events)}),
+            patch.object(self.gate, "check", side_effect=lambda phase, spec, env: events.append(
+                ("check", spec.name))),
         ):
-            self.assertTrue(call.args[2]["RUSTFLOW_TEST_POSTGRES"].endswith(f"/{db}"))
-            self.assertEqual(
-                call.args[2]["RUSTFLOW_TEST_MINIO"], "http://127.0.0.1:43120"
-            )
+            self.gate.native_postgres("native-postgres-restart", specs, persistent=True)
+        (server,) = [event for event in events if event[0] == "server"]
+        self.assertTrue(server[2]["persistent"])
+        order = [event[0] for event in events if event[0] in ("check", "restart")]
+        self.assertEqual(order, ["check"] * 4 + ["restart"] + ["check"] * 4)
+
+    def test_fresh_server_cases_get_their_own_cluster_and_socket_directory(self):
+        events = []
+        (spec,) = [check for check in dict(qualify.NATIVE)["native-postgres"]
+                   if check.name == "supervises_native_ack_loss_and_stale"]
+        with (
+            patch.dict(qualify.sys.modules, {"postgres_preview": self.fake_server(events)}),
+            patch.object(self.gate, "check") as check,
+        ):
+            self.gate.native_postgres("native-postgres", (spec,))
+        servers = [event for event in events if event[0] == "server"]
+        self.assertEqual(len(servers), 2)
+        self.assertNotEqual(servers[0][1], servers[1][1])
+        env = check.call_args.args[2]
+        self.assertEqual(Path(env["RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR"]).parent.name, servers[1][1])
+        self.assertEqual(Path(env["RUSTFLOW_TEST_POSTGRES_SOCKET"]).parent,
+                         Path(env["RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR"]))
 
     def test_required_cargo_check_rejects_empty_ignored_or_missing_harness_result(self):
         spec = qualify.cargo_test("required", "-p example --test one --test two")
@@ -762,33 +832,136 @@ test result: ok. 0 passed; 0 failed; 0 ignored;
 
 
 class PostgresFixtureInventoryTests(unittest.TestCase):
-    def test_unfiltered_postgres_checks_provision_every_fixture_their_tests_read(self):
-        import re
+    """Every ignored PostgreSQL test is run by the gate with what it reads."""
 
-        tests = qualify.ROOT / "crates/flow-store-postgres/tests"
-        checks = [
-            check
-            for _, phase in qualify.NATIVE
-            for check in phase
-            if check.databases and "flow-store-postgres" in check.args
+    def setUp(self):
+        self.tests = {
+            test.key: test
+            for test in rust_ignored_inventory.ignored_tests(
+                qualify.ROOT / "crates/flow-store-postgres/tests"
+            )
+        }
+        self.checks = [
+            (phase, check)
+            for phase in qualify.POSTGRES_PHASES
+            for check in dict(qualify.NATIVE)[phase]
         ]
-        self.assertTrue(checks)
-        for check in checks:
-            args = list(check.args)
-            target = args[args.index("--test") + 1]
-            selection = args[args.index("--test") + 2 : args.index("--")]
-            if any(not arg.startswith("-") for arg in selection):
+
+    def provided(self, phase, check):
+        names = {"RUSTFLOW_TEST_POSTGRES_SOCKET", *check.socket_dirs}
+        names |= {"RUSTFLOW_TEST_POSTGRES" + (key and f"_{key}") for key, _ in check.databases}
+        names |= {name for name, _ in check.dsns}
+        names |= {f"RUSTFLOW_TEST_POSTGRES_{check.loopback}"} if check.loopback else set()
+        names |= {check.scratch} if check.scratch else set()
+        names |= {"RUSTFLOW_TEST_MINIO"} if qualify.POSTGRES_PHASES[phase][1] else set()
+        return names | set(cases.OPTIONAL_ENV)
+
+    def selected(self, check):
+        # Integration targets only: `--test T [filter...] -- [--exact]`.
+        args = list(check.args)
+        if "flow-store-postgres" not in args or "--test" not in args:
+            return []
+        target = args[args.index("--test") + 1]
+        filters = [arg for arg in args[args.index("--test") + 2 : args.index("--")]
+                   if not arg.startswith("-")]
+        exact = "--exact" in args[args.index("--") :]
+        return [
+            test for test in self.tests.values()
+            if test.target == target and (
+                not filters or any(test.path == f if exact else f in test.path for f in filters)
+            )
+        ]
+
+    def test_parser_finds_known_ignored_tests_with_their_variables(self):
+        once = self.tests[
+            "preview_once_resolution_postgres::"
+            "preview_once_run_cancellation_and_repeat_exclude_each_other"
+        ]
+        self.assertEqual(once.features, {"unix-control"})
+        self.assertEqual(once.env, {
+            "RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE_CANCEL_FIRST",
+            "RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE_REPEAT_FIRST",
+            "RUSTFLOW_TEST_POSTGRES_SOCKET",
+        })
+        # Constants and #[path] modules nested in an inline module are followed.
+        self.assertIn(
+            "RUSTFLOW_TEST_POSTGRES_PREVIEW_MIXED_LOST",
+            self.tests["preview_materialization_postgres::mixed::"
+                       "preview_mixed_failure_and_loss_retain_both_scopes"].env,
+        )
+        self.assertIn(
+            "protected_consumption_postgres::deliberate_repeat::reservation::"
+            "postgres_restore_preserves_spent_repeat",
+            self.tests,
+        )
+        self.assertGreaterEqual(len(self.tests), 140)
+
+    def test_every_ignored_test_is_registered_or_has_a_named_driver(self):
+        selected = {test.key for _, check in self.checks for test in self.selected(check)}
+        exempt = set(cases.DEDICATED) | set(cases.CHILD_ENTRIES)
+        self.assertEqual(set(), exempt - set(self.tests), "stale exemption")
+        self.assertEqual(set(), exempt & selected, "an exempt test is also registered")
+        self.assertEqual(set(), set(self.tests) - selected - exempt, "unregistered ignored test")
+
+    def test_registered_tests_read_only_provisioned_variables(self):
+        markers = {marker for marker in cases.CHILD_ENTRIES.values() if marker}
+        for phase, check in self.checks:
+            if "flow-store-postgres" not in check.args or "--test" not in check.args:
                 continue
-            sources = [tests / f"{target}.rs", *sorted((tests / target).rglob("*.rs"))]
-            used = set()
-            for source in sources:
-                if source.exists():
-                    used |= set(re.findall(r"RUSTFLOW_TEST_POSTGRES_([A-Z0-9_]+)", source.read_text()))
-            provided = {key for key, _ in check.databases}
-            if check.completion_fixture:
-                provided.add("COMPLETION_ADDR")
+            tests = self.selected(check)
             with self.subTest(check=check.name):
-                self.assertEqual(set(), used - provided)
+                self.assertTrue(tests, "selects no ignored test")
+                for test in tests:
+                    # A parent sets its own child's marker variable.
+                    self.assertEqual(set(), test.env - self.provided(phase, check) - markers,
+                                     test.key)
+                    self.assertLessEqual(test.features, set(check.args[check.args.index("--features") + 1].split(","))
+                                         if "--features" in check.args else set(), test.key)
+
+    def test_library_and_cli_cases_read_only_provisioned_variables(self):
+        for case in cases.LIBRARY:
+            check = qualify.native_case(case)
+            with self.subTest(test=case.test):
+                self.assertIn(check, dict(qualify.NATIVE)["native-postgres"])
+                test = rust_ignored_inventory.function_env(
+                    qualify.ROOT / case.source, case.test.rsplit("::", 1)[-1]
+                )
+                self.assertEqual(set(), test.env - self.provided("native-postgres", check))
+
+    def test_shared_databases_are_declared_continuations_or_restores(self):
+        for phase, group in (("native-postgres", (*cases.SOCKET, *cases.LIBRARY)),
+                             ("native-postgres-restart", cases.RESTART),
+                             ("native-minio", cases.MINIO)):
+            seen = set()
+            for case in group:
+                databases = {db for _, db in (*case.databases, *case.dsns)} - {"postgres"}
+                with self.subTest(phase=phase, test=case.test):
+                    self.assertTrue(case.continues or not databases & seen)
+                    self.assertTrue(not case.restore_from or case.restore_from in seen)
+                    self.assertTrue(not case.continues or databases & seen)
+                seen |= databases
+        restarted = [case for case in cases.RESTART if case.restart]
+        self.assertEqual(len(restarted), 1)
+        before = cases.RESTART[: cases.RESTART.index(restarted[0])]
+        after = cases.RESTART[cases.RESTART.index(restarted[0]):]
+        self.assertTrue(all(case.continues for case in after))
+        self.assertEqual({case.databases for case in before}, {case.databases for case in after})
+        names = [check.name for _, checks in qualify.NATIVE for check in checks]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_rehearsal_selects_the_cases_a_database_depends_on(self):
+        phase, checks = qualify.postgres_rehearsal("restore_retains_once_admission")
+        self.assertEqual(phase, "native-postgres")
+        self.assertEqual([c.name for c in checks],
+                         ["seed_once_restore_source", "restore_retains_once_admission"])
+        _, checks = qualify.postgres_rehearsal(
+            "schedule_restarts_replays_and_finishes_without_runnable_work")
+        self.assertEqual(checks[0].name, "schedule_wakes_race_and_leave_a_bounded_backlog")
+        _, checks = qualify.postgres_rehearsal("acknowledged_decisions_after_restart")
+        self.assertEqual(len(checks), 5)
+        self.assertEqual(qualify.postgres_rehearsal("native-minio")[1],
+                         dict(qualify.NATIVE)["native-minio"])
+        self.assertIsNone(qualify.postgres_rehearsal("format"))
 
 
 class StockFormatTests(unittest.TestCase):
