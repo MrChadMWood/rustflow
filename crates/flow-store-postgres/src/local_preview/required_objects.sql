@@ -5,7 +5,10 @@ SELECT NOT EXISTS (
     SELECT 1 FROM (VALUES ('linked', 3, 'boolean'::regtype, true),
                          ('ordinary_input_bindings', 4, 'bytea'::regtype, false),
                          ('ordinary_inputs_sealed', 5, 'boolean'::regtype, true),
-                         ('run_cancel_requested_ms', 6, 'bigint'::regtype, false))
+                         ('run_cancel_requested_ms', 6, 'bigint'::regtype, false),
+                         ('task_budget_ms', 7, 'integer'::regtype, false),
+                         ('exchange_budget_ms', 8, 'integer'::regtype, false),
+                         ('staging_budget_ms', 9, 'integer'::regtype, false))
         required(name, position, kind, required_value)
     WHERE NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute a
@@ -19,7 +22,7 @@ SELECT NOT EXISTS (
     WHERE conrelid = to_regclass('flow_native_v1.local_preview_v1')
       AND conname = 'ordinary_inputs_pin' AND contype = 'c' AND convalidated
       AND pg_get_expr(conbin, conrelid) =
-          '((ordinary_inputs_sealed = (ordinary_input_bindings IS NOT NULL)) AND ((NOT ordinary_inputs_sealed) OR ((NOT linked) AND ((octet_length(ordinary_input_bindings) >= 1) AND (octet_length(ordinary_input_bindings) <= 1048576)))))'
+          '((ordinary_inputs_sealed = (ordinary_input_bindings IS NOT NULL)) AND ((NOT ordinary_inputs_sealed) OR ((NOT linked) AND ((octet_length(ordinary_input_bindings) >= 1) AND (octet_length(ordinary_input_bindings) <= 16777216)))))'
 ) AND EXISTS (
     SELECT 1 FROM pg_catalog.pg_trigger t
     JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid
@@ -57,6 +60,29 @@ END;$body$
       AND btrim(f.prosrc, E'\n') = $body$BEGIN
     IF OLD.run_cancel_requested_ms IS NOT NULL THEN
         RAISE EXCEPTION 'run cancellation intent is immutable';
+    END IF;
+    RETURN NEW;
+END;$body$
+) AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = to_regclass('flow_native_v1.local_preview_v1')
+      AND conname = 'plan_budgets' AND contype = 'c' AND convalidated
+      AND pg_get_expr(conbin, conrelid) =
+          '(((task_budget_ms IS NULL) AND (exchange_budget_ms IS NULL) AND (staging_budget_ms IS NULL)) OR (((task_budget_ms >= 1000) AND (task_budget_ms <= 86400000)) AND ((exchange_budget_ms >= 1000) AND (exchange_budget_ms <= 60000)) AND ((staging_budget_ms >= 10) AND (staging_budget_ms <= (exchange_budget_ms * 6)))))'
+) AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger t
+    JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid
+    JOIN pg_catalog.pg_language l ON l.oid = f.prolang
+    WHERE t.tgrelid = to_regclass('flow_native_v1.local_preview_v1')
+      AND t.tgname = 'plan_budgets_immutable' AND NOT t.tgisinternal AND t.tgtype = 19
+      AND t.tgattr::text = '7 8 9' AND t.tgqual IS NULL AND t.tgnargs = 0
+      AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
+      AND f.oid = to_regprocedure('flow_native_v1.keep_plan_budgets()')
+      AND l.lanname = 'plpgsql' AND f.prorettype = 'trigger'::regtype
+      AND f.proconfig = ARRAY['search_path=pg_catalog']
+      AND btrim(f.prosrc, E'\n') = $body$BEGIN
+    IF OLD.task_budget_ms IS NOT NULL THEN
+        RAISE EXCEPTION 'ordinary plan budgets are immutable';
     END IF;
     RETURN NEW;
 END;$body$

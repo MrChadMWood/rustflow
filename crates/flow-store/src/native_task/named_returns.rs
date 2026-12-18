@@ -74,7 +74,7 @@ pub(super) fn private_task(conn: &Connection, id: &InvocationId) -> Result<bool>
     if id.run != LOCAL_RUN {
         return Ok(false);
     }
-    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM invocation WHERE run = ?1 AND revision = ?2 AND (named_only OR named_returns IS NOT NULL))", params![id.run, id.revision], |r| r.get(0))?)
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM invocation INDEXED BY invocation_named WHERE run = ?1 AND revision = ?2 AND (named_only OR named_returns IS NOT NULL))", params![id.run, id.revision], |r| r.get(0))?)
 }
 
 pub(super) fn read_contract(
@@ -313,7 +313,8 @@ pub(super) fn matches_failure(id: &InvocationId, digest: &str) -> bool {
 
 pub(super) fn local_graph(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND (named_only = 1 OR named_returns IS NOT NULL))",
+        "SELECT EXISTS (SELECT 1 FROM invocation INDEXED BY invocation_named
+             WHERE run = ?1 AND (named_only OR named_returns IS NOT NULL))",
         [LOCAL_RUN],
         |row| row.get(0),
     )?)

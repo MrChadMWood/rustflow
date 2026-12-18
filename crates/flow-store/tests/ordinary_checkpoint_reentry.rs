@@ -507,3 +507,245 @@ fn waiting_reentry_can_be_cancelled_before_dispatch() {
             .is_none()
     );
 }
+
+fn attempt_owners(raw: &Connection, task: &str) -> Vec<(i64, String, String)> {
+    raw.prepare("SELECT epoch, state, deployment FROM attempt WHERE task = ?1 ORDER BY epoch")
+        .unwrap()
+        .query_map([task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// Fence, stage, validate and activate one retained cut; returns the new
+/// active identity of the copy at `target`.
+fn restore(
+    store: &mut SqliteTaskStore,
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> flow_model::native_task::Deployment {
+    let old = store.deployment().clone();
+    store.deactivate_local_preview(&old.incarnation).unwrap();
+    let staged =
+        SqliteTaskStore::copy_local_preview(source, target, &old.incarnation, None).unwrap();
+    assert_ne!(staged.incarnation, old.incarnation);
+    let mut copy = SqliteTaskStore::open(target).unwrap();
+    assert_eq!(
+        copy.validate_local_preview_restore(&staged.incarnation, None)
+            .unwrap(),
+        staged
+    );
+    let active = copy
+        .activate_local_preview_restore(&staged.incarnation, None)
+        .unwrap();
+    assert!(active != old && active != staged);
+    active
+}
+
+/// Restore of re-entered checkpoint histories: a settled one whose middle
+/// continuation expired, and one waiting to re-enter after a lost
+/// continuation. Activation re-fences the re-entry under the new
+/// incarnation; no lost or earlier fence regains authority.
+#[test]
+fn reentered_checkpoint_histories_restore_and_activate() {
+    let scratch = Scratch::new("restore");
+    // Settled after one expired continuation and an accepted re-entry.
+    let source = scratch.0.join("settled.sqlite");
+    let Placed {
+        mut store,
+        worker,
+        root,
+        child,
+    } = placed(&source, LossPolicy::RetrySafe);
+    let raw = Connection::open(&source).unwrap();
+    let first = store
+        .claim(&root.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let ack = store
+        .defer_ordinary_preview(&first.fence, 1, CHECKPOINT)
+        .unwrap();
+    wait_until(&raw, ack.eligible_at_ms);
+    let (lost, _) = store
+        .claim_deferred_ordinary_preview(&root.id, &worker, 1)
+        .unwrap()
+        .unwrap();
+    wait_until(&raw, lost.lease_until_ms);
+    assert_eq!(store.recover_expired(&root.id).unwrap(), Recovery::Ready);
+    let (reentered, _) = store
+        .claim_deferred_ordinary_preview(&root.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reentered.fence.epoch, 3);
+    let (done, bundle) = scalar(&reentered.fence, "local:settled", 14);
+    let (done, bundle) = (
+        Completion {
+            commit: format!("local:{}", reentered.fence.attempt),
+            ..done
+        },
+        bundle,
+    );
+    store.complete_bundle(&done, &bundle).unwrap();
+    let dependent = store
+        .claim(&child.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let (tail, tail_bundle) = scalar(&dependent.fence, "", 15);
+    let tail = Completion {
+        commit: format!("local:{}", dependent.fence.attempt),
+        ..tail
+    };
+    store.complete_bundle(&tail, &tail_bundle).unwrap();
+    let old = store.deployment().clone();
+    let target = scratch.0.join("settled-copy.sqlite");
+    let active = restore(&mut store, &source, &target);
+    let copy_raw = Connection::open(&target).unwrap();
+    assert_eq!(
+        attempt_owners(&copy_raw, "root"),
+        [
+            (1, "deferred".into(), old.incarnation.clone()),
+            (2, "expired".into(), old.incarnation.clone()),
+            (3, "accepted".into(), old.incarnation.clone()),
+        ]
+    );
+    let copy = SqliteTaskStore::open(&target).unwrap();
+    assert_eq!(copy.deployment(), &active);
+    assert_eq!(copy.lookup_ordinary_deferral(&root.id).unwrap(), Some(ack));
+    assert!(matches!(
+        root_state(&copy, &root.id),
+        TaskState::Succeeded { .. }
+    ));
+    drop((store, copy));
+
+    // Waiting to re-enter after its first continuation was lost.
+    let source = scratch.0.join("waiting.sqlite");
+    let Placed {
+        mut store,
+        worker,
+        root,
+        child,
+    } = placed(&source, LossPolicy::RetrySafe);
+    let raw = Connection::open(&source).unwrap();
+    let first = store
+        .claim(&root.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let ack = store
+        .defer_ordinary_preview(&first.fence, 1, CHECKPOINT)
+        .unwrap();
+    wait_until(&raw, ack.eligible_at_ms);
+    let (lost, _) = store
+        .claim_deferred_ordinary_preview(&root.id, &worker, 1)
+        .unwrap()
+        .unwrap();
+    wait_until(&raw, lost.lease_until_ms);
+    assert_eq!(store.recover_expired(&root.id).unwrap(), Recovery::Ready);
+    let old = store.deployment().clone();
+    let target = scratch.0.join("waiting-copy.sqlite");
+    let active = restore(&mut store, &source, &target);
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    // Activation did not hold the re-entry, and neither the writer nor the
+    // lost continuation regains authority on the copy.
+    assert!(matches!(
+        root_state(&copy, &root.id),
+        TaskState::Deferred { eligible_at_ms } if eligible_at_ms == lost.lease_until_ms
+    ));
+    let retained = copy.lookup_ordinary_deferral(&root.id).unwrap().unwrap();
+    assert_eq!((&retained, &retained.writer.deployment), (&ack, &old));
+    let (late, late_bundle) = scalar(&lost.fence, "late", 1);
+    assert!(matches!(
+        copy.complete_bundle(&late, &late_bundle),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        copy.defer_ordinary_preview(&first.fence, 1, CHECKPOINT),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        copy.claim_deferred_ordinary_preview(&root.id, &worker, MAX_LEASE_MS),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    // A replacement cohort of the new incarnation re-enters exactly once.
+    let names = [root.id.task.clone(), child.id.task.clone()];
+    let parents = [root.id.task.clone()];
+    let tasks = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &child,
+            predecessors: &parents,
+            retry: None,
+        },
+    ];
+    let bindings = names
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                TaskPlacement {
+                    runtime: None,
+                    task: name.clone(),
+                    capabilities: BTreeSet::new(),
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let policy = PolicySnapshot {
+        tasks: names.iter().cloned().collect(),
+        workers: BTreeMap::from([(
+            "fresh".to_owned(),
+            WorkerFacts {
+                slot: "fresh".into(),
+                supported: names
+                    .iter()
+                    .map(|name| DefinitionRevision {
+                        task: name.clone(),
+                        revision: root.definition.clone(),
+                    })
+                    .collect(),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    let (_, workers) = copy
+        .configure_local_preview_deferral(&tasks, &bindings, Some(1), &policy, &root.id)
+        .unwrap();
+    let fresh = workers["fresh"].clone();
+    let (next, bytes) = copy
+        .claim_deferred_ordinary_preview(&root.id, &fresh, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!((next.fence.epoch, bytes.as_slice()), (3, CHECKPOINT));
+    assert_eq!(next.fence.deployment, active);
+    let (done, bundle) = scalar(&next.fence, "", 14);
+    let done = Completion {
+        commit: format!("local:{}", next.fence.attempt),
+        ..done
+    };
+    copy.complete_bundle(&done, &bundle).unwrap();
+    assert!(
+        copy.claim_deferred_ordinary_preview(&root.id, &fresh, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let copy_raw = Connection::open(&target).unwrap();
+    assert_eq!(
+        attempt_owners(&copy_raw, "root"),
+        [
+            (1, "deferred".into(), old.incarnation.clone()),
+            (2, "expired".into(), old.incarnation.clone()),
+            (3, "accepted".into(), active.incarnation.clone()),
+        ]
+    );
+    assert_eq!(accepted(&copy_raw, "root"), 1);
+    // The fenced source keeps its waiting re-entry and stays inactive.
+    assert_eq!(
+        attempts(&raw, "root"),
+        [(1, "deferred".into()), (2, "expired".into())]
+    );
+    assert_eq!(store.local_preview_recovery_status().unwrap(), (old, false));
+}

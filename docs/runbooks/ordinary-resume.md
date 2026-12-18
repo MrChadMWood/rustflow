@@ -187,9 +187,10 @@ original placement revision. A due continuation needs a fresh native attempt
 under the currently accepted placement policy. Uncertain loss holds the
 continuation. On SQLite, deferral does not charge the one fixed retry available
 on the configured route. Absolute `deadline_at_ms` and extended retry remain
-unconfigured-only for scalar tasks. A run with its one continuation accepted
-and all other work settled can be [copied for passive inspection](ordinary-recovery.md#passive-copy-of-a-settled-scalar-checkpoint).
-Waiting, live, held and incomplete checkpoint histories do not qualify.
+unconfigured-only for scalar tasks. A run whose continuation is accepted or
+still waiting, with all other work settled or queued, can be
+[copied and, without an absolute cutoff, activated](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
+Live, held, cancelled and incomplete checkpoint histories do not qualify.
 
 If the SQLite run report was lost, use `flow inspect --db ...` to check
 the retained status before choosing what to do next. A `deferred` result
@@ -232,8 +233,10 @@ declare `loss_policy`. It is supported on SQLite with
 root or a configured custom-object checkpoint consumer, and on a scalar
 dedicated PostgreSQL root. Each configured object re-entry needs a
 replacement placement revision. Unconfigured SQLite checkpoints and
-PostgreSQL object checkpoints refuse the declaration. A PostgreSQL history
-with a re-entered checkpoint cannot be copied for passive inspection.
+PostgreSQL object checkpoints refuse the declaration. A scalar history with
+re-entered continuations can be
+[copied, validated and activated](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
+like any other checkpoint cut, on both stores.
 
 ## Verify the exact wheel
 

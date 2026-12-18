@@ -4657,19 +4657,75 @@ acceptance but do not prove a process or external effect stopped.
 
 Unconfigured SQLite `run` and `resume` share one renewable attempt path for
 scalar and managed object results. Each active worker reserves one separate
-SQLite connection for lease renewal. It requests a 35-second lease and renews
-about every 10 seconds during input staging, child execution (including Python
-decoding and encoding), and output installation. An explicit `deadline_at_ms`,
+SQLite connection for lease renewal. By default it requests a 35-second lease
+and renews about every 10 seconds during input staging, child execution
+(including Python decoding and encoding), and output installation; a plan's
+[execution budgets](#graph-size-and-execution-budgets) change these values. An explicit `deadline_at_ms`,
 where supported, still caps the native lease and is not reset by renewal or
 resume. Cancellation and renewal contend for the native fence; the supervisor
 observes rejection at renewal or the native command rejects the late result.
 
 The request pipe and the reply from its first byte or EOF each have a
 five-second budget and unchanged frame limits. Waiting for the child, including
-import and codec hooks, is bounded separately at ten minutes. Runner-side input
-staging and output installation each have a 30-second budget. Renewal stops by
-twelve minutes from claim start, even if a staging syscall is stuck; the runner
-cannot interrupt an arbitrary blocked filesystem syscall.
+import and codec hooks, is bounded separately by the task budget (default ten
+minutes). Runner-side input staging and output installation each have the
+staging budget (default 30 seconds). Renewal stops by the task budget plus four
+staging budgets from claim start (default twelve minutes), even if a staging
+syscall is stuck; the runner cannot interrupt an arbitrary blocked filesystem
+syscall.
+
+#### Graph size and execution budgets
+
+An ordinary plan (unconfigured SQLite or dedicated PostgreSQL, scalar, bytes
+or managed objects) accepts up to 10,000 tasks by default. Set
+`RUSTFLOW_MAX_PLAN_TASKS` to a decimal count from 1 to 100,000 in the
+environment of `flow` (the native runner inherits it) to change the limit.
+100,000 is the hard ceiling of one whole-plan submission transaction. A plan
+above the limit is refused before any state is written with
+`PLAN_TOO_LARGE: the plan has more than N tasks, the configured limit; ...`;
+it is never truncated. An invalid setting is refused with
+`PLAN_LIMIT_INVALID`. Each task keeps at most 64 predecessors and the source
+at most 8 MiB. Specialized routes (configured placement, named returns,
+checkpoint deferral, once, keyed children, mapped windows, asset selection
+and linked repair) keep 64 tasks and 64 KiB of source and refuse a larger
+plan with `PLAN_TOO_LARGE_FOR_ROUTE`.
+
+Workers discover ready work in cursor pages of at most 256 candidates. After
+an attempt they re-read the same page window, advance the cursor past pages
+without ready work, and start the next sweep from the first key only after a
+sweep ends. Idle polls read route rows and ready pages, not the whole plan, so
+one poll holds at most one page of candidates. Submission, resume
+verification and source-free inspection read the whole plan in one
+transaction and are linear in tasks plus edges. Each attempt still starts a
+fresh interpreter that receives the whole source, so attempt cost grows with
+source size.
+
+A plan may declare its budgets once at module scope:
+
+```python
+budgets = {"task_ms": 120_000, "exchange_ms": 2_000, "staging_ms": 5_000}
+```
+
+All three keys are required integers in milliseconds:
+
+| Budget | Bounds | Default | Bounds what | When exceeded |
+| --- | --- | --- | --- | --- |
+| `task_ms` | 1,000–86,400,000 | 600,000 | Waiting for one attempt's task process (import, codec hooks and body) | The process group is killed, the attempt stays **held**, and the command exits 2 naming `TASK_BUDGET_EXCEEDED` |
+| `exchange_ms` | 1,000–60,000 | 5,000 | One control-store exchange: claim, renewal or one completion transaction | Authority cannot be confirmed: the process is stopped, the attempt stays **held**, and the command exits 2 naming `EXCHANGE_BUDGET_EXCEEDED` |
+| `staging_ms` | 10 to six exchanges | 30,000 | Each runner-side staging step: input staging, output installation and final artifact verification | The attempt is accepted as **failed** at its object stage (for example `output_write`), and other work continues |
+
+The claim lease is seven exchanges and renewal is scheduled every two
+exchanges, as with the default 35-second lease and 10-second renewal. A fixed
+lease or exchange never limits task duration: renewal keeps a long task
+alive. Staging is at most six exchanges so that the final, non-renewed
+verification fits in one lease after reserving one exchange for acceptance.
+Invalid values are refused before any state is written with
+`BUDGETS_INVALID`; budgets on a specialized route are refused with
+`BUDGETS_UNSUPPORTED`. The plan revision includes the declared budgets, so an
+exact resume uses the same values and a changed declaration is a different
+plan. Configured budgets are also recorded beside the plan and shown as
+`budgets` by `flow inspect`, including on a restored store; an omitted
+declaration uses the defaults and is not shown.
 
 Before publishing a result, the runner joins the renewal operation and may
 refresh the same fence once to leave time for native acceptance. The final

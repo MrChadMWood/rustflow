@@ -229,8 +229,8 @@ class LocalPlanning(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "source.py"
             db = Path(folder) / "db"
-            path.write_bytes(b" " * (64 * 1024 + 1))
-            with self.assertRaisesRegex(ValueError, "64 KiB"):
+            path.write_bytes(b" " * (8 * 1024 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, "8192 KiB"):
                 local.run(path, db)
             path.write_bytes(b"\xff")
             with self.assertRaisesRegex(ValueError, "UTF-8"):
@@ -245,12 +245,31 @@ class LocalPlanning(unittest.TestCase):
                 self.assertEqual(
                     local._inspect_request(db), (["inspect", "--db", str(db)], None)
                 )
+        # The configured plan limit refuses, never truncates; default 10,000.
         tasks = _IMPORT + "".join(f"@task\ndef f{i}(): pass\n" for i in range(65))
-        self.assertEqual(len(local._plan(tasks.rsplit("@task", 1)[0])[1]), 64)
-        with self.assertRaisesRegex(ValueError, "64 tasks"):
-            local._plan(tasks)
-        with self.assertRaisesRegex(ValueError, "512 KiB"):
-            local._encode({"wide": "\0" * (128 * 1024)})
+        with patch.dict(os.environ, {"RUSTFLOW_MAX_PLAN_TASKS": "64"}):
+            self.assertEqual(len(local._plan(tasks.rsplit("@task", 1)[0])[1]), 64)
+            with self.assertRaisesRegex(ValueError, "PLAN_TOO_LARGE: the plan has more than 64"):
+                local._plan(tasks)
+        with patch.dict(os.environ, {"RUSTFLOW_MAX_PLAN_TASKS": "100001"}):
+            with self.assertRaisesRegex(ValueError, "PLAN_LIMIT_INVALID"):
+                local._plan(tasks)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RUSTFLOW_MAX_PLAN_TASKS", None)
+            self.assertEqual(len(local._plan(tasks)[1]), 65)
+        with self.assertRaisesRegex(ValueError, "64 MiB"):
+            local._encode({"wide": "\0" * (16 * 1024 * 1024)})
+        # Budgets: one literal declaration, all three keys, native bounds.
+        budgets = _IMPORT + "budgets = {'task_ms': 2000, 'exchange_ms': 1000, 'staging_ms': 6000}\n"
+        budgets += "@task\ndef f(): pass\n"
+        out = []
+        local._plan(budgets, budgets_out=out)
+        self.assertEqual(out, [{"task_ms": 2000, "exchange_ms": 1000, "staging_ms": 6000}])
+        for bad in ("{'task_ms': 2000, 'exchange_ms': 1000, 'staging_ms': 6001}",
+                    "{'task_ms': 2000, 'exchange_ms': 1000}", "{'task_ms': 2000.0, "
+                    "'exchange_ms': 1000, 'staging_ms': 10}", "dict(task_ms=2000)"):
+            with self.assertRaisesRegex(ValueError, "BUDGETS_INVALID"):
+                local._plan(_IMPORT + f"budgets = {bad}\n@task\ndef f(): pass\n")
 
 
 class LocalPlacement(unittest.TestCase):

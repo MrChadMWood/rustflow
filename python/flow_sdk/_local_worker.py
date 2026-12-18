@@ -24,8 +24,8 @@ from .local import (
     _INPUT_LIMIT,
     _MATERIALIZATION_ASSET_LIMIT,
     _PLACED_CODEC_ORIGIN_ERROR,
+    _FRAME_LIMIT,
     _SOURCE_LIMIT,
-    _WIRE_LIMIT,
     _completed_empty_producer,
     _Defer,
     _decode,
@@ -113,8 +113,8 @@ class _Stages:
             raise ValueError("invalid object request endpoint")
         self._receive(endpoint, 1, marker=True)
         raw = bytearray()
-        while len(raw) <= _WIRE_LIMIT:
-            chunk = self._receive(endpoint, min(64 * 1024, _WIRE_LIMIT + 1 - len(raw)))
+        while len(raw) <= _FRAME_LIMIT:
+            chunk = self._receive(endpoint, min(64 * 1024, _FRAME_LIMIT + 1 - len(raw)))
             if not chunk:
                 break
             raw.extend(chunk)
@@ -1127,7 +1127,7 @@ def main(*, private_decoder=None):
             with socket.socket(fileno=0) as endpoint:
                 raw = stages.read(endpoint)
         elif not args or admitted_fixture or deferral_fixture:
-            raw = sys.stdin.buffer.read(_WIRE_LIMIT + 1)
+            raw = sys.stdin.buffer.read(_FRAME_LIMIT + 1)
         else:
             raise ValueError("invalid worker argument")
         null = os.open(os.devnull, os.O_RDONLY)

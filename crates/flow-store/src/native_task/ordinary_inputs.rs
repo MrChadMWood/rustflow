@@ -2,15 +2,16 @@
 
 use super::*;
 use flow_model::{ordinary_object::CodecId, result_bundle::NamedReturnContract};
-use local_preview::{MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, input_bindings_digest};
+use local_preview::{MAX_PLAN_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, input_bindings_digest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_BYTES: usize = 1024 * 1024;
+// Canonical bindings of every task at the plan ceiling with short names.
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) const SCHEMA: &str = "
 ALTER TABLE deployment ADD COLUMN ordinary_input_bindings BLOB
-    CHECK (ordinary_input_bindings IS NULL OR length(ordinary_input_bindings) BETWEEN 1 AND 1048576);
+    CHECK (ordinary_input_bindings IS NULL OR length(ordinary_input_bindings) BETWEEN 1 AND 16777216);
 ALTER TABLE deployment ADD COLUMN ordinary_inputs_sealed INTEGER NOT NULL DEFAULT 0
     CHECK (ordinary_inputs_sealed = (ordinary_input_bindings IS NOT NULL));
 CREATE TRIGGER ordinary_input_bindings_immutable
@@ -314,7 +315,7 @@ pub(super) fn read(tx: &Connection) -> Result<Option<OrdinaryInputBindings>> {
 
 fn validate(tx: &Connection, revision: &str, bindings: &OrdinaryInputBindings) -> Result<()> {
     require(
-        !bindings.is_empty() && bindings.len() <= MAX_TASKS as usize && valid_digest(revision),
+        !bindings.is_empty() && bindings.len() <= MAX_PLAN_TASKS as usize && valid_digest(revision),
     )?;
     if ordinary_deferral::placed_root(tx)?.is_none() || !predecessors::object_graph(tx)? {
         ordinary_deferral::refuse_present(tx)?;
@@ -342,7 +343,7 @@ fn validate(tx: &Connection, revision: &str, bindings: &OrdinaryInputBindings) -
         "SELECT run, revision, task, inputs, predecessors FROM invocation
          WHERE run <> 'local-preview-repeat-v1' LIMIT ?1",
     )?;
-    let mut rows = invocations.query([MAX_TASKS + 1])?;
+    let mut rows = invocations.query([MAX_PLAN_TASKS + 1])?;
     let mut count = 0;
     while let Some(row) = rows.next()? {
         let id = read_id(row)?;

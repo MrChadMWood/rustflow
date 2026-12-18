@@ -723,14 +723,22 @@ pub(super) fn guarded(conn: &Connection, id: &InvocationId) -> Result<bool> {
     }
     Ok(conn
         .query_row(
+            // A named task checks every peer; any other task only the named
+            // peers, through their index, so the check stays bounded at scale.
             "SELECT i.origin_required OR i.executable_origin IS NOT NULL
-                OR (i.run = 'local-preview-v1' AND EXISTS (
-                    SELECT 1 FROM invocation peer
-                    WHERE (peer.run,peer.revision) = (i.run,i.revision)
-                        AND peer.task <> i.task
-                        AND (i.named_only OR i.named_returns IS NOT NULL
-                             OR peer.named_only OR peer.named_returns IS NOT NULL)
-                        AND (peer.origin_required OR peer.executable_origin IS NOT NULL)))
+                OR (i.run = 'local-preview-v1' AND CASE
+                    WHEN i.named_only OR i.named_returns IS NOT NULL THEN EXISTS (
+                        SELECT 1 FROM invocation peer
+                        WHERE (peer.run,peer.revision) = (i.run,i.revision)
+                            AND peer.task <> i.task
+                            AND (peer.origin_required OR peer.executable_origin IS NOT NULL))
+                    ELSE EXISTS (
+                        SELECT 1 FROM invocation peer INDEXED BY invocation_named
+                        WHERE (peer.run,peer.revision) = (i.run,i.revision)
+                            AND peer.task <> i.task
+                            AND (peer.named_only OR peer.named_returns IS NOT NULL)
+                            AND (peer.origin_required OR peer.executable_origin IS NOT NULL))
+                    END)
              FROM invocation i WHERE (i.run,i.revision,i.task) = (?1,?2,?3)",
             params![id.run, id.revision, id.task],
             |r| r.get(0),

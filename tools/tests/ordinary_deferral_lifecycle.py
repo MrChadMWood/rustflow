@@ -22,7 +22,7 @@ from flow_sdk import local
 _WHEEL = os.environ.get("RF_DEFERRAL_WHEEL")
 _SITE = Path(local.__file__).absolute().parents[1]
 _ENGINE = _SITE / "flow_sdk/_bin/flow-local"
-_FORMAT = 102
+_FORMAT = 105
 _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
 _FIXTURE = (
     Path(__file__).resolve().parents[2]
@@ -582,16 +582,35 @@ producers:
         self.assertEqual(local.recovery_validate(fresh, target), local.recovery_status(target))
         with self.assertRaises(local.LocalCommandError):
             local.recovery_validate(old, target)
-        with self.assertRaises(local.LocalCommandError):
-            local.recovery_activate(fresh, target)
         self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
         self.assertEqual(self.authority(), retained)
 
+        [(checkpoint,)] = self.read("SELECT hex(checkpoint) FROM ordinary_deferral")
         self.edit_retained("UPDATE ordinary_deferral SET checkpoint=x'7b7d'",
                            "ordinary_deferral_no_update")
         self.cli("inspect", 2)
         with self.assertRaises(local.LocalCommandError):
             local.recovery_validate(fresh, target)
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_activate(fresh, target)
+        self.edit_retained(f"UPDATE ordinary_deferral SET checkpoint=x'{checkpoint}'",
+                           "ordinary_deferral_no_update")
+        self.assertEqual(self.authority(), retained)
+        if self.read("SELECT 1 FROM invocation WHERE deadline_at_ms IS NOT NULL"):
+            # Restore never renews an absolute cutoff: the copy stays passive.
+            with self.assertRaises(local.LocalCommandError):
+                local.recovery_activate(fresh, target)
+            self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
+        else:
+            # A settled checkpoint cut activates under a new incarnation
+            # and has nothing left to run.
+            activated = local.recovery_activate(fresh, target)
+            self.assertTrue(activated["active"])
+            self.assertNotIn(activated["incarnation"], (old, fresh))
+            self.assertEqual(self.read("SELECT incarnation, active FROM deployment"),
+                             [(activated["incarnation"], 1)])
+            self.assertEqual(self.cli("inspect", 0), report)
+        self.assertEqual(self.authority(), retained)
         self.db = source_db
         self.edit_retained("DELETE FROM ordinary_deferral", "ordinary_deferral_no_delete")
         absent = target.with_suffix(".damaged")
@@ -726,16 +745,34 @@ producers:
         finally:
             hidden.rename(worker)
 
-    def test_waiting_deferral_is_cancellable_and_restore_refuses(self):
+    def test_waiting_cut_with_cutoff_restores_passively(self):
+        self.author(delay=900)
+        first = self.incomplete(local.run, self.source, self.db)
+        self.assertEqual(first["poll"]["status"], "deferred")
+        before = self.authority()
+        [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
+        self.assertEqual(local.recovery_status(self.db)["incarnation"], incarnation)
+        local.recovery_deactivate(incarnation, self.db)
+        target = self.db.with_suffix(".restored")
+        staged = local.recovery_copy(self.db, target, incarnation)
+        fresh = staged["incarnation"]
+        self.assertNotEqual(fresh, incarnation)
+        self.assertEqual(local.recovery_validate(fresh, target), local.recovery_status(target))
+        # An absolute cutoff is never renewed by restore: the copy stays passive.
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_activate(fresh, target)
+        self.assertEqual(self.authority(), before)
+        source_db, self.db = self.db, target
+        self.assertEqual(self.authority(), before)
+        self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
+        self.db = source_db
+
+    def test_waiting_deferral_is_cancellable_and_cancelled_continuation_refuses_restore(self):
         self.author(delay=900)
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
         [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
-        with self.assertRaises(local.LocalCommandError):
-            local.recovery_deactivate(incarnation, self.db)
         wait_for(first["poll"]["eligible_at_ms"])
-        with self.assertRaises(local.LocalCommandError):
-            local.recovery_deactivate(incarnation, self.db)
         self.assertEqual(local.cancel("poll", self.db)["disposition"], "cancelled_before_dispatch")
         self.assertEqual(self.cli("inspect", 0)["poll"], {"status": "cancelled"})
         self.assertEqual(self.cli("resume", 1)["poll"], {"status": "cancelled"})

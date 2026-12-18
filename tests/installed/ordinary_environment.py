@@ -321,6 +321,9 @@ def main():
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     parser.add_argument("--lifecycle", action="store_true",
                         help="run the variable-duration, object, budget and graph-size journey")
+    parser.add_argument("--postgres", action="store_true",
+                        help="with --lifecycle: the large graph and budgets on socket-only PG16")
+    parser.add_argument("--image", default="postgres:16.4", help="cached PG16 image")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -332,7 +335,12 @@ def main():
         with tempfile.TemporaryDirectory(prefix="rf-environment-") as temp:
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            if args.lifecycle:
+            if args.lifecycle and args.postgres:
+                from ordinary_environment_lifecycle import run_postgres
+
+                server, measured = run_postgres(root, wheel, args.image)
+                versions = {"postgresql": server}
+            elif args.lifecycle:
                 from ordinary_environment_lifecycle import run
 
                 versions, measured = run(root, wheel)
@@ -344,11 +352,14 @@ def main():
 
     if args.lifecycle:
         print("measured: " + json.dumps(measured, sort_keys=True), flush=True)
+        backend = ("socket-only PostgreSQL" if args.postgres
+                   else "local SQLite, separate venvs at different paths")
         print("tested versions (this run only): " + json.dumps(versions, sort_keys=True)
-              + "; one host, local SQLite, separate venvs at different paths", flush=True)
+              + f"; one host, {backend}", flush=True)
         print("support direction (not a test result): CPython 3.13+ and PostgreSQL 16+",
               flush=True)
-        print(f"PASS installed environment lifecycle: {wheel}")
+        suffix = " (PostgreSQL)" if args.postgres else ""
+        print(f"PASS installed environment lifecycle{suffix}: {wheel}")
         return 0
     print(f"PASS installed environment: {wheel}")
     return 0

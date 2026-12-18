@@ -4,10 +4,10 @@ candidates AS MATERIALIZED (
     FROM invocation i INDEXED BY invocation_ready
     WHERE (CASE WHEN ?5 IS NULL THEN NOT (
                i.run = 'local-preview-v1' AND EXISTS (
-                   SELECT 1 FROM invocation p WHERE p.run = i.run AND p.revision = i.revision
+                   SELECT 1 FROM invocation p INDEXED BY invocation_named WHERE p.run = i.run AND p.revision = i.revision
                        AND (p.named_only OR p.named_returns IS NOT NULL)))
            ELSE i.run = 'local-preview-v1' AND i.revision = ?5 AND EXISTS (
-                   SELECT 1 FROM invocation p WHERE p.run = i.run AND p.revision = i.revision
+                   SELECT 1 FROM invocation p INDEXED BY invocation_named WHERE p.run = i.run AND p.revision = i.revision
                        AND (p.named_only OR p.named_returns IS NOT NULL)) END)
       AND origin_required = 0 AND executable_origin IS NULL
       AND i.run <> 'local-monthly-materialization-v1'

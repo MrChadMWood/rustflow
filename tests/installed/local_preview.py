@@ -12,10 +12,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().with_name("fixtures")
+# Never retained or echoed: task stdout, stderr and the two credential-shaped
+# parts of a fixture's exception text (a password value and a 40-character
+# key). The exception's plain part may be retained only as the redacted
+# attempt failure message; see failure_retention.py.
 SENTINELS = (
     "G1_SENTINEL_STDOUT_4B5B14",
     "G1_SENTINEL_STDERR_08CDC7",
     "G1_SENTINEL_EXCEPTION_81C2E9",
+    "G1KEY7c4e9a2f1b8d6e3a5c0f9b2d4e7a1c8f3b6",
 )
 NO_VALUE = object()
 
@@ -178,6 +183,25 @@ def check_failure(root, flow, env):
     )
     require(effects.read_bytes() == initial_effects, "inspect executed a task body")
     require(not (cwd / "blocked.effect").exists(), "inspect executed the blocked task")
+    check_failure_retention(flow, ["--db", db], cwd, env, db)
+
+
+def check_failure_retention(flow, storage, cwd, env, db):
+    # The exception survives only as the redacted attempt failure message.
+    from failure_retention import (
+        check_attempt_failures, check_sqlite_retention, failure_message,
+    )
+
+    before = db_snapshot(db, ignore_empty_wal=True)
+    attempts = command("attempt inspect", [flow, "inspect", "--attempts", *storage], cwd, env)
+    check_attempt_failures(attempts, {"fails": "Error"})
+    require(
+        check_sqlite_retention(db, {failure_message("Error")}) == 1,
+        "the failure message was not retained exactly once",
+    )
+    require(
+        db_snapshot(db, ignore_empty_wal=True) == before, "attempt inspection wrote to the run"
+    )
 
 
 def check_unsupported(root, flow, env):

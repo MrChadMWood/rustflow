@@ -46,7 +46,11 @@ fn accepts_topological_plan_with_canonical_edges_and_optional_retry() {
 
 #[test]
 fn enforces_task_count_bounds() {
-    let invocations: Vec<_> = (0..65).map(|n| invocation(&format!("t{n:02}"))).collect();
+    // The whole-plan ceiling; runners apply a lower configurable limit.
+    let count = flow_model::preview_submission::MAX_PLAN_TASKS + 1;
+    let invocations: Vec<_> = (0..count)
+        .map(|n| invocation(&format!("t{n:06}")))
+        .collect();
     let mut tasks: Vec<_> = invocations.iter().map(root).collect();
     let predecessors: Vec<_> = invocations[..63]
         .iter()
@@ -55,6 +59,7 @@ fn enforces_task_count_bounds() {
     tasks[63].predecessors = &predecessors;
     assert_eq!(validate_preview_plan(&[]), Err(Rejection::Invalid));
     assert_eq!(validate_preview_plan(&tasks[..64]), Ok(()));
+    assert_eq!(validate_preview_plan(&tasks[..count - 1]), Ok(()));
     assert_eq!(validate_preview_plan(&tasks), Err(Rejection::Invalid));
 }
 

@@ -116,12 +116,27 @@ the attempt. The report is recorded at most once and is rejected as failure
 text on a successful acceptance. The runner clears an unrecorded report after
 the attempt.
 
+## Retention boundary
+
+`failure_message` is the only place a task's exception text is retained. The
+worker sends only the class and `str(exc)`: no traceback, source text, path,
+stdout, stderr or payload. Plans, receipts, result bundles, retry and deferral
+records and every other table carry no exception text. Readers project the
+stored message unchanged, as `flow inspect --attempts` and the workspace
+catalog read do.
+
+Installed lanes check both sides with `tests/installed/failure_retention.py`.
+A failing fixture raises a plain marker, a `password=` value and a
+40-character key. The marker must appear exactly in `failure_message` and in
+no other column. The two credential-shaped values must appear only as
+`[REDACTED]`, so they are absent from all raw store bytes and command output.
+
 ## Redaction rule
 
 `redact_failure(class, message)` produces `Class: message`:
 
-1. The class must be a dotted identifier of at most 128 bytes; otherwise it is
-   `Error`. Input beyond 16 KiB is ignored.
+1. The class must be a dotted identifier of at most 128 bytes with no run that
+   step 3 would redact; otherwise it is `Error`. Input beyond 16 KiB is ignored.
 2. Control, line-break and bidirectional or invisible characters become
    spaces. Whitespace collapses and the result is trimmed.
 3. These parts become `[REDACTED]`:

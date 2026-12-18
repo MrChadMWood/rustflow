@@ -162,7 +162,11 @@ impl SqliteTaskStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
-        ordinary_deferral::refuse_present(&tx)?;
+        // A settled or waiting checkpoint cut activates after its full proof
+        // below; one with an absolute cutoff stays passive.
+        if ordinary_deferral::present(&tx)? && !checkpoint_history::activatable(&tx)? {
+            return Err(Rejection::Conflict.into());
+        }
         super::capture_event_time::refuse_restore(&tx)?;
         super::manual_orders_capture::refuse(&tx)?;
         // Managed-object, configured and stock named cuts activate only after

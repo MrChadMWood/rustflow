@@ -18,7 +18,7 @@ use flow_model::{
         Admission, Completion, Deployment, Fence, InvocationId, LossPolicy, ReadyPage, Receipt,
         Rejection,
     },
-    preview_submission::PreviewSubmission,
+    preview_submission::{PreviewBudgets, PreviewSubmission},
     result_bundle::{NamedReturnBundle, ResultBundle},
 };
 use flow_store::{
@@ -483,9 +483,23 @@ pub(super) struct Worker {
     retired: bool,
     route: Route,
     owned: Option<Arc<OwnedPlacement>>,
+    // The plan's budgets; configured values apply to unconfigured routes only.
+    budgets: PreviewBudgets,
 }
 
 impl Worker {
+    pub(super) fn set_budgets(&mut self, budgets: PreviewBudgets) {
+        self.budgets = budgets;
+    }
+
+    fn unconfigured(&self) -> bool {
+        self.owned.is_none()
+            && matches!(
+                self.route,
+                Route::Scalar | Route::Bytes | Route::Json { placed: false }
+            )
+    }
+
     fn attach(
         pool: &LocalAdmission,
         socket: &Path,
@@ -528,6 +542,7 @@ impl Worker {
             retired: false,
             route,
             owned: None,
+            budgets: PreviewBudgets::DEFAULT,
         })
     }
 
@@ -676,7 +691,17 @@ impl Worker {
         started: Instant,
         revision: Option<i64>,
     ) -> Result<Option<Admission>> {
-        let until = started + EXCHANGE_BUDGET;
+        let until = started
+            + if self.unconfigured() {
+                Duration::from_millis(u64::from(self.budgets.exchange_ms))
+            } else {
+                EXCHANGE_BUDGET
+            };
+        let lease_ms = if self.unconfigured() {
+            self.budgets.lease_ms()
+        } else {
+            LEASE_MS
+        };
         let control = self.commands.get_mut();
         if let Some(cohort) = &self.owned {
             let Some((name, domain)) = cohort
@@ -721,7 +746,7 @@ impl Worker {
                 control.claim_preview_once(id, worker, LEASE_MS, until)
             }
             (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) if !once => {
-                control.claim_ordinary(id, worker, LEASE_MS, until)
+                control.claim_ordinary(id, worker, lease_ms, until)
             }
             _ => return Err(Error::Contract),
         }
@@ -753,8 +778,13 @@ impl Worker {
             return Err(Error::Native);
         }
         let mut renewal = self.renewal.borrow_mut();
+        let budgets = if self.unconfigured() {
+            self.budgets
+        } else {
+            PreviewBudgets::DEFAULT
+        };
         let ((value, artifact), window) =
-            renewal.supervise_attempt(claim, started, LEASE_MS, Some(stop), |watch| {
+            renewal.supervise_budgeted(claim, started, budgets, Some(stop), |watch| {
                 prepare(Preparation::Renewing(watch))
             })?;
         if artifact && !matches!(self.route, Route::Bytes | Route::Json { .. }) {
@@ -960,7 +990,8 @@ fn deadline() -> Instant {
 
 fn exchange_deadline(window: Window) -> Result<Instant> {
     window.check()?;
-    Ok(window.io_deadline().min(deadline()))
+    let budget = Duration::from_millis(u64::from(window.budgets().exchange_ms));
+    Ok(window.io_deadline().min(Instant::now() + budget))
 }
 
 fn publication_deadline(timing: Publication) -> Result<Instant> {
