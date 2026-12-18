@@ -62,6 +62,7 @@ mod once;
 mod once_recovery;
 mod ordinary_deferral;
 mod ordinary_object;
+pub use ordinary_object::ManagedObjectStorage;
 mod ordinary_retry;
 mod outbox;
 mod owned_domain;
@@ -188,6 +189,7 @@ impl std::error::Error for Error {}
 pub struct PostgresTasks {
     client: RefCell<Client>,
     deployment: Deployment,
+    object_storage: ordinary_object::ManagedObjectStorage,
 }
 
 impl PostgresTasks {
@@ -245,6 +247,7 @@ impl PostgresTasks {
         let store = Self {
             client: RefCell::new(client),
             deployment,
+            object_storage: Default::default(),
         };
         store.inspect(|tx| verify_attach_format(tx))?;
         Ok(store)

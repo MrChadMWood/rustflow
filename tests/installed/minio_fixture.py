@@ -200,6 +200,12 @@ class FaultProxy:
             threading.Thread(target=self._relay, args=(client,), daemon=True).start()
 
     def _relay(self, client):
+        try:
+            self._exchange(client)
+        except OSError:
+            client.close()  # an unreachable upstream closes the connection unanswered
+
+    def _exchange(self, client):
         with client:
             client.settimeout(30)
             raw = b""

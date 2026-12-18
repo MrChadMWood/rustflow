@@ -90,6 +90,7 @@ impl PostgresTasks {
                 &self.deployment,
                 tasks,
                 objects,
+                self.object_storage,
             )?),
         };
         let bound = owned_domain::bind(tasks, bindings, snapshot, domains)?;
@@ -163,7 +164,12 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        let pins = ObjectPlanPins::placed_local_json(&self.deployment, tasks, objects)?;
+        let pins = ObjectPlanPins::placed_local_json(
+            &self.deployment,
+            tasks,
+            objects,
+            self.object_storage,
+        )?;
         let bound = owned_domain::bind(tasks, bindings, snapshot, domains)?;
         self.configure_preview(
             tasks,
@@ -232,7 +238,12 @@ impl PostgresTasks {
         expected: i64,
         objects: &ObjectPlan,
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        let pins = ObjectPlanPins::placed_local_json(&self.deployment, tasks, objects)?;
+        let pins = ObjectPlanPins::placed_local_json(
+            &self.deployment,
+            tasks,
+            objects,
+            self.object_storage,
+        )?;
         let bindings = encode_bindings(tasks, bindings)?;
         self.inspect_preview(|tx| {
             let head = placement::read_head_state(tx)?;
@@ -252,7 +263,12 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        let pins = ObjectPlanPins::placed_local_json(&self.deployment, tasks, objects)?;
+        let pins = ObjectPlanPins::placed_local_json(
+            &self.deployment,
+            tasks,
+            objects,
+            self.object_storage,
+        )?;
         self.configure_preview(
             tasks,
             bindings,

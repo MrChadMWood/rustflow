@@ -1,8 +1,8 @@
 //! Dedicated Unix-socket owners for ordinary scalar and placed execution.
 
 use super::{
-    CohortMember, Error, Graph, Mode, ObjectPreflight, Plan, Preparation, Publication, Result,
-    Workers,
+    CohortMember, Error, Graph, Mode, ObjectPreflight, ObjectStore, OwnedObjectStore, Plan,
+    Preparation, Publication, Result, Workers,
     admission::{Limits, LocalAdmission},
     all_succeeded, artifact_store,
     child::LEASE_MS,
@@ -129,7 +129,7 @@ pub(super) fn run_owned(
         preflight_objects(
             graph,
             &cut,
-            cas.as_ref(),
+            cas.as_ref().map(OwnedObjectStore::view),
             ObjectPreflight::PlacedReplacement,
         )?;
     }
@@ -178,7 +178,14 @@ pub(super) fn run_owned(
     for worker in &mut cohort.workers {
         worker.owned = Some(Arc::clone(&owned));
     }
-    run_postgres_workers(cohort, python, workers, graph, None, cas.as_ref())
+    run_postgres_workers(
+        cohort,
+        python,
+        workers,
+        graph,
+        None,
+        cas.as_ref().map(OwnedObjectStore::view),
+    )
 }
 
 impl Cohort {
@@ -783,7 +790,7 @@ impl Worker {
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
-        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        artifact: Option<(ObjectStore<'_>, Option<u64>)>,
         timing: Publication,
     ) -> Result<Receipt> {
         let until = publication_deadline(timing)?;
@@ -791,20 +798,33 @@ impl Worker {
             return Err(Error::LeaseLost);
         };
         let result = match (self.route, artifact) {
-            (Route::Json { placed }, Some((cas, Some(limit)))) => {
-                self.acceptance.complete_preview_json_object(
+            (Route::Json { placed }, Some((store, Some(limit)))) => {
+                // Verify the exact accepted bytes outside SQL: the durable
+                // local blob, or the pinned S3 version through EOF.
+                let verify = |reference: &flow_model::artifact_ref::ArtifactRef,
+                              limit: u64,
+                              until: Instant| {
+                    store
+                        .verify_durable(reference, limit, until)
+                        .inspect_err(|error| {
+                            if matches!(store, ObjectStore::S3(_)) {
+                                super::object_io::report_store_refusal("acceptance read", error.0);
+                            }
+                        })
+                };
+                self.acceptance.complete_preview_managed_object(
                     completion,
                     bundle.ok_or(Error::Contract)?,
-                    (cas, limit),
+                    (&verify, limit),
                     placed,
                     window.verification_deadline(),
                     || window.io_deadline().min(deadline()),
                 )
             }
-            (Route::Bytes, Some((cas, None))) => self.acceptance.complete_preview_bytes(
+            (Route::Bytes, Some((store, None))) => self.acceptance.complete_preview_bytes(
                 completion,
                 bundle.ok_or(Error::Contract)?,
-                cas,
+                store.local().ok_or(Error::Contract)?,
                 window.verification_deadline(),
                 || window.io_deadline().min(deadline()),
             ),

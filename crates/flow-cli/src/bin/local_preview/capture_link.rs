@@ -119,7 +119,8 @@ pub(super) fn run(
     let bytes = source
         .read_verified(&landing.artifact, STOCK_ORDERS_SNAPSHOT_LIMIT, deadline)
         .map_err(|_| Error::Artifact)?;
-    let cas = artifact_store(&plan, Some(target_root), true)?.ok_or(Error::Artifact)?;
+    let owned = artifact_store(&plan, Some(target_root), true)?.ok_or(Error::Artifact)?;
+    let cas = owned.view().local().ok_or(Error::Artifact)?;
     if cas
         .install(bytes.as_slice(), STOCK_ORDERS_SNAPSHOT_LIMIT, deadline)
         .map_err(|_| Error::Artifact)?
@@ -127,7 +128,7 @@ pub(super) fn run(
     {
         return Err(Error::Artifact);
     }
-    preflight_linked_objects(&graph, &[], Some(&cas))?;
+    preflight_linked_objects(&graph, &[], Some(cas.into()))?;
     let mut target = initialize_sqlite(db)?;
     target.submit_local_preview_rerun(&link)?;
     run_workers(
@@ -136,7 +137,7 @@ pub(super) fn run(
         Workers::Unconfigured(1),
         &graph,
         Some(&link),
-        (Some(&cas), None),
+        (Some(cas.into()), None),
         |deployment| store::open_sqlite_worker(db, deployment),
     )
 }

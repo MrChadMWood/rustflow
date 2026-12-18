@@ -15,6 +15,10 @@ const MAX_PLAN_BYTES: usize = 65_536;
 // A separate, explicitly admitted PostgreSQL route. The original shared S3
 // encoding is the unprefixed canonical ObjectPlan and remains unchanged.
 const LOCAL_PLAN_TAG: &[u8] = b"rustflow/pg-local-json/v1\0";
+// The same runner-managed routes (placement, retry, codecs, input pins) with
+// accepted bytes in a deployment-configured versioned S3 bucket. Each accepted
+// reference pins the exact provider version.
+const CONFIGURED_S3_PLAN_TAG: &[u8] = b"rustflow/pg-configured-s3/v1\0";
 static NO_DEADLINES: BTreeMap<String, i64> = BTreeMap::new();
 // A version ID can itself be 1024 bytes. This is a metadata bound, not an
 // artifact payload limit, and does not widen the local preview's other routes.
@@ -28,10 +32,33 @@ pub(super) struct RetainedPlan {
     bytes: Vec<u8>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Storage {
     SharedS3,
     LocalCas,
+    ConfiguredS3,
+}
+
+/// Where the trusted installed runner keeps accepted managed-object bytes.
+/// The choice is pinned in the retained plan and its output contract; a
+/// resume, placement replacement or acceptance with the other storage is
+/// refused rather than reinterpreted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ManagedObjectStorage {
+    /// A private local CAS directory on the runner host.
+    #[default]
+    LocalCas,
+    /// A deployment-configured versioned S3-compatible bucket.
+    VersionedS3,
+}
+
+impl From<ManagedObjectStorage> for Storage {
+    fn from(value: ManagedObjectStorage) -> Self {
+        match value {
+            ManagedObjectStorage::LocalCas => Self::LocalCas,
+            ManagedObjectStorage::VersionedS3 => Self::ConfiguredS3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,8 +72,25 @@ impl PostgresTasks {
     /// Output contract for a PostgreSQL local-CAS graph. The provider tag
     /// participates in this pin, not in the portable codec descriptor.
     pub fn local_json_output_contract(objects: &ObjectPlan) -> String {
-        let bytes = encode(objects, Storage::LocalCas).expect("ordinary object plan JSON");
-        plan_digest(objects, Storage::LocalCas, &bytes)
+        Self::managed_output_contract(objects, ManagedObjectStorage::LocalCas)
+    }
+
+    /// Output contract of a runner-managed object graph for one storage choice.
+    pub fn managed_output_contract(objects: &ObjectPlan, storage: ManagedObjectStorage) -> String {
+        let storage = storage.into();
+        let bytes = encode(objects, storage).expect("ordinary object plan JSON");
+        plan_digest(objects, storage, &bytes)
+    }
+
+    /// Select where this handle's runner-managed object graphs keep accepted
+    /// bytes. Only submission and exact verification use it; acceptance and
+    /// reads follow the retained plan.
+    pub fn set_managed_object_storage(&mut self, storage: ManagedObjectStorage) {
+        self.object_storage = storage;
+    }
+
+    pub fn managed_object_storage(&self) -> ManagedObjectStorage {
+        self.object_storage
     }
 
     /// Install a fresh ordinary strict JSON v1 graph in a dedicated local
@@ -66,7 +110,8 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(), Error> {
-        let plan = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+        let plan =
+            ObjectPlanPins::local_json(&self.deployment, tasks, objects, self.object_storage)?;
         self.command(|tx| submit_local_json_in(tx, plan, inputs))
     }
 
@@ -87,7 +132,8 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        let pins = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+        let pins =
+            ObjectPlanPins::local_json(&self.deployment, tasks, objects, self.object_storage)?;
         self.inspect_preview(|tx| pins.verify_retained_with_inputs(tx, inputs))
     }
 
@@ -184,13 +230,14 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         deployment: &'a Deployment,
         tasks: &'a [PreviewSubmission<'plan>],
         objects: &ObjectPlan,
+        storage: ManagedObjectStorage,
     ) -> Result<Self, Error> {
         Self::validate_for(
             deployment,
             tasks,
             objects,
             &NO_DEADLINES,
-            Storage::LocalCas,
+            storage.into(),
             PlanRoute::Ordinary,
         )
     }
@@ -199,13 +246,14 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         deployment: &'a Deployment,
         tasks: &'a [PreviewSubmission<'plan>],
         objects: &ObjectPlan,
+        storage: ManagedObjectStorage,
     ) -> Result<Self, Error> {
         Self::validate_for(
             deployment,
             tasks,
             objects,
             &NO_DEADLINES,
-            Storage::LocalCas,
+            storage.into(),
             PlanRoute::Placed,
         )
     }
@@ -314,7 +362,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             return Err(Rejection::Conflict.into());
         }
         let plan = self.read_retained(tx)?;
-        if plan.local_cas() {
+        if plan.runner_managed() {
             local_preview::ordinary_inputs::verify(tx, self.deployment, Some(&plan), inputs)?;
         }
         let snapshot =
@@ -385,6 +433,9 @@ fn validate_request(
         storage == Storage::SharedS3
             || (deadlines.is_empty() && (route != PlanRoute::Linked || local_codecs(objects))),
     )?;
+    // Linked revisions read the original local CAS; configured S3 graphs
+    // support fresh run, exact resume and placement, not linked execution.
+    validate(!(storage == Storage::ConfiguredS3 && route == PlanRoute::Linked))?;
     let bytes = encode(objects, storage).map_err(|_| Rejection::Invalid)?;
     validate(bytes.len() <= MAX_PLAN_BYTES)?;
     let digest = plan_digest(objects, storage, &bytes);
@@ -392,7 +443,7 @@ fn validate_request(
         task.invocation.id.run == RUN
             && task.invocation.output_contract == digest
             && task.retry.is_none_or(|policy| {
-                storage == Storage::LocalCas && route == PlanRoute::Placed && !policy.is_extended()
+                storage.runner_managed() && route == PlanRoute::Placed && !policy.is_extended()
             })
     }))?;
     validate(
@@ -414,7 +465,15 @@ fn validate_request(
 fn plan_digest(objects: &ObjectPlan, storage: Storage, canonical: &[u8]) -> String {
     match storage {
         Storage::SharedS3 => objects.digest(),
-        Storage::LocalCas => blob_digest(canonical),
+        Storage::LocalCas | Storage::ConfiguredS3 => blob_digest(canonical),
+    }
+}
+
+impl Storage {
+    /// Routes owned by the trusted installed runner (placement, one retry,
+    /// trusted codecs, ordinary input pins), whatever holds the bytes.
+    fn runner_managed(self) -> bool {
+        matches!(self, Self::LocalCas | Self::ConfiguredS3)
     }
 }
 
@@ -429,6 +488,7 @@ fn encode(objects: &ObjectPlan, storage: Storage) -> Result<Vec<u8>, serde_json:
     let mut bytes = match storage {
         Storage::SharedS3 => Vec::new(),
         Storage::LocalCas => LOCAL_PLAN_TAG.to_vec(),
+        Storage::ConfiguredS3 => CONFIGURED_S3_PLAN_TAG.to_vec(),
     };
     serde_json::to_writer(&mut bytes, objects)?;
     Ok(bytes)
@@ -441,6 +501,15 @@ pub(super) fn has_trusted_local_codecs(
     deployment: &Deployment,
 ) -> Result<bool, Error> {
     Ok(read(tx, deployment)?.is_some_and(|plan| plan.local_cas() && !local_codecs(&plan.objects)))
+}
+
+/// A retained graph whose accepted bytes live in a configured versioned
+/// bucket. Passive copy and restore routes have no exercised S3 path.
+pub(super) fn has_configured_s3(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<bool, Error> {
+    Ok(read(tx, deployment)?.is_some_and(|plan| plan.configured_s3()))
 }
 
 pub(super) fn exists(tx: &mut impl TransactionSql) -> Result<bool, Error> {
@@ -481,16 +550,18 @@ pub(super) fn read_for_namespace(
     let revision: String = row.try_get(0)?;
     let digest: String = row.try_get(1)?;
     let bytes: Vec<u8> = row.try_get::<_, Option<_>>(2)?.ok_or(Error::Invariant)?;
-    let (storage, descriptor) = bytes
-        .strip_prefix(LOCAL_PLAN_TAG)
-        .map_or((Storage::SharedS3, bytes.as_slice()), |descriptor| {
-            (Storage::LocalCas, descriptor)
-        });
+    let (storage, descriptor) = if let Some(descriptor) = bytes.strip_prefix(LOCAL_PLAN_TAG) {
+        (Storage::LocalCas, descriptor)
+    } else if let Some(descriptor) = bytes.strip_prefix(CONFIGURED_S3_PLAN_TAG) {
+        (Storage::ConfiguredS3, descriptor)
+    } else {
+        (Storage::SharedS3, bytes.as_slice())
+    };
     let objects: ObjectPlan = serde_json::from_slice(descriptor).map_err(|_| Error::Invariant)?;
     if !valid_digest(&revision)
         || !objects.is_valid()
         // A linked revision never pins trusted pickle or custom local codecs.
-        || (storage == Storage::LocalCas
+        || (storage.runner_managed()
             && !local_codecs(&objects)
             && local_preview::has_link(tx)?)
         || encode(&objects, storage).map_err(|_| Error::Invariant)? != bytes
@@ -516,7 +587,7 @@ pub(super) fn preview_json(
     local_preview::require_preview(tx, deployment)?;
     let plan = read(tx, deployment)?.ok_or(Rejection::Conflict)?;
     validate(
-        plan.local_cas()
+        plan.runner_managed()
             && placement::read_head_state(tx)?
                 .preview_revision()?
                 .is_some()
@@ -531,12 +602,23 @@ pub(super) fn matches_failure(digest: &str) -> bool {
 }
 
 impl RetainedPlan {
+    /// Accepted bytes are in the runner host's private local CAS. Linked,
+    /// restore and passive-copy routes require this.
     pub(super) fn local_cas(&self) -> bool {
         self.storage == Storage::LocalCas
     }
 
+    /// See [`Storage::runner_managed`].
+    pub(super) fn runner_managed(&self) -> bool {
+        self.storage.runner_managed()
+    }
+
+    pub(super) fn configured_s3(&self) -> bool {
+        self.storage == Storage::ConfiguredS3
+    }
+
     pub(super) fn allows_retry(&self, placed: bool) -> bool {
-        self.local_cas() && placed
+        self.runner_managed() && placed
     }
 
     pub(super) fn valid_attempt_history(&self, placed: bool, retry: bool, epoch: i64) -> bool {
@@ -554,7 +636,7 @@ impl RetainedPlan {
                 None => bundle.is_inline_ordinary(),
                 Some(codec) => {
                     let reference = match self.storage {
-                        Storage::SharedS3 => bundle::s3_return(bundle),
+                        Storage::SharedS3 | Storage::ConfiguredS3 => bundle::s3_return(bundle),
                         Storage::LocalCas => bundle::local_return(bundle),
                     };
                     reference.is_some_and(|reference| {
@@ -614,7 +696,7 @@ impl RetainedPlan {
             || pins.output_contract != self.digest
             || !locked.ordinary
             || locked.placement.is_some()
-                != (self.local_cas()
+                != (self.runner_managed()
                     && placement::read_head_state(tx)?
                         .preview_revision()?
                         .is_some())
@@ -623,7 +705,7 @@ impl RetainedPlan {
                 locked.retry.is_some(),
                 locked.epoch,
             )
-            || (self.local_cas() && locked.deadline_at_ms.is_some())
+            || (self.runner_managed() && locked.deadline_at_ms.is_some())
             || locked.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !write_scope::matches_declaration(tx, &pins.id, None)?
         {
@@ -714,6 +796,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn storage_choice_is_part_of_the_pinned_output_contract() {
+        let objects = ObjectPlan {
+            outputs: BTreeMap::from([(
+                "producer".into(),
+                ObjectCodec {
+                    id: CodecId::Json,
+                    version: 1,
+                    max_bytes: 64,
+                    module: None,
+                },
+            )]),
+        };
+        let local =
+            PostgresTasks::managed_output_contract(&objects, ManagedObjectStorage::LocalCas);
+        let s3 =
+            PostgresTasks::managed_output_contract(&objects, ManagedObjectStorage::VersionedS3);
+        // A run cannot be resumed against the other storage, nor adopted by
+        // the untagged operator S3 plan.
+        assert_ne!(local, s3);
+        assert_ne!(s3, objects.digest());
+        assert_eq!(local, PostgresTasks::local_json_output_contract(&objects));
+        let bytes = encode(&objects, Storage::ConfiguredS3).unwrap();
+        assert!(bytes.starts_with(CONFIGURED_S3_PLAN_TAG));
+        assert_eq!(plan_digest(&objects, Storage::ConfiguredS3, &bytes), s3);
+        assert!(Storage::ConfiguredS3.runner_managed() && !Storage::SharedS3.runner_managed());
+    }
+
+    #[test]
     fn shared_deadline_pins_allow_mixed_and_past_cutoffs_but_not_retry() {
         let deployment = Deployment {
             namespace: NAMESPACE.into(),
@@ -763,7 +873,7 @@ mod tests {
             invocation.output_contract = PostgresTasks::local_json_output_contract(&objects);
             invocation
         });
-        let mut local_tasks = local_invocations
+        let local_tasks = local_invocations
             .each_ref()
             .map(|invocation| PreviewSubmission {
                 invocation,
@@ -820,10 +930,40 @@ mod tests {
             ),
             Err(Error::Rejected(Rejection::Invalid))
         ));
-        local_tasks[0].retry = Some(RetryPolicy::fixed(1));
-        assert!(ObjectPlanPins::placed_local_json(&deployment, &local_tasks, &objects).is_ok());
-        assert!(ObjectPlanPins::local_json(&deployment, &local_tasks, &objects).is_err());
-        local_tasks[0].retry.as_mut().unwrap().max_retries = 2;
-        assert!(ObjectPlanPins::placed_local_json(&deployment, &local_tasks, &objects).is_err());
+        // Configured S3 storage has exactly the local route's retry rules,
+        // and each storage accepts only its own pinned output contract.
+        for (storage, other) in [
+            (
+                ManagedObjectStorage::LocalCas,
+                ManagedObjectStorage::VersionedS3,
+            ),
+            (
+                ManagedObjectStorage::VersionedS3,
+                ManagedObjectStorage::LocalCas,
+            ),
+        ] {
+            let pinned = invocations.clone().map(|mut invocation| {
+                invocation.output_contract =
+                    PostgresTasks::managed_output_contract(&objects, storage);
+                invocation
+            });
+            let mut tasks = pinned.each_ref().map(|invocation| PreviewSubmission {
+                invocation,
+                predecessors: &[],
+                retry: Some(RetryPolicy::fixed(1)),
+            });
+            tasks[1].retry = None;
+            assert!(
+                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_ok()
+            );
+            assert!(
+                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, other).is_err()
+            );
+            assert!(ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_err());
+            tasks[0].retry.as_mut().unwrap().max_retries = 2;
+            assert!(
+                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_err()
+            );
+        }
     }
 }

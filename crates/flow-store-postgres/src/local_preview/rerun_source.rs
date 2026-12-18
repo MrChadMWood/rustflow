@@ -67,8 +67,12 @@ impl PostgresTasks {
                 return Err(Rejection::Conflict.into());
             }
             let retained = if let Some(objects) = objects {
-                let pins =
-                    ordinary_object::ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+                let pins = ordinary_object::ObjectPlanPins::local_json(
+                    &self.deployment,
+                    tasks,
+                    objects,
+                    ManagedObjectStorage::LocalCas,
+                )?;
                 Some(pins.read_retained(tx)?)
             } else {
                 validate(ordinary_retry::preview_invocation(first))?;

@@ -79,6 +79,7 @@ def _configured_execution(options):
         or options.yaml is not None
         or options.placement is not None
         or options.keyed_child is not None
+        or getattr(options, "object_store", None) is not None
     ):
         raise ValueError("--config requires ordinary Python SQLite run or resume with --artifact-root")
     config = _read_config(options.config[0])
@@ -628,6 +629,13 @@ def main(argv=None):
                 help="explicit first run in the exact deployment from provision-postgres",
             )
         _add_artifact_root(command)
+        command.add_argument(
+            "--object-store", metavar="FILE",
+            help=(
+                "owner-private (0600) JSON configuration of a versioned S3-compatible bucket "
+                "for managed objects (PostgreSQL; instead of --artifact-root)"
+            ),
+        )
         command.add_argument(
             "--keyed-child", metavar="FUNCTION",
             help="pin a leaf function for one ordinary JSON producer (Python SQLite)",
@@ -1200,7 +1208,7 @@ def main(argv=None):
             getattr(options, option) is not None
             for option in (
                 "source", "yaml", "workers", "placement", "artifact_root", "max_attempts", "config",
-                "expect_incarnation",
+                "expect_incarnation", "object_store",
                 "keyed_child",
             )
         ):
@@ -1506,6 +1514,7 @@ def main(argv=None):
                 max_attempts=options.max_attempts,
                 expected_incarnation=expected[0] if expected is not None else None,
                 keyed_child=options.keyed_child,
+                object_store=options.object_store,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

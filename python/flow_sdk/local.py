@@ -95,6 +95,12 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _MATERIALIZATION_ID = re.compile(r"materialization:sha256:[0-9a-f]{64}\Z")
 _WORKSPACE_ID = re.compile(r"workspace:r128:[0-9a-f]{32}\Z")
 _ARTIFACT_COUNT = re.compile(r"(?:0|[1-9][0-9]{0,7})\Z")
+_S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
+_S3_VERSION = re.compile(r"[A-Za-z0-9._~+/=-]{1,1024}\Z")
+_OBJECT_STORE_SCOPE_ERROR = (
+    "object_store requires PostgreSQL run or resume of an ordinary managed-object graph "
+    "without artifact_root, max_attempts, config, keyed_child or expected_incarnation"
+)
 _OBJECT_FAILURE_STAGES = ("input_read", "decode", "encode", "size_limit", "output_write")
 _STATUSES = frozenset(
     {
@@ -2186,6 +2192,7 @@ def _execution_request(
     max_attempts=None,
     config=None,
     keyed_child=None,
+    object_store=False,
 ):
     if config is not None and (
         command not in ("run", "resume")
@@ -2205,8 +2212,11 @@ def _execution_request(
         raise ValueError("YAML execution does not support repair")
     artifact_args = []
     if artifact_root is not None:
-        root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
-        artifact_args.extend(("--artifact-root", root))
+        # With object_store, artifact_root carries the configuration path so
+        # that every managed-object scope check sees configured storage.
+        flag = "--object-store" if object_store else "--artifact-root"
+        root = _absolute_path(artifact_root, f"{flag} requires a nonempty path")
+        artifact_args.extend((flag, root))
     plan = _execution_plan(
         source, yaml=yaml, config=config,
         allow_deferral=(unconfigured_scalar_sqlite or placed_scalar
@@ -2347,7 +2357,20 @@ def _run_request(
     config=None,
     expected_incarnation=None,
     keyed_child=None,
+    object_store=None,
 ):
+    if object_store is not None:
+        if (
+            command not in ("run", "resume")
+            or not postgres
+            or artifact_root is not None
+            or max_attempts is not None
+            or config is not None
+            or keyed_child is not None
+            or expected_incarnation is not None
+        ):
+            raise ValueError(_OBJECT_STORE_SCOPE_ERROR)
+        artifact_root = object_store
     if keyed_child is not None and (
         command not in ("run", "resume")
         or postgres or yaml is not None or artifact_root is None or placement is not None
@@ -2419,6 +2442,7 @@ def _run_request(
             and postgres
             and artifact_root is not None
         ),
+        object_store=object_store is not None,
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
@@ -3030,12 +3054,22 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects, json_only):
     return codecs
 
 
-def _check_artifact(ref, *, limit=_ARTIFACT_LIMIT):
+def _check_artifact(ref, *, limit=_ARTIFACT_LIMIT, s3=False):
+    fields = {"format", "backend", "workspace_id", "blob_digest", "byte_count"}
+    if s3:
+        fields |= {"bucket", "version_id"}
     if (
         type(ref) is not dict
-        or ref.keys() != {"format", "backend", "workspace_id", "blob_digest", "byte_count"}
+        or ref.keys() != fields
         or ref["format"] != "artifact-ref-v1"
-        or ref["backend"] != "local"
+        or ref["backend"] != ("s3" if s3 else "local")
+        or (s3 and (
+            type(ref["bucket"]) is not str
+            or _S3_BUCKET.fullmatch(ref["bucket"]) is None
+            or type(ref["version_id"]) is not str
+            or _S3_VERSION.fullmatch(ref["version_id"]) is None
+            or ref["version_id"] == "null"
+        ))
         or type(ref["workspace_id"]) is not str
         or _WORKSPACE_ID.fullmatch(ref["workspace_id"]) is None
         or not _digest(ref["blob_digest"])
@@ -3046,13 +3080,13 @@ def _check_artifact(ref, *, limit=_ARTIFACT_LIMIT):
         raise ValueError
 
 
-def _check_object_reference(obj, *, json_only=False):
+def _check_object_reference(obj, *, json_only=False, s3=False):
     if type(obj) is not dict or obj.keys() != {"artifact", "codec"}:
         raise ValueError
     codec = _codec_descriptor(obj["codec"], normalized=True)
     if json_only and codec["id"] != "json":
         raise ValueError
-    _check_artifact(obj["artifact"], limit=codec["max_bytes"])
+    _check_artifact(obj["artifact"], limit=codec["max_bytes"], s3=s3)
     return codec
 
 
@@ -3069,6 +3103,7 @@ def _report(
     json_objects_only=False,
     allow_named=False,
     allow_keyed=False,
+    s3_objects=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -3197,6 +3232,7 @@ def _report(
                 # revision) may carry trusted pickle or custom codecs.
                 codec = _check_object_reference(
                     obj, json_only=json_objects_only and "placement_revision" not in fields,
+                    s3=s3_objects,
                 )
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
@@ -3248,6 +3284,7 @@ def _report(
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
+    object_store=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
@@ -3310,9 +3347,19 @@ def run(
     A configured SQLite Python DAG can instead defer one scalar-returning
     custom-object consumer without a retry policy. It resumes only on an
     eligible replacement revision with its original receipts and checkpoint.
+    With postgres=True, pass ``object_store=PATH`` instead of artifact_root to
+    keep managed objects in a versioned S3-compatible bucket. PATH is an
+    owner-private (mode 0600) JSON file with ``endpoint``, ``bucket``,
+    optional ``region`` and ``ca_file``, ``access_key_id`` and
+    ``secret_access_key``; credentials never appear on the command line and
+    task code never receives them. The bucket must have versioning enabled.
+    Each accepted object reference pins its exact provider version, and every
+    read verifies that version, length and digest. Separately provisioned
+    runners with the same database and configuration can continue the run.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """
+    storage = artifact_root if object_store is None else object_store
     return _report(
         _native(
             _run_request(
@@ -3327,16 +3374,18 @@ def run(
                 config=config,
                 expected_incarnation=expected_incarnation,
                 keyed_child=keyed_child,
+                object_store=object_store,
             ),
             capture=True,
         ),
         running=True,
-        allow_artifacts=artifact_root is not None,
+        allow_artifacts=storage is not None,
         allow_placement=placement is not None,
-        allow_objects=artifact_root is not None,
+        allow_objects=storage is not None,
         json_objects_only=postgres,
         allow_named=artifact_root is not None,
         allow_keyed=keyed_child is not None,
+        s3_objects=object_store is not None,
     )
 
 
@@ -4708,7 +4757,7 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
 
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, config=None, keyed_child=None,
+    yaml=None, max_attempts=None, config=None, keyed_child=None, object_store=None,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -4745,7 +4794,8 @@ def resume(
     pending consumers read the accepted JSON object, not caller values.
     Unconfigured PostgreSQL object plans support only built-in JSON v1.
     PostgreSQL object plans require the original local CAS bytes for pending
-    consumers.
+    consumers, or, for a run started with ``object_store``, the same store
+    configuration (any runner host that reaches the database and bucket).
     For an ordinary YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     For YAML managed objects, pass the original artifact root as well. If placed, pass
@@ -4759,6 +4809,7 @@ def resume(
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
     """
+    storage = artifact_root if object_store is None else object_store
     return _report(
         _native(
             _run_request(
@@ -4773,16 +4824,18 @@ def resume(
                 max_attempts=max_attempts,
                 config=config,
                 keyed_child=keyed_child,
+                object_store=object_store,
             ),
             capture=True,
         ),
         running=True,
-        allow_artifacts=artifact_root is not None,
+        allow_artifacts=storage is not None,
         allow_placement=placement is not None,
-        allow_objects=artifact_root is not None,
+        allow_objects=storage is not None,
         json_objects_only=postgres,
         allow_named=artifact_root is not None,
         allow_keyed=keyed_child is not None,
+        s3_objects=object_store is not None,
     )
 
 
