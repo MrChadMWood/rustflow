@@ -27,6 +27,7 @@ from ._local_object import descriptor as _codec_descriptor
 from ._local_object import MAX_BYTES as _OBJECT_BYTES
 
 __all__ = [
+    "AssetResult",
     "COMPLETED_EMPTY",
     "LocalCommandError",
     "LocalRunIncomplete",
@@ -194,6 +195,28 @@ class RetryTask(Exception):
 COMPLETED_EMPTY = object()
 
 
+class AssetResult:
+    """The result of a ``record_assets=True`` task on ``flow run``.
+
+    ``outputs`` maps produced declared asset keys to bytes: every declared key,
+    or for a subsettable task a nonempty subset (the rest stay unfilled).
+    ``checks`` maps declared check names over produced keys to ``True``
+    (pass), ``False`` (fail) or ``"error"`` (could not be evaluated). A
+    declared check without a result is recorded as not run, never as passing.
+    A check verdict never fails the task. Returning bytes (one declared key)
+    or a dict of keys to bytes is the same as an ``AssetResult`` without checks.
+    """
+
+    __slots__ = ("outputs", "checks")
+
+    def __init__(self, outputs, checks=None):
+        self.outputs = outputs
+        self.checks = {} if checks is None else checks
+
+    def __repr__(self):
+        return f"AssetResult(outputs={sorted(self.outputs)!r}, checks={self.checks!r})"
+
+
 def _distribution_version():
     try:
         versions = metadata.metadata(_DISTRIBUTION).get_all("Version")
@@ -332,6 +355,8 @@ def task(
     outputs=None,
     semantic_yield=None,
     once=None,
+    record_assets=False,
+    checks=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
@@ -411,6 +436,22 @@ def task(
     For two keys on SQLite, declare three to four keys and take only
     ``requested_assets``.
 
+    Set ``record_assets=True`` to record the declared keys (one to sixteen) as
+    this task's outputs on ``flow run`` and ``resume`` with an artifact root
+    (fresh and unconfigured: no placement, object store, retry, loss policy,
+    deadline, trigger rule, ``output_codec``, ``outputs`` or ``once``). The
+    task returns bytes (one key), a dict of keys to bytes, or an
+    ``AssetResult``; up to 2 KiB in total. All declared keys are required
+    unless ``subsettable=True`` (two or more keys), which accepts a nonempty
+    subset and leaves the rest unfilled. Name checks over declared keys with
+    ``checks={"name": "ns:key"}`` or ``{"name": {"asset": "ns:key",
+    "severity": "warn"}}`` (default severity ``"error"``); the verdicts are
+    recorded with the same commit as the materializations they examine, an
+    unreported declared check is recorded as not run, and no verdict fails
+    the task. Other tasks may follow it with ``after`` but cannot take its
+    (absent) return value. It may take scalar, byte or object inputs, and
+    shares a plan with ``output_codec`` tasks, which record no asset coverage.
+
     Set ``output_codec`` to ``"json"``, ``"pickle"``, or a literal dict with
     ``id``, optional ``version`` (default 1), and optional ``max_bytes``
     (default 16 MiB; from 1 byte to 64 MiB). Built-ins require version 1.
@@ -449,6 +490,10 @@ def task(
         raise ValueError("invalid private semantic yield contract")
     if output_codec is not _OBJECT_OMITTED:
         _codec_descriptor(output_codec)
+    if record_assets is not False and record_assets is not True:
+        raise ValueError("record_assets must be True")
+    if checks is not None and (not record_assets or type(checks) is not dict):
+        raise ValueError("checks require record_assets=True")
     if resources is not None:
         if (
             type(resources) is not dict or not 1 <= len(resources) <= _RESOURCE_LIMIT
@@ -572,14 +617,15 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             option not in (
                 "inputs", "resources", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
                 "assets", "subsettable", "output_codec", "outputs", "infer_inputs", "once",
+                "record_assets", "checks",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
                 "@task accepts only inputs, resources, retry, loss_policy, deadline_at_ms, after, "
-                "trigger_rule, assets, subsettable, output_codec, outputs, infer_inputs and once, "
-                "each at most once",
+                "trigger_rule, assets, subsettable, output_codec, outputs, infer_inputs, once, "
+                "record_assets and checks, each at most once",
             )
         seen.add(option)
         if option == "infer_inputs":
@@ -617,6 +663,14 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             if not isinstance(value, ast.Constant) or value.value is not True:
                 raise _declaration_error(value, "subsettable must be literal True")
             options["subsettable"] = True
+            continue
+        if option == "record_assets":
+            if not isinstance(value, ast.Constant) or value.value is not True:
+                raise _declaration_error(value, "record_assets must be literal True")
+            options["record_assets"] = True
+            continue
+        if option == "checks":
+            options["checks"] = _task_checks(value)
             continue
         if option == "output_codec":
             options[option] = _task_codec(value)
@@ -662,6 +716,18 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
         raise _declaration_error(
             node, f"{rule} requires nonempty after and no inputs, retry, assets, or subsettable"
         )
+    if "checks" in options and "record_assets" not in options:
+        raise _declaration_error(node, "checks require record_assets=True")
+    if "record_assets" in options:
+        assets = options.get("assets", ())
+        if (
+            not 1 <= len(assets) <= _RECORDED_ASSET_LIMIT
+            or not seen.isdisjoint(_RECORDED_ASSET_EXCLUSIONS)
+            or any(check["asset"] not in assets for check in options.get("checks", {}).values())
+            or ("subsettable" in options and len(assets) < 2)
+        ):
+            raise _declaration_error(node, _RECORDED_ASSET_ERROR)
+        return options
     if "subsettable" in options and (
         not 2 <= len(options.get("assets", ())) <= _MATERIALIZATION_ASSET_LIMIT
         or not seen.isdisjoint(("inputs", "after", "retry"))
@@ -670,6 +736,55 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             node, "subsettable requires two to four assets and no inputs, after, or retry"
         )
     return options
+
+
+_RECORDED_ASSET_LIMIT = 16
+_CHECK_LIMIT = 16
+_RECORDED_ASSET_EXCLUSIONS = (
+    "retry", "loss_policy", "deadline_at_ms", "trigger_rule", "output_codec", "outputs", "once",
+)
+_RECORDED_ASSET_ERROR = (
+    "record_assets requires one to sixteen declared assets (two or more when subsettable), "
+    "checks naming declared assets, and no retry, loss_policy, deadline_at_ms, trigger_rule, "
+    "output_codec, outputs or once"
+)
+
+
+def _task_checks(node):
+    """Literal named checks: name -> "ns:key" or {"asset": key, "severity": "warn"|"error"}."""
+    error = (
+        'checks must map one to sixteen distinct identifiers to a literal asset key or '
+        '{"asset": key, "severity": "error" or "warn"}'
+    )
+    if not isinstance(node, ast.Dict) or not 1 <= len(node.keys) <= _CHECK_LIMIT:
+        raise _declaration_error(node, error)
+    checks = {}
+    for name, value in zip(node.keys, node.values):
+        if (
+            not isinstance(name, ast.Constant) or not isinstance(name.value, str)
+            or not _identifier(name.value) or name.value in checks
+        ):
+            raise _declaration_error(node, error)
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            checks[name.value] = {"asset": value.value}
+            continue
+        if not isinstance(value, ast.Dict):
+            raise _declaration_error(node, error)
+        check = {}
+        for key, item in zip(value.keys, value.values):
+            if (
+                not isinstance(key, ast.Constant) or key.value not in ("asset", "severity")
+                or key.value in check or not isinstance(item, ast.Constant)
+                or not isinstance(item.value, str)
+            ):
+                raise _declaration_error(node, error)
+            check[key.value] = item.value
+        if "asset" not in check or check.get("severity", "error") not in ("error", "warn"):
+            raise _declaration_error(node, error)
+        if check.get("severity") == "error":
+            del check["severity"]  # The default stays omitted on the wire.
+        checks[name.value] = check
+    return checks
 
 
 def _task_codec(node):
@@ -921,7 +1036,7 @@ def _imports(node):
                 node, "relative and wildcard imports are unsupported"
             )
         if node.module == "flow_sdk.local" and all(
-            alias.name in ("task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer")
+            alias.name in ("task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult")
             and alias.asname is None
             for alias in node.names
         ):
@@ -935,7 +1050,8 @@ def _imports(node):
     ):
         raise _declaration_error(
             node,
-            "only standard library imports and local task, resource, RetryTask, COMPLETED_EMPTY and defer imports are supported",
+            "only standard library imports and local task, resource, RetryTask, COMPLETED_EMPTY, "
+            "AssetResult and defer imports are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -1051,7 +1167,7 @@ def _plan(
                         raise _declaration_error(
                             node, "deferral requires a scalar root with only keyword-only checkpoint"
                         )
-                elif "subsettable" in options:
+                elif "subsettable" in options and "record_assets" not in options:
                     allowed = (
                         (subset_parameter,)
                         if subset_parameter is not None
@@ -1147,9 +1263,16 @@ def _plan(
             or (root["inputs"] and not object_input)
         ):
             raise ValueError("deferral requires one scalar root or one supported custom object consumer")
-    if _has_objects(tasks.values()) and (
-        has_asset_declaration
-        or any("subsettable" in options for options in tasks.values())
+    recorded = {name for name, options in tasks.items() if "record_assets" in options}
+    if recorded and any(
+        not recorded.isdisjoint(options["inputs"].values())
+        or not recorded.isdisjoint(options.get("input_slots", {}).values())
+        for options in tasks.values()
+    ):
+        raise ValueError("a record_assets task returns no value; use after for ordering")
+    if _has_objects(tasks.values()) and any(
+        ("assets" in options or "subsettable" in options) and "record_assets" not in options
+        for options in tasks.values()
     ):
         raise ValueError("output_codec cannot share a plan with asset declarations")
     if _has_objects(tasks.values()) and any(
@@ -1334,6 +1457,7 @@ def _yaml_projection(report, raw, digest):
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
                 "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
+                "assets", "record_assets", "subsettable", "checks",
             }
         ):
             raise invalid
@@ -1411,6 +1535,34 @@ def _yaml_projection(report, raw, digest):
             ):
                 raise invalid
             tasks[name]["trigger_rule"] = rule
+        if ("record_assets" in entry) != ("assets" in entry) or (
+            ("subsettable" in entry or "checks" in entry) and "record_assets" not in entry
+        ):
+            raise invalid
+        if "record_assets" in entry:
+            assets, checks = entry["assets"], entry.get("checks", {})
+            if (
+                entry["record_assets"] is not True
+                or type(assets) is not list or not 1 <= len(assets) <= _RECORDED_ASSET_LIMIT
+                or not all(_asset_key(key) for key in assets) or assets != sorted(set(assets))
+                or entry.get("subsettable", True) is not True
+                or type(checks) is not dict or len(checks) > _CHECK_LIMIT
+                or ("checks" in entry and not checks)
+                or any(
+                    not _identifier(check) or type(spec) is not dict
+                    or spec.get("asset") not in assets
+                    or spec.keys() not in ({"asset"}, {"asset", "severity"})
+                    or spec.get("severity", "warn") != "warn"
+                    for check, spec in checks.items()
+                )
+            ):
+                raise invalid
+            tasks[name]["assets"] = assets
+            tasks[name]["record_assets"] = True
+            if "subsettable" in entry:
+                tasks[name]["subsettable"] = True
+            if checks:
+                tasks[name]["checks"] = checks
     if any("trigger_rule" in task for task in tasks.values()) and any(
         "deadline_at_ms" in task or "loss_policy" in task for task in tasks.values()
     ):
@@ -1629,6 +1781,12 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
                 arguments.append(f"outputs={options['named_outputs']!r}")
             if "assets" in options:
                 arguments.append(f"assets={options['assets']!r}")
+            if "record_assets" in options:
+                arguments.append("record_assets=True")
+            if "subsettable" in options:
+                arguments.append("subsettable=True")
+            if "checks" in options:
+                arguments.append(f"checks={options['checks']!r}")
             if "deferral" in options:
                 arguments.append('deferral="checkpoint_v1"')
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
@@ -1850,7 +2008,7 @@ def _reject_objects(tasks):
 
 
 def _reject_subsettable(tasks):
-    if any("subsettable" in entry for entry in tasks):
+    if any("subsettable" in entry and "record_assets" not in entry for entry in tasks):
         raise ValueError("subsettable tasks require selected materialization")
 
 
@@ -2289,8 +2447,19 @@ def _execution_request(
                 raise ValueError("this named-output route requires two JSON slots")
         elif not unconfigured_object_sqlite or config is not None:
             raise ValueError("named outputs require a supported unconfigured route with an artifact root")
-    if yaml is not None and objects != (artifact_root is not None):
-        raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
+    recorded = any("record_assets" in entry for entry in plan["tasks"])
+    if yaml is not None and (objects or recorded) != (artifact_root is not None):
+        raise ValueError(
+            "YAML requires --artifact-root exactly when output_codec or record_assets is declared"
+        )
+    if recorded and (
+        command not in ("run", "resume") or artifact_root is None or placement is not None
+        or keyed_child is not None or repair_source is not None or max_attempts is not None
+        or object_store or config is not None
+    ):
+        raise ValueError(
+            "record_assets requires a fresh unconfigured run or resume with --artifact-root"
+        )
     placed_objects = placement is not None and artifact_root is not None
     placed_codecs = (*_BUILTIN_OBJECT_CODECS, "custom")
     if placed_objects and (
@@ -3229,6 +3398,8 @@ def _report(
             task_fields.discard("artifact")
         if allow_named and "rerun" not in fields:
             task_fields.add("named_outputs")
+        if allow_artifacts and "rerun" not in fields and "placement_revision" not in fields:
+            task_fields.add("assets")
         named = False
         deferred = False
         for name, info in tasks.items():
@@ -3263,7 +3434,7 @@ def _report(
                 raise ValueError
             if "worker" in info and type(info["worker"]) is not str:
                 raise ValueError
-            result_fields = info.keys() & {"value", "artifact", "object", "named_outputs"}
+            result_fields = info.keys() & {"value", "artifact", "object", "named_outputs", "assets"}
             if len(result_fields) != int(status == "succeeded"):
                 raise ValueError
             if linked_codecs and status == "succeeded" and (name in linked_codecs) != ("object" in result_fields):
@@ -3294,6 +3465,10 @@ def _report(
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]
                 ):
                     raise ValueError
+            if "assets" in result_fields:
+                if info.keys() != {"status", "worker", "assets"}:
+                    raise ValueError
+                _check_recorded_assets(info["assets"])
             if "named_outputs" in result_fields:
                 outputs = info["named_outputs"]
                 configured_named = "placement_revision" in fields
@@ -3334,6 +3509,36 @@ def _report(
     if running and result.returncode == 1:
         raise LocalRunIncomplete(report)
     return report
+
+
+_REPORTED_VERDICTS = ("pass", "fail", "error", "not_run")
+
+
+def _check_recorded_assets(assets):
+    """Recorded asset keys, each with its materialization, artifact and checks."""
+    if type(assets) is not dict or not 1 <= len(assets) <= _RECORDED_ASSET_LIMIT:
+        raise ValueError
+    for key, record in assets.items():
+        if (
+            type(key) is not str or ":" not in key or type(record) is not dict
+            or not {"materialization", "artifact"} <= record.keys()
+            or not record.keys() <= {"materialization", "artifact", "checks"}
+            or type(record["materialization"]) is not str
+            or not record["materialization"].startswith("materialization:")
+        ):
+            raise ValueError
+        _check_artifact(record["artifact"])
+        checks = record.get("checks", {})
+        if type(checks) is not dict or ("checks" in record and not checks):
+            raise ValueError
+        for check, result in checks.items():
+            if (
+                not _identifier(check) or type(result) is not dict
+                or result.keys() != {"severity", "verdict"}
+                or result["severity"] not in ("error", "warn")
+                or result["verdict"] not in _REPORTED_VERDICTS
+            ):
+                raise ValueError
 
 
 def run(

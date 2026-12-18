@@ -12,6 +12,7 @@ use flow_store::native_task::{
     local_preview::{MAX_TASKS, valid_preview_asset_key},
     mapped_window_sink::MAX_MAPPED_DAYS,
 };
+use flow_model::check::Verdict;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -137,6 +138,12 @@ pub struct Task {
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub subsettable: bool,
+    /// On `flow run`, record the declared assets as this task's outputs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub record_assets: bool,
+    /// Named checks over this task's recorded assets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, AssetCheck>,
     /// Declared once-only (manual recovery) write scopes. Present only when
     /// declared; canonical sorted order without duplicates.
     #[serde(
@@ -146,6 +153,19 @@ pub struct Task {
     )]
     pub once: Option<Vec<OnceScope>>,
 }
+
+/// One declared check over a recorded asset; severity defaults to error.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetCheck {
+    pub asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<flow_model::result_bundle::CheckSeverity>,
+}
+
+/// Bounds of the ordinary recorded-asset route.
+pub const MAX_RECORDED_ASSETS: usize = flow_store::native_task::preview_materialization::MAX_ORDINARY_OUTPUTS;
+pub const MAX_ASSET_CHECKS: usize = 16;
 
 /// One asset or asset partition the task's effect covers.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -748,6 +768,7 @@ impl Plan {
                 return Err(Error::Contract);
             }
         }
+        plan.validate_recorded_assets(ordinary_execution, materialization)?;
         if plan.has_named() {
             if (ordinary_execution.is_none() && !allow_linked_named)
                 || !plan.artifacts
@@ -833,7 +854,10 @@ impl Plan {
                     || ((plan.has_all_done() || plan.has_deadlines())
                         && !plan.is_scheduled_object_plan(ordinary_execution))
                     || (plan.repair_source.is_some() && !allow_object_repair)
-                    || plan.tasks.iter().any(|task| !task.assets.is_empty())))
+                    || plan
+                        .tasks
+                        .iter()
+                        .any(|task| !task.assets.is_empty() && !task.record_assets)))
             || (plan.has_deadlines()
                 && (materialization
                     || (plan.artifacts && !plan.has_objects())
@@ -850,7 +874,7 @@ impl Plan {
                     || plan.empty_asset.is_some()
                     || plan.requested_asset.is_some()
                     || plan.requested_assets.is_some()
-                    || plan.tasks.iter().any(|task| task.subsettable)))
+                    || plan.tasks.iter().any(|task| task.subsettable && !task.record_assets)))
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
                     || task.resources.len() > 16
@@ -888,6 +912,77 @@ impl Plan {
         plan.asset_producers()?;
         plan.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(plan)
+    }
+
+    pub fn has_recorded_assets(&self) -> bool {
+        self.tasks.iter().any(|task| task.record_assets)
+    }
+
+    /// Ordinary `flow run` tasks that record their declared assets run in a
+    /// fresh unconfigured graph with a local artifact root, beside scalar,
+    /// byte and object tasks. They return no value, so nothing takes a data
+    /// input from them; `after` edges are allowed.
+    fn validate_recorded_assets(
+        &self,
+        ordinary: Option<OrdinaryExecution>,
+        materialization: bool,
+    ) -> Result<()> {
+        if self.tasks.iter().any(|task| {
+            !task.checks.is_empty() && !task.record_assets
+                || task.record_assets && task.assets.is_empty()
+        }) {
+            return Err(Error::Contract);
+        }
+        if !self.has_recorded_assets() {
+            return Ok(());
+        }
+        let recorded = |name: &String| {
+            self.tasks
+                .iter()
+                .any(|task| task.record_assets && &task.name == name)
+        };
+        if ordinary.is_none()
+            || materialization
+            || !self.artifacts
+            || self.placement.is_some()
+            || self.repair_source.is_some()
+            || self.keyed_child.is_some()
+            || self.monthly_window.is_some()
+            || self.all_mapping.is_some()
+            || self.has_named()
+            || self.has_deferral()
+            || self.has_all_done()
+            || self.has_deadlines()
+            || self.has_once()
+            || self.requested_asset.is_some()
+            || self.requested_assets.is_some()
+            || self.completed_empty
+            || self.empty_asset.is_some()
+            || self.tasks.iter().any(|task| {
+                (task.subsettable && !task.record_assets)
+                    || (!task.assets.is_empty() && !task.record_assets)
+                    || task.inputs.values().any(recorded)
+                    || task.input_slots.values().any(recorded)
+                    || (task.record_assets
+                        && (task.assets.len() > MAX_RECORDED_ASSETS
+                            || (task.subsettable && task.assets.len() < 2)
+                            || task.checks.len() > MAX_ASSET_CHECKS
+                            || task.checks.iter().any(|(name, check)| {
+                                !identifier(name) || !task.assets.contains(&check.asset)
+                            })
+                            || task.retry.is_some()
+                            || task.loss_policy.is_some()
+                            || task.output_codec.is_some()
+                            || task.deadline_at_ms.is_some()
+                            || task.trigger_rule.is_some()
+                            || task.semantic_yield.is_some()
+                            || task.once.is_some()
+                            || !task.named_outputs.is_empty()))
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(())
     }
 
     fn validate_deferral(&self, ordinary: Option<OrdinaryExecution>) -> Result<()> {
@@ -1405,6 +1500,16 @@ pub struct Request<'a> {
     pub completed_empty: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub empty_asset: Option<&'a str>,
+    /// An ordinary recorded-asset task: its declared keys and check names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_assets: Option<RecordedAssets<'a>>,
+}
+
+#[derive(Serialize)]
+pub struct RecordedAssets<'a> {
+    pub assets: &'a [String],
+    pub subset: bool,
+    pub checks: Vec<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -1445,6 +1550,76 @@ struct Reply {
     asset: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
     empty_asset: Option<String>,
+    #[serde(default, deserialize_with = "present_recorded")]
+    recorded: Option<OutputBytes>,
+    #[serde(default, deserialize_with = "present_checks")]
+    checks: Option<BTreeMap<String, Verdict>>,
+}
+
+fn present_recorded<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<OutputBytes>, D::Error> {
+    struct Recorded;
+    impl<'de> de::Visitor<'de> for Recorded {
+        type Value = OutputBytes;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a bounded map of recorded asset keys to bytes")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut outputs = BTreeMap::new();
+            let mut total = 0;
+            while let Some((key, value)) = map.next_entry::<String, BytesValue>()? {
+                total += value.bytes.len();
+                if outputs.len() == MAX_RECORDED_ASSETS
+                    || total > MAX_ARTIFACT_BYTES
+                    || !valid_preview_asset_key(&key)
+                    || outputs.insert(key, value.bytes).is_some()
+                {
+                    return Err(de::Error::custom("invalid recorded outputs"));
+                }
+            }
+            if outputs.is_empty() {
+                return Err(de::Error::custom("a recorded reply needs an output"));
+            }
+            Ok(outputs)
+        }
+    }
+    d.deserialize_map(Recorded).map(Some)
+}
+
+/// A reported check result: the predicate passed, failed, or could not be
+/// evaluated. An unreported declared check is recorded as not run.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireVerdict {
+    Pass,
+    Fail,
+    Error,
+}
+
+fn present_checks<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<BTreeMap<String, Verdict>>, D::Error> {
+    let checks: BTreeMap<String, Verdict> = BTreeMap::<String, WireVerdict>::deserialize(d)?
+        .into_iter()
+        .map(|(name, verdict)| {
+            let verdict = match verdict {
+                WireVerdict::Pass => Verdict::Pass,
+                WireVerdict::Fail => Verdict::Fail,
+                WireVerdict::Error => Verdict::Error,
+            };
+            (name, verdict)
+        })
+        .collect();
+    if checks.len() > MAX_ASSET_CHECKS || !checks.keys().all(|name| identifier(name)) {
+        return Err(de::Error::custom("invalid check results"));
+    }
+    Ok(Some(checks))
 }
 
 fn present_sizes<'de, D: Deserializer<'de>>(
@@ -1582,6 +1757,8 @@ pub enum AttemptReply {
         bytes: BytesValue,
     },
     Materialized(OutputBytes),
+    /// Recorded asset outputs with reported check verdicts by check name.
+    Recorded(OutputBytes, BTreeMap<String, Verdict>),
     Failed,
     Retryable,
     Deferred {
@@ -1713,6 +1890,8 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
                     && reply.size.is_none()
                     && reply.value.is_none()
                     && reply.outputs.is_none()
+                    && reply.recorded.is_none()
+                    && reply.checks.is_none()
                     && reply.asset.is_none()
                     && reply.empty_asset.is_none()
                     && sizes.len() == 2
@@ -1731,6 +1910,8 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
                 && reply.stage.is_none()
                 && reply.value.is_none()
                 && reply.outputs.is_none()
+                && reply.recorded.is_none()
+                && reply.checks.is_none()
                 && reply.asset.is_none()
                 && reply.empty_asset.is_none()
             {
@@ -1799,6 +1980,15 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
     }
     if reply.asset.is_some() || reply.empty_asset.is_some() {
         return Err(Error::Child);
+    }
+    if reply.recorded.is_some() || reply.checks.is_some() {
+        return match (reply.version, reply.status, reply.value, reply.outputs, reply.recorded) {
+            (1, Status::Succeeded, None, None, Some(outputs)) => Ok(AttemptReply::Recorded(
+                outputs,
+                reply.checks.unwrap_or_default(),
+            )),
+            _ => Err(Error::Child),
+        };
     }
     match (reply.version, reply.status, reply.value, reply.outputs) {
         (1, Status::Succeeded, Some(value), None) => Ok(AttemptReply::Succeeded(value)),
@@ -2211,6 +2401,7 @@ mod tests {
             requested_assets: None,
             completed_empty: false,
             empty_asset: None,
+            recorded_assets: None,
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),

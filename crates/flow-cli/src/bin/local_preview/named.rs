@@ -457,6 +457,7 @@ fn exchange<'a>(
         requested_assets: None,
         completed_empty: false,
         empty_asset: None,
+        recorded_assets: None,
     };
     let launch = child::Launch::Direct(python);
     let reply = match timing {

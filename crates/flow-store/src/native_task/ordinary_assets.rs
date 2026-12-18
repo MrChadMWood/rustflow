@@ -143,6 +143,19 @@ impl SqliteTaskStore {
         inputs: Option<&OrdinaryInputBindings>,
         assets: &OrdinaryAssetTasks,
     ) -> Result<()> {
+        self.submit_local_asset_plan_with_environment(tasks, None, objects, inputs, assets)
+    }
+
+    /// As [`Self::submit_local_asset_plan`], also recording the observed
+    /// submitting environment in the same transaction.
+    pub fn submit_local_asset_plan_with_environment(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&local_preview::PreviewEnvironment>,
+        objects: Option<&ObjectPlan>,
+        inputs: Option<&OrdinaryInputBindings>,
+        assets: &OrdinaryAssetTasks,
+    ) -> Result<()> {
         let pins = validate(&self.deployment, tasks, objects, assets)?;
         let mut declared = BTreeMap::new();
         for (task, contract) in assets {
@@ -165,6 +178,9 @@ impl SqliteTaskStore {
                 )?(tx, deployment)?;
             }
             let revision = &tasks[0].invocation.id.revision;
+            if let Some(environment) = environment {
+                environment.insert(tx, revision, tasks.len())?;
+            }
             if let Some((digest, bytes)) = &pins {
                 ordinary_object::insert(tx, revision, digest, bytes)?;
             }

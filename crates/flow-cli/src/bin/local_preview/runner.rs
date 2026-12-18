@@ -2549,6 +2549,37 @@ where
                     graph,
                     cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?,
                 )?;
+            } else if !graph.assets.is_empty() {
+                // Recording asset tasks pin their own output contracts beside
+                // the graph's object or byte contract; no rules or cutoffs.
+                match mode {
+                    Mode::Run if environment.is_some() => store
+                        .sqlite_mut()?
+                        .submit_local_asset_plan_with_environment(
+                            &tasks,
+                            environment,
+                            graph.objects.as_ref(),
+                            inputs.as_ref(),
+                            &graph.assets,
+                        )?,
+                    Mode::Run => store.submit_local_asset_plan(
+                        &tasks,
+                        graph.objects.as_ref(),
+                        inputs.as_ref(),
+                        &graph.assets,
+                    )?,
+                    Mode::Resume => {
+                        store
+                            .verify_local_asset_plan(
+                                &tasks,
+                                graph.objects.as_ref(),
+                                inputs.as_ref(),
+                                &graph.assets,
+                            )
+                            .map_err(|_| Error::ResumeMismatch)?;
+                    }
+                    Mode::LinkedResume => return Err(Error::Usage),
+                }
             } else if let Some(once) = graph.once_scopes()? {
                 match mode {
                     Mode::Run => store.sqlite_mut()?.submit_local_preview_once_plan(
@@ -3027,6 +3058,8 @@ struct Graph<'a> {
     named: Option<named::Graph>,
     keyed: Option<keyed::Work>,
     mapped_sink: Option<mapped::ordinary_window::PublicationPin>,
+    /// Ordinary `flow run` tasks recording declared assets, by task name.
+    assets: flow_store::native_task::OrdinaryAssetTasks,
     stop_after_attempt: bool,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
@@ -3076,8 +3109,36 @@ impl<'a> Graph<'a> {
         };
         let mut entries = Vec::new();
         let mut by_name = BTreeMap::new();
+        let mut assets = flow_store::native_task::OrdinaryAssetTasks::new();
         for task in plan.topological()? {
-            let invocation = plan_invocation::lower(task, &revision, &contract)?;
+            let invocation = if task.record_assets {
+                let checks = task
+                    .checks
+                    .iter()
+                    .map(|(name, check)| {
+                        (
+                            name.clone(),
+                            check.asset.clone(),
+                            check
+                                .severity
+                                .unwrap_or(flow_model::result_bundle::CheckSeverity::Error),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let pinned = flow_store::native_task::preview_materialization::PreviewMaterialization::ordinary_contract(
+                    &task.name,
+                    &revision,
+                    &task.assets,
+                    task.subsettable,
+                    &checks,
+                )
+                .map_err(|_| Error::Contract)?;
+                let invocation = plan_invocation::lower(task, &revision, &pinned.digest())?;
+                assets.insert(task.name.clone(), pinned);
+                invocation
+            } else {
+                plan_invocation::lower(task, &revision, &contract)?
+            };
             by_name.insert(task.name.as_str(), entries.len());
             entries.push(Entry {
                 task,
@@ -3099,6 +3160,7 @@ impl<'a> Graph<'a> {
             named,
             keyed: None,
             mapped_sink: None,
+            assets,
             stop_after_attempt: false,
             entries,
             by_name,
@@ -3279,6 +3341,7 @@ impl<'a> Graph<'a> {
             named: None,
             keyed: None,
             mapped_sink: None,
+            assets: Default::default(),
             stop_after_attempt: false,
             entries,
             by_name,
@@ -3647,6 +3710,40 @@ where
     }
 }
 
+impl<S: PreviewStore> WorkerDb<S>
+where
+    Error: From<S::Error>,
+{
+    fn write_assets(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        timing: Publication,
+    ) -> Result<flow_model::native_task::Receipt> {
+        match self {
+            Self::Standard(store) => store
+                .sqlite_mut()?
+                .complete_local_materializations(
+                    completion,
+                    bundle,
+                    cas,
+                    wire::MAX_ARTIFACT_BYTES as u64,
+                    timing.verification_deadline(),
+                )
+                .map_err(<Error as From<flow_store::native_task::CommandError>>::from),
+            Self::Postgres(worker) => worker.complete_assets(completion, bundle, cas, timing),
+        }
+    }
+
+    fn retains_assets(&self, completion: &Completion, bundle: &ResultBundle) -> bool {
+        match self {
+            Self::Standard(store) => store.retains_original(completion, Some(bundle)),
+            Self::Postgres(worker) => worker.retains_assets(completion, bundle),
+        }
+    }
+}
+
 impl<S: PreviewStore> OutcomeWriter for WorkerDb<S>
 where
     Error: From<S::Error>,
@@ -3900,6 +3997,18 @@ where
                         }
                         _ => child::Launch::Direct(python),
                     };
+                    if let Some(contract) = graph.assets.get(&entry.task.name) {
+                        return execute_recorded(
+                            &store,
+                            launch,
+                            entry,
+                            &claim,
+                            timing,
+                            cas,
+                            graph.objects.as_ref(),
+                            contract,
+                        );
+                    }
                     execute(
                         &store,
                         launch,
@@ -3950,8 +4059,15 @@ where
                         };
                         match retry {
                             Ok(true) => Ok(()),
+                            Ok(false) if matches!(result, AttemptResult::Recorded(_)) => {
+                                let AttemptResult::Recorded(bundle) = result else {
+                                    return Err(Error::Contract);
+                                };
+                                finish_recorded(&mut store, &claim, &bundle, cas, timing)
+                            }
                             Ok(false) => {
                                 let (value, stage, limit) = match result {
+                                    AttemptResult::Recorded(_) => return Err(Error::Contract),
                                     AttemptResult::Finished(value, limit) => {
                                         (Some(value), None, limit)
                                     }
@@ -4128,7 +4244,9 @@ where
             AttemptResult::Failed(stage) => (None, stage),
             // A deliberate repeat is one attempt; a classified retry is a failure.
             AttemptResult::Retryable => (None, None),
-            AttemptResult::Deferred { .. } => return Err(Error::Contract),
+            AttemptResult::Deferred { .. } | AttemptResult::Recorded(_) => {
+                return Err(Error::Contract);
+            }
         };
         let claim = Admission {
             fence,
@@ -4214,6 +4332,8 @@ fn object_reference(bundle: &ResultBundle) -> Result<&flow_model::artifact_ref::
 
 enum AttemptResult {
     Finished(ReturnValue, Option<u64>),
+    /// An ordinary asset task's durable outputs and check verdicts.
+    Recorded(ResultBundle),
     Failed(Option<AttemptFailure>),
     Retryable,
     Deferred { delay_ms: u32, bytes: Vec<u8> },
@@ -4318,6 +4438,67 @@ fn execute(
         }
         _ => Err(Error::Child),
     }
+}
+
+/// Run an ordinary asset task: its reply names the produced declared keys
+/// and any check verdicts. All bytes are durable in the local artifact root
+/// before the one proposal naming them is built; a declared check without a
+/// reported result is recorded as not run.
+#[allow(clippy::too_many_arguments)]
+fn execute_recorded(
+    store: &impl PredecessorReader,
+    launch: child::Launch<'_>,
+    entry: &Entry<'_>,
+    claim: &Admission,
+    timing: Preparation<'_>,
+    cas: Option<ObjectStore<'_>>,
+    objects: Option<&ObjectPlan>,
+    contract: &flow_model::result_bundle::AssetOutputContract,
+) -> Result<AttemptResult> {
+    let checks = entry.task.checks.keys().map(String::as_str).collect();
+    let reply = exchange(store, launch, entry, claim, timing, cas, objects, |request| {
+        request.recorded_assets = Some(wire::RecordedAssets {
+            assets: &entry.task.assets,
+            subset: entry.task.subsettable,
+            checks,
+        });
+    })?;
+    let (outputs, verdicts) = match reply {
+        StagedReply::Other(AttemptReply::Recorded(outputs, verdicts)) => (outputs, verdicts),
+        StagedReply::Other(AttemptReply::Failed) => return Ok(AttemptResult::Failed(None)),
+        StagedReply::Other(AttemptReply::ObjectFailed(stage)) if objects.is_some() => {
+            return Ok(AttemptResult::Failed(Some(AttemptFailure::Object(stage))));
+        }
+        StagedReply::Other(AttemptReply::ResourceFailed(stage))
+            if !entry.task.resources.is_empty() =>
+        {
+            return Ok(AttemptResult::Failed(Some(AttemptFailure::Resource(stage))));
+        }
+        _ => return Err(Error::Child),
+    };
+    let local = cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?;
+    let deadline = timing.staging_deadline();
+    let references = outputs
+        .into_iter()
+        .map(|(asset, bytes)| {
+            timing.check()?;
+            let reference = local
+                .install(bytes.as_slice(), wire::MAX_ARTIFACT_BYTES as u64, deadline)
+                .map_err(|_| Error::Artifact)?;
+            Ok((asset, reference))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    // A reply outside the pinned keys, completeness or checks is a child
+    // contract error, never a partial success.
+    let bundle = contract
+        .bundle(
+            NAMESPACE,
+            &format!("local:{}", claim.fence.attempt),
+            references,
+            &verdicts,
+        )
+        .map_err(|_| Error::Child)?;
+    Ok(AttemptResult::Recorded(bundle))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4505,6 +4686,7 @@ fn stage_and_exchange<'a>(
         requested_assets: None,
         completed_empty: false,
         empty_asset: None,
+        recorded_assets: None,
     };
     let reply = run(request, descriptors)?;
     check()?;
@@ -4756,6 +4938,29 @@ where
     fn retains_original(&self, completion: &Completion, bundle: Option<&ResultBundle>) -> bool {
         self.retains_exact_completion(completion, bundle)
     }
+}
+
+/// Accept an ordinary asset task's proposal against its pinned contract.
+fn finish_recorded<S: PreviewStore>(
+    store: &mut WorkerDb<S>,
+    claim: &Admission,
+    bundle: &ResultBundle,
+    cas: Option<ObjectStore<'_>>,
+    timing: Publication,
+) -> Result<()>
+where
+    Error: From<S::Error>,
+{
+    let completion = Completion {
+        fence: claim.fence.clone(),
+        commit: format!("local:{}", claim.fence.attempt),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    timing.check()?;
+    let local = cas.and_then(ObjectStore::local).ok_or(Error::Artifact)?;
+    let response = store.write_assets(&completion, bundle, local, timing);
+    timing.confirm_exact(&completion, response, || store.retains_assets(&completion, bundle))
 }
 
 fn finish(
@@ -5066,6 +5271,60 @@ enum ReportReturn {
     Named {
         named_outputs: BTreeMap<String, ReportObject>,
     },
+    Assets {
+        assets: BTreeMap<String, ReportAsset>,
+    },
+}
+
+/// One recorded asset of an accepted ordinary asset task.
+#[derive(Serialize)]
+struct ReportAsset {
+    materialization: String,
+    artifact: serde_json::Value,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    checks: BTreeMap<String, ReportCheck>,
+}
+
+#[derive(Serialize)]
+struct ReportCheck {
+    severity: flow_model::result_bundle::CheckSeverity,
+    verdict: &'static str,
+}
+
+fn report_assets(
+    commit: &str,
+    bundle: &ResultBundle,
+    contract: &flow_model::result_bundle::AssetOutputContract,
+) -> Result<BTreeMap<String, ReportAsset>> {
+    use flow_model::check::Verdict;
+    Ok(contract
+        .recorded(commit, bundle)
+        .ok_or(Error::Native)?
+        .into_iter()
+        .map(|asset| {
+            let checks = asset
+                .checks
+                .into_iter()
+                .map(|(name, severity, verdict)| {
+                    let verdict = match verdict {
+                        Verdict::Pass => "pass",
+                        Verdict::Fail => "fail",
+                        Verdict::Error => "error",
+                        Verdict::NotRun => "not_run",
+                    };
+                    (name, ReportCheck { severity, verdict })
+                })
+                .collect();
+            (
+                asset.key,
+                ReportAsset {
+                    materialization: asset.materialization.id,
+                    artifact: asset.materialization.artifact.to_value(),
+                    checks,
+                },
+            )
+        })
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -5173,6 +5432,17 @@ fn report_inspection(
                         artifact: object_reference(&bundle)?.to_value(),
                         codec,
                     },
+                },
+            },
+            TaskState::AssetSucceeded {
+                worker,
+                commit,
+                bundle,
+                contract,
+            } => Outcome::Succeeded {
+                worker,
+                returned: ReportReturn::Assets {
+                    assets: report_assets(&commit, &bundle, &contract)?,
                 },
             },
             TaskState::Succeeded { worker, bundle } => Outcome::Succeeded {

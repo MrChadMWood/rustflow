@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 mod asset_outputs;
 mod named;
 pub use asset_outputs::{
-    ASSET_ID_LIMITS, AssetOutputContract, CheckSeverity, DeclaredAssetCheck, asset_key_id,
+    ASSET_ID_LIMITS, AssetOutputContract, CheckSeverity, DeclaredAssetCheck, RecordedAsset,
+    asset_key_id,
 };
 pub use named::{NamedReturnBundle, NamedReturnContract, NamedReturns};
 

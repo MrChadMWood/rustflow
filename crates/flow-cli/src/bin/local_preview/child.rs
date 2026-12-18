@@ -374,6 +374,30 @@ fn run_with(
     } else {
         parse_reply(&reply)
     }?;
+    // A recorded-asset request admits only its recorded reply (keys and
+    // check names are matched with the pin when the proposal is built) or
+    // an ordinary failure; nothing else admits a recorded reply.
+    if let Some(recorded) = &request.recorded_assets {
+        return match reply {
+            AttemptReply::Recorded(outputs, checks)
+                if outputs.keys().all(|key| recorded.assets.contains(key))
+                    && checks.keys().all(|name| recorded.checks.contains(&name.as_str())) =>
+            {
+                Ok(AttemptReply::Recorded(outputs, checks))
+            }
+            reply @ (AttemptReply::Failed | AttemptReply::ResourceFailed(_)) => Ok(reply),
+            reply @ AttemptReply::ObjectFailed(flow_model::ordinary_object::ObjectFailure::Decode
+                | flow_model::ordinary_object::ObjectFailure::InputRead)
+                if request.object_io.as_ref().is_some_and(|io| !io.inputs.is_empty()) =>
+            {
+                Ok(reply)
+            }
+            _ => Err(Error::Child),
+        };
+    }
+    if matches!(reply, AttemptReply::Recorded(..)) {
+        return Err(Error::Child);
+    }
     match reply {
         AttemptReply::NamedObjects(sizes) => {
             let io = request.object_io.as_ref().ok_or(Error::Child)?;
@@ -1010,6 +1034,7 @@ mod tests {
                     requested_assets: None,
                     completed_empty: false,
                     empty_asset: None,
+                    recorded_assets: None,
                 },
                 Vec::new(),
                 live,
@@ -1130,6 +1155,7 @@ def consumer(b, a):
             requested_assets: None,
             completed_empty: false,
             empty_asset: None,
+            recorded_assets: None,
         };
         let reply = run_with(
             launch,
@@ -1246,6 +1272,7 @@ def consumer(b, a):
                 requested_assets: None,
                 completed_empty: false,
                 empty_asset: None,
+                recorded_assets: None,
             },
             now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
             wall + 5_150,

@@ -170,6 +170,21 @@ pub(super) trait PreviewStore: TaskCommands {
         objects: Option<&ObjectPlan>,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<Option<Vec<TaskSnapshot>>>;
+    /// A fresh unconfigured graph with ordinary tasks recording assets.
+    fn submit_local_asset_plan(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: Option<&ObjectPlan>,
+        inputs: Option<&OrdinaryInputBindings>,
+        assets: &flow_store::native_task::OrdinaryAssetTasks,
+    ) -> Result<()>;
+    fn verify_local_asset_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: Option<&ObjectPlan>,
+        inputs: Option<&OrdinaryInputBindings>,
+        assets: &flow_store::native_task::OrdinaryAssetTasks,
+    ) -> Result<()>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
     fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>>;
@@ -333,6 +348,30 @@ macro_rules! impl_preview_store {
                 inputs: Option<&OrdinaryInputBindings>,
             ) -> Result<Option<Vec<TaskSnapshot>>> {
                 $verify(self, tasks, rules, deadlines, objects, inputs)
+            }
+
+            fn submit_local_asset_plan(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                objects: Option<&ObjectPlan>,
+                inputs: Option<&OrdinaryInputBindings>,
+                assets: &flow_store::native_task::OrdinaryAssetTasks,
+            ) -> Result<()> {
+                <$store>::submit_local_asset_plan(self, tasks, objects, inputs, assets)
+                    .map(|_| ())
+                    .map_err(Into::into)
+            }
+
+            fn verify_local_asset_plan(
+                &self,
+                tasks: &[PreviewSubmission<'_>],
+                objects: Option<&ObjectPlan>,
+                inputs: Option<&OrdinaryInputBindings>,
+                assets: &flow_store::native_task::OrdinaryAssetTasks,
+            ) -> Result<()> {
+                <$store>::verify_local_asset_plan(self, tasks, objects, inputs, assets)
+                    .map(|_| ())
+                    .map_err(Into::into)
             }
 
             fn verify_local_preview_linked_resume(

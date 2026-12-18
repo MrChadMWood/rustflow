@@ -888,6 +888,38 @@ impl Worker {
         self.accepted_response(result)
     }
 
+    /// Accept an ordinary asset task's verified local outputs and verdicts.
+    pub(super) fn complete_assets(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &flow_store::native_artifacts::LocalArtifacts,
+        timing: Publication,
+    ) -> Result<Receipt> {
+        let Publication::Fenced(window) = timing else {
+            return Err(Error::LeaseLost);
+        };
+        window.check()?;
+        let result = self.acceptance.complete_preview_asset_outputs(
+            completion,
+            bundle,
+            cas,
+            window.verification_deadline(),
+            || window.io_deadline().min(deadline()),
+        );
+        if matches!(result, Err(PgError::Artifact(_))) {
+            return Err(Error::Artifact);
+        }
+        self.accepted_response(result)
+    }
+
+    pub(super) fn retains_assets(&self, completion: &Completion, bundle: &ResultBundle) -> bool {
+        matches!(
+            self.readback.borrow_mut().lookup_preview_asset_outputs(completion, bundle, deadline()),
+            Ok(Some(receipt)) if receipt.completion == *completion
+        )
+    }
+
     fn accepted_response<T>(&mut self, result: std::result::Result<T, PgError>) -> Result<T> {
         result.map_err(|error| match error {
             // A definitive stale-fence refusal rolled back with an
