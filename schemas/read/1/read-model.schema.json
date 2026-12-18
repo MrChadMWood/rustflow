@@ -1,0 +1,712 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:read:1",
+  "title": "rustflow.read/1 read model (static export and future read API)",
+  "description": "Every file of a static export, and every body a future GET /v1/... returns, is one of the envelopes below. Readers validate the fields they know strictly and ignore unknown fields (minor versions are additive). A missing optional field and null both mean 'not known in this export'; an empty array means 'known to be none'. Enums marked with x-open accept new snake_case values in a minor version; readers render them as 'Other: <value>'. See docs/formats/read-model-v1.md.",
+  "x-format-version": "1.0",
+  "oneOf": [
+    {"$ref": "#/$defs/root_file"},
+    {"$ref": "#/$defs/resource_file"},
+    {"$ref": "#/$defs/page_file"},
+    {"$ref": "#/$defs/derived_file"}
+  ],
+  "$defs": {
+    "schema_tag": {"const": "rustflow.read/1"},
+    "generation": {"type": "string", "pattern": "^[a-z0-9-]{1,48}$"},
+    "instant": {
+      "description": "RFC 3339 UTC instant with millisecond precision, derived losslessly from native *_ms integers (D7).",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "duration_ms": {"type": "integer", "minimum": 0},
+    "count": {"type": "integer", "minimum": 0},
+    "sha256_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "native_id": {"type": "string", "minLength": 1, "maxLength": 512},
+    "text": {"type": "string", "maxLength": 4096},
+    "snake": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 64},
+    "content_ref": {
+      "description": "Static content reference to exact published bytes of the pinned generation. Readers check size and SHA-256 before parsing.",
+      "type": "object",
+      "required": ["path", "sha256", "size"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^generations/[a-z0-9-]{1,48}/pages/[0-9a-f]{64}\\.json$"},
+        "sha256": {"$ref": "#/$defs/sha256_hex"},
+        "size": {"type": "integer", "minimum": 1}
+      }
+    },
+    "cursor": {
+      "description": "Opaque page cursor. A static export uses a content reference; a server returns an opaque token string.",
+      "oneOf": [{"$ref": "#/$defs/content_ref"}, {"type": "string", "minLength": 1, "maxLength": 2048}]
+    },
+    "listing": {
+      "description": "Entry point of a paged listing (collection, relation or paged derived file).",
+      "type": "object",
+      "required": ["first", "total"],
+      "properties": {"first": {"$ref": "#/$defs/cursor"}, "total": {"$ref": "#/$defs/count"}}
+    },
+    "ref": {
+      "description": "Typed reference. Never a type-prefixed ID string or a positional array. 'deployment' qualifies IDs that are only unique within one deployment incarnation.",
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"$ref": "#/$defs/snake"},
+        "id": {"$ref": "#/$defs/native_id"},
+        "deployment": {"$ref": "#/$defs/native_id"}
+      },
+      "if": {"properties": {"type": {"const": "invocation"}}},
+      "then": {"$ref": "#/$defs/invocation_ref"},
+      "else": {"required": ["type", "id"]}
+    },
+    "invocation_ref": {
+      "description": "A native invocation is identified by (deployment, run, revision, task); it has no single native ID string.",
+      "type": "object",
+      "required": ["type", "deployment", "run", "revision", "task"],
+      "properties": {
+        "type": {"const": "invocation"},
+        "deployment": {"$ref": "#/$defs/native_id"},
+        "run": {"$ref": "#/$defs/native_id"},
+        "revision": {"$ref": "#/$defs/native_id"},
+        "task": {"$ref": "#/$defs/native_id"}
+      }
+    },
+    "links": {
+      "description": "Named relations of a resource; each is the first page of the relation.",
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/cursor"}
+    },
+    "lifecycle_status": {
+      "description": "Public task/attempt lifecycle (plan §6.1). Native table states are mapped once by the projector and never appear here.",
+      "$ref": "#/$defs/snake",
+      "x-open": true,
+      "x-known": ["waiting", "ready", "queued", "running", "deferred", "retry_waiting", "succeeded", "failed", "skipped", "upstream_failed", "cancelled", "unknown_effects", "blocked"]
+    },
+    "coverage_code": {
+      "$ref": "#/$defs/snake",
+      "x-open": true,
+      "x-known": ["complete", "complete_within_window", "partial", "not_evaluated", "not_recorded", "not_exported", "not_claimed", "not_proven", "accepted_receipts_only"]
+    },
+    "partition_state": {
+      "$ref": "#/$defs/snake",
+      "x-open": true,
+      "x-known": ["materialized", "completed_empty", "failed", "running", "queued", "missing", "held"]
+    },
+    "health": {
+      "description": "Asset health (D10): worst of open hold > failed partition > failing error-severity check > running > warn check > healthy. 'unknown' when a contributing domain was not evaluated and nothing worse was found; 'observed' for observed datasets.",
+      "$ref": "#/$defs/snake",
+      "x-open": true,
+      "x-known": ["held", "failed", "check_failed", "running", "check_warning", "healthy", "unknown", "observed"]
+    },
+    "error": {
+      "type": ["object", "null"],
+      "required": ["class"],
+      "properties": {"class": {"type": "string", "maxLength": 256}, "message": {"type": ["string", "null"], "maxLength": 4096}}
+    },
+    "partitioning": {
+      "type": ["object", "null"],
+      "required": ["dimensions"],
+      "properties": {
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": {"$ref": "#/$defs/native_id"},
+              "kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["civil_day", "iso_week", "static", "sparse", "time_window"]},
+              "calendar_contract": {"type": ["string", "null"]},
+              "timezone": {"type": ["string", "null"]},
+              "values": {"type": ["array", "null"], "items": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
+
+    "root_file": {
+      "description": "The publisher's root pointer (statically catalog-v1.json; GET /v1/export). It pins one generation for the whole session.",
+      "type": "object",
+      "required": ["schema", "generation", "kind", "data"],
+      "properties": {
+        "schema": {"$ref": "#/$defs/schema_tag"},
+        "generation": {"$ref": "#/$defs/generation"},
+        "kind": {"const": "resource"},
+        "data": {"$ref": "#/$defs/export"}
+      }
+    },
+    "resource_file": {
+      "type": "object",
+      "required": ["schema", "generation", "kind", "data"],
+      "properties": {
+        "schema": {"$ref": "#/$defs/schema_tag"},
+        "generation": {"$ref": "#/$defs/generation"},
+        "kind": {"const": "resource"},
+        "data": {"$ref": "#/$defs/resource"}
+      }
+    },
+    "page_file": {
+      "description": "A canonical collection page (carries 'collection') or relation page (carries 'subject' and 'relation').",
+      "type": "object",
+      "required": ["schema", "generation", "kind", "data", "page"],
+      "properties": {
+        "schema": {"$ref": "#/$defs/schema_tag"},
+        "generation": {"$ref": "#/$defs/generation"},
+        "kind": {"const": "page"},
+        "collection": {"$ref": "#/$defs/snake"},
+        "subject": {"$ref": "#/$defs/ref"},
+        "relation": {"$ref": "#/$defs/snake"},
+        "data": {"description": "Resources, or typed refs where the relation lists members whose resources are read separately (e.g. a run's invocations).", "type": "array", "items": {"anyOf": [{"$ref": "#/$defs/resource"}, {"$ref": "#/$defs/ref"}]}},
+        "page": {"$ref": "#/$defs/page"}
+      },
+      "oneOf": [
+        {"required": ["collection"], "not": {"anyOf": [{"required": ["subject"]}, {"required": ["relation"]}]}},
+        {"required": ["subject", "relation"], "not": {"required": ["collection"]}}
+      ]
+    },
+    "page": {
+      "type": "object",
+      "required": ["number", "size", "count", "total", "next"],
+      "properties": {
+        "number": {"type": "integer", "minimum": 1},
+        "size": {"type": "integer", "minimum": 1},
+        "count": {"$ref": "#/$defs/count"},
+        "total": {"$ref": "#/$defs/count"},
+        "next": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/cursor"}]}
+      }
+    },
+    "derived_file": {
+      "description": "Rebuildable index or rollup. Never authority: the canonical record decides (e.g. whether an attempt failed). A server may answer the same request with a query.",
+      "type": "object",
+      "required": ["schema", "generation", "kind", "name", "derived_from", "data"],
+      "properties": {
+        "schema": {"$ref": "#/$defs/schema_tag"},
+        "generation": {"$ref": "#/$defs/generation"},
+        "kind": {"const": "derived"},
+        "name": {"$ref": "#/$defs/snake"},
+        "derived_from": {
+          "oneOf": [
+            {"type": "array", "items": {"$ref": "#/$defs/snake"}},
+            {"type": "object", "required": ["collection"], "properties": {"collection": {"$ref": "#/$defs/snake"}}}
+          ]
+        },
+        "page": {"$ref": "#/$defs/page"},
+        "data": true
+      },
+      "allOf": [
+        {"if": {"properties": {"name": {"const": "id_index"}}}, "then": {"required": ["collection"], "properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/id_index_row"}}}}},
+        {"if": {"properties": {"name": {"const": "search"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/search_doc"}}}}},
+        {"if": {"properties": {"name": {"const": "facets"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/facets"}}}},
+        {"if": {"properties": {"name": {"const": "lineage"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/lineage_graph"}}}}},
+        {"if": {"properties": {"name": {"const": "task_daily"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/task_daily_row"}}}}},
+        {"if": {"properties": {"name": {"const": "run_daily"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/run_daily_row"}}}}},
+        {"if": {"properties": {"name": {"const": "worker_hourly"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/worker_hourly_row"}}}}},
+        {"if": {"properties": {"name": {"const": "asset_status"}}}, "then": {"properties": {"data": {"type": "array", "items": {"$ref": "#/$defs/asset_status_row"}}}}}
+      ]
+    },
+
+    "export": {
+      "type": "object",
+      "required": ["type", "id", "format", "namespace", "captured_at", "cut", "coverage", "collections", "derived"],
+      "properties": {
+        "type": {"const": "export"},
+        "id": {"$ref": "#/$defs/generation"},
+        "format": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {"name": {"const": "rustflow.read"}, "version": {"type": "string", "pattern": "^1\\.[0-9]+$"}}
+        },
+        "namespace": {"$ref": "#/$defs/native_id"},
+        "captured_at": {"$ref": "#/$defs/instant"},
+        "published_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "previous_generation": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/generation"}]},
+        "window": {
+          "description": "Run/attempt window (D9 default: rolling 14 days). Assets, partition summaries and holds are always complete.",
+          "type": ["object", "null"],
+          "required": ["from", "to"],
+          "properties": {"from": {"$ref": "#/$defs/instant"}, "to": {"$ref": "#/$defs/instant"}}
+        },
+        "cut": {
+          "type": "object",
+          "required": ["kind", "digest", "sources"],
+          "properties": {
+            "kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["selected_native_sha256"]},
+            "digest": {"$ref": "#/$defs/digest"},
+            "sources": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["deployment", "backend", "read_cut", "captured_at"],
+                "properties": {
+                  "deployment": {"$ref": "#/$defs/ref"},
+                  "backend": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["sqlite", "postgres"]},
+                  "read_cut": {"$ref": "#/$defs/digest"},
+                  "captured_at": {"$ref": "#/$defs/instant"},
+                  "input_route": {"$ref": "#/$defs/snake"},
+                  "counts": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+                  "watermarks": {"type": ["object", "null"], "additionalProperties": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]}}
+                }
+              }
+            }
+          }
+        },
+        "coverage": {
+          "description": "Per-domain coverage codes for the cut. Prose is generated by readers, never stored here.",
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/coverage_code"}
+        },
+        "collections": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/snake"},
+          "additionalProperties": {"$ref": "#/$defs/listing"}
+        },
+        "derived": {
+          "type": "object",
+          "properties": {
+            "id_index": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["first", "last", "ref"],
+                  "properties": {"first": {"type": "string"}, "last": {"type": "string"}, "ref": {"$ref": "#/$defs/cursor"}}
+                }
+              }
+            },
+            "search": {
+              "type": "object",
+              "required": ["shards", "covers"],
+              "properties": {
+                "covers": {"type": "array", "items": {"$ref": "#/$defs/snake"}},
+                "prefix_length": {"type": "integer", "minimum": 0, "maximum": 4},
+                "shards": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["prefix", "ref"],
+                    "properties": {"prefix": {"type": "string", "maxLength": 64, "description": "Lower-case prefix of a term; prefixes longer than prefix_length refine a large shard, and readers use the longest prefix that starts the query."}, "ref": {"$ref": "#/$defs/cursor"}}
+                  }
+                }
+              }
+            },
+            "facets": {"type": "object", "additionalProperties": {"$ref": "#/$defs/cursor"}},
+            "lineage": {"$ref": "#/$defs/listing"},
+            "rollups": {"type": "object", "additionalProperties": {"$ref": "#/$defs/listing"}}
+          }
+        }
+      }
+    },
+
+    "resource": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {"type": {"$ref": "#/$defs/snake"}},
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "deployment"}}}, "then": {"$ref": "#/$defs/deployment"}},
+        {"if": {"properties": {"type": {"const": "asset"}}}, "then": {"$ref": "#/$defs/asset"}},
+        {"if": {"properties": {"type": {"const": "partition"}}}, "then": {"$ref": "#/$defs/partition"}},
+        {"if": {"properties": {"type": {"const": "task"}}}, "then": {"$ref": "#/$defs/task"}},
+        {"if": {"properties": {"type": {"const": "invocation"}}}, "then": {"$ref": "#/$defs/invocation"}},
+        {"if": {"properties": {"type": {"const": "run"}}}, "then": {"$ref": "#/$defs/run"}},
+        {"if": {"properties": {"type": {"const": "attempt"}}}, "then": {"$ref": "#/$defs/attempt"}},
+        {"if": {"properties": {"type": {"const": "worker"}}}, "then": {"$ref": "#/$defs/worker"}},
+        {"if": {"properties": {"type": {"const": "materialization"}}}, "then": {"$ref": "#/$defs/materialization"}},
+        {"if": {"properties": {"type": {"const": "coverage"}}}, "then": {"$ref": "#/$defs/coverage_record"}},
+        {"if": {"properties": {"type": {"const": "check_result"}}}, "then": {"$ref": "#/$defs/check_result"}},
+        {"if": {"properties": {"type": {"const": "schema_observation"}}}, "then": {"$ref": "#/$defs/schema_observation"}},
+        {"if": {"properties": {"type": {"const": "recovery_hold"}}}, "then": {"$ref": "#/$defs/recovery_hold"}},
+        {"if": {"properties": {"type": {"const": "automation"}}}, "then": {"$ref": "#/$defs/automation"}},
+        {"if": {"properties": {"type": {"const": "automation_evaluation"}}}, "then": {"$ref": "#/$defs/automation_evaluation"}},
+        {"if": {"properties": {"type": {"const": "backfill"}}}, "then": {"$ref": "#/$defs/backfill"}},
+        {"if": {"properties": {"type": {"const": "lineage_edge"}}}, "then": {"$ref": "#/$defs/lineage_edge"}},
+        {"if": {"properties": {"type": {"const": "observed_dataset_event"}}}, "then": {"$ref": "#/$defs/observed_dataset_event"}}
+      ]
+    },
+    "deployment": {
+      "type": "object",
+      "required": ["type", "id", "namespace"],
+      "properties": {
+        "id": {"$ref": "#/$defs/native_id", "description": "Deployment incarnation."},
+        "namespace": {"$ref": "#/$defs/native_id"},
+        "backend": {"$ref": "#/$defs/snake"},
+        "active": {"type": ["boolean", "null"]},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "asset": {
+      "type": "object",
+      "required": ["type", "id", "key"],
+      "properties": {
+        "id": {"$ref": "#/$defs/native_id", "description": "The asset key when known, otherwise the asset_binding:sha256:... identity."},
+        "key": {"type": ["string", "null"], "description": "Namespaced human key; null for binding-only outputs."},
+        "kind": {"type": ["string", "null"], "enum": ["asset", "observed_dataset", null]},
+        "group": {"type": ["string", "null"]},
+        "owners": {"type": ["array", "null"], "items": {"type": "string"}},
+        "tags": {"type": ["array", "null"], "items": {"type": "string"}},
+        "description": {"type": ["string", "null"], "maxLength": 4096},
+        "partitioning": {"$ref": "#/$defs/partitioning"},
+        "producer": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "consumers": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
+        "checks": {"type": ["array", "null"], "items": {"type": "string"}},
+        "latest_materialization": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "lineage_source": {"type": ["string", "null"]},
+        "code": {"type": ["object", "null"]},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "partition": {
+      "description": "Per-asset partition status row (relation 'partitions' of an asset); a read-model projection over accepted evidence.",
+      "type": "object",
+      "required": ["type", "asset", "key", "state"],
+      "properties": {
+        "asset": {"$ref": "#/$defs/ref"},
+        "key": {"type": "string"},
+        "state": {"$ref": "#/$defs/partition_state"},
+        "latest": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "attempt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "consumption": {"type": ["string", "null"], "enum": ["confirmed", "pending", "held", null]}
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/native_id"},
+        "deployment": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "group": {"type": ["string", "null"]},
+        "owners": {"type": ["array", "null"], "items": {"type": "string"}},
+        "code": {"type": ["object", "null"], "properties": {"ref": {"type": "string"}, "revision": {"type": ["string", "null"]}}},
+        "retry_policy": {"type": ["object", "null"], "properties": {"max_retries": {"$ref": "#/$defs/count"}}},
+        "recovery": {"type": ["string", "null"]},
+        "inputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
+        "outputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
+        "placement_selector": {"type": ["object", "null"]},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "invocation": {
+      "type": "object",
+      "required": ["type", "deployment", "run", "revision", "task", "status"],
+      "properties": {
+        "deployment": {"$ref": "#/$defs/ref"},
+        "run": {"$ref": "#/$defs/ref"},
+        "revision": {"$ref": "#/$defs/native_id"},
+        "task": {"$ref": "#/$defs/native_id"},
+        "partition_key": {"type": ["string", "null"]},
+        "status": {"$ref": "#/$defs/lifecycle_status"},
+        "epoch": {"type": ["integer", "null"], "minimum": 0},
+        "accepted_attempt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "commit": {"type": ["string", "null"]},
+        "outcome_digest": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
+        "input_route": {"type": ["string", "null"]},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["type", "id", "deployment"],
+      "properties": {
+        "id": {"$ref": "#/$defs/native_id"},
+        "deployment": {"$ref": "#/$defs/ref"},
+        "job": {"type": ["string", "null"]},
+        "trigger": {"type": ["object", "null"], "properties": {"kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["schedule", "sensor", "manual", "backfill"]}, "source": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]}, "actor": {"type": ["string", "null"]}}},
+        "partition_key": {"type": ["string", "null"]},
+        "status": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/lifecycle_status"}]},
+        "coverage": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/coverage_code"}]},
+        "created_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "duration_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
+        "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "required": ["type", "id", "deployment", "invocation", "number", "status"],
+      "properties": {
+        "id": {"$ref": "#/$defs/native_id"},
+        "deployment": {"$ref": "#/$defs/ref"},
+        "invocation": {"$ref": "#/$defs/invocation_ref"},
+        "number": {"type": "integer", "minimum": 1},
+        "status": {"$ref": "#/$defs/lifecycle_status"},
+        "accepted": {"type": ["boolean", "null"]},
+        "outcome": {"type": ["string", "null"], "description": "Completion contract outcome, e.g. completed_empty or no_op, distinct from status."},
+        "worker": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "placement_revision": {"type": ["string", "null"]},
+        "ready_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "claimed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "queue_wait_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
+        "duration_ms": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/duration_ms"}]},
+        "error": {"$ref": "#/$defs/error"},
+        "resources": {"type": ["object", "null"], "properties": {"cpu_ms": {"type": ["integer", "null"]}, "peak_rss_bytes": {"type": ["integer", "null"]}}},
+        "placement": {
+          "type": ["object", "null"],
+          "required": ["reason"],
+          "properties": {
+            "reason": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["no_eligible_capacity", "blocked_by_hold", "waiting_for_predecessor", "capacity_full"]},
+            "summary": {"type": ["string", "null"]},
+            "as_of": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["worker", "eligible", "reason"],
+                "properties": {
+                  "worker": {"$ref": "#/$defs/ref"},
+                  "eligible": {"type": "boolean"},
+                  "reason": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["eligible", "group_not_in_profile", "draining", "runtime_mismatch", "heartbeat_stale", "capacity_full"]},
+                  "summary": {"type": ["string", "null"]}
+                }
+              }
+            }
+          }
+        },
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "worker": {
+      "type": "object",
+      "required": ["type", "id", "deployment"],
+      "properties": {
+        "id": {"$ref": "#/$defs/native_id", "description": "Worker incarnation."},
+        "deployment": {"$ref": "#/$defs/ref"},
+        "logical_id": {"type": ["string", "null"]},
+        "pools": {"type": ["array", "null"], "items": {"type": "string"}},
+        "task_groups": {"type": ["array", "null"], "items": {"type": "string"}},
+        "labels": {"type": ["array", "null"], "items": {"type": "string"}},
+        "runtime": {"type": ["object", "null"]},
+        "admission": {"type": ["string", "null"], "enum": ["admitting", "draining", "stopped", null]},
+        "registered_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "last_heartbeat_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "host": {"type": ["object", "null"], "properties": {"name": {"type": ["string", "null"]}, "cpus": {"type": ["integer", "null"]}, "memory_bytes": {"type": ["integer", "null"]}}},
+        "capacity": {"type": ["object", "null"], "properties": {"slots": {"type": ["integer", "null"], "minimum": 0}}},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "materialization": {
+      "type": "object",
+      "required": ["type", "id", "asset"],
+      "properties": {
+        "id": {"$ref": "#/$defs/native_id"},
+        "asset": {"$ref": "#/$defs/ref"},
+        "partition_key": {"type": ["string", "null"]},
+        "asset_binding": {"type": ["string", "null"]},
+        "coordinate": {"type": ["string", "null"]},
+        "commit": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"]},
+        "data_changed": {"type": ["boolean", "null"]},
+        "producer": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "attempt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "metadata": {"type": ["object", "null"], "properties": {"rows": {"type": ["integer", "null"]}, "bytes": {"type": ["integer", "null"]}}}
+      }
+    },
+    "coverage_record": {
+      "description": "Non-materializing completion evidence, e.g. a completed-empty partition.",
+      "type": "object",
+      "required": ["type", "id", "asset", "outcome"],
+      "properties": {
+        "asset": {"$ref": "#/$defs/ref"},
+        "partition_key": {"type": ["string", "null"]},
+        "outcome": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["completed_empty", "no_op"]},
+        "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "producer": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "attempt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]}
+      }
+    },
+    "check_result": {
+      "type": "object",
+      "required": ["type", "id", "asset", "check", "outcome"],
+      "properties": {
+        "asset": {"$ref": "#/$defs/ref"},
+        "check": {"type": "string"},
+        "partition_key": {"type": ["string", "null"]},
+        "materialization": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "outcome": {"type": "string", "enum": ["passed", "failed", "unavailable"]},
+        "severity": {"type": ["string", "null"], "enum": ["error", "warn", null]},
+        "evaluated_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "value": {"type": ["string", "null"]},
+        "detail": {"type": ["string", "null"]}
+      }
+    },
+    "schema_observation": {
+      "type": "object",
+      "required": ["type", "id", "fields"],
+      "properties": {
+        "observed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "fields": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "type": {"type": ["string", "null"]}}}},
+        "provenance": {"type": ["string", "null"]}
+      }
+    },
+    "recovery_hold": {
+      "type": "object",
+      "required": ["type", "id", "state", "scope"],
+      "properties": {
+        "state": {"type": "string", "enum": ["open", "resolved"]},
+        "scope": {"type": "object", "properties": {"asset": {"$ref": "#/$defs/ref"}, "partition_key": {"type": ["string", "null"]}, "resource": {"type": ["string", "null"]}}},
+        "task": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "invocation": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/invocation_ref"}]},
+        "attempt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "opened_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "reason": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["interrupted_protected_effect", "unknown_effects"]},
+        "summary": {"type": ["string", "null"]},
+        "pending_inputs": {"type": ["array", "null"], "items": {"type": "object", "required": ["asset"], "properties": {"asset": {"$ref": "#/$defs/ref"}, "partition_key": {"type": ["string", "null"]}}}},
+        "resolutions": {"type": ["array", "null"], "items": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["reconcile_once", "repeat_once", "release_without_repeat"], "description": "Native resolution verbs (flow recovery reconcile-once / repeat-once / release-without-repeat)."}},
+        "history": {"type": ["array", "null"], "items": {"type": "object", "properties": {"resolution": {"type": "string"}, "actor": {"type": ["string", "null"]}, "reason": {"type": ["string", "null"]}, "at": {"$ref": "#/$defs/instant"}}}}
+      }
+    },
+    "automation": {
+      "type": "object",
+      "required": ["type", "id", "kind"],
+      "properties": {
+        "kind": {"type": "string", "enum": ["schedule", "sensor"]},
+        "target": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "spec": {"type": ["string", "null"]},
+        "enabled": {"type": ["boolean", "null"]},
+        "last_evaluated_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "next_due_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "description": {"type": ["string", "null"]},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "automation_evaluation": {
+      "type": "object",
+      "required": ["type", "id", "automation", "result"],
+      "properties": {
+        "automation": {"$ref": "#/$defs/ref"},
+        "evaluated_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "result": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["requested", "skipped", "failed"]},
+        "skip_reason": {"type": ["string", "null"]},
+        "requests": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}}
+      }
+    },
+    "backfill": {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "target": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "selection": {"type": ["object", "null"], "properties": {"partition_keys": {"type": "array", "items": {"type": "string"}}, "from": {"type": ["string", "null"]}, "to": {"type": ["string", "null"]}}},
+        "status": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/lifecycle_status"}]},
+        "actor": {"type": ["string", "null"]},
+        "created_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "progress": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
+        "runs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}}
+      }
+    },
+    "lineage_edge": {
+      "description": "One edge of one layer. Layers are never merged: declared (definitions), execution (accepted receipts), observed (imported OpenLineage), attested.",
+      "type": "object",
+      "required": ["type", "id", "from", "to", "layer", "evidence"],
+      "properties": {
+        "deployment": {"$ref": "#/$defs/ref"},
+        "from": {"$ref": "#/$defs/ref"},
+        "to": {"$ref": "#/$defs/ref"},
+        "layer": {"type": "string", "enum": ["declared", "execution", "observed", "attested"]},
+        "evidence": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["data_input", "predecessor", "definition", "materialization", "openlineage_event", "capture_cursor"]}}
+        },
+        "confidence": {"type": ["string", "null"], "enum": ["verified", "reported", "declared", null]},
+        "partition_mapping": {"type": ["object", "null"], "required": ["kind"], "properties": {"kind": {"$ref": "#/$defs/snake"}}},
+        "observed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "from_commit": {"type": ["string", "null"]},
+        "to_commit": {"type": ["string", "null"]}
+      }
+    },
+    "observed_dataset_event": {
+      "type": "object",
+      "required": ["type", "id", "dataset"],
+      "properties": {
+        "dataset": {"$ref": "#/$defs/ref"},
+        "job": {"type": ["string", "null"]},
+        "event_time": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "source": {"type": ["string", "null"]},
+        "facets": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/cursor"}]}
+      }
+    },
+
+    "id_index_row": {
+      "type": "object",
+      "required": ["key", "ref", "resource"],
+      "properties": {"key": {"type": "string"}, "ref": {"$ref": "#/$defs/ref"}, "resource": {"$ref": "#/$defs/cursor"}}
+    },
+    "search_doc": {
+      "type": "object",
+      "required": ["ref", "title"],
+      "properties": {"ref": {"$ref": "#/$defs/ref"}, "title": {"type": "string"}, "detail": {"type": ["string", "null"]}, "terms": {"type": "array", "items": {"type": "string"}}}
+    },
+    "facets": {
+      "type": "object",
+      "required": ["collection", "fields"],
+      "properties": {
+        "collection": {"$ref": "#/$defs/snake"},
+        "fields": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}}}
+      }
+    },
+    "lineage_graph": {
+      "description": "One segment of the adjacency (a paged derived listing whose rows are segments; readers concatenate nodes and edges). Adjacency only; layout is never exported.",
+      "type": "object",
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {"type": "array", "items": {"type": "object", "required": ["ref"], "properties": {"ref": {"$ref": "#/$defs/ref"}, "group": {"type": ["string", "null"]}, "kind": {"type": ["string", "null"]}}}},
+        "edges": {"type": "array", "items": {"$ref": "#/$defs/lineage_edge"}}
+      }
+    },
+    "task_daily_row": {
+      "type": "object",
+      "required": ["task", "day", "attempts"],
+      "properties": {
+        "task": {"$ref": "#/$defs/ref"},
+        "day": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "attempts": {"$ref": "#/$defs/count"}, "failed": {"$ref": "#/$defs/count"}, "retried": {"$ref": "#/$defs/count"},
+        "duration_p50_ms": {"type": ["integer", "null"]}, "duration_p95_ms": {"type": ["integer", "null"]},
+        "queue_wait_p50_ms": {"type": ["integer", "null"]}, "queue_wait_p95_ms": {"type": ["integer", "null"]}
+      }
+    },
+    "run_daily_row": {
+      "type": "object",
+      "required": ["job", "day", "runs", "by_status"],
+      "properties": {
+        "job": {"type": "string"}, "day": {"type": "string"}, "runs": {"$ref": "#/$defs/count"},
+        "by_status": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+        "finished": {"$ref": "#/$defs/count"}, "duration_ms_sum": {"type": "integer", "minimum": 0},
+        "queue_wait_p95_ms": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 0}]}
+      }
+    },
+    "worker_hourly_row": {
+      "type": "object",
+      "required": ["worker", "hour", "busy_slot_ms"],
+      "properties": {"worker": {"$ref": "#/$defs/ref"}, "hour": {"$ref": "#/$defs/instant"}, "busy_slot_ms": {"type": "integer", "minimum": 0}, "attempts": {"$ref": "#/$defs/count"}, "failed": {"$ref": "#/$defs/count"}}
+    },
+    "asset_status_row": {
+      "description": "Compact per-asset rollup so the catalog renders from one or two files.",
+      "type": "object",
+      "required": ["asset", "health"],
+      "properties": {
+        "asset": {"$ref": "#/$defs/ref"},
+        "health": {"$ref": "#/$defs/health"},
+        "reason": {"type": ["object", "null"], "required": ["code"], "properties": {"code": {"$ref": "#/$defs/snake"}, "summary": {"type": ["string", "null"]}, "ref": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]}}},
+        "kind": {"type": ["string", "null"]}, "group": {"type": ["string", "null"]},
+        "owners": {"type": ["array", "null"], "items": {"type": "string"}},
+        "tags": {"type": ["array", "null"], "items": {"type": "string"}},
+        "description": {"type": ["string", "null"]},
+        "partitioned": {"type": ["boolean", "null"]},
+        "producer": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "latest_accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "latest_partition_key": {"type": ["string", "null"]},
+        "recent_partitions": {"type": ["array", "null"], "items": {"type": "object", "required": ["key", "state"], "properties": {"key": {"type": "string"}, "state": {"$ref": "#/$defs/partition_state"}}}},
+        "partition_counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
+        "checks": {"type": ["object", "null"], "properties": {"passed": {"$ref": "#/$defs/count"}, "failed": {"$ref": "#/$defs/count"}, "warned": {"$ref": "#/$defs/count"}, "total": {"$ref": "#/$defs/count"}}}
+      }
+    }
+  }
+}

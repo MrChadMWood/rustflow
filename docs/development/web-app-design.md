@@ -1,12 +1,15 @@
 # RustFlow web app: design and scope
 
-**Status:** design proposal for review, 17 December 2026. It does not describe
-implemented behavior. Product authority remains the
-[adopted initial-release scope](../architecture/initial-release.md) and the r3.2
-plan (§9 catalog and lineage, §11 static hosting, §14 H). This page proposes
-how the R32-M5-02/M5-04 inspection frontend should look and what it must read.
-Where it needs data RustFlow does not record or export today, it says so and
-names an owner, rather than adding requirements silently.
+**Status:** adopted, 18 December 2026. Decisions D1–D10 (§14) are adopted
+as recommended. The beta app is implemented in [`web/app`](../../web/app) over
+the `rustflow.read/1` contract described in
+[`docs/formats/read-model-v1.md`](../formats/read-model-v1.md); this page
+remains the design rationale and the view specification. Product authority
+remains the [adopted initial-release scope](../architecture/initial-release.md)
+and the r3.2 plan (§9 catalog and lineage, §11 static hosting, §14 H). Where
+the app needs data RustFlow does not record or export today, it renders an
+explicit "not recorded", "not exported" or "not evaluated" state, and the gap
+register (§9) names the owner.
 
 **Settled by the user (not open questions):**
 
@@ -869,12 +872,12 @@ installed exports.
 then optional authenticated commands through the native boundary. This is
 outside the current scope.
 
-## 14. Open decisions
+## 14. Decisions
 
-Each comes with a recommendation. The static-only decision is settled and not
-listed.
+All ten are adopted as recommended (18 December 2026). The static-only
+decision was settled earlier and is not listed.
 
-| # | Decision | Options | Recommendation |
+| # | Decision | Options | Adopted |
 | --- | --- | --- | --- |
 | D1 | Record attempt lifecycle instants (G1) in the native transitions for the beta | yes / defer | **Yes.** Without it there is no timeline, duration, utilization or freshness, which is most of the user's vision. Cost: a few integer columns written in transitions that already happen. |
 | D2 | Frontend stack | vanilla JS / Preact+TS / Svelte | **Preact + TypeScript + Vite**, vendored and bundled into the wheel. Keep the current `source.js` verification logic, ported. |

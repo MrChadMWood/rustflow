@@ -1,0 +1,236 @@
+// TypeScript mirror of schemas/read/1/read-model.schema.json (rustflow.read/1).
+// Optional fields are "not known in this export" when absent or null; an empty
+// array means "known to be none". Readers ignore fields they do not know.
+
+export const READ_SCHEMA = "rustflow.read/1";
+export const READ_MAJOR = 1;
+
+export type Instant = string;
+export type Opt<T> = T | null | undefined;
+
+export interface ContentRef { path: string; sha256: string; size: number }
+/** Opaque to views. Static: a content reference. Server: a token string. */
+export type Cursor = ContentRef | string;
+export interface Listing { first: Cursor; total: number }
+
+export interface Ref {
+  type: string;
+  id?: string;
+  deployment?: string;
+  // invocation refs are composite (no single native ID)
+  run?: string;
+  revision?: string;
+  task?: string;
+}
+export interface InvocationRef { type: "invocation"; deployment: string; run: string; revision: string; task: string }
+
+export interface PageInfo { number: number; size: number; count: number; total: number; next: Cursor | null }
+export interface Page<T> {
+  data: T[];
+  page: PageInfo;
+  collection?: string;
+  subject?: Ref;
+  relation?: string;
+}
+
+export interface CutSource {
+  deployment: Ref;
+  backend: string;
+  read_cut: string;
+  captured_at: Instant;
+  input_route?: string;
+  counts?: Record<string, number>;
+  watermarks?: Record<string, Instant | null> | null;
+}
+
+export interface ExportRoot {
+  type: "export";
+  id: string;
+  format: { name: "rustflow.read"; version: string };
+  namespace: string;
+  captured_at: Instant;
+  published_at?: Instant | null;
+  previous_generation?: string | null;
+  window?: { from: Instant; to: Instant } | null;
+  cut: { kind: string; digest: string; sources: CutSource[] };
+  coverage: Record<string, string>;
+  collections: Record<string, Listing>;
+  derived: {
+    id_index?: Record<string, { first: string; last: string; ref: Cursor }[]>;
+    search?: { covers: string[]; prefix_length?: number; shards: { prefix: string; ref: Cursor }[] };
+    facets?: Record<string, Cursor>;
+    lineage?: Listing;
+    rollups?: Record<string, Listing>;
+  };
+}
+
+export interface Resource { type: string; id?: string; links?: Record<string, Cursor> }
+
+export interface Deployment extends Resource { type: "deployment"; id: string; namespace: string; backend?: string; active?: boolean | null }
+
+export interface Partitioning {
+  dimensions: { name: string; kind?: string; calendar_contract?: string | null; timezone?: string | null; values?: string[] | null }[];
+}
+
+export interface Asset extends Resource {
+  type: "asset"; id: string; key: string | null;
+  kind?: "asset" | "observed_dataset" | null;
+  group?: string | null; owners?: string[] | null; tags?: string[] | null; description?: string | null;
+  partitioning?: Partitioning | null;
+  producer?: Ref | null; consumers?: Ref[] | null; checks?: string[] | null;
+  latest_materialization?: Ref | null; lineage_source?: string | null;
+  code?: { ref?: string; revision?: string | null } | null;
+}
+
+export interface Partition extends Resource {
+  type: "partition"; asset: Ref; key: string; state: string;
+  latest?: Ref | null; attempt?: Ref | null; accepted_at?: Instant | null;
+  consumption?: "confirmed" | "pending" | "held" | null;
+}
+
+export interface Task extends Resource {
+  type: "task"; id: string; deployment?: Ref | null;
+  group?: string | null; owners?: string[] | null;
+  code?: { ref?: string; revision?: string | null } | null;
+  retry_policy?: { max_retries?: number } | null;
+  recovery?: string | null;
+  inputs?: Ref[] | null; outputs?: Ref[] | null;
+  placement_selector?: Record<string, unknown> | null;
+}
+
+export interface Invocation extends Resource {
+  type: "invocation"; deployment: Ref; run: Ref; revision: string; task: string;
+  partition_key?: string | null; status: string; epoch?: number | null;
+  accepted_attempt?: Ref | null; commit?: string | null; outcome_digest?: string | null; input_route?: string | null;
+}
+
+export interface Run extends Resource {
+  type: "run"; id: string; deployment: Ref;
+  job?: string | null;
+  trigger?: { kind?: string; source?: Ref | null; actor?: string | null } | null;
+  partition_key?: string | null;
+  status?: string | null; coverage?: string | null;
+  created_at?: Instant | null; started_at?: Instant | null; finished_at?: Instant | null; duration_ms?: number | null;
+  counts?: Record<string, number> | null;
+}
+
+export interface PlacementCandidate { worker: Ref; eligible: boolean; reason: string; summary?: string | null }
+export interface Attempt extends Resource {
+  type: "attempt"; id: string; deployment: Ref; invocation: InvocationRef; number: number; status: string;
+  accepted?: boolean | null; outcome?: string | null;
+  worker?: Ref | null; placement_revision?: string | null;
+  ready_at?: Instant | null; claimed_at?: Instant | null; started_at?: Instant | null; finished_at?: Instant | null;
+  queue_wait_ms?: number | null; duration_ms?: number | null;
+  error?: { class: string; message?: string | null } | null;
+  resources?: { cpu_ms?: number | null; peak_rss_bytes?: number | null } | null;
+  placement?: { reason: string; summary?: string | null; as_of?: Instant | null; candidates?: PlacementCandidate[] } | null;
+}
+
+export interface Worker extends Resource {
+  type: "worker"; id: string; deployment: Ref;
+  logical_id?: string | null; pools?: string[] | null; task_groups?: string[] | null; labels?: string[] | null;
+  runtime?: Record<string, unknown> | null;
+  admission?: "admitting" | "draining" | "stopped" | null;
+  registered_at?: Instant | null; last_heartbeat_at?: Instant | null;
+  host?: { name?: string | null; cpus?: number | null; memory_bytes?: number | null } | null;
+  capacity?: { slots?: number | null } | null;
+}
+
+export interface Materialization extends Resource {
+  type: "materialization"; id: string; asset: Ref;
+  partition_key?: string | null; asset_binding?: string | null; coordinate?: string | null; commit?: string | null;
+  version?: string | null; data_changed?: boolean | null;
+  producer?: Ref | null; run?: Ref | null; attempt?: Ref | null; accepted_at?: Instant | null;
+  metadata?: { rows?: number | null; bytes?: number | null; [k: string]: unknown } | null;
+}
+
+export interface CoverageRecord extends Resource {
+  type: "coverage"; id: string; asset: Ref; partition_key?: string | null; outcome: string;
+  run?: Ref | null; producer?: Ref | null; attempt?: Ref | null; accepted_at?: Instant | null;
+}
+
+export interface CheckResult extends Resource {
+  type: "check_result"; id: string; asset: Ref; check: string; partition_key?: string | null;
+  materialization?: Ref | null; outcome: "passed" | "failed" | "unavailable"; severity?: "error" | "warn" | null;
+  evaluated_at?: Instant | null; value?: string | null; detail?: string | null;
+}
+
+export interface SchemaObservation extends Resource {
+  type: "schema_observation"; id: string; observed_at?: Instant | null;
+  fields: { name: string; type?: string | null }[]; provenance?: string | null;
+}
+
+export interface RecoveryHold extends Resource {
+  type: "recovery_hold"; id: string; state: "open" | "resolved";
+  scope: { asset?: Ref; partition_key?: string | null; resource?: string | null };
+  task?: Ref | null; run?: Ref | null; invocation?: InvocationRef | null; attempt?: Ref | null; opened_at?: Instant | null;
+  reason?: string; summary?: string | null;
+  pending_inputs?: { asset: Ref; partition_key?: string | null }[] | null;
+  resolutions?: string[] | null;
+  history?: { resolution: string; actor?: string | null; reason?: string | null; at: Instant }[] | null;
+}
+
+export interface Automation extends Resource {
+  type: "automation"; id: string; kind: "schedule" | "sensor"; target?: Ref | null; spec?: string | null;
+  enabled?: boolean | null; last_evaluated_at?: Instant | null; next_due_at?: Instant | null; description?: string | null;
+}
+export interface AutomationEvaluation extends Resource {
+  type: "automation_evaluation"; id: string; automation: Ref; evaluated_at?: Instant | null;
+  result: string; skip_reason?: string | null; requests?: Ref[] | null;
+}
+export interface Backfill extends Resource {
+  type: "backfill"; id: string; target?: Ref | null;
+  selection?: { partition_keys?: string[]; from?: string | null; to?: string | null } | null;
+  status?: string | null; actor?: string | null; created_at?: Instant | null;
+  progress?: Record<string, number> | null; runs?: Ref[] | null;
+}
+
+export interface LineageEdge extends Resource {
+  type: "lineage_edge"; id: string; deployment?: Ref; from: Ref; to: Ref;
+  layer: "declared" | "execution" | "observed" | "attested";
+  evidence: { kind: string; [k: string]: unknown };
+  confidence?: "verified" | "reported" | "declared" | null;
+  partition_mapping?: { kind: string; [k: string]: unknown } | null;
+  observed_at?: Instant | null; from_commit?: string | null; to_commit?: string | null;
+}
+
+// ---------------------------------------------------------------- derived rows
+export interface IdIndexRow { key: string; ref: Ref; resource: Cursor }
+export interface SearchDoc { ref: Ref; title: string; detail?: string | null; terms?: string[] }
+export interface Facets { collection: string; fields: Record<string, Record<string, number>> }
+export interface LineageGraph { nodes: { ref: Ref; group?: string | null; kind?: string | null }[]; edges: LineageEdge[] }
+export interface TaskDailyRow {
+  task: Ref; day: string; attempts: number; failed?: number; retried?: number;
+  duration_p50_ms?: number | null; duration_p95_ms?: number | null; queue_wait_p50_ms?: number | null; queue_wait_p95_ms?: number | null;
+}
+export interface RunDailyRow { job: string; day: string; runs: number; by_status: Record<string, number>; finished?: number; duration_ms_sum?: number; queue_wait_p95_ms?: number | null }
+export interface WorkerHourlyRow { worker: Ref; hour: Instant; busy_slot_ms: number; attempts?: number; failed?: number }
+export interface AssetStatusRow {
+  asset: Ref; health: string; reason?: { code: string; summary?: string | null; ref?: Ref | null } | null;
+  kind?: string | null; group?: string | null; owners?: string[] | null; tags?: string[] | null; description?: string | null;
+  partitioned?: boolean | null; producer?: Ref | null;
+  latest_accepted_at?: Instant | null; latest_partition_key?: string | null;
+  recent_partitions?: { key: string; state: string }[] | null;
+  partition_counts?: Record<string, number> | null;
+  checks?: { passed?: number; failed?: number; warned?: number; total?: number } | null;
+}
+
+export type AnyResource = Deployment | Asset | Partition | Task | Invocation | Run | Attempt | Worker | Materialization
+  | CoverageRecord | CheckResult | SchemaObservation | RecoveryHold | Automation | AutomationEvaluation | Backfill | LineageEdge;
+
+/** Canonical collection name for each resource type that has one. */
+export const COLLECTION_OF: Record<string, string> = {
+  deployment: "deployments", asset: "assets", task: "tasks", invocation: "invocations", run: "runs",
+  attempt: "attempts", worker: "workers", materialization: "materializations", coverage: "coverage_records",
+  check_result: "check_results", recovery_hold: "recovery_holds", automation: "automations",
+  automation_evaluation: "automation_evaluations", backfill: "backfills", lineage_edge: "lineage_edges",
+};
+
+/** Stable string key of a typed ref, used for maps and URLs (never parsed back). */
+export function refKey(r: Ref): string {
+  if (r.type === "invocation") return `invocation\u0000${r.deployment}\u0000${r.run}\u0000${r.revision}\u0000${r.task}`;
+  return `${r.type}\u0000${r.deployment ?? ""}\u0000${r.id ?? ""}`;
+}
+export function sameRef(a: Opt<Ref>, b: Opt<Ref>): boolean {
+  return !!a && !!b && refKey(a) === refKey(b);
+}
