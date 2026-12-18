@@ -1582,8 +1582,9 @@ fn command() -> Result<u8> {
                         || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
-                        || !(plan.is_json_object_plan()
-                            || (plan.placement.is_some() && plan.is_placed_object_plan()))
+                        // Built-in JSON, trusted pickle or a pinned custom
+                        // codec, configured or unconfigured.
+                        || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
                         || plan.has_extended_retry()
                         || (plan.placement.is_none()
                             && plan.tasks.iter().any(|task| task.retry.is_some()))))
@@ -1596,12 +1597,11 @@ fn command() -> Result<u8> {
                     || artifact_root.is_some()
                     || (matches!(backend, Backend::Postgres)
                         && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
+                // An extended scalar budget runs on the unconfigured route of
+                // either local store; objects keep their own retry checks.
                 || (plan.has_extended_retry()
                     && !plan.has_objects()
-                    && (!matches!(backend, Backend::Sqlite(_))
-                        || plan.placement.is_some()
-                        || plan.artifacts
-                        || artifact_root.is_some()))
+                    && (plan.placement.is_some() || plan.artifacts || artifact_root.is_some()))
             {
                 return Err(Error::Contract);
             }
@@ -2745,8 +2745,12 @@ fn run_postgres_workers(
         },
         uncertain,
     ) {
-        if cas.is_none() && !uncertain(&error) {
+        if cas.is_none()
+            && (!uncertain(&error)
+                || (cohort.unconfigured_scalar() && graph.deferral_root().is_none()))
+        {
             // Preserve the scalar route's bounded report on definitive refusal.
+            // The unconfigured scalar route reports durable state like SQLite.
             cohort.report(link)?;
         }
         return Err(error);
@@ -3312,7 +3316,14 @@ where
     ) -> Result<Option<Admission>> {
         match self {
             Self::Standard(store) => Ok(store.claim(id, worker, child::LEASE_MS)?),
-            Self::Postgres(store) => store.claim(id, entry.submission(), worker, started, revision),
+            Self::Postgres(store) => store.claim(
+                id,
+                entry.submission(),
+                entry.task.once.is_some(),
+                worker,
+                started,
+                revision,
+            ),
         }
     }
 
@@ -3729,6 +3740,22 @@ where
                 }
             };
             if let Err(error) = result {
+                if postgres
+                    && named_acceptance.is_none()
+                    && revision.is_none()
+                    && deferral.is_none()
+                    && !managed
+                    && !store.retired()
+                {
+                    // Unconfigured scalar PostgreSQL, as on SQLite: no
+                    // completion is unconfirmed (a lost or failed body, or a
+                    // definitive stale refusal) and this worker's renewal and
+                    // acceptance owners are intact. Leave this fence alone;
+                    // under Hold, expiry cannot admit a repeat. Other ready
+                    // tasks still finish while native expiry settles it.
+                    exchange_error = Some(error);
+                    break;
+                }
                 if postgres || named_acceptance.is_some() {
                     // The bounded owner retires. The cohort only stops other
                     // workers when this was not a definitive stale refusal.

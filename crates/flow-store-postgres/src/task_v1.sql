@@ -78,6 +78,9 @@ CREATE TABLE flow_native_v1.invocation (
     predecessors text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (cardinality(predecessors) <= 64),
     retry_safe boolean NOT NULL,
     ordinary_retry_delay_ms integer,
+    -- The bounded classified-retry budget and backoff pinned with the delay.
+    ordinary_retry_max smallint NOT NULL DEFAULT 1,
+    ordinary_retry_exponential boolean NOT NULL DEFAULT false,
     deadline_at_ms bigint,
     scope_count integer NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR NOT retry_safe)),
     protected_binding text CHECK (protected_binding IS NULL OR (scope_count > 0 AND octet_length(protected_binding) BETWEEN 1 AND 19209)),
@@ -119,9 +122,13 @@ CREATE TABLE flow_native_v1.invocation (
         (protected_consumption IS NOT NULL) = (protected_binding IS NOT NULL AND consumption_contract IS NOT NULL)
     ),
     CONSTRAINT invocation_ordinary_retry CHECK (
-        (state <> 'retry_waiting' OR (ordinary_retry_delay_ms IS NOT NULL AND epoch = 1))
+        (state <> 'retry_waiting' OR (ordinary_retry_delay_ms IS NOT NULL AND epoch BETWEEN 1 AND ordinary_retry_max))
+        AND (ordinary_retry_delay_ms IS NOT NULL OR (ordinary_retry_max = 1 AND NOT ordinary_retry_exponential))
         AND (ordinary_retry_delay_ms IS NULL OR (
-            ordinary_retry_delay_ms BETWEEN 1 AND 60000 AND epoch <= 2
+            ordinary_retry_delay_ms BETWEEN 1 AND 60000 AND ordinary_retry_max BETWEEN 1 AND 3
+            AND epoch <= ordinary_retry_max + 1
+            -- An extended budget or backoff is only pinned on the unconfigured route.
+            AND ((ordinary_retry_max = 1 AND NOT ordinary_retry_exponential) OR placement IS NULL)
             AND run = 'local-preview-v1' AND definition = revision
             AND NOT retry_safe AND scope_count = 0
             AND protected_binding IS NULL AND required_outputs IS NULL AND capture_contract IS NULL
@@ -281,7 +288,7 @@ CREATE TABLE flow_native_v1.attempt (
             retry_recorded_ms IS NOT NULL AND retry_eligible_ms IS NOT NULL
             AND retry_recorded_ms > 0 AND retry_recorded_ms < deadline_ms
             AND retry_eligible_ms > retry_recorded_ms
-            AND epoch = 1 AND dispatch_gate IS NULL
+            AND dispatch_gate IS NULL
         ELSE retry_recorded_ms IS NULL AND retry_eligible_ms IS NULL END
     ),
     FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation,

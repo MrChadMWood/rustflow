@@ -9,13 +9,17 @@ use flow_store::native_task::local_preview::{
 impl PostgresTasks {
     /// Pin an ordinary preview invocation, its predecessor set, and its optional
     /// one-retry policy atomically. No later submit can change any of those pins.
+    /// An extended budget or backoff requires the fresh complete-plan route.
     pub fn submit_preview_retry(
         &mut self,
         invocation: &Invocation,
         predecessors: &[String],
         retry: Option<RetryPolicy>,
     ) -> Result<(), Error> {
-        validate(preview_invocation(invocation) && retry.is_none_or(|p| p.is_valid()))?;
+        validate(
+            preview_invocation(invocation)
+                && retry.is_none_or(|p| p.is_valid() && !p.is_extended()),
+        )?;
         self.submit_bound(
             invocation,
             None,
@@ -45,9 +49,11 @@ impl PostgresTasks {
         })
     }
 
-    /// Schedule the one retry for a known failure of a live, fenced preview
-    /// attempt. Exact replay acknowledges the retained decision, never a grant.
-    /// `false` allows terminal failure handling for a fresh fence with no budget.
+    /// Schedule the next pinned retry for a known failure of a live, fenced
+    /// preview attempt. Attempt `n` spends retry ordinal `n` of the immutable
+    /// budget; its delay follows the pinned backoff. Exact replay acknowledges
+    /// the retained decision, never a grant. `false` allows terminal failure
+    /// handling for a fresh fence with no remaining budget.
     pub fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool, Error> {
         validate_preview_retry(fence)?;
         self.command(|tx| record_preview_retry(tx, &self.deployment, fence))
@@ -76,15 +82,21 @@ pub(super) fn record_preview_retry(
         return Err(Rejection::Conflict.into());
     }
 
-    if let Some(audit) = scheduled(tx, &invocation)? {
-        if fence.epoch == 1
-            && audit.attempt == fence.attempt
-            && audit.worker == fence.worker_incarnation
-            && audit.deployment == fence.deployment.incarnation
-        {
-            return Ok(true);
-        }
-    } else if invocation.epoch == 2 {
+    if fence.epoch >= 1
+        && fence.epoch <= invocation.epoch
+        && let Some(audit) = scheduled_at(tx, &invocation, fence.epoch)?
+        && audit.attempt == fence.attempt
+        && audit.worker == fence.worker_incarnation
+        && audit.deployment == fence.deployment.incarnation
+    {
+        return Ok(true);
+    }
+    // A later classified attempt exists only after each earlier one scheduled
+    // its retry; a gap is corruption, not a missing budget.
+    if invocation.retry.is_some()
+        && invocation.epoch >= 2
+        && scheduled_at(tx, &invocation, invocation.epoch - 1)?.is_none()
+    {
         return Err(Error::Invariant);
     }
 
@@ -94,10 +106,15 @@ pub(super) fn record_preview_retry(
     if attempt.preview_completion.is_some() {
         return Err(Rejection::Conflict.into());
     }
-    let Some(policy) = invocation.retry.filter(|_| invocation.epoch == 1) else {
+    let Some(policy) = invocation
+        .retry
+        .filter(|policy| (1..=i64::from(policy.max_retries)).contains(&invocation.epoch))
+    else {
         return Ok(false);
     };
-    let eligible = policy.eligible_after(now).ok_or(Error::Invariant)?;
+    let eligible = policy
+        .eligible_for_retry(now, invocation.epoch)
+        .ok_or(Error::Invariant)?;
     if tx.execute(
         "UPDATE flow_native_v1.attempt
                  SET state = 'retry_scheduled', retry_recorded_ms = $2, retry_eligible_ms = $3
@@ -177,13 +194,31 @@ fn check_retry_route(
     Ok(())
 }
 
-pub(super) fn decode_policy(value: Option<i32>) -> Result<Option<RetryPolicy>, Error> {
-    value
-        .map(|delay| {
-            let policy = RetryPolicy::fixed(u32::try_from(delay).map_err(|_| Error::Invariant)?);
-            policy.is_valid().then_some(policy).ok_or(Error::Invariant)
-        })
-        .transpose()
+pub(super) fn decode_policy(
+    delay: Option<i32>,
+    max_retries: i16,
+    exponential: bool,
+) -> Result<Option<RetryPolicy>, Error> {
+    let Some(delay) = delay else {
+        return if max_retries == 1 && !exponential {
+            Ok(None)
+        } else {
+            Err(Error::Invariant)
+        };
+    };
+    let policy = RetryPolicy {
+        delay_ms: u32::try_from(delay).map_err(|_| Error::Invariant)?,
+        max_retries: u8::try_from(max_retries).map_err(|_| Error::Invariant)?,
+        backoff: if exponential {
+            flow_model::ordinary_retry::RetryBackoff::Exponential
+        } else {
+            flow_model::ordinary_retry::RetryBackoff::Fixed
+        },
+    };
+    policy
+        .is_valid()
+        .then_some(Some(policy))
+        .ok_or(Error::Invariant)
 }
 
 pub(super) struct Scheduled {
@@ -193,22 +228,36 @@ pub(super) struct Scheduled {
     pub(super) eligible: i64,
 }
 
+/// The first attempt's retry audit (the only one a fixed policy can record).
 pub(super) fn scheduled(
     tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
 ) -> Result<Option<Scheduled>, Error> {
+    scheduled_at(tx, invocation, 1)
+}
+
+/// The retry audit recorded by the attempt at `epoch`, checked against the
+/// pinned policy for that retry ordinal.
+pub(super) fn scheduled_at(
+    tx: &mut impl TransactionSql,
+    invocation: &LockedInvocation,
+    epoch: i64,
+) -> Result<Option<Scheduled>, Error> {
     let Some(policy) = invocation.retry else {
         return Ok(None);
     };
+    let [run, revision, task] = params(&invocation.invocation.id);
     tx.query_opt(
         "SELECT a.id, a.worker, w.deployment, a.retry_recorded_ms, a.retry_eligible_ms, a.deadline_ms
          FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON a.worker = w.incarnation
-         WHERE (a.run, a.revision, a.task) = ($1, $2, $3) AND a.epoch = 1 AND a.state = 'retry_scheduled'",
-        &params(&invocation.invocation.id),
+         WHERE (a.run, a.revision, a.task) = ($1, $2, $3) AND a.epoch = $4 AND a.state = 'retry_scheduled'",
+        &[run, revision, task, &epoch],
     )?.map(|row| {
         let recorded = row.try_get(3)?;
         let eligible = row.try_get(4)?;
-        if policy.eligible_after(recorded) != Some(eligible) || recorded >= row.try_get(5)? {
+        if policy.eligible_for_retry(recorded, epoch) != Some(eligible)
+            || recorded >= row.try_get(5)?
+        {
             return Err(Error::Invariant);
         }
         Ok(Scheduled {
@@ -257,10 +306,13 @@ pub(super) fn claimable(
         invocation,
         placement.preview_revision()?.is_some(),
     )?;
+    let budget = invocation
+        .retry
+        .map_or(0, |policy| i64::from(policy.max_retries));
     match (invocation.state.as_str(), invocation.epoch) {
         ("ready", 0) => Ok(true),
-        ("retry_waiting", 1) => {
-            let audit = scheduled(tx, invocation)?.ok_or(Error::Invariant)?;
+        ("retry_waiting", epoch) if (1..=budget).contains(&epoch) => {
+            let audit = scheduled_at(tx, invocation, epoch)?.ok_or(Error::Invariant)?;
             // The audit is historical evidence, not dispatch authority. An
             // unconfigured preview can retain it across local recovery; the
             // new claim still requires a current-incarnation worker.

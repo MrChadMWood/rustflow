@@ -16,6 +16,8 @@ pub struct PreviewSchedule<'a> {
     pub deadlines: &'a BTreeMap<String, i64>,
     pub checkpoint_root: Option<&'a InvocationId>,
     pub terminal_rules: &'a TerminalRules,
+    /// Declared once-only scopes by task; empty for an ordinary plan.
+    pub once: &'a flow_store::native_task::PreviewOnceScopes,
 }
 
 fn require_placed_scalar(
@@ -100,7 +102,9 @@ impl Control {
             deadlines,
             checkpoint_root,
             terminal_rules,
+            once,
         } = schedule;
+        let once = (!once.is_empty()).then_some(once);
         if !terminal_rules.is_empty() {
             // The scalar launcher still seals DATA bindings for the graph as a
             // whole. Validation below requires each terminal task's own input
@@ -146,6 +150,7 @@ impl Control {
                         deadlines,
                         checkpoint_root,
                         terminal_rules,
+                        once,
                     )?;
                     Ok(deployment)
                 },
@@ -167,6 +172,7 @@ impl Control {
                         deadlines,
                         checkpoint_root,
                         terminal_rules,
+                        once,
                     )?;
                     Ok(deployment)
                 },
@@ -175,6 +181,7 @@ impl Control {
         Ok(Self {
             deployment,
             session: Some(session),
+            retain_on_stale: false,
         })
     }
 
@@ -201,12 +208,18 @@ impl Control {
         validate(after.is_none_or(InvocationId::is_valid))?;
         self.snapshot(until, |tx, _| {
             require_active_snapshot(tx)?;
-            ready_page(
+            let mut page = ready_page(
                 tx,
                 include_str!("../ready.sql"),
                 after,
                 READY_CANDIDATES_PER_PAGE,
-            )
+            )?;
+            // Declared once-only tasks are not in the ordinary ready index;
+            // offer their first admission with the final ordinary page.
+            if page.next.is_none() {
+                page.ready.extend(local_preview::once_ready(tx)?);
+            }
+            Ok(page)
         })
     }
 

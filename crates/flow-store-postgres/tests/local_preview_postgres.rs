@@ -325,6 +325,7 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
                 deadlines: &deadlines,
                 checkpoint_root: None,
                 terminal_rules: &Default::default(),
+                once: &Default::default(),
             },
             fresh,
             Instant::now() + Duration::from_secs(5),
@@ -480,6 +481,7 @@ fn owned_exchange_round_trips_and_format_reverification() {
                 deadlines: &deadlines,
                 checkpoint_root: None,
                 terminal_rules: &Default::default(),
+                once: &Default::default(),
             },
             fresh,
             until(),
@@ -877,6 +879,7 @@ fn scalar_cutoff_fences_native_completion_and_renewal() {
                 deadlines,
                 checkpoint_root: None,
                 terminal_rules: &Default::default(),
+                once: &Default::default(),
             },
             fresh,
             Instant::now() + Duration::from_secs(5),
@@ -963,8 +966,9 @@ fn local_preview_activation_preserves_retry_receipt_and_hold() {
     let prior = original.deployment().clone();
     let expected = &prior.incarnation;
     let [done, unresolved, pending, retry] = ["done", "unresolved", "pending", "retry"].map(task);
+    // An extended budget is pinned on a fresh plan; one beyond the bound is not.
     let extended = RetryPolicy {
-        max_retries: 2,
+        max_retries: 4,
         ..RetryPolicy::fixed(1)
     };
     assert!(matches!(
@@ -2404,6 +2408,186 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
     ));
 }
 
+/// An extended classified-retry budget with exponential backoff, as on SQLite:
+/// attempt `n` spends retry ordinal `n`, each delay doubles, the budget ends
+/// in a terminal failure, and success on a later epoch feeds its dependent.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn extended_retry_spends_pinned_budget_with_backoff() {
+    use flow_model::ordinary_retry::RetryBackoff;
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_EXTENDED_RETRY")
+        .expect("fresh extended retry fixture");
+    let mut admin = connect(url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let exhaust = task("exhaust");
+    let flaky = task("flaky");
+    let tail = task("tail");
+    let backoff = RetryPolicy {
+        delay_ms: 40,
+        max_retries: 2,
+        backoff: RetryBackoff::Exponential,
+    };
+    let budget = RetryPolicy {
+        max_retries: 3,
+        ..RetryPolicy::fixed(30)
+    };
+    let tail_parents = [flaky.id.task.clone()];
+    let plan = [
+        PreviewSubmission {
+            invocation: &exhaust,
+            predecessors: &[],
+            retry: Some(backoff),
+        },
+        PreviewSubmission {
+            invocation: &flaky,
+            predecessors: &[],
+            retry: Some(budget),
+        },
+        PreviewSubmission {
+            invocation: &tail,
+            predecessors: &tail_parents,
+            retry: None,
+        },
+    ];
+    // The per-task route keeps only the fixed one-retry policy.
+    assert!(matches!(
+        store.submit_preview_retry(&task("single"), &[], Some(backoff)),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    call(store.submit_local_preview_plan(&plan));
+    call(store.verify_local_preview_plan(&plan));
+    let mut edited = plan.clone();
+    edited[0].retry = Some(RetryPolicy {
+        backoff: RetryBackoff::Fixed,
+        ..backoff
+    });
+    assert!(matches!(
+        store.verify_local_preview_plan(&edited),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let worker = call(store.register_worker("extended"));
+    let audit = |admin: &mut Client, task: &str| -> Vec<(i64, String, i64)> {
+        admin
+            .query(
+                "SELECT epoch, state, coalesce(retry_eligible_ms - retry_recorded_ms, 0)
+                 FROM flow_native_v1.attempt WHERE task = $1 ORDER BY epoch",
+                &[&task],
+            )
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect()
+    };
+    let mut fences = Vec::new();
+    for (ordinal, delay) in [(1, 40), (2, 80)] {
+        let fence = call(store.claim(&exhaust.id, &worker, 60_000))
+            .unwrap()
+            .fence;
+        assert_eq!(fence.epoch, ordinal);
+        assert!(call(store.record_preview_retry(&fence)));
+        let eligible = match state(&call(store.local_preview_snapshot()), "exhaust") {
+            TaskState::RetryWaiting { eligible_at_ms } => *eligible_at_ms,
+            _ => panic!("expected a waiting retry"),
+        };
+        // Early discovery and claim cannot spend the delay.
+        assert!(call(store.claim(&exhaust.id, &worker, 60_000)).is_none());
+        assert_eq!(audit(&mut admin, "exhaust").last().unwrap().2, delay);
+        let now: i64 = admin
+            .query_one(
+                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        thread::sleep(Duration::from_millis((eligible - now + 5).max(0) as u64));
+        fences.push(fence);
+    }
+    let last = call(store.claim(&exhaust.id, &worker, 60_000))
+        .unwrap()
+        .fence;
+    assert_eq!(last.epoch, 3);
+    // The budget is spent: the classified failure is terminal.
+    assert!(!call(store.record_preview_retry(&last)));
+    let terminal = Completion {
+        commit: format!("local:{}", last.attempt),
+        fence: last.clone(),
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    call(store.complete(&terminal));
+    assert!(matches!(
+        state(&call(store.local_preview_snapshot()), "exhaust"),
+        TaskState::Failed { .. }
+    ));
+    assert_eq!(
+        audit(&mut admin, "exhaust"),
+        vec![
+            (1, "retry_scheduled".into(), 40),
+            (2, "retry_scheduled".into(), 80),
+            (3, "complete".into(), 0),
+        ]
+    );
+    // Exact historical replay acknowledges each audit; it is not dispatch.
+    for fence in &fences {
+        assert!(call(store.record_preview_retry(fence)));
+    }
+    assert!(matches!(
+        store.record_preview_retry(&last),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(call(store.claim(&exhaust.id, &worker, 60_000)).is_none());
+
+    // Success on a later epoch feeds the strict dependent exactly once.
+    let first = call(store.claim(&flaky.id, &worker, 60_000)).unwrap().fence;
+    assert!(call(store.record_preview_retry(&first)));
+    thread::sleep(Duration::from_millis(40));
+    let second = call(store.claim(&flaky.id, &worker, 60_000)).unwrap().fence;
+    assert!(call(store.record_preview_retry(&second)));
+    thread::sleep(Duration::from_millis(40));
+    let third = call(store.claim(&flaky.id, &worker, 60_000)).unwrap();
+    assert_eq!(third.fence.epoch, 3);
+    assert!(call(store.claim(&tail.id, &worker, 60_000)).is_none());
+    let bundle = succeed(&mut store, third, ReturnValue::Bool(true));
+    let child = call(store.claim(&tail.id, &worker, 60_000)).unwrap();
+    assert_eq!(child.predecessors.len(), 1);
+    assert_eq!(child.predecessors[0].outcome, bundle.outcome_digest());
+    succeed(&mut store, child, ReturnValue::Null);
+    assert!(!call(store.local_preview_has_work()));
+
+    // The schema bounds the pinned budget and the epoch sequence.
+    for edit in [
+        "UPDATE flow_native_v1.invocation SET ordinary_retry_max = 4 WHERE task = 'flaky'",
+        "UPDATE flow_native_v1.invocation SET epoch = 4 WHERE task = 'exhaust'",
+        "UPDATE flow_native_v1.invocation SET ordinary_retry_delay_ms = NULL WHERE task = 'flaky'",
+    ] {
+        assert!(admin.execute(edit, &[]).is_err(), "{edit}");
+    }
+
+    // Inactive restore verifies every ordinal's audit against the policy.
+    let copied = store.deployment().clone();
+    drop(store);
+    call(PostgresTasks::stage_restore(&mut admin, &copied));
+    call(PostgresTasks::validate_restore(&mut admin, &copied));
+    for (damage, repair) in [
+        (
+            "UPDATE flow_native_v1.attempt SET retry_eligible_ms = retry_eligible_ms - 40 WHERE task = 'exhaust' AND epoch = 2",
+            "UPDATE flow_native_v1.attempt SET retry_eligible_ms = retry_eligible_ms + 40 WHERE task = 'exhaust' AND epoch = 2",
+        ),
+        (
+            "UPDATE flow_native_v1.invocation SET ordinary_retry_exponential = false WHERE task = 'exhaust'",
+            "UPDATE flow_native_v1.invocation SET ordinary_retry_exponential = true WHERE task = 'exhaust'",
+        ),
+    ] {
+        admin.execute(damage, &[]).unwrap();
+        assert!(matches!(
+            PostgresTasks::validate_restore(&mut admin, &copied),
+            Err(Error::Invariant)
+        ));
+        admin.execute(repair, &[]).unwrap();
+    }
+    call(PostgresTasks::validate_restore(&mut admin, &copied));
+}
+
 fn retry_refuses_lease_lost_during_lock(
     url: &str,
     store: &mut PostgresTasks,
@@ -2616,4 +2800,235 @@ fn local_preview_run_cancellation_keeps_each_task_winner() {
         winners.push(winner);
     }
     println!("run cancellation target winners: {winners:?}");
+}
+
+/// Declared once-only scopes on the unconfigured scalar PostgreSQL preview:
+/// exact plan pins, first-admission readiness, a guarded claim, acceptance,
+/// hold on loss without an automatic repeat, and restore validation.
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
+fn preview_once_scopes_hold_on_loss_without_repeat() {
+    use flow_store::native_task::PreviewOnceScopes;
+    use flow_store_postgres::owned_control::{Acceptance, Control, PreviewSchedule};
+    use std::{collections::BTreeMap, path::Path, time::Instant};
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let socket = Path::new(&socket);
+    let mut config = url.parse::<tokio_postgres::Config>().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let until = || Instant::now() + Duration::from_secs(5);
+    let mut admin = connect(&url);
+    let [load, publish, plain] = ["load", "publish", "plain"].map(task);
+    let after_load = [load.id.task.clone()];
+    let submissions = [
+        PreviewSubmission {
+            invocation: &load,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &publish,
+            predecessors: &after_load,
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &plain,
+            predecessors: &[],
+            retry: None,
+        },
+    ];
+    let scope = |asset: &str, partition: Option<&str>| {
+        WriteSet::new(
+            StableKey::new(NAMESPACE).unwrap(),
+            &[WriteScope::Asset {
+                asset: StableKey::new(asset).unwrap(),
+                partition: partition.map(|p| StableKey::new(p).unwrap()),
+            }],
+        )
+        .unwrap()
+    };
+    let once: PreviewOnceScopes = BTreeMap::from([
+        ("load".into(), scope("wh:orders", Some("2026-11-29"))),
+        ("publish".into(), scope("wh:audit", None)),
+    ]);
+    let deadlines = BTreeMap::new();
+    let open = |once: &PreviewOnceScopes, fresh| {
+        Control::open_scalar_preview(
+            socket,
+            &config,
+            &submissions,
+            None,
+            PreviewSchedule {
+                deadlines: &deadlines,
+                checkpoint_root: None,
+                terminal_rules: &Default::default(),
+                once,
+            },
+            fresh,
+            until(),
+        )
+    };
+    // Overlapping, retried or retry-safe declarations are refused before state.
+    let overlap: PreviewOnceScopes = BTreeMap::from([
+        ("load".into(), scope("wh:orders", Some("2026-11-29"))),
+        ("publish".into(), scope("wh:orders", None)),
+    ]);
+    assert!(matches!(
+        open(&overlap, true),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let mut launcher = call(open(&once, true));
+    let deployment = launcher.deployment().clone();
+    // Resume compares every exact declaration; an edited or dropped one is a mismatch.
+    let edited: PreviewOnceScopes = BTreeMap::from([
+        ("load".into(), scope("wh:orders", Some("2026-11-30"))),
+        ("publish".into(), scope("wh:audit", None)),
+    ]);
+    let dropped: PreviewOnceScopes = BTreeMap::from([("load".into(), once["load"].clone())]);
+    for changed in [&edited, &dropped, &BTreeMap::new()] {
+        assert!(matches!(
+            open(changed, false),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    call(open(&once, false));
+
+    let attach = || {
+        call(Control::attach(
+            socket,
+            &config,
+            deployment.clone(),
+            until(),
+        ))
+    };
+    let mut commands = attach();
+    let mut acceptance = call(
+        Acceptance::attach(socket, &config, deployment.clone(), until())
+            .map(Acceptance::retain_after_stale_refusal),
+    );
+    let worker = call(commands.register_preview_worker("once-worker", until()));
+    let mut ready = call(commands.preview_ready(None, until())).ready;
+    ready.sort();
+    assert_eq!(ready, [load.id.clone(), plain.id.clone()]);
+    // Each route admits only its own invocations.
+    assert!(call(commands.claim_ordinary(&load.id, &worker, 30_000, until())).is_none());
+    assert!(call(commands.claim_preview_once(&plain.id, &worker, 30_000, until())).is_none());
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Integer(1)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = |admitted: &Admission| Completion {
+        commit: format!("local:{}", admitted.fence.attempt),
+        fence: admitted.fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let first = call(commands.claim_preview_once(&load.id, &worker, 30_000, until())).unwrap();
+    assert_eq!(first.fence.epoch, 1);
+    let guards: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.once_guard
+             WHERE asset = 'wh:orders' AND slice = '2026-11-29' AND attempt = $1",
+            &[&first.fence.attempt],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(guards, 1);
+    call(acceptance.complete_preview_inline(&completion(&first), Some(&bundle), until()));
+    // A succeeded once task is never admitted again.
+    assert!(call(commands.claim_preview_once(&load.id, &worker, 30_000, until())).is_none());
+
+    let lost = call(commands.claim_preview_once(&publish.id, &worker, 30_000, until())).unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE id = $1",
+            &[&lost.fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(
+        call(commands.preview_expired(until())),
+        [publish.id.clone()]
+    );
+    assert_eq!(
+        call(commands.recover_preview_expired(&publish.id, until())),
+        Recovery::Held
+    );
+    // The late completion of the lost attempt is refused; the owner survives.
+    assert!(matches!(
+        acceptance.complete_preview_inline(&completion(&lost), Some(&bundle), until()),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let other = call(commands.claim_ordinary(&plain.id, &worker, 30_000, until())).unwrap();
+    call(acceptance.complete_preview_inline(&completion(&other), Some(&bundle), until()));
+    // Hold on loss: never ready again and never re-admitted.
+    assert!(call(commands.preview_ready(None, until())).ready.is_empty());
+    assert!(call(commands.claim_preview_once(&publish.id, &worker, 30_000, until())).is_none());
+    assert!(!call(commands.preview_has_work(until())));
+    let snapshot = call(launcher.preview_snapshot(until()));
+    assert!(matches!(
+        state(&snapshot, "load"),
+        TaskState::Succeeded { .. }
+    ));
+    assert!(matches!(state(&snapshot, "publish"), TaskState::Held));
+    assert!(matches!(
+        state(&snapshot, "plain"),
+        TaskState::Succeeded { .. }
+    ));
+    let attempts: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.attempt WHERE task IN ('load', 'publish')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(attempts, 2);
+    call(open(&once, false));
+    drop((launcher, commands, acceptance));
+
+    // The hold carries its scopes; release-without-repeat removes exclusion
+    // but keeps the once guards, so the task is never admitted again.
+    {
+        use flow_model::native_hold::{ExclusionReleaseSelection, HoldReason};
+        let mut owner = call(PostgresTasks::open_local_preview(connect(&url)));
+        let hold = call(owner.inspect_hold(&publish.id)).unwrap();
+        assert_eq!(hold.summary.reason, HoldReason::PriorDispatchUnresolved);
+        assert_eq!(hold.summary.attempt, lost.fence.attempt);
+        let key = |value: &str| StableKey::new(value).unwrap();
+        let selection = ExclusionReleaseSelection {
+            authority: owner.deployment().clone(),
+            invocation: publish.id.clone(),
+            attempt: key(&hold.summary.attempt),
+            hold_generation: hold.summary.generation,
+            actor: key("operator"),
+            reason: key("retire-without-repeat"),
+        };
+        let record = call(owner.release_without_repeat(&selection));
+        assert_eq!(call(owner.release_without_repeat(&selection)), record);
+        let worker = call(owner.register_worker("after-release"));
+        assert!(call(owner.claim_once(&publish.id, &worker, 30_000)).is_none());
+        let snapshot = call(owner.local_preview_snapshot());
+        assert!(matches!(state(&snapshot, "publish"), TaskState::Held));
+        assert!(!call(owner.local_preview_has_work()));
+    }
+
+    // Inactive restore validates the guards against their single admission.
+    call(PostgresTasks::stage_restore(&mut admin, &deployment));
+    call(PostgresTasks::validate_restore(&mut admin, &deployment));
+    admin
+        .execute(
+            "DELETE FROM flow_native_v1.once_guard WHERE asset = 'wh:audit'",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &deployment),
+        Err(Error::Invariant)
+    ));
 }

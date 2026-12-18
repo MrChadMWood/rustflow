@@ -194,9 +194,25 @@ fn supervise_with<T>(
     initial: Window,
     started: Instant,
     stop: Option<&AtomicBool>,
-    mut renew: impl FnMut(Window) -> Result<Window> + Send,
+    renew: impl FnMut(Window) -> Result<Window> + Send,
     prepare: impl FnOnce(&Watch) -> Result<T>,
 ) -> Result<(T, Window)> {
+    let (prepared, window) = supervise_parts(initial, started, stop, renew, prepare)?;
+    let window = window?;
+    window.check()?;
+    Ok((prepared?, window))
+}
+
+/// Supervise one attempt and return the prepared result separately from the
+/// renewal state after the renewer joined. `Ok` for the second part means
+/// every renewal exchange was acknowledged, even if preparation failed.
+fn supervise_parts<T>(
+    initial: Window,
+    started: Instant,
+    stop: Option<&AtomicBool>,
+    mut renew: impl FnMut(Window) -> Result<Window> + Send,
+    prepare: impl FnOnce(&Watch) -> Result<T>,
+) -> Result<(Result<T>, Result<Window>)> {
     initial.check()?;
     let watch = Watch {
         window: Mutex::new(Ok(initial)),
@@ -237,9 +253,7 @@ fn supervise_with<T>(
         // result. In particular, an unacknowledged renewal is not permission
         // to submit completion even if the preceding window is still live.
         renewer.join().map_err(|_| Error::LeaseLost)?;
-        let window = watch.window()?;
-        window.check()?;
-        Ok((prepared?, window))
+        Ok((prepared, watch.window()))
     })
 }
 

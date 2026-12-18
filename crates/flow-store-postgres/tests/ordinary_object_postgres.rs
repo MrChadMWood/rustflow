@@ -900,3 +900,77 @@ fn shared_object_cutoff_caps_renewal_and_is_rechecked_after_acceptance_wait() {
     ));
     assert!(!call(peer.local_preview_has_work()));
 }
+
+/// Unconfigured local CAS graphs pin trusted pickle v1 and packaged custom
+/// codecs exactly as configured placement does: the immutable descriptor
+/// and its tagged digest are the output contract, exact resume verifies them,
+/// and passive reads validate the retained plan without any placement.
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn unconfigured_local_plan_pins_trusted_codecs() {
+    let config =
+        std::env::var("RUSTFLOW_TEST_POSTGRES_LOCAL_CODECS").expect("fresh fixture config");
+    let mut admin = connect(&config);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&config)));
+    let codec = |id, module: Option<&str>| ObjectCodec {
+        id,
+        version: 1,
+        max_bytes: 4096,
+        module: module.map(Into::into),
+    };
+    let plan = ObjectPlan {
+        outputs: BTreeMap::from([
+            ("producer".into(), codec(CodecId::Pickle, None)),
+            (
+                "consumer".into(),
+                codec(CodecId::Custom, Some("fixture.codec")),
+            ),
+        ]),
+    };
+    let revision = blob_digest(b"unconfigured trusted codec graph");
+    let contract = PostgresTasks::local_json_output_contract(&plan);
+    let tasks = ["producer", "consumer", "failed"].map(|name| Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: revision.clone(),
+            task: name.into(),
+        },
+        definition: revision.clone(),
+        inputs: blob_digest(name.as_bytes()),
+        output_contract: contract.clone(),
+        loss_policy: LossPolicy::Hold,
+    });
+    let parents = ["producer".into()];
+    let submissions = graph(&tasks, &parents);
+    call(store.submit_local_json_plan(&submissions, &plan));
+    let snapshot = call(store.verify_local_json_plan(&submissions, &plan));
+    assert_eq!(snapshot.len(), 3);
+    // A changed codec is a different contract, never a reinterpretation.
+    let mut edited = plan.clone();
+    edited.outputs.get_mut("producer").unwrap().id = CodecId::Json;
+    assert!(store.verify_local_json_plan(&submissions, &edited).is_err());
+    let worker = call(store.register_worker("codec-worker"));
+    let admitted = call(store.claim(&tasks[0].id, &worker, 60_000)).unwrap();
+    assert_eq!(admitted.fence.epoch, 1);
+    // The retained plan reads back without placement on a passive snapshot.
+    let inspected = call(PostgresTasks::inspect_local_preview(&mut admin));
+    assert_eq!(inspected.tasks.len(), 3);
+    assert!(matches!(
+        inspected
+            .tasks
+            .iter()
+            .find(|task| task.name == "producer")
+            .unwrap()
+            .state,
+        TaskState::InFlight
+    ));
+    // The local route keeps built-in JSON only for linked revisions; an
+    // invalid descriptor (pickle has only version 1) creates no state.
+    let mut invalid = plan.clone();
+    invalid.outputs.get_mut("producer").unwrap().version = 2;
+    assert!(
+        store
+            .submit_local_json_plan(&submissions, &invalid)
+            .is_err()
+    );
+}

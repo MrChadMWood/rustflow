@@ -34,18 +34,26 @@ for that journey.
 ## SQLite and PostgreSQL parity
 
 The [installed parity journey](../runbooks/postgres-preview.md#compare-sqlite-and-postgresql-outcomes)
-covers branching and tolerant joins, retry, failure, held and `retry_safe`
-loss, repaired rerun, task and run-wide cancellation, JSON objects, placed
-pickle, named JSON, placement and materialization. These routes have equal
-logical outcomes. The following differences are intended backend scope.
+covers branching and tolerant joins, retry with a fixed delay and an
+exponential three-attempt budget, failure, held and `retry_safe` loss, repaired
+rerun, task and run-wide cancellation with a refused late completion, JSON,
+trusted pickle and packaged custom codec objects without placement, placed
+pickle, named JSON, placement, materialization and declared once-only scopes.
+These routes record identical outcomes on both stores; no compared route has
+an intended difference.
+
+On both stores a lost body or a refused late completion leaves the fence to
+lease expiry while queued independent work continues, and the run reports.
+A PostgreSQL worker keeps its owners only when every renewal was acknowledged
+or the stale refusal's rollback was acknowledged; an unacknowledged exchange
+still retires it and the run exits `2` without a report.
+
+These remain outside the compared routes:
 
 | Area | SQLite | Dedicated PostgreSQL |
 | --- | --- | --- |
-| Worker loss | The run records a hold, or replaces a `retry_safe` attempt. It also reports. | The acceptance owner retires on the unknown exchange. The run exits `2` without a report and inspect shows `pending`. After the lease expires, `resume` records the same hold or replacement. |
-| Refused late completion | The run continues queued independent work. | The refused worker's acceptance owner retires. With one worker, queued work waits for `resume`, which produces the same outcome. |
-| Retry budget | `max_retries` 1–3 and exponential backoff | One fixed-delay retry. Other values are refused before any state is created. |
-| Unconfigured objects | JSON, trusted pickle and custom codecs | Built-in JSON only. Trusted pickle and custom codecs require configured placement. |
-| Once-only scopes (`once=`) | Unconfigured scalar runs | Refused before any state is created. |
+| Once-only resolution | `reconcile-once`, a recorded `repeat-once` replacement run by `flow resume`, and `flow rerun` of unaffected tasks | A held once task stays held. The native store releases exclusion without repeat and keeps the once guards; reconciliation, replacement runs and rerun are not implemented. |
+| Placed retry | `max_retries` 1–3 and exponential backoff | One fixed-delay retry |
 | Inbox delivery | `capture append-inbox-*` | `capture ordered-*`. These are separate journeys with no shared comparison. |
 
 Rerun revisions and materialization IDs digest each store's own commit

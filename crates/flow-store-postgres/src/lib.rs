@@ -535,9 +535,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.plan_revocation')
                    AND conname = 'plan_revocation_v1' AND contype = 'p')
-               AND 14 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 16 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'ordinary_retry_max', 'ordinary_retry_exponential', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
                AND 6 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
                    AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_placement_v2') AND contype = 'c' AND convalidated)",
@@ -825,6 +825,7 @@ fn read_invocation(
     let row = tx.query_opt(
         &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
                 protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
+                ordinary_retry_max, ordinary_retry_exponential,
                 NOT retry_safe AND scope_count = 0 AND protected_binding IS NULL
                 AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only,
@@ -852,11 +853,15 @@ fn read_invocation(
             protected: row.get(8),
             gated_dispatch: row.get(9),
             once_only: row.get(10),
-            retry: ordinary_retry::decode_policy(row.try_get(11)?)?,
-            ordinary: row.try_get(12)?,
-            deadline_at_ms: row.try_get(13)?,
-            checkpoint_v1: row.try_get(14)?,
-            all_done: row.try_get(15)?,
+            retry: ordinary_retry::decode_policy(
+                row.try_get(11)?,
+                row.try_get(12)?,
+                row.try_get(13)?,
+            )?,
+            ordinary: row.try_get(14)?,
+            deadline_at_ms: row.try_get(15)?,
+            checkpoint_v1: row.try_get(16)?,
+            all_done: row.try_get(17)?,
         })
     })
     .transpose()

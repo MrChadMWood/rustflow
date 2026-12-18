@@ -377,13 +377,13 @@ fn validate_request(
 ) -> Result<(String, Vec<u8>), Error> {
     validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
-    // Unconfigured and linked local routes keep built-in JSON. Configured
-    // placement (shared or owned) derives decoder and project capabilities
-    // from the exact codec pins, so it also accepts trusted pickle and
-    // packaged custom codecs over the same local CAS acceptance.
+    // Linked local routes keep built-in JSON. A fresh local graph, configured
+    // (shared or owned) or not, also accepts trusted pickle and packaged
+    // custom codecs: the exact codec pins and the trusted runner's origin
+    // pins are verified with the same local CAS acceptance on either route.
     validate(
         storage == Storage::SharedS3
-            || (deadlines.is_empty() && (route == PlanRoute::Placed || local_codecs(objects))),
+            || (deadlines.is_empty() && (route != PlanRoute::Linked || local_codecs(objects))),
     )?;
     let bytes = encode(objects, storage).map_err(|_| Rejection::Invalid)?;
     validate(bytes.len() <= MAX_PLAN_BYTES)?;
@@ -434,8 +434,8 @@ fn encode(objects: &ObjectPlan, storage: Storage) -> Result<Vec<u8>, serde_json:
     Ok(bytes)
 }
 
-/// A retained local plan that pins a codec other than built-in JSON. Only
-/// configured placement can install one.
+/// A retained local plan that pins a codec other than built-in JSON. Only a
+/// fresh (configured or unconfigured) local graph can install one.
 pub(super) fn has_trusted_local_codecs(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -489,10 +489,10 @@ pub(super) fn read_for_namespace(
     let objects: ObjectPlan = serde_json::from_slice(descriptor).map_err(|_| Error::Invariant)?;
     if !valid_digest(&revision)
         || !objects.is_valid()
-        // Only a configured graph pins trusted pickle or custom local codecs.
+        // A linked revision never pins trusted pickle or custom local codecs.
         || (storage == Storage::LocalCas
             && !local_codecs(&objects)
-            && placement::read_head_state(tx)?.revision.is_none())
+            && local_preview::has_link(tx)?)
         || encode(&objects, storage).map_err(|_| Error::Invariant)? != bytes
         || plan_digest(&objects, storage, &bytes) != digest
     {
