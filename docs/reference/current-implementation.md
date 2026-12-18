@@ -52,7 +52,7 @@ These remain outside the compared routes:
 
 | Area | SQLite | Dedicated PostgreSQL |
 | --- | --- | --- |
-| Once-only resolution | `reconcile-once`, a recorded `repeat-once` replacement run by `flow resume`, and `flow rerun` of unaffected tasks | A held once task stays held. The native store releases exclusion without repeat and keeps the once guards; reconciliation, replacement runs and rerun are not implemented. |
+| Once-only resolution | `reconcile-once`, a recorded `repeat-once` replacement run by `flow resume`, and `flow rerun` of unaffected tasks. [Scheduled ordinary roots](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root) also declare once scopes per occurrence. | A held once task stays held. The native store releases exclusion without repeat and keeps the once guards; reconciliation, replacement runs and rerun are not implemented. |
 | Placed retry | `max_retries` 1–3 and exponential backoff | One fixed-delay retry |
 | Inbox delivery | `capture append-inbox-*` | `capture ordered-*`. These are separate journeys with no shared comparison. |
 

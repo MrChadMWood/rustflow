@@ -614,7 +614,13 @@ impl SqliteTaskStore {
         )?;
         // Only a recorded deliberate repeat submits an ordinary once replacement.
         #[cfg(target_os = "linux")]
-        require(invocation.id.run != super::preview_once::REPEAT_RUN)?;
+        require(
+            invocation.id.run != super::preview_once::REPEAT_RUN
+                && !invocation
+                    .id
+                    .run
+                    .starts_with(super::scheduled_once::SCHEDULED_REPEAT_PREFIX),
+        )?;
         #[cfg(target_os = "linux")]
         let keyed_child = matches!(pin, Some(CompletionPin::KeyedChild));
         #[cfg(not(target_os = "linux"))]

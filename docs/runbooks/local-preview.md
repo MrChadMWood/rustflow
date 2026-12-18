@@ -2653,6 +2653,12 @@ CLI's Python interpreter and claims the original invocation. After a lost
 reply, `resolve-task` reports an exact accepted result, a retained hold, or an
 inconclusive lookup without authorizing another execution.
 
+The root task can declare `once=` scopes whose partition references the
+occurrence period. A lost launch then holds that occurrence's scope across
+relaunches, new schedules and backfills until an explicit `flow recovery`
+resolution. See
+[once scopes on a scheduled ordinary root](ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
+
 For catch-up, provision the full range once using inclusive `first_day` and
 `last_day`. The ordinary SQLite limit is 16 civil days, or 64 for monthly
 day-of-month profiles. For example, `"cadence": {"kind":"monthly","day":31}`

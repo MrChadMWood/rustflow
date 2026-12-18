@@ -1,5 +1,7 @@
 //! Bounded selections over the existing stock schedule queue.
-use super::{BINDING, NATIVE, read_evidence, read_profile, read_result, read_root, run};
+use super::{
+    BINDING, NATIVE, read_evidence, read_profile, read_result, read_root, refuse_retained_once, run,
+};
 use crate::{
     private_operator_config::read_private_config,
     schedule_operator::{orders_capture::Prepared, period_field, skip_ordinary_occurrence},
@@ -361,15 +363,24 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     // Check the exact retained plan before admitting. Inspection and settled
     // readback need only the pinned profile and native store.
     let status = progress(&reader, &schedule, &occurrence)?;
-    if matches!(
-        status["status"].as_str(),
-        Some("accepted" | "skipped" | "held")
-    ) {
+    let state = status["status"].as_str();
+    if matches!(state, Some("accepted" | "skipped")) {
         return Ok(status);
     }
     let root = read_root(&config)?.ok_or(INVALID)?;
+    // A held once root is never relaunched by a backfill: the exact launch
+    // below refuses with the once code unless a recorded deliberate repeat
+    // of this hold exists. Other held roots keep their readback.
+    if state == Some("held") && !root.has_once() {
+        return Ok(status);
+    }
     if root.catalog_cut() != schedule.target() || !python.is_absolute() {
         return Err(BINDING);
+    }
+    if state == Some("not_observed_admitted") {
+        // Do not admit an occurrence whose once scope another invocation
+        // already retains; the selection may skip it instead.
+        refuse_retained_once(&root, &reader, &schedule, &occurrence.request.key)?;
     }
     let mut writer = SqliteTaskStore::open(db).map_err(|_| NATIVE)?;
     if writer.deployment() != &deployment {
@@ -449,7 +460,7 @@ fn progress(
         .lookup_daily_admission(schedule, occurrence)
         .map_err(|_| NATIVE)?
     {
-        return read_result(store, read_evidence(store, &invocation)?);
+        return read_result(store, read_evidence(store, &invocation)?, None);
     }
     if let Some(reason) = store
         .lookup_daily_schedule_skip(schedule, occurrence)

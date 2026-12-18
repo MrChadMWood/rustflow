@@ -451,7 +451,11 @@ impl SqliteTaskStore {
                 || (matches!(route, ClaimRoute::Regular)
                     && deployment.namespace == local_preview::NAMESPACE
                     && epoch == 0
-                    && super::preview_once::is_preview_once(tx, id)?);
+                    && super::preview_once::is_preview_once(tx, id)?)
+                // A bound scheduled once root uses the same regular claim.
+                || (matches!(route, ClaimRoute::Regular)
+                    && epoch == 0
+                    && super::scheduled_once::is_scheduled_once(tx, id)?);
             if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {
                 return Ok(None);
             }
