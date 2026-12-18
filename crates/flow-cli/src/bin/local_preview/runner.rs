@@ -11,13 +11,13 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store::native_task::PreviewOnceScopes;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
     PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
     TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
+use flow_store::native_task::{PreviewOnceScopes, SqliteTaskStore};
 use flow_store::{
     native_artifacts::LocalArtifacts, native_task::keyed_children::KeyedChildInspection,
 };
@@ -163,7 +163,14 @@ pub(crate) enum Error {
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
+    /// A definite ordered-declaration refusal decided before any write.
+    OrderRefused(flow_core::capture_order::OrderRefusal),
+    /// Another definite PostgreSQL ordered declaration or reservation
+    /// refusal (read-only, or rolled back before any dispatch grant).
     OrderedDeclarationRefused,
+    /// A selected landing is already consumed by another invocation of this
+    /// inbox consumer; read from immutable accepted consumption.
+    MemberConsumed,
     CaptureConfig,
     CaptureSnapshot,
     NotApproved,
@@ -171,6 +178,18 @@ pub(crate) enum Error {
 }
 
 impl Error {
+    /// Definite ordered refusals use their flow-model command category;
+    /// every other local preview failure keeps the usage/refusal status 2.
+    fn exit_code(&self) -> u8 {
+        let code = match self {
+            Self::OrderRefused(refusal) => refusal.code(),
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED",
+            Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED",
+            _ => return 2,
+        };
+        flow_model::command::category(flow_model::Error(code)).1
+    }
+
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
@@ -234,7 +253,19 @@ impl Error {
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
-            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: the delivery does not follow the target's bound order (its previous accepted nonempty batch, empty origin and predicate); nothing was dispatched",
+            Self::OrderRefused(refusal) => {
+                use flow_core::capture_order::OrderRefusal;
+                let reason = match refusal {
+                    OrderRefusal::ScopeAlreadyInitial => "the bound scope already has another initial batch; name the exact accepted predecessor",
+                    OrderRefusal::PredecessorMissing => "the named prior is not this batch's immediate predecessor in the bound scope",
+                    OrderRefusal::BatchOutOfOrder => "the named prior does not precede this batch in source order",
+                    OrderRefusal::ContractMismatch => "the request's strict or grouped contract differs from the bound scope's contract",
+                    OrderRefusal::SelectionMismatch => "the named landings are not the adjacent nonempty landings in source order up to the cut (for example, a group that skips a landing)",
+                };
+                return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
+            }
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the native store refused the declaration or claim, for example pins other than the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin, predicate or placement binding) or an unregistered worker",
+            Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write; nothing was declared, reserved or delivered: a group member is already consumed by another delivery to this target",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
             Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()
@@ -767,6 +798,43 @@ fn absolute_path(value: OsString) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
+mod refusal_code_tests {
+    use super::Error;
+    use flow_core::capture_order::OrderRefusal;
+
+    #[test]
+    fn definite_refusals_use_their_category_and_unconfirmed_stays_two() {
+        for refusal in [
+            OrderRefusal::ScopeAlreadyInitial,
+            OrderRefusal::PredecessorMissing,
+            OrderRefusal::BatchOutOfOrder,
+            OrderRefusal::ContractMismatch,
+            OrderRefusal::SelectionMismatch,
+        ] {
+            let error = Error::OrderRefused(refusal);
+            assert_eq!(error.exit_code(), 7);
+            assert!(error.message().starts_with(&format!(
+                "{}: ordered delivery refused before any write; nothing was declared",
+                refusal.code()
+            )));
+        }
+        for (error, code) in [
+            (
+                Error::OrderedDeclarationRefused,
+                "ORDERED_DECLARATION_REFUSED",
+            ),
+            (Error::MemberConsumed, "INBOX_MEMBER_ALREADY_CONSUMED"),
+        ] {
+            assert_eq!(error.exit_code(), 7);
+            assert!(error.message().starts_with(code));
+        }
+        assert_eq!(Error::InboxUnconfirmed.exit_code(), 2);
+        assert!(Error::InboxUnconfirmed.message().contains("not confirmed"));
+        assert_eq!(Error::Postgres.exit_code(), 2);
+    }
+}
+
+#[cfg(test)]
 mod selection_args_tests {
     use super::*;
 
@@ -1085,7 +1153,7 @@ pub fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("flow-local: {}", error.message());
-            ExitCode::from(2)
+            ExitCode::from(error.exit_code())
         }
     }
 }
@@ -1649,6 +1717,10 @@ fn command() -> Result<u8> {
                         &graph,
                         cas.as_ref(),
                         |store, workers| {
+                            if matches!(mode, Mode::Resume) && graph.once_scopes()?.is_some() {
+                                let mut owner = store::open_sqlite_worker(&db, store.deployment())?;
+                                run_once_replacements(&mut owner, &python, &graph)?;
+                            }
                             run_workers(
                                 &store,
                                 &python,
@@ -3728,6 +3800,91 @@ where
             thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Run each recorded, unused deliberate repeat of an ordinary once task
+/// exactly through its native fence: reserve the recorded replacement, take
+/// a fresh gate grant, run the original's body on the original's pinned
+/// inputs and accept the result on the replacement fence. Native acceptance
+/// makes the original adopt that result. A lost or uncertain replacement
+/// stays held; nothing here retries or cancels it.
+fn run_once_replacements(
+    store: &mut SqliteTaskStore,
+    python: &Path,
+    graph: &Graph<'_>,
+) -> Result<()> {
+    let pending = store.pending_preview_once_repeats()?;
+    // A cancelled run starts no work, including a recorded repeat.
+    if pending.is_empty() || store.local_preview_run_cancellation()?.is_some() {
+        return Ok(());
+    }
+    let worker = store.register_worker("local-once-replacement")?;
+    for decision in pending {
+        let original = &decision.original.summary.invocation;
+        let entry = graph
+            .by_name
+            .get(original.task.as_str())
+            .map(|&index| &graph.entries[index])
+            .filter(|entry| entry.invocation.id == *original && entry.task.once.is_some())
+            .ok_or(Error::Native)?;
+        let inputs = store.preview_once_replacement_inputs(original)?;
+        let started = Instant::now();
+        let lease_until_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::Native)?
+            .as_millis() as i64
+            + i64::from(child::LEASE_MS);
+        let Some(fence) = store.reserve_once_recovery(&decision, &worker, child::LEASE_MS)? else {
+            continue;
+        };
+        if fence.invocation != decision.replacement || !store.authorize_gated_dispatch(&fence)? {
+            // No grant: nothing may run. The reservation stays held.
+            continue;
+        }
+        // Inputs and the child launch use the original's exact plan entry;
+        // only acceptance uses the replacement's fence.
+        let input_claim = Admission {
+            fence: flow_model::native_task::Fence {
+                invocation: original.clone(),
+                ..fence.clone()
+            },
+            invocation: entry.invocation.clone(),
+            lease_until_ms,
+            predecessors: inputs,
+        };
+        let result = execute(
+            &*store,
+            child::Launch::Direct(python),
+            entry,
+            &input_claim,
+            Preparation::Legacy(started),
+            None,
+            None,
+        )?;
+        let (value, stage) = match result {
+            AttemptResult::Finished(value, _) => (Some(value), None),
+            AttemptResult::Failed(stage) => (None, stage),
+            // A deliberate repeat is one attempt; a classified retry is a failure.
+            AttemptResult::Retryable => (None, None),
+            AttemptResult::Deferred { .. } => return Err(Error::Contract),
+        };
+        let claim = Admission {
+            fence,
+            invocation: entry.invocation.clone(),
+            lease_until_ms,
+            predecessors: vec![],
+        };
+        finish(
+            store,
+            &claim,
+            value,
+            stage,
+            None,
+            None,
+            Publication::Legacy(started),
+        )?;
+    }
+    Ok(())
 }
 
 fn check_claim(entry: &Entry<'_>, claim: &Admission) -> Result<()> {

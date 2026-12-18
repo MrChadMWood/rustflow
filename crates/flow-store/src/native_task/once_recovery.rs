@@ -75,6 +75,9 @@ impl SqliteTaskStore {
                     Err(Rejection::Conflict.into())
                 };
             }
+            // The ordinary once route submits its derived replacement here.
+            #[cfg(target_os = "linux")]
+            super::preview_once::prepare_replacement(tx, request)?;
             let live = hold::read_details(tx, id, &authority.namespace, false)?;
             if live.as_ref() != Some(&request.original) {
                 return Err(Rejection::Stale.into());
@@ -401,7 +404,7 @@ fn binding_digest(
     Ok(blob_digest(&bytes))
 }
 
-fn read_audit(
+pub(super) fn read_audit(
     conn: &Connection,
     namespace: &str,
     id: &InvocationId,

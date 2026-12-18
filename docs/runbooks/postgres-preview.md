@@ -305,7 +305,11 @@ an ordinary scalar graph, or for a managed-object graph run with
 `--artifact-root` (see [placed objects](#place-managed-objects-on-the-same-host)),
 to opt in. Assign each task to exactly one domain using tasks or existing
 group selectors. Every domain must have a configured profile compatible with
-all its tasks, and `owner_slot` must name one of those profiles.
+all its tasks, and `owner_slot` must name one of those profiles. Owned mode
+has no shared tasks: to keep a group such as `ingestion` beside an owned
+`loading` domain, give it its own domain. `flow explain` and `flow run`
+refuse a task in no domain or in two, naming each such task and its
+domains, before a database is opened.
 
 ```json
 {
@@ -698,6 +702,29 @@ the exact previous nonempty plan; the native gate requires its confirmed
 receipt in the same destination scope before reserving an attempt. A fresh
 dispatch grant permits the inbox write. Only the inbox's verified durable
 confirmation permits PostgreSQL to accept consumption.
+
+PostgreSQL refuses an out-of-order request before any dispatch grant, so the
+refusal is definite: no attempt, reservation, operation key or inbox write
+exists, and except for `ORDERED_DECLARATION_REFUSED` no declaration either.
+`ordered-deliver` then prints no report and exits with the CONFLICT status 7
+and one of these codes:
+
+| Code | The request |
+| --- | --- |
+| `ORDERED_SCOPE_ALREADY_INITIAL` | omits `--prior-plan` for a landing that is not the scope's initial landing |
+| `ORDERED_PREDECESSOR_MISSING` | names a `--prior-plan` that is not the landing's immediate nonempty predecessor in this scope, for example one that skips a landing |
+| `ORDERED_BATCH_OUT_OF_ORDER` | names a `--prior-plan` that is not earlier than the landing, for example an accepted landing redeclared after a later one |
+| `ORDERED_CONTRACT_MISMATCH` | uses strict delivery on a grouped target, or a group on a strict target |
+| `ORDERED_SELECTION_MISMATCH` | names landings that are not the adjacent nonempty landings up to `--cut`, for example a group that skips a landing |
+| `ORDERED_DECLARATION_REFUSED` | is otherwise refused by the native declaration or claim, for example a declared delivery requested again with another `--prior-plan`, cut, empty origin, predicate or placement binding; no attempt was reserved. `ordered-status`, `ordered-recover` and `ordered-reconcile` report it for pins other than the retained declaration's |
+
+Correct the pins and request again. An unregistered or stale
+`--worker-incarnation`, or an inactive deployment, is refused definitely with
+`worker registration or deployment is stale or absent` (exit 2). A worker that
+placement does not accept is not an error: it is a
+`not_admitted` report with its `placement_denial` (exit 0). Only `inbox
+delivery not confirmed; resolve the exact retained plan, do not repeat` leaves
+the outcome uncertain. Then use `ordered-status` with the original pins.
 
 Keep the original delivery's plan, cut, scope incarnation, and any
 `--prior-plan`. Use those same pins with `ordered-status` to read its original

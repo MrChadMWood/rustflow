@@ -516,7 +516,61 @@ fn read_details_inner(
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
+    #[cfg(target_os = "linux")]
+    if once_transferred && let Some(adopted) = adopted_details(conn, row, namespace)? {
+        return Ok(Some(adopted));
+    }
     details(conn, row, namespace, 10)
+}
+
+/// An ordinary once original that adopted its deliberate replacement's
+/// accepted result keeps its historical hold for once-recovery history.
+#[cfg(target_os = "linux")]
+fn adopted_details(
+    conn: &Connection,
+    row: &Row<'_>,
+    namespace: &str,
+) -> Result<Option<HoldDetails>> {
+    let (state, commit, attempt_state): (String, Option<String>, String) =
+        (row.get(6)?, row.get(7)?, row.get(10)?);
+    let Some(commit) = commit.filter(|_| {
+        state == "accepted" && row.get::<_, Option<bool>>(8).ok().flatten() == Some(true)
+    }) else {
+        return Ok(None);
+    };
+    let generation: i64 = row.get(5)?;
+    let reason: Option<String> = conn
+        .query_row(
+            "SELECT hold_reason FROM once_reconciliation
+             WHERE hold_generation = ?1 AND commit_id = ?2 AND replacement_commit IS NOT NULL",
+            params![generation, commit],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(reason) = reason else {
+        return Ok(None);
+    };
+    let invocation = read_id(row)?;
+    let attempt: String = row.get(3)?;
+    let epoch: i64 = row.get(4)?;
+    if attempt_state != "accepted" || !invocation.is_valid() || !valid_key(&attempt) || epoch != 1 {
+        return Err(CommandError::Format);
+    }
+    let reason = match reason.as_str() {
+        "unresolved" => HoldReason::PriorDispatchUnresolved,
+        "cancelled" => HoldReason::CancelledAfterAdmission,
+        _ => return Err(CommandError::Format),
+    };
+    Ok(Some(HoldDetails {
+        writes: read_writes(conn, &invocation, namespace, row.get(9)?)?,
+        summary: HoldSummary {
+            invocation,
+            attempt,
+            epoch,
+            generation,
+            reason,
+        },
+    }))
 }
 
 fn details(

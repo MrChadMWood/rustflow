@@ -21,6 +21,13 @@ class RepeatOnceUnknown(NativeCommandError):
         super().__init__({"error": {"code": "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"}})
 
 
+class OnceReconcileUnknown(NativeCommandError):
+    """The reconciliation may have committed. Inspect once_reconciliation_history before acting."""
+
+    def __init__(self):
+        super().__init__({"error": {"code": "ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY"}})
+
+
 class ExclusionReleaseUnknown(NativeCommandError):
     """Release may have committed. Inspect the original exclusion-release history."""
 
@@ -144,11 +151,14 @@ _MUTATIONS = {
     "repeat-once": (
         RepeatOnceUnknown, "DELIBERATE_REPEAT_DENIED", "UNSUPPORTED_DELIBERATE_REPEAT",
     ),
+    "reconcile-once": (
+        OnceReconcileUnknown, "ONCE_RECONCILE_DENIED", "UNSUPPORTED_ONCE_RECONCILE",
+    ),
 }
 
 
 def _protected_response(executable: str, action: str, args: list[str]) -> Any:
-    if action not in ("hold", "exclusion-release", "once-recovery", *_MUTATIONS):
+    if action not in ("hold", "exclusion-release", "once-recovery", "once-reconciliation", *_MUTATIONS):
         raise ValueError("INVALID_ARGUMENTS")
     mutation = _MUTATIONS.get(action)
 
@@ -346,6 +356,77 @@ def repeat_once(
     raise RepeatOnceUnknown()
 
 
+def reconcile_once(
+    native_db: str | os.PathLike[str],
+    *,
+    namespace: str,
+    incarnation: str,
+    run: str,
+    revision: str,
+    task: str,
+    attempt: str,
+    hold_generation: int,
+    value: None | bool | int,
+    actor: str,
+    reason: str,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any]:
+    """Record the confirmed result of a held ordinary once-only task without running it.
+
+    ``native_db`` is the owner-private Linux SQLite path. ``value`` (None, a
+    bool or a 64-bit integer) becomes the task's accepted result and feeds
+    downstream tasks on the next resume. The selector may name the original
+    or its deliberate replacement. An exact replay returns the retained
+    record. On OnceReconcileUnknown, inspect once_reconciliation_history.
+    """
+    if type(hold_generation) is not int or not 0 < hold_generation < 2**63:
+        raise ValueError("INVALID_ARGUMENTS")
+    if value is None:
+        literal = "null"
+    elif type(value) is bool:
+        literal = "true" if value else "false"
+    elif type(value) is int and -(2**63) <= value < 2**63:
+        literal = str(value)
+    else:
+        raise ValueError("INVALID_ARGUMENTS")
+    invocation = {"run": _recovery_key(run), "revision": _recovery_key(revision), "task": _recovery_key(task)}
+    authority = {"namespace": _recovery_key(namespace), "incarnation": _recovery_key(incarnation)}
+    data = _protected_response(
+        _recovery_path(native_executable), "reconcile-once",
+        [_recovery_path(native_db), *authority.values(), *invocation.values(), _recovery_key(attempt),
+         str(hold_generation), literal, _recovery_key(actor), _recovery_key(reason)],
+    )
+    if (
+        _valid_once_reconciliation(data, invocation)
+        and data["action"] == "reconcile_completed"
+        and data["authority"] == authority
+        and data["original"]["summary"]["attempt"] == attempt
+        and _history_generation(data["original"]["summary"]["generation"]) == hold_generation
+        and type(data["value"]) is type(value) and data["value"] == value
+        and data["actor"] == actor and data["reason"] == reason
+    ):
+        return data
+    raise OnceReconcileUnknown()
+
+
+def once_reconciliation_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read how a held ordinary once task was completed without re-execution.
+
+    The record is an operator reconciliation, or the original's adoption of
+    its deliberate replacement's accepted result. It grants nothing.
+    """
+    return _history(
+        "once-reconciliation", native_db, run, revision, task, None, None, native_executable
+    )
+
+
 def repeat_once_history(
     native_db: str | os.PathLike[str] | PostgresRecoverySocket,
     run: str,
@@ -437,6 +518,8 @@ def _history(
                 return record
             if action == "once-recovery" and _valid_once_recovery(record, invocation):
                 return record
+            if action == "once-reconciliation" and _valid_once_reconciliation(record, invocation):
+                return record
     raise ValueError("INVALID_NATIVE_RESPONSE")
 
 
@@ -498,6 +581,27 @@ def _valid_once_recovery(record: Any, invocation: dict[str, str]) -> bool:
             ("prior_dispatch_unresolved", "cancelled_after_admission"),
             ("cancelled_after_admission", "cancelled_after_admission"),
         )
+    )
+
+
+def _valid_once_reconciliation(record: Any, invocation: dict[str, str]) -> bool:
+    if (
+        not _has_fields(
+            record, "action", "authority", "original", "actor", "reason",
+            "resolution_generation", "receipt", "value", "replacement",
+        )
+        or record["action"] not in ("reconcile_completed", "adopt_deliberate_repeat")
+        or not _valid_recovery_audit_actor(record)
+        or (record["value"] is not None and type(record["value"]) not in (bool, int))
+        or (record["replacement"] is None) != (record["action"] == "reconcile_completed")
+        or type(record["receipt"]) is not dict
+    ):
+        return False
+    generation = _hold_details_generation(record["original"], invocation, record["authority"]["namespace"])
+    return (
+        0 < generation < _history_generation(record["resolution_generation"])
+        and record["original"]["summary"]["epoch"] == 1
+        and record["original"]["summary"]["reason"]["kind"] != "accepted_failure"
     )
 
 

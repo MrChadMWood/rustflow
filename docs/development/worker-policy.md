@@ -83,7 +83,9 @@ The installed ordinary runner explains configured coverage before it opens a
 store (`crates/flow-cli/src/bin/local_preview/placement.rs`). It lists every
 task with contradictory inherited routes (task, groups and slots), every task
 without a route under `strict_routes`, and the offending name for unknown
-group references and cycles. For PostgreSQL owned domains it runs
+group references and cycles. For PostgreSQL owned domains it first checks
+that the domains partition the graph and names every task in no domain or in
+several (the backend's `bind` refuses the same plan without detail). It then runs
 `explain_domain_coverage` over the complete authored cohort, online and
 offline: an `Impossible` domain is refused with each profile's blocking
 reasons per member, and an owner slot outside the common profiles is refused

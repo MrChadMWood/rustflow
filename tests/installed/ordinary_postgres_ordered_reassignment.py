@@ -243,25 +243,26 @@ def journey(root, wheel, pg):
                     f"an accepted delivery was not returned unchanged to {worker}: {replay}")
 
     # The initial boundary and predecessor order survive the move. None of
-    # these requests creates an attempt, reservation, key or effect.
-    # A native order conflict refuses the whole request (exit 2, no report).
-    # The stock route reports it with its generic diagnostics; the identical
-    # request with the true predecessor succeeds below.
-    def refused(delivery_pins, diagnostic):
+    # these requests creates an attempt, reservation, key or effect. A native
+    # order refusal is decided before any write, so the stock route reports
+    # its precise code with the CONFLICT exit status (7) and no report; the
+    # identical request with the true predecessor succeeds below.
+    def refused(delivery_pins, code):
         result = subprocess.run(
             [pg.flow, "capture", "ordered-deliver", workspace, *delivery_pins,
              "--worker-incarnation", merge_b, "--destination", destination],
             env=env, cwd=pg.root, capture_output=True, text=True, timeout=60, check=False)
-        require(result.returncode == 2 and not result.stdout and diagnostic in result.stderr,
-                f"an out-of-order request was not refused: {result}")
+        require(result.returncode == 7 and not result.stdout
+                and result.stderr.startswith(f"flow-local: {code}: ordered delivery refused before any write")
+                and "not confirmed" not in result.stderr and "native store failed" not in result.stderr,
+                f"an out-of-order request was not refused with {code}: {result}")
 
-    unconfirmed = "inbox delivery not confirmed"
     # B4 cannot restart the scope as a new initial boundary,
-    refused(pins(fourth, 4), unconfirmed)
+    refused(pins(fourth, 4), "ORDERED_SCOPE_ALREADY_INITIAL")
     # skip its accepted predecessor B3,
-    refused(pins(fourth, 4, first), unconfirmed)
+    refused(pins(fourth, 4, first), "ORDERED_PREDECESSOR_MISSING")
     # or redeclare accepted B3 after a later batch.
-    refused(pins(third, 3, fourth), "native store failed")
+    refused(pins(third, 3, fourth), "ORDERED_BATCH_OUT_OF_ORDER")
     require(native(f"SELECT count(*) FROM flow_native_v1.invocation "
                    f"WHERE run = '{RUN}' AND task = 'orders-4'") == "0",
             "a refused ordered request declared the successor")

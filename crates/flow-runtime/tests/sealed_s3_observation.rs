@@ -339,3 +339,243 @@ fn sealed_exact_version_uses_observation_journal() {
     }
     assert_eq!(reader.gets.get(), 4);
 }
+
+fn register_sealed(
+    store: &mut Store<'_>,
+    p: &profile::OperationalProfile,
+    n: u64,
+    artifact: &ArtifactRef,
+    frames: u64,
+) {
+    let r = Registration::parse(&json!({"source":{"schema_version":1,"profile":"SEALED_ATTEMPT/1","source_id":format!("managed-source-{n}"),"locator_scope":"sealed-managed-s3/1","source_policy_id":"immutable-generation/1","privacy_policy_id":"EXACT_NONSECRET_OBSERVATION_V1","operational_profile_id":p.profile_id,"producer_registration_id":"trusted-fixture"},"wire":"rf-local-indexed-observation-dev/1","producer_id":"fixture","generation_id":format!("generation-{n}"),"head_locator":"sealed-object","producer_order_contract":"rf-generation-u64-order/1","event_key_contract":null,"event_schema_bundle_digest":standard_bundle_digest(),"facet_schema_bundle_digest":standard_bundle_digest(),"required_facets":[],"head_policy":"sealed-managed-s3/1","framing":"openlineage-2-0-2-jsonl/1"}), p.limits).unwrap();
+    sealed_s3::register(
+        store,
+        &intent(n),
+        &r,
+        &SealedS3::new(artifact.clone(), frames).unwrap(),
+    )
+    .unwrap();
+}
+
+// In-process exact-version reader for the transport-independent journal path.
+// The verifier still checks the returned version, byte count and digest.
+struct Versions {
+    workspace: String,
+    objects: Vec<(String, Vec<u8>)>,
+    gets: Cell<usize>,
+}
+impl S3VersionReader for Versions {
+    type Body = Cursor<Vec<u8>>;
+    fn workspace(&self) -> &str {
+        &self.workspace
+    }
+    fn bucket(&self) -> &str {
+        BUCKET
+    }
+    fn get_version(
+        &self,
+        _key: &str,
+        version: &str,
+        _limit: u64,
+        _deadline: Instant,
+    ) -> ReadResult {
+        self.gets.set(self.gets.get() + 1);
+        let (_, body) = self.objects.iter().find(|(v, _)| v == version).unwrap();
+        Ok(S3VersionRead {
+            returned_version_id: Some(version.to_owned()),
+            body: Cursor::new(body.clone()),
+        })
+    }
+}
+
+/// R32-G: a sealed object whose exact verified bytes end in a partial record
+/// or contain an invalid record is refused once, without applying its valid
+/// prefix. Its retained refusal advances the fair turn cursor so another
+/// sealed source in the same catalog still applies, and later turns for the
+/// refused seal neither GET nor reparse it. A later object with older-dated
+/// START/OTHER events is admitted by publication order and keeps COMPLETE.
+#[test]
+fn sealed_invalid_content_is_retained_poison_and_does_not_block_the_catalog() {
+    let root = tempfile_root();
+    let workspace_path = root.join("workspace");
+    let mut p = serde_json::from_slice::<serde_json::Value>(include_bytes!(
+        "../../../profiles/candidates/prepared-python-linux-dx008.json"
+    ))
+    .unwrap();
+    let limits = flow_model::Limits {
+        bytes: 32768,
+        depth: 16,
+        nodes: 1024,
+        integer_digits: 20,
+    };
+    p["limits"]["observation_invocation_work"] = json!("50000");
+    p["limits"]["parser_work"] = json!("8000000");
+    p.as_object_mut().unwrap().remove("profile_id");
+    p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
+    let p = profile::parse(&identity::canonical(&p, limits).unwrap(), true).unwrap();
+    let initialized =
+        Initializer::prepare_indexed_observation_development(&workspace_path, &intent(1), &p)
+            .unwrap()
+            .finish()
+            .unwrap();
+    let workspace = initialized["workspace_id"].as_str().unwrap().to_owned();
+    let mut partial = PAYLOAD.to_vec();
+    partial.extend_from_slice(b"{\"schemaURL\":");
+    let first = PAYLOAD.split(|&byte| byte == b'\n').next().unwrap();
+    let mut invalid = first.to_vec();
+    invalid.extend_from_slice(b"\n{\"schemaURL\":12}\n");
+    // A later sealed object delivers an older-dated START and OTHER for the
+    // run whose COMPLETE was already applied: publication order, not event
+    // time, admits it, and the terminal state is not erased.
+    let complete = std::str::from_utf8(first).unwrap();
+    let late = format!(
+        "{}\n{}\n",
+        complete
+            .replace("2026-12-01", "2026-11-01")
+            .replace("COMPLETE", "START"),
+        complete
+            .replace("2026-12-01", "2026-10-01")
+            .replace("COMPLETE", "OTHER"),
+    );
+    let objects = vec![
+        ("partial".to_owned(), partial),
+        ("invalid".to_owned(), invalid),
+        ("valid".to_owned(), PAYLOAD.to_vec()),
+        ("late".to_owned(), late.into_bytes()),
+    ];
+    let reference = |version: &str, body: &[u8]| {
+        ArtifactRef::s3(
+            &workspace,
+            &identity::blob_digest(body),
+            body.len() as u64,
+            BUCKET,
+            version,
+        )
+        .unwrap()
+    };
+    let mut store = Store::open(&workspace_path, &p).unwrap();
+    for (n, (version, body), frames) in [
+        (2, &objects[0], 4),
+        (3, &objects[1], 2),
+        (4, &objects[2], 3),
+        (6, &objects[3], 2),
+    ] {
+        register_sealed(&mut store, &p, n, &reference(version, body), frames);
+    }
+    let catalog = intent(5);
+    indexed::catalog(
+        &mut store,
+        &catalog,
+        &[
+            json!(intent(2)),
+            json!(intent(3)),
+            json!(intent(4)),
+            json!(intent(6)),
+        ],
+    )
+    .unwrap();
+    let reader = Versions {
+        workspace: workspace.clone(),
+        objects,
+        gets: Cell::new(0),
+    };
+    let step = |store: &mut Store<'_>, n| {
+        sealed_s3::step(store, &intent(n), &catalog, &reader, deadline())
+            .unwrap_or_else(|e| panic!("turn {n}: {e:?}"))
+    };
+    let data = |turn: &serde_json::Value| turn["turn"]["record"]["payload"]["data"].clone();
+    let partial_turn = step(&mut store, 10);
+    let invalid_turn = step(&mut store, 11);
+    for (turn, source, outcome) in [
+        (&partial_turn, 2, "OBSERVATION_TRUNCATED_FRAME"),
+        (&invalid_turn, 3, "INVALID_OBSERVATION_EVENT"),
+    ] {
+        assert_eq!(turn["source_access"], "EXACT_VERSION");
+        let d = data(turn);
+        assert_eq!(d["source_intent"], intent(source));
+        assert_eq!(d["status"], "POISON");
+        assert_eq!(d["retry_key"]["outcome"], outcome);
+        assert_eq!(d["occurrences"], json!([]));
+        assert_eq!(d["capture_bytes"], "");
+        assert_eq!(d["projection_delta"], json!([]));
+    }
+    let applied = step(&mut store, 12);
+    assert_eq!(data(&applied)["status"], "APPLIED");
+    assert_eq!(data(&applied)["source_intent"], intent(4));
+    let delayed = step(&mut store, 14);
+    assert_eq!(data(&delayed)["status"], "APPLIED");
+    assert_eq!(data(&delayed)["source_intent"], intent(6));
+    assert_eq!(data(&delayed)["occurrences"].as_array().unwrap().len(), 2);
+    assert_eq!(reader.gets.get(), 4);
+    let unchanged = step(&mut store, 13);
+    assert_eq!(unchanged["source_access"], "NOT_REQUIRED");
+    assert_eq!(data(&unchanged)["status"], "POISON_UNCHANGED");
+    assert_eq!(data(&unchanged)["disposition_intent"], intent(10));
+    assert_eq!(
+        data(&unchanged)["retry_key"],
+        data(&partial_turn)["retry_key"]
+    );
+    assert_eq!(reader.gets.get(), 4);
+    let replay = step(&mut store, 10);
+    assert_eq!(replay["source_access"], "NOT_REQUIRED");
+    assert_eq!(replay["turn"], partial_turn["turn"]);
+    assert_eq!(reader.gets.get(), 4);
+    // The local directory route cannot adopt a sealed refusal.
+    assert_eq!(
+        indexed::step(&mut store, &intent(10), &catalog, &root.join("absent"))
+            .unwrap_err()
+            .0,
+        "OBSERVATION_SCOPE_MISMATCH"
+    );
+    drop(store);
+    let snapshot = Snapshot::open(&workspace_path, &p).unwrap();
+    let view = snapshot.indexed_inspect(&catalog).unwrap();
+    assert_eq!(view["native_authority"], false);
+    // Only the valid seal's three records are projected; neither refused
+    // object's valid first record is visible.
+    let witnesses: Vec<_> = view["projection"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| row["alternatives"].as_array().unwrap())
+        .flat_map(|alt| alt["physical_witnesses"].as_array().unwrap())
+        .map(|w| w[0].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        witnesses
+            .iter()
+            .filter(|s| *s == "managed-source-4")
+            .count(),
+        3
+    );
+    assert_eq!(
+        witnesses
+            .iter()
+            .filter(|s| *s == "managed-source-6")
+            .count(),
+        2
+    );
+    assert_eq!(witnesses.len(), 5);
+    let [state] = view["diagnostics"]["contexts"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("one reported run")
+    };
+    assert_eq!(state["state"], "COMPLETE");
+    assert_eq!(state["terminal_conflict"], false);
+    drop(snapshot);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn tempfile_root() -> PathBuf {
+    let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    for n in 0.. {
+        let root = base.join(format!("rf-sealed-poison-{}-{n}", std::process::id()));
+        if std::fs::create_dir(&root).is_ok() {
+            return root;
+        }
+    }
+    unreachable!()
+}
