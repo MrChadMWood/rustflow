@@ -1,7 +1,6 @@
 """Verify ambiguous ordinary body loss across installed CLI processes."""
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -69,48 +68,23 @@ def check_effects(cwd):
     require(not (cwd / "dependent.effect").exists(), "dependent task executed")
 
 
-def check_hold(root, flow, storage, invoke, snapshot, *, postgres=False):
+def check_hold(root, flow, storage, invoke, snapshot):
     cwd = root / "ordinary-hold"
     cwd.mkdir()
     source = cwd / "dag.py"
     source.write_text(DAG, encoding="utf-8")
-    # On PostgreSQL, leave the independent task unclaimed at loss so the test
-    # measures resume of queued work, rather than assuming an interrupted
-    # peer's attempt is safe to repeat.
-    workers = "1" if postgres else "2"
-    run = [flow, "run", source, *storage, "--workers", workers]
+    run = [flow, "run", source, *storage, "--workers", "2"]
     expected = {
         "lost": ("held", NO_VALUE),
         "dependent": ("blocked", NO_VALUE),
         "z_independent": ("succeeded", 42),
     }
-    lost = invoke("lost body run", run, cwd, code=2)
-    if postgres:
-        # The renewable PostgreSQL owner retires on unknown completion.
-        # Inspection cannot reclaim its lease or turn uncertainty into a verdict.
-        require(not lost.strip(), "uncertain exchange returned a result report")
-        before = snapshot()
-        pending = json.loads(invoke("inspect pending loss", [flow, "inspect", *storage], cwd))
-        require(
-            pending["tasks"]["lost"] == {"status": "pending"}
-            and pending["tasks"]["dependent"] == {"status": "pending"}
-            and pending["tasks"]["z_independent"] == {"status": "pending"},
-            "inspection did not preserve the pending loss frontier",
-        )
-        require(snapshot() == before, "pre-expiry inspection changed durable state")
-        require((cwd / "lost.effect").read_bytes() == b"lost\n", "wrong lost effects")
-        require(not (cwd / "independent.effect").exists(), "independent task ran before resume")
-        ran = check_report(
-            invoke(
-                "resume after lease expiry",
-                [flow, "resume", source, *storage, "--workers", "2"],
-                cwd,
-                code=1,
-            ),
-            expected,
-        )
-    else:
-        ran = check_report(lost, expected)
+    # The lost body's renewals were acknowledged, so no completion is
+    # unconfirmed. On both backends the unconfigured scalar worker leaves the
+    # fence to lease expiry (Hold never admits a repeat), finishes the
+    # independent task and reports the durable frontier with exit 2. On
+    # PostgreSQL an unacknowledged exchange would exit 2 without a report.
+    ran = check_report(invoke("lost body run", run, cwd, code=2), expected)
     check_effects(cwd)
     retained = snapshot()
 
@@ -191,8 +165,7 @@ def check_postgres(root, wheel, image):
             return journey.command(label, argv, cwd=cwd, env=env, code=code)
 
         check_hold(
-            root, journey.flow, ["--postgres"], invoke, lambda: journey.snapshot(db),
-            postgres=True,
+            root, journey.flow, ["--postgres"], invoke, lambda: journey.snapshot(db)
         )
 
 

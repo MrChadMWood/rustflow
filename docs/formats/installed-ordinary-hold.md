@@ -41,7 +41,12 @@ This variant uses the disposable server helper from the installed PostgreSQL
 journey, with its own dedicated database and an environment DSN pointing to
 an absolute local Unix socket. It does not use a caller's DSN or database. It
 exercises `flow run SOURCE --postgres --workers 2` and `flow inspect --postgres`
-and compares logical database dumps across refusal and inspection.
+and compares logical database dumps across refusal and inspection. Every
+renewal of the lost body was acknowledged, so no completion is unconfirmed.
+As on SQLite, the worker leaves the fence to lease expiry, finishes the
+independent task, and the run returns the same exit 2 report. A PostgreSQL
+exchange that is not acknowledged instead exits 2 without a report; the
+`postgres_preview.py --renewal` journey covers that case.
 
 This check covers abrupt loss of the task subprocess while the runner is alive.
 It does not test loss of the runner or database, lease expiry after runner loss,
