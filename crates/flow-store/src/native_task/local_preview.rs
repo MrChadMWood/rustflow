@@ -300,9 +300,11 @@ impl SqliteTaskStore {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        // Route-level integrity only: the per-task rows are verified by the
-        // ready query, claim and acceptance that use them, and by the
-        // whole-plan read of the final report. A poll holds one page at a time.
+        // A poll that finds work checks the route and stops at the first
+        // covered page; the rows it offers are verified again by the claim
+        // and acceptance that use them. A poll that would end the drain
+        // validates every retained row first, so a damaged plan is never
+        // reported idle. Busy polls stay bounded; the idle answer is exact.
         Self::read_preview_route(&tx, None)?;
         let covered = |ready: &[InvocationId]| ready.iter().any(|id| !uncovered.contains(&id.task));
         let mut active = has_dispatch(&tx)?;
@@ -323,6 +325,9 @@ impl SqliteTaskStore {
                 Some(next) => after = Some(next),
                 None => break,
             }
+        }
+        if !active {
+            Self::read_local_preview(&tx)?;
         }
         tx.commit()?;
         Ok(active)

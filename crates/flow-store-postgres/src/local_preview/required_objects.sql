@@ -68,7 +68,7 @@ END;$body$
     WHERE conrelid = to_regclass('flow_native_v1.local_preview_v1')
       AND conname = 'plan_budgets' AND contype = 'c' AND convalidated
       AND pg_get_expr(conbin, conrelid) =
-          '(((task_budget_ms IS NULL) AND (exchange_budget_ms IS NULL) AND (staging_budget_ms IS NULL)) OR (((task_budget_ms >= 1000) AND (task_budget_ms <= 86400000)) AND ((exchange_budget_ms >= 1000) AND (exchange_budget_ms <= 60000)) AND ((staging_budget_ms >= 10) AND (staging_budget_ms <= (exchange_budget_ms * 6)))))'
+          '(((task_budget_ms IS NULL) AND (exchange_budget_ms IS NULL) AND (staging_budget_ms IS NULL)) OR ((task_budget_ms >= 1000) AND (task_budget_ms <= 86400000) AND (exchange_budget_ms >= 1000) AND (exchange_budget_ms <= 60000) AND (staging_budget_ms >= 10) AND (staging_budget_ms <= (exchange_budget_ms * 6))))'
 ) AND EXISTS (
     SELECT 1 FROM pg_catalog.pg_trigger t
     JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid

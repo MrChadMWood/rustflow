@@ -93,6 +93,8 @@ SOCKET = (
     # Creates its own databases through this maintenance connection.
     keyed(LOCAL, "local_preview_run_cancellation_keeps_each_task_winner",
           PREVIEW_RUN_CANCEL="preview_run_cancel"),
+    keyed(LOCAL, "local_preview_check_constraints_deparse_to_a_fixed_point",
+          PREVIEW_DEPARSE="preview_deparse"),
     keyed(LOCAL, "local_preview_ten_thousand_task_plan_pages_and_records_budgets",
           PREVIEW_SCALE="preview_scale"),
     keyed(LOCAL, "owned_exchange_round_trips_and_format_reverification",

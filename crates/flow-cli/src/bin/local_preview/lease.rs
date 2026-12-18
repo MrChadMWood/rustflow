@@ -97,6 +97,17 @@ impl Window {
         self.budgets
     }
 
+    /// A failed renewal exchange. Only a plan that declared its budgets
+    /// reports an exhausted exchange distinctly; an unconfigured plan keeps
+    /// the established lost-lease outcome for the same withheld exchange.
+    pub(super) fn exchange_failure(self, sent: Instant) -> Error {
+        if self.budgets != DEFAULT && sent.elapsed() >= ms(self.budgets.exchange_ms) {
+            Error::ExchangeBudget
+        } else {
+            Error::LeaseLost
+        }
+    }
+
     fn remaining(self) -> Duration {
         self.remaining_at(Instant::now())
     }
@@ -132,17 +143,12 @@ impl Window {
 
     fn renew(self, control: &mut impl TaskCommands, claim: &Admission) -> Result<Self> {
         let lease_ms = self.budgets.lease_ms();
-        let budget = ms(self.budgets.exchange_ms);
+        // The control store bounds its wait by the exchange budget (SQLite
+        // busy timeout); a configured plan reports that budget distinctly.
         self.renew_with(|sent| {
-            control.renew(&claim.fence, lease_ms).map_err(|_| {
-                // The control store bounds its wait by the exchange budget
-                // (SQLite busy timeout); report that budget distinctly.
-                if sent.elapsed() >= budget {
-                    Error::ExchangeBudget
-                } else {
-                    Error::LeaseLost
-                }
-            })
+            control
+                .renew(&claim.fence, lease_ms)
+                .map_err(|_| self.exchange_failure(sent))
         })
     }
 

@@ -13,11 +13,14 @@ CREATE TABLE flow_native_v1.local_preview_v1 (
     task_budget_ms integer,
     exchange_budget_ms integer,
     staging_budget_ms integer,
+    -- One flat conjunction per arm: a nested leftmost AND (as BETWEEN
+    -- chains produce) is re-flattened when a dump is restored, which would
+    -- change the deparse the format check compares exactly.
     CONSTRAINT plan_budgets CHECK (
         (task_budget_ms IS NULL AND exchange_budget_ms IS NULL AND staging_budget_ms IS NULL)
-        OR (task_budget_ms BETWEEN 1000 AND 86400000
-            AND exchange_budget_ms BETWEEN 1000 AND 60000
-            AND staging_budget_ms BETWEEN 10 AND exchange_budget_ms * 6)
+        OR (task_budget_ms >= 1000 AND task_budget_ms <= 86400000
+            AND exchange_budget_ms >= 1000 AND exchange_budget_ms <= 60000
+            AND staging_budget_ms >= 10 AND staging_budget_ms <= exchange_budget_ms * 6)
     ),
     CONSTRAINT ordinary_inputs_pin CHECK (
         ordinary_inputs_sealed = (ordinary_input_bindings IS NOT NULL)

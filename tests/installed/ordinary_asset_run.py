@@ -23,6 +23,7 @@ Checks, on SQLite or (with --postgres) disposable socket-only PostgreSQL 16:
 """
 
 import argparse
+import gzip
 import json
 import os
 import shutil
@@ -359,8 +360,11 @@ def check_export(backend, name, ids):
         backend.flow, "catalog", "export-workspace", directory,
         backend.root / name / "store.sqlite",
     ], name)
-    text = "\n".join(path.read_text(encoding="utf-8")
-                     for path in directory.rglob("*.json"))
+    # rustflow.read/2 keeps bodies in gzip packs beside the plain root.
+    text = "\n".join(
+        [path.read_text(encoding="utf-8") for path in directory.rglob("*.json")]
+        + [gzip.decompress(path.read_bytes()).decode("utf-8")
+           for path in directory.rglob("*.json.gz")])
     exported = {
         token.rstrip('"') for token in text.split('"')
         if token.startswith("materialization:sha256:")
