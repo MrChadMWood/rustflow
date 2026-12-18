@@ -137,7 +137,8 @@ _ONCE_VALUE_ERROR = (
 _ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
 _CHECKPOINT_REENTRY_SCOPE_ERROR = (
-    "loss_policy on a checkpoint task requires SQLite placement or scalar PostgreSQL run or resume"
+    "loss_policy on a checkpoint task requires a scalar root without an artifact root, "
+    "or a placed SQLite object consumer"
 )
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
@@ -2578,10 +2579,9 @@ def _execution_request(
     deferring = any("deferral" in entry for entry in plan["tasks"])
     if deferring and _checkpoint_reentry(plan["tasks"]):
         # Checkpoint re-entry needs a durably identified root: SQLite
-        # placement (scalar or custom-object consumer) or scalar PostgreSQL.
-        if not (placement is not None and not postgres) and not (
-            postgres and artifact_root is None
-        ):
+        # placement (scalar or custom-object consumer), an unconfigured
+        # SQLite scalar root recorded with its plan, or scalar PostgreSQL.
+        if not (placement is not None and not postgres) and artifact_root is not None:
             raise ValueError(_CHECKPOINT_REENTRY_SCOPE_ERROR)
     elif deferring or not (
         unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)

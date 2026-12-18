@@ -2,8 +2,8 @@
 
 use super::{local_preview::*, ordinary_object::RetainedPlan, *};
 use flow_model::preview_submission::{
-    PreviewSubmission, TerminalRule, TerminalRules, validate_preview_plan,
-    validate_scalar_preview_plan,
+    PreviewSubmission, TerminalRule, TerminalRules, validate_checkpoint_preview_plan,
+    validate_preview_plan, validate_scalar_preview_plan,
 };
 use std::collections::BTreeMap;
 
@@ -123,7 +123,27 @@ impl SqliteTaskStore {
         inputs: Option<&OrdinaryInputBindings>,
         once: Option<&super::preview_once::PreviewOnceScopes>,
     ) -> Result<()> {
-        validate_control_plan(&self.deployment, tasks, rules, deferral_scope.is_none())?;
+        // A checkpoint root may declare RetrySafe for re-entry only; the
+        // retained route read below requires it to be the durable root.
+        match deferral_scope {
+            Some((_, Some(root)))
+                if tasks.iter().any(|task| {
+                    task.invocation.id == *root
+                        && task.invocation.loss_policy == LossPolicy::RetrySafe
+                }) =>
+            {
+                require(rules.is_empty() && deadlines.is_empty())?;
+                validate_checkpoint_preview_plan(tasks, root)?;
+                for task in tasks {
+                    if task.invocation.id == *root {
+                        validate_checkpoint_request(&self.deployment, task.invocation, task.retry)?;
+                    } else {
+                        validate_request(&self.deployment, task.invocation, task.retry)?;
+                    }
+                }
+            }
+            _ => validate_control_plan(&self.deployment, tasks, rules, deferral_scope.is_none())?,
+        }
         validate_deadline_plan(tasks, rules, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
@@ -241,6 +261,40 @@ impl SqliteTaskStore {
         self.submit_preview_plan_inner(tasks, environment, rules, deadlines, inputs, None)
     }
 
+    /// Create an unconfigured scalar checkpoint plan whose root declared
+    /// `RetrySafe`. The root is recorded durably with the plan, so its
+    /// declaration permits only re-entry from its committed checkpoint after
+    /// a lost continuation; a lost first segment stays held. No other task
+    /// may declare `RetrySafe`, and the root has no inputs, retry or cutoff.
+    #[doc(hidden)]
+    pub fn submit_local_preview_reentry_plan(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+        root: &InvocationId,
+    ) -> Result<()> {
+        require(
+            tasks.iter().all(|task| {
+                (task.invocation.loss_policy == LossPolicy::RetrySafe)
+                    == (task.invocation.id == *root)
+            }) && tasks.iter().any(|task| {
+                task.invocation.id == *root
+                    && task.predecessors.is_empty()
+                    && task.retry.is_none()
+                    && task.invocation.output_contract == output_contract()
+            }),
+        )?;
+        self.submit_preview_plan_inner_with_root(
+            tasks,
+            environment,
+            &TerminalRules::new(),
+            &BTreeMap::new(),
+            None,
+            None,
+            Some(root),
+        )
+    }
+
     pub(super) fn submit_preview_plan_inner(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -249,6 +303,28 @@ impl SqliteTaskStore {
         deadlines: &BTreeMap<String, i64>,
         inputs: Option<&OrdinaryInputBindings>,
         once: Option<&super::preview_once::PreviewOnceScopes>,
+    ) -> Result<()> {
+        self.submit_preview_plan_inner_with_root(
+            tasks,
+            environment,
+            rules,
+            deadlines,
+            inputs,
+            once,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_preview_plan_inner_with_root(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+        rules: &TerminalRules,
+        deadlines: &BTreeMap<String, i64>,
+        inputs: Option<&OrdinaryInputBindings>,
+        once: Option<&super::preview_once::PreviewOnceScopes>,
+        reentry_root: Option<&InvocationId>,
     ) -> Result<()> {
         validate_control_plan(&self.deployment, tasks, rules, true)?;
         validate_deadline_plan(tasks, rules, deadlines)?;
@@ -313,6 +389,16 @@ impl SqliteTaskStore {
                 environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
             }
             super::ordinary_inputs::pin(tx, &tasks[0].invocation.id.revision, inputs)?;
+            if let Some(root) = reentry_root {
+                if !super::ordinary_deferral::enabled(tx)? {
+                    return Err(CommandError::Format);
+                }
+                tx.execute(
+                    "INSERT INTO unplaced_reentry_root VALUES (1, ?1, ?2, ?3)",
+                    params![root.run, root.revision, root.task],
+                )?;
+                Self::read_preview(tx, Some((deployment, Some(root))), now(tx)?)?;
+            }
             Ok(())
         })
     }

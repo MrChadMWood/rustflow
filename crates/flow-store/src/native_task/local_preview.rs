@@ -193,7 +193,7 @@ pub(super) struct PreviewRoute {
     named_graph: bool,
     stock_named: Option<super::ordinary_inputs::StockNamed>,
     loss_recovery: bool,
-    placed_root: Option<InvocationId>,
+    checkpoint_root: Option<InvocationId>,
 }
 
 #[doc(hidden)]
@@ -527,13 +527,15 @@ impl SqliteTaskStore {
             }
         };
         let placed_root = super::ordinary_deferral::placed_root(tx)?;
-        if placed_root.as_ref().is_some_and(|root| {
+        // The durable root: placed, or an unplaced scalar RetrySafe root.
+        let checkpoint_root = super::ordinary_deferral::checkpoint_root(tx)?;
+        if checkpoint_root.as_ref().is_some_and(|root| {
             expected.is_some_and(|expected| expected != root)
                 || binding.as_ref().is_some_and(|(id, _)| id != root)
         }) {
             return Err(CommandError::Format);
         }
-        let expected = expected.or(placed_root.as_ref()).cloned();
+        let expected = expected.or(checkpoint_root.as_ref()).cloned();
         let authored_deferral = expected.is_some() || binding.is_some();
         let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
         let control = predecessors::control_graph(tx)?;
@@ -621,6 +623,9 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
+        if checkpoint_root != placed_root && (configured.is_some() || objects.is_some()) {
+            return Err(CommandError::Format);
+        }
         Ok(PreviewRoute {
             expected,
             binding,
@@ -633,7 +638,7 @@ impl SqliteTaskStore {
             named_graph,
             stock_named,
             loss_recovery,
-            placed_root,
+            checkpoint_root,
         })
     }
 
@@ -654,7 +659,7 @@ impl SqliteTaskStore {
             named_graph,
             stock_named,
             loss_recovery,
-            placed_root,
+            checkpoint_root,
         } = Self::read_preview_route(tx, deferral_scope)?;
         let expected = expected.as_ref();
         let contract = output_contract();
@@ -758,8 +763,8 @@ impl SqliteTaskStore {
                 let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
                 let retry_safe: bool = row.get(26)?;
-                // Only the placed checkpoint root may re-enter after loss.
-                let reentry = retry_safe && placed_root.as_ref() == Some(&id);
+                // Only the durable checkpoint root may re-enter after loss.
+                let reentry = retry_safe && checkpoint_root.as_ref() == Some(&id);
                 if (retry_safe
                     && !reentry
                     && (!loss_recovery
@@ -1153,12 +1158,14 @@ impl SqliteTaskStore {
     }
 }
 
-/// An unconfigured graph whose tasks may run again after loss. The placed
+/// An unconfigured graph whose tasks may run again after loss. A durable
 /// checkpoint root's `RetrySafe` declaration only permits re-entry from its
 /// committed checkpoint and does not make its graph a loss-recovery graph.
 pub(super) fn loss_recovery_graph(tx: &Connection) -> Result<bool> {
     let root = if super::ordinary_deferral::enabled(tx)? {
         "AND NOT EXISTS (SELECT 1 FROM placed_deferral_root r
+             WHERE (r.run, r.revision, r.task) = (i.run, i.revision, i.task))
+         AND NOT EXISTS (SELECT 1 FROM unplaced_reentry_root r
              WHERE (r.run, r.revision, r.task) = (i.run, i.revision, i.task))"
     } else {
         ""
