@@ -45,12 +45,15 @@ Each source is read in **one read-only snapshot** and pinned in **Snapshot
 details** by its deployment incarnation and SHA-256 read cut. The sources are
 independent databases: the export claims no ordering or join between them. The
 selected cut digests only the native evidence, so re-exporting unchanged
-databases seals the same cut in a new generation. The native reader bounds a
-source to 16 runs, 256 accepted invocations and 64 attempts per run; a larger
-source, a duplicate or crossed source, or a source from another workspace
-refuses the whole export before anything is staged. A killed or refused export
-leaves the previous `catalog-v1.json` in place; staged generations it did not
-switch to are never referenced.
+databases seals the same cut in a new generation. The export covers every
+retained invocation and attempt, accepted or not, within the run window (14
+days before the cut), and every asset, hold, check and automation. The native
+reader bounds a source (2,097,152 invocations, attempts and outputs, 8,192
+workers, 65,536 holds); a larger source refuses rather than truncates, as does
+a duplicate or crossed source or a source from another workspace. Files stream
+into the staged generation and the head switches only after every file is
+verified and synced. A killed or refused export removes the generation it
+staged and leaves the previous `catalog-v1.json` in place.
 
 #### Export contract: `rustflow.read/1`
 
@@ -69,19 +72,26 @@ known only to the browser's source layer.
 - `kind: "derived"`: rebuildable data with `name` and `derived_from`.
 
 The head `catalog-v1.json` is the `export` resource: `format {name, version}`
-(`1.0`), `namespace`, `captured_at`, `cut {kind, digest, sources[]}`,
+(`1.1`), `namespace`, `captured_at`, `published_at`, `previous_generation`,
+`window`, `cut {kind, digest, sources[]}`,
 `coverage` codes, `collections` (each `{first, total}`) and `derived`. Each cut
 source is `{deployment, backend, read_cut, captured_at, input_route, counts}`.
 
 **Canonical versus derived.** Canonical data is the paged collections
-(`deployments`, `runs`, `invocations`, `attempts`, `workers`, `assets`,
-`materializations`, `lineage_edges`, in stable order, 25 records per page),
-point-read resources (deployment, run, invocation, asset, worker) and paged
-relations. `derived.id_index.{runs,invocations,assets,workers}` lists range
-shards `{first, last, ref}` whose rows are `{key, ref, resource}`, sorted by
-key (run ID, task name, asset ID, worker incarnation), about eight per shard
-with equal keys kept together. The index only locates resource files; a
-server can replace it with a query. No graph layout is exported.
+(`deployments`, `runs`, `invocations`, `attempts`, `tasks`, `workers`,
+`assets`, `materializations`, `coverage_records`, `check_results`,
+`recovery_holds`, `automations`, `automation_evaluations`, `lineage_edges`, in
+stable order, up to 500 records and about 192 KiB per page), point-read
+resources and paged relations; [`docs/formats/read-model-v1.md`](../../docs/formats/read-model-v1.md)
+lists them. `derived.id_index.<collection>` lists range files `{first, last,
+ref}` whose rows are `{key, ref, resource}`. Keys are unique: the native ID
+(an invocation's task) then `/`-joined qualifiers, for example
+`local-preview-v1/<deployment>`; a lookup by native ID reads the ranges that
+can hold keys starting with it. A collection with more than 64 leaves adds one
+level of `id_index_ranges` files. Search shards, asset facets, lineage
+adjacency, rollups and per-asset summaries are also derived. The index only
+locates resource files; a server can replace it with a query. No graph layout
+is exported.
 
 **Identity and references.** IDs are the native public identities, unchanged
 and opaque. Relationships are typed refs:
@@ -98,9 +108,9 @@ and opaque. Relationships are typed refs:
 | Type | Fields |
 | --- | --- |
 | `deployment` | `id`, `namespace`, `backend`, `links.runs` |
-| `run` | `id`, `deployment`, `coverage` (`accepted_receipts_only`), `counts.invocations`, `links.invocations` |
-| `invocation` | `deployment`, `run`, `revision`, `task`, `status`, `epoch`, `accepted_attempt`, `commit`, `outcome_digest`, `input_route`, `links.{attempts, inputs, materializations}` |
-| `attempt` | `id`, `deployment`, `invocation`, `number` (1 = first), `status`, `accepted`, `worker` (ref, or null when not known) |
+| `run` | `id`, `deployment`, `status`, `trigger`, `revisions`, instants, `coverage`, `counts`, `by_status`, `links.{invocations, attempts}` (members as full invocation resources) |
+| `invocation` | `deployment`, `run`, `revision`, `task`, `status`, `epoch`, `predecessors`, `accepted_attempt`, `commit` and `outcome_digest` (null until accepted), `input_route`, instants, `counts`, `links.{attempts, inputs, materializations}` (an empty relation is omitted and counted zero) |
+| `attempt` | `id`, `deployment`, `invocation`, `number` (1 = first), `status`, `accepted`, `worker` (ref), lifecycle instants, `queue_wait_ms`, `duration_ms`, `error`, `resources` (null when not recorded) |
 | `worker` | `id` (worker incarnation), `deployment`, `links.attempts` |
 | `asset` | `id`, `key` (or null), `partitioning` (`{dimensions[]}`, or null when unknown), `links.materializations` |
 | `materialization` | `id`, `asset`, `partition_key` (native key, or null), `asset_binding`, `coordinate`, `commit`, `producer`, `attempt` |
@@ -108,10 +118,12 @@ and opaque. Relationships are typed refs:
 
 **Conventions.**
 
-- Enumerations are snake_case. Invocation `status` is `succeeded` or `failed`.
-  Attempt `status` uses the public lifecycle: `succeeded`, `failed` (including
-  a failed attempt whose retry was scheduled), `unknown_effects` (lease
-  expired before acceptance), `blocked` (held for recovery) or `running`.
+- Enumerations are snake_case. Invocation `status` is `succeeded`, `failed`,
+  `running`, `blocked`, `cancelled`, `retry_waiting`, `deferred`,
+  `upstream_failed`, `ready` or `waiting`. Attempt `status` uses the public
+  lifecycle: `succeeded`, `failed` (including a failed attempt whose retry was
+  scheduled), `unknown_effects` (lease expired before acceptance), `blocked`
+  (held for recovery), `deferred` or `running`.
   Native table states never appear. `input_route` is `mapped_window_sink`,
   `materialization_dag`, `ordinary_inputs`, `retained_predecessors` or
   `not_retained`.
@@ -159,7 +171,7 @@ flow catalog export-workspace-postgres snapshot /abs/approved.json /abs/stock.js
 
 All runs of one database are read in one `REPEATABLE READ` read-only
 transaction that first checks the exact active deployment, so each source is
-one consistent cut across its runs; the same run and receipt bounds apply. A
+one consistent cut across its runs; the same source bounds apply. A
 wrong incarnation, a role that cannot connect or a duplicate source refuses the
 whole export and keeps the head. PostgreSQL retains each
 task's predecessor list but not its parameter names, so its lineage edges are
@@ -168,9 +180,9 @@ task's predecessor list but not its parameter names, so its lineage edges are
 `asset_binding:sha256:...` ID with `key` and `partitioning` null, because
 this route keeps no human asset key.
 
-Unaccepted work, recovery holds, checks, schemas, archives and observations are
-not evaluated in this view; a held task has no receipt here. The view grants no
-scheduling, retry or release authority.
+Unaccepted work, recovery holds, checks and registered schedules are exported;
+schemas, archives, backfills and observations are not evaluated in this view.
+The view grants no scheduling, retry or release authority.
 
 ## Export accepted native SQLite metadata
 

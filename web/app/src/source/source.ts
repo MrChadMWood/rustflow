@@ -30,6 +30,8 @@ export interface Source {
   /** Derived rollup rows by name (task_daily, run_daily, worker_hourly, asset_status, open_work).
    *  With `maxRows`, reading stops once that many rows are read; `complete` says whether all were. */
   rollup<T>(name: string, opts?: { maxRows?: number }): Promise<Derived<T[]>>;
+  /** One derived file named by a resource (for example `asset.summary`); null when absent. */
+  derived<T>(cursor: Cursor | null | undefined, name: string): Promise<T | null>;
   /** Files read in this session (for boundedness on the Export page). */
   requests(): ReadTrace[];
 }

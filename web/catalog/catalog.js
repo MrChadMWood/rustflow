@@ -815,7 +815,10 @@ async function browse(catalog, root) {
             status(`Retained lineage from ${generation}`);
         }));
     };
-    const rangeFor = (kind, id) => root.indexes[kind].findIndex(r => r.first <= id && id <= r.last);
+    // Read-model index keys are "<native id>/<qualifiers>" (assets: the ID),
+    // so one native ID spans the range of keys starting with it.
+    const rangeFor = (kind, id) => root.indexes[kind].findIndex(catalog.readModel
+        ? r => r.first <= `${id}/\uffff` && id <= r.last : r => r.first <= id && id <= r.last);
     function discoveryQuery(kind, mode, query = "") {
         const ranges = root.indexes[kind];
         let pages;
@@ -858,6 +861,11 @@ async function browse(catalog, root) {
         add(section, "h3", title);
         const items = add(section, "ul", "");
         let next = ref;
+        // A relation the resource counts as empty has no file.
+        if (!ref) {
+            add(items, "li", "None in this export.");
+            return;
+        }
         const more = async () => {
             const page = await catalog.relation(next, name);
             for (const record of page.data) render(add(items, "li", ""), record);
@@ -885,13 +893,15 @@ async function browse(catalog, root) {
                 inspect(li, ref, path);
             });
         } else if (kind === "task") {
-            add(detail, "h3", "Accepted invocation receipt");
+            add(detail, "h3", v.accepted_attempt ? "Accepted invocation receipt" : "Invocation without an accepted receipt");
             field(dl, "Run", `${v.run.id} @ ${v.deployment.id}`);
             field(dl, "Revision", v.revision);
             field(dl, "Status", v.status);
-            field(dl, "Accepted attempt", `${v.accepted_attempt.id} (epoch ${v.epoch})`);
-            field(dl, "Commit", v.commit);
-            field(dl, "Outcome digest", v.outcome_digest);
+            if (v.accepted_attempt) {
+                field(dl, "Accepted attempt", `${v.accepted_attempt.id} (epoch ${v.epoch})`);
+                field(dl, "Commit", v.commit);
+                field(dl, "Outcome digest", v.outcome_digest);
+            }
             field(dl, "Inputs retained by", v.input_route);
             inspect(add(detail, "p", ""), v.run, path);
             await relation(detail, "Attempts", v.links.attempts, "attempts", (li, a) => {

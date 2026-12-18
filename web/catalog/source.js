@@ -1286,6 +1286,12 @@ function freeze(v) {
 const READ_TYPES = {run: "runs", task: "invocations", asset: "assets", worker: "workers"};
 const refKind = ref => ({run: "run", invocation: "task", asset: "asset", worker: "worker"})[ref?.type];
 export const refKey = ref => ref.type === "invocation" ? ref.task : ref.id;
+// Unique derived-index key: the native ID (the task of an invocation), then
+// "/"-joined qualifiers. Native keys never contain "/", so every deployment's
+// resource with one native ID sorts under the "<id>/" prefix.
+export const indexKey = ref => ref.type === "invocation"
+    ? `${ref.task}/${ref.run}/${ref.deployment}/${ref.revision}`
+    : ref.type === "asset" || ref.type === "deployment" ? ref.id : `${ref.id}/${ref.deployment}`;
 export const sameRef = (a, b) => canonical(a) === canonical(b);
 const snake = s => typeof s === "string" && /^[a-z]+(_[a-z]+)*$/.test(s) && s.length <= 48;
 const instant = s => typeof s === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)
@@ -1350,8 +1356,13 @@ function readModelAt(top, base) {
             "accepted_attempt", "commit", "outcome_digest", "input_route", "links") && v.type === "invocation"
             && isRef({type: "invocation", deployment: v.deployment?.id, run: v.run?.id, revision: v.revision, task: v.task})
             && isRef(v.run) && v.run.deployment === v.deployment.id && snake(v.status) && uint(v.epoch)
-            && isRef(v.accepted_attempt) && nativeKey(v.commit) && digest(v.outcome_digest) && snake(v.input_route)
-            && ["attempts", "inputs", "materializations"].every(k => isFile(v.links?.[k])),
+            // Unaccepted work has no accepted attempt, commit or outcome yet.
+            && (v.accepted_attempt === null ? v.commit === null && v.outcome_digest === null
+                : isRef(v.accepted_attempt) && nativeKey(v.commit) && digest(v.outcome_digest))
+            && snake(v.input_route)
+            // An empty relation has no file: counts record zero and links omit it.
+            && ["attempts", "inputs", "materializations"].every(k => isFile(v.links?.[k])
+                || (!Object.hasOwn(v.links ?? {}, k) && v.counts?.[k] === 0)),
         asset: v => has(v, "type", "id", "key", "partitioning", "links") && v.type === "asset" && isRef(v)
             && (v.key === null ? v.partitioning === null && v.id.startsWith("asset_binding:")
                 : typeof v.key === "string" && v.id === v.key && has(v.partitioning, "dimensions")
@@ -1373,7 +1384,8 @@ function readModelAt(top, base) {
             "commit", "producer", "attempt") && v.type === "materialization" && typeof v.id === "string"
             && isRef(v.asset) && (v.partition_key === null || typeof v.partition_key === "string")
             && isRef(v.producer) && isRef(v.attempt),
-        invocations: isRef,
+        // A run lists its members as refs or (1.1) as full invocation resources.
+        invocations: v => isRef(v) || resource.invocation(v),
         runs: isRef,
     };
     return Object.freeze({
@@ -1386,8 +1398,8 @@ function readModelAt(top, base) {
             check(body.name === "id_index" && body.collection === READ_TYPES[kind]
                 && list(body.data, 4096, r => has(r, "key", "ref", "resource") && typeof r.key === "string"
                     && range.first <= r.key && r.key <= range.last && isRef(r.ref) && refKind(r.ref) === kind
-                    && refKey(r.ref) === r.key && isFile(r.resource)), "Invalid derived index shard");
-            return freeze(body.data.map(r => ({id: r.key, ref: r.ref, detail: r.resource})));
+                    && indexKey(r.ref) === r.key && isFile(r.resource)), "Invalid derived index shard");
+            return freeze(body.data.map(r => ({id: refKey(r.ref), ref: r.ref, detail: r.resource})));
         },
         async detail(kind, id, ref) {
             const body = await file(ref, "resource");
@@ -1403,7 +1415,9 @@ function readModelAt(top, base) {
                 && Array.isArray(body.data) && body.data.length === body.page.count
                 && body.data.every(row[relation] ?? (() => false))
                 && (body.page.next === null || isFile(body.page.next)), "Invalid read-model page");
-            return freeze({data: body.data, next: body.page.next, total: body.page.total});
+            const data = relation !== "invocations" ? body.data : body.data.map(v => isRef(v) ? v
+                : {type: "invocation", deployment: v.deployment.id, run: v.run.id, revision: v.revision, task: v.task});
+            return freeze({data, next: body.page.next, total: body.page.total});
         },
     });
 }

@@ -10,6 +10,10 @@ use std::io::Read;
 
 pub const FORMAT: &str = "rustflow.static-catalog/1";
 pub const MAX_PAGE_BYTES: usize = 65_536;
+/// Per-file bound of a `rustflow.read/1` file, shared with the static reader
+/// (`web/app/src/source/verify.ts` `FILE_LIMIT`). Read-model pages hold
+/// hundreds of rows so a 100,000-run export keeps a bounded root.
+pub const MAX_READ_FILE_BYTES: usize = 524_288;
 const MAX_EXACT_JSON_INTEGER: u64 = (1 << 53) - 1;
 
 /// Project one exact accepted native materialization and one explicitly selected
@@ -58,6 +62,8 @@ pub fn version_check_detail(
 #[derive(Clone, Copy)]
 pub enum MemberKind {
     Page,
+    /// A `rustflow.read/1` file; served from `pages/` with its own bound.
+    ReadFile,
     ArchiveManifest,
 }
 
@@ -114,7 +120,7 @@ pub fn encode_read_file(generation: &str, mut body: Value) -> Result<(Vec<u8>, V
     fields.insert("schema".into(), json!(READ_SCHEMA));
     fields.insert("generation".into(), json!(generation));
     let bytes = serde_json::to_vec(&body).map_err(|_| invalid)?;
-    let reference = member_reference(generation, MemberKind::Page, &bytes)?;
+    let reference = member_reference(generation, MemberKind::ReadFile, &bytes)?;
     Ok((bytes, reference))
 }
 
@@ -134,6 +140,7 @@ pub fn encode_page(
 fn path_for(generation: &str, kind: MemberKind, sha256: &str, size: u64) -> Result<String, Error> {
     let (dir, cap) = match kind {
         MemberKind::Page => ("pages", MAX_PAGE_BYTES as u64),
+        MemberKind::ReadFile => ("pages", MAX_READ_FILE_BYTES as u64),
         MemberKind::ArchiveManifest => ("manifests", MAX_EXACT_JSON_INTEGER),
     };
     if generation.is_empty()
@@ -189,7 +196,12 @@ pub fn read_page(
     kind: PageKind,
     reference: &Value,
 ) -> Result<Value, Error> {
-    member_path(generation, MemberKind::Page, reference)?;
+    let member = if kind == PageKind::Read {
+        MemberKind::ReadFile
+    } else {
+        MemberKind::Page
+    };
+    member_path(generation, member, reference)?;
     let size = reference["size"].as_u64().expect("validated size") as usize;
     let bytes = read_bounded(reader, size)?;
     let digest = identity::blob_digest(&bytes);
