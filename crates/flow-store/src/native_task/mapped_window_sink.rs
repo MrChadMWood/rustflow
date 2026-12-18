@@ -546,10 +546,11 @@ pub(super) fn catalog_two_day(
     let accepted_coverage = plan
         .accepted(tx, deployment)?
         .map(|mut accepted| {
-            let days = [
-                accepted.take(&pin.days[0].slot)?,
-                accepted.take(&pin.days[1].slot)?,
-            ];
+            let days = pin
+                .days
+                .iter()
+                .map(|day| accepted.take(&day.slot))
+                .collect::<Result<Vec<_>>>()?;
             let unpartitioned = accepted.take(&pin.unpartitioned_slot)?;
             Ok::<_, CommandError>(MappedWindowTwoDayAcceptance {
                 receipt: accepted.finish()?,

@@ -147,7 +147,7 @@ fn sources() -> Vec<CatalogWorkspaceSource> {
     vec![window, chain]
 }
 
-fn page<'a>(projection: &'a Projection, reference: &Value) -> Value {
+fn page(projection: &Projection, reference: &Value) -> Value {
     let (kind, bytes, _) = projection
         .pages
         .iter()

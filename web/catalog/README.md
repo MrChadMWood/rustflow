@@ -75,20 +75,23 @@ shard (eight rows) and one detail page, never the whole export.
 
 ### From one PostgreSQL deployment
 
-A dedicated PostgreSQL database can hold several runs (the stock run, the
-materialization chain and operator-approved `approved:<name>` runs). Publish
-every accepted run of it as one workspace catalog through the same
-owner-private SELECT-only Unix-socket reader profile used by `export-postgres`
-(`version`, `socket_dir`, `socket_owner_uid`, `port`, `database`,
-`reader_role`, `namespace`, `deployment_incarnation`, nothing else):
+A dedicated PostgreSQL database holds the stock run, the materialization chain
+or several operator-approved `approved:<name>` runs. Publish every accepted run
+of up to eight such databases of one workspace as one catalog, each through an
+owner-private SELECT-only Unix-socket reader profile like the one used by
+`export-postgres` (`version`, `socket_dir`, `socket_owner_uid`, `port`,
+`database`, `reader_role`, `namespace`, `deployment_incarnation`, nothing
+else):
 
 ```sh
-flow catalog export-workspace-postgres /abs/workspace-reader.json snapshot
+flow catalog export-workspace-postgres snapshot /abs/approved.json /abs/stock.json
 ```
 
-All runs are read in one `REPEATABLE READ` read-only transaction that first
-checks the exact active deployment, so the generation is one consistent cut
-across them; the same run and receipt bounds apply. PostgreSQL retains each
+All runs of one database are read in one `REPEATABLE READ` read-only
+transaction that first checks the exact active deployment, so each source is
+one consistent cut across its runs; the same run and receipt bounds apply. A
+wrong incarnation, a role that cannot connect or a duplicate source refuses the
+whole export and keeps the head. PostgreSQL retains each
 task's predecessor list but not its parameter names, so edges between tasks are
 `declared` (source `Retained predecessor (DATA input or ordering)`, confidence
 `reported`) and the source reads `retained-predecessors`. Accepted

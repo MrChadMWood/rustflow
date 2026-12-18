@@ -1483,6 +1483,19 @@ profiles see [local placement](ordinary-placement.md). This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems. It covers only a slice of R32-M2-02.
 
+## Publish every run of several databases as one catalog
+
+`flow catalog export-workspace-postgres DIRECTORY PROFILE [PROFILE ...]`
+reads every accepted run of up to eight dedicated databases of one workspace
+(for example a database of operator-approved runs, a stock run and a
+materialization chain), each through its SELECT-only Unix-socket reader in one
+`REPEATABLE READ` read-only snapshot, and seals one static generation. Each
+profile has exactly `version`, `socket_dir`, `socket_owner_uid`, `port`,
+`database`, `reader_role`, `namespace` and `deployment_incarnation`. Task edges
+are the retained predecessor lists (`declared`, not proof of reads); accepted
+materializations are keyed by native asset binding. See
+[the catalog README](../../web/catalog/README.md#from-one-postgresql-deployment).
+
 ## Publish exact local ordered merge evidence
 
 Use `flow catalog export-postgres PROFILE DIRECTORY` with the existing
