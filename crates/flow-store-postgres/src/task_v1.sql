@@ -25,7 +25,20 @@ CREATE TABLE flow_native_v1.worker (
     logical_id text COLLATE "C" NOT NULL,
     -- Launcher-measured runtime bound once at registration; NULL when unobserved.
     runtime text COLLATE "C",
-    CONSTRAINT worker_runtime_v1 CHECK (runtime IS NULL OR octet_length(runtime) BETWEEN 2 AND 1024)
+    CONSTRAINT worker_runtime_v1 CHECK (runtime IS NULL OR octet_length(runtime) BETWEEN 2 AND 1024),
+    -- Host identity bound once at registration: configured node name or
+    -- hostname, and the slot of the process group. NULL when unrecorded.
+    host text COLLATE "C",
+    slot integer,
+    slots integer,
+    -- Database clock of the registration transaction.
+    registered_at_ms bigint,
+    CONSTRAINT worker_host_v1 CHECK (
+        (host IS NULL OR host ~ '^[A-Za-z0-9_.:-]{1,253}$')
+        AND (slot IS NULL) = (slots IS NULL)
+        AND (slots IS NULL OR (slots BETWEEN 1 AND 4096 AND slot >= 0 AND slot < slots))
+        AND (registered_at_ms IS NULL OR registered_at_ms > 0)
+    )
 );
 
 CREATE TABLE flow_native_v1.placement_policy (

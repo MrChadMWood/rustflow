@@ -182,6 +182,7 @@ impl Control {
             deployment,
             session: Some(session),
             retain_on_stale: false,
+            report: None,
         })
     }
 
@@ -194,9 +195,30 @@ impl Control {
         worker: &str,
         until: Instant,
     ) -> Result<String, Error> {
+        self.register_preview_worker_on(worker, &flow_model::native_lifecycle::WorkerHost::detect(), until)
+    }
+
+    /// Register one slot of a local process group with its detected host.
+    pub fn register_preview_worker_slot(
+        &mut self,
+        worker: &str,
+        (index, count): (usize, usize),
+        until: Instant,
+    ) -> Result<String, Error> {
+        let host = flow_model::native_lifecycle::WorkerHost::detect_slot(index, count);
+        validate(host.slot.is_some())?;
+        self.register_preview_worker_on(worker, &host, until)
+    }
+
+    fn register_preview_worker_on(
+        &mut self,
+        worker: &str,
+        host: &flow_model::native_lifecycle::WorkerHost,
+        until: Instant,
+    ) -> Result<String, Error> {
         validate(valid_key(worker))?;
         self.command(until, |tx, deployment| {
-            register_worker_in(tx, deployment, worker, None)
+            register_worker_in(tx, deployment, worker, None, host)
         })
     }
 

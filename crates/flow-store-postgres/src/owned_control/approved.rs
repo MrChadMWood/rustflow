@@ -31,6 +31,7 @@ impl Control {
             deployment,
             session: Some(session),
             retain_on_stale: false,
+            report: None,
         })
     }
 

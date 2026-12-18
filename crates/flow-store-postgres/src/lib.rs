@@ -50,6 +50,7 @@ mod consumption;
 mod coverage;
 mod held_resolution;
 mod hold;
+mod lifecycle;
 mod local_preview;
 mod named_returns;
 mod retention_gap;
@@ -190,6 +191,8 @@ pub struct PostgresTasks {
     client: RefCell<Client>,
     deployment: Deployment,
     object_storage: ordinary_object::ManagedObjectStorage,
+    // A worker report waiting for the transaction that ends its attempt.
+    report: RefCell<Option<lifecycle::StagedReport>>,
 }
 
 impl PostgresTasks {
@@ -209,7 +212,7 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         // One simple query, in this order, inside the caller's transaction:
         // a failed statement still aborts the whole schema creation.
-        const SCHEMA: [&str; 13] = [
+        const SCHEMA: [&str; 14] = [
             include_str!("task_v1.sql"),
             include_str!("ordinary_object.sql"),
             include_str!("outbox.sql"),
@@ -223,6 +226,7 @@ impl PostgresTasks {
             include_str!("protected.sql"),
             include_str!("worker_checkpoint.sql"),
             include_str!("ordinary_deferral.sql"),
+            include_str!("attempt_lifecycle.sql"),
         ];
         tx.batch_execute(&SCHEMA.join("\n"))?;
         tx.execute(
@@ -248,6 +252,7 @@ impl PostgresTasks {
             client: RefCell::new(client),
             deployment,
             object_storage: Default::default(),
+            report: Default::default(),
         };
         store.inspect(|tx| verify_attach_format(tx))?;
         Ok(store)
@@ -291,7 +296,16 @@ impl PostgresTasks {
         let mut tx = transaction(&mut client)?;
         lock_active_deployment(&mut tx, &self.deployment)?;
         let value = f(&mut tx)?;
+        // Same transaction as the transition that ended the attempt, if any.
+        let staged = self.report.borrow().clone();
+        let applied = match &staged {
+            Some(staged) => lifecycle::apply_report(&mut tx, staged)?,
+            None => false,
+        };
         tx.commit()?;
+        if applied {
+            *self.report.borrow_mut() = None;
+        }
         Ok(value)
     }
 }
@@ -452,6 +466,21 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.worker')
                    AND conname = 'worker_runtime_v1' AND contype = 'c' AND convalidated)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.worker')
+                   AND conname = 'worker_host_v1' AND contype = 'c' AND convalidated)
+               AND 4 = (SELECT count(*) FROM pg_catalog.pg_attribute
+                 WHERE attrelid = to_regclass('flow_native_v1.worker')
+                   AND attname IN ('host', 'slot', 'slots', 'registered_at_ms') AND NOT attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.invocation_lifecycle')
+                   AND conname = 'invocation_lifecycle_v1' AND contype = 'c' AND convalidated)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.attempt_lifecycle')
+                   AND conname = 'attempt_lifecycle_v1' AND contype = 'c' AND convalidated)
+               AND 13 = (SELECT count(*) FROM pg_catalog.pg_attribute
+                 WHERE attrelid = to_regclass('flow_native_v1.attempt_lifecycle')
+                   AND attname IN ('attempt', 'ready_at_ms', 'claimed_at_ms', 'renewals', 'last_renewed_at_ms', 'ended_at_ms', 'ended_as', 'reported', 'worker_started_at_ms', 'worker_finished_at_ms', 'cpu_ms', 'peak_rss_bytes', 'failure_message') AND NOT attisdropped)
                AND to_regclass('flow_native_v1.scheduling_domain') IS NOT NULL
                AND to_regclass('flow_native_v1.scheduling_domain_member') IS NOT NULL
                AND to_regclass('flow_native_v1.scheduling_domain_generation') IS NOT NULL
@@ -565,7 +594,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         WHERE t.tgrelid = to_regclass(r.relation) AND t.tgname = r.name
           AND t.tgfoid = to_regprocedure(r.procedure) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR (r.name NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_terminal_rule','keep_preview_completion','protect_plan_approval','protect_plan_revocation')
+          AND (t.tgenabled = 'A' OR (r.name NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_terminal_rule','keep_preview_completion','protect_plan_approval','protect_plan_revocation','record_invocation_submitted','record_attempt_claimed','record_attempt_renewed','record_attempt_ended')
               AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
           AND t.tgtype = r.events AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
@@ -581,7 +610,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
     )), false)
     FROM unnest($1::text[], $2::text[], $3::int2[], $4::text[], $5::text[], $6::text[])
         AS r(name, procedure, events, body, definition, relation)";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 12] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 16] = [
         (
             "protect_plan_approval",
             "flow_native_v1.protect_plan_approval()",
@@ -677,6 +706,38 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
             "CREATE TRIGGER protect_checkpoint_root BEFORE UPDATE ON flow_native_v1.invocation FOR EACH ROW WHEN ((old.checkpoint_v1 IS DISTINCT FROM new.checkpoint_v1)) EXECUTE FUNCTION flow_native_v1.protect_ordinary_deferral()",
             include_str!("ordinary_deferral.sql"),
             "flow_native_v1.invocation",
+        ),
+        (
+            "record_invocation_submitted",
+            "flow_native_v1.record_invocation_submitted()",
+            5,
+            "CREATE TRIGGER record_invocation_submitted AFTER INSERT ON flow_native_v1.invocation FOR EACH ROW EXECUTE FUNCTION flow_native_v1.record_invocation_submitted()",
+            include_str!("attempt_lifecycle.sql"),
+            "flow_native_v1.invocation",
+        ),
+        (
+            "record_attempt_claimed",
+            "flow_native_v1.record_attempt_claimed()",
+            5,
+            "CREATE TRIGGER record_attempt_claimed AFTER INSERT ON flow_native_v1.attempt FOR EACH ROW EXECUTE FUNCTION flow_native_v1.record_attempt_claimed()",
+            include_str!("attempt_lifecycle.sql"),
+            "flow_native_v1.attempt",
+        ),
+        (
+            "record_attempt_renewed",
+            "flow_native_v1.record_attempt_renewed()",
+            17,
+            "CREATE TRIGGER record_attempt_renewed AFTER UPDATE ON flow_native_v1.attempt FOR EACH ROW WHEN (((old.state = 'active'::text) AND (new.state = 'active'::text) AND (new.deadline_ms > old.deadline_ms))) EXECUTE FUNCTION flow_native_v1.record_attempt_renewed()",
+            include_str!("attempt_lifecycle.sql"),
+            "flow_native_v1.attempt",
+        ),
+        (
+            "record_attempt_ended",
+            "flow_native_v1.record_attempt_ended()",
+            17,
+            "CREATE TRIGGER record_attempt_ended AFTER UPDATE ON flow_native_v1.attempt FOR EACH ROW WHEN (((old.state = 'active'::text) AND (new.state <> 'active'::text))) EXECUTE FUNCTION flow_native_v1.record_attempt_ended()",
+            include_str!("attempt_lifecycle.sql"),
+            "flow_native_v1.attempt",
         ),
     ];
     let mut columns = (vec![], vec![], vec![], vec![], vec![], vec![]);
@@ -1006,19 +1067,18 @@ fn receipt(row: Row, namespace: &str) -> Receipt {
     }
 }
 
-/// Allocate a fresh incarnation. A launcher-measured runtime observation is
-/// bound to it in the same insert and can never be added or replaced later.
+/// Allocate a fresh incarnation. A launcher-measured runtime observation and
+/// the host identity are bound to it in the same insert and can never be
+/// added or replaced later.
 fn register_worker_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     worker: &str,
     runtime: Option<&flow_core::worker_policy::RuntimeObservation>,
+    host: &flow_model::native_lifecycle::WorkerHost,
 ) -> Result<String, Error> {
     let runtime = runtime.map(|observed| observed.encode()).transpose()?;
-    Ok(tx.query_one(
-        "INSERT INTO flow_native_v1.worker (deployment, logical_id, runtime) VALUES ($1, $2, $3) RETURNING incarnation",
-        &[&deployment.incarnation, &worker, &runtime],
-    )?.try_get(0)?)
+    lifecycle::register(tx, deployment, worker, runtime, host)
 }
 
 impl TaskCommands for PostgresTasks {
@@ -1030,7 +1090,8 @@ impl TaskCommands for PostgresTasks {
 
     fn register_worker(&mut self, worker: &str) -> Result<String, Error> {
         validate(valid_key(worker))?;
-        self.command(|tx| register_worker_in(tx, &self.deployment, worker, None))
+        let host = flow_model::native_lifecycle::WorkerHost::detect();
+        self.command(|tx| register_worker_in(tx, &self.deployment, worker, None, &host))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {

@@ -227,6 +227,7 @@ fn validate_task_history_in(
         return Err(Error::Invariant);
     }
     worker_checkpoint::validate_history(tx, copied)?;
+    lifecycle::validate_history(tx)?;
     Ok(())
 }
 

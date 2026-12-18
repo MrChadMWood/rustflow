@@ -137,6 +137,9 @@ pub struct Control {
     // Acceptance owners only: a definitive stale-fence refusal whose
     // rollback was acknowledged leaves the session idle and reusable.
     retain_on_stale: bool,
+    // Acceptance owners only: a worker report waiting for the command
+    // transaction that ends its attempt.
+    report: Option<super::lifecycle::StagedReport>,
 }
 
 fn within<T>(
@@ -191,6 +194,7 @@ impl Control {
             deployment,
             session: Some(session),
             retain_on_stale: false,
+            report: None,
         })
     }
 
@@ -206,6 +210,7 @@ impl Control {
             deployment,
             session: Some(session),
             retain_on_stale: false,
+            report: None,
         })
     }
 
@@ -312,14 +317,27 @@ impl Control {
         until: Instant,
         decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let staged = self.report.take();
+        let mut applied = false;
         // The active deployment row is share-locked by the first statement.
-        self.exchange(
+        let result = self.exchange(
             until,
             COMMAND_START,
             WRITE_SETTINGS,
             LOCK_ACTIVE_DEPLOYMENT,
-            decide,
-        )
+            |tx, deployment| {
+                let value = decide(tx, deployment)?;
+                // Same transaction as the transition that ended the attempt.
+                if let Some(staged) = &staged {
+                    applied = super::lifecycle::apply_report(tx, staged)?;
+                }
+                Ok(value)
+            },
+        );
+        if !(applied && result.is_ok()) {
+            self.report = staged;
+        }
+        result
     }
 
     fn exchange<T>(
@@ -398,6 +416,7 @@ fn claim_once(
         deployment: deployment.clone(),
         session: Some(attach()?),
         retain_on_stale: false,
+        report: None,
     };
     control.claim_request(request, until)
 }

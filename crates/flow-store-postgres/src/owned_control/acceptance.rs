@@ -20,6 +20,23 @@ pub type ManagedObjectVerifier<'a> = dyn Fn(&flow_model::artifact_ref::ArtifactR
     + 'a;
 
 impl Acceptance {
+    /// Stage the worker's report for `attempt`. The next command transaction
+    /// that finds the attempt ended (its completion, retry or deferral)
+    /// records it. Replaces a staged report.
+    pub fn stage_attempt_report(
+        &mut self,
+        attempt: &str,
+        report: flow_model::native_lifecycle::AttemptReport,
+    ) -> Result<(), Error> {
+        self.0.report = super::super::lifecycle::stage(attempt, report)?;
+        Ok(())
+    }
+
+    /// Drop a staged report that no transition recorded.
+    pub fn clear_attempt_report(&mut self) {
+        self.0.report = None;
+    }
+
     /// See [`Control::round_trips`].
     #[doc(hidden)]
     pub fn round_trips(&self) -> Option<u64> {
