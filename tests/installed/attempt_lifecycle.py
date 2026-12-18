@@ -66,7 +66,7 @@ def check_lifecycle(report, before, after):
     text = json.dumps(report)
     require(not any(secret in text for secret in SECRETS), "a secret reached the report")
     workers = {worker["incarnation"]: worker for worker in report["workers"]}
-    require(len(workers) >= 2, "expected the run's two slots to be registered")
+    require(len(workers) == 4, "expected two slots for each of run and resume")
     for worker in workers.values():
         require(worker["host"]["node"] == NODE, f"wrong node name: {worker['host']}")
         slot = worker["host"]["slot"]
@@ -77,14 +77,14 @@ def check_lifecycle(report, before, after):
         require(
             before <= worker["registered_at_ms"] <= after, "registration instant out of range"
         )
+    # Run and resume each register slots 0 and 1 of their two-worker group.
     require(
         sorted(
-            (w["host"]["slot"]["index"], w["host"]["slot"]["count"])
+            (w["logical_id"], w["host"]["slot"]["index"], w["host"]["slot"]["count"])
             for w in workers.values()
-            if w["host"]["slot"]["count"] == 2
         )
-        == [(0, 2), (1, 2)],
-        "the two-worker run did not record slots 0 and 1 of 2",
+        == [("local-worker-1", 0, 2)] * 2 + [("local-worker-2", 1, 2)] * 2,
+        f"the two-worker run did not record slots 0 and 1 of 2: {report['workers']}",
     )
     attempts = {(a["invocation"]["task"], a["epoch"]): a for a in report["attempts"]}
     require(

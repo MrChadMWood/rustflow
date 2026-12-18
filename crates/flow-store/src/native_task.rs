@@ -384,7 +384,7 @@ pub struct SqliteTaskStore {
     conn: Connection,
     deployment: Deployment,
     // A worker report waiting for the transaction that ends its attempt.
-    report: Option<lifecycle::StagedReport>,
+    report: Option<Box<lifecycle::StagedReport>>,
     #[cfg(target_os = "linux")]
     schema: NativeSchema,
 }

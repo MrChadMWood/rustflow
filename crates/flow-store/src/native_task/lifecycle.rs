@@ -45,9 +45,11 @@ impl SqliteTaskStore {
     /// deferral) records it in the same transaction. Replaces a staged report.
     pub fn stage_attempt_report(&mut self, attempt: &str, report: AttemptReport) -> Result<()> {
         require(valid_key(attempt) && report.is_valid())?;
-        self.report = (!report.is_empty()).then(|| StagedReport {
-            attempt: attempt.to_owned(),
-            report,
+        self.report = (!report.is_empty()).then(|| {
+            Box::new(StagedReport {
+                attempt: attempt.to_owned(),
+                report,
+            })
         });
         Ok(())
     }
