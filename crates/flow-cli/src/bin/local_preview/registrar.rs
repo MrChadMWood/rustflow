@@ -13,11 +13,18 @@ mod prepared_record;
 #[allow(dead_code, reason = "reuse the ordinary plan parser without execution")]
 mod wire;
 
+// The shared plan parser's refusals; the registrar only validates the shape.
+#[allow(dead_code, reason = "the registrar never renders plan-size refusals")]
 enum Error {
     Child,
     Contract,
     Native,
     PlacementUnsupported,
+    PlanTooLarge(usize),
+    PlanLimitConfig,
+    RouteTooLarge,
+    BudgetsInvalid,
+    BudgetsUnsupported,
 }
 
 type Result<T> = std::result::Result<T, Error>;

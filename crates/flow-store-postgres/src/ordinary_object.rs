@@ -328,10 +328,12 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         validate(rules.is_empty() || deadlines.is_empty())?;
         if !rules.is_empty() {
             #[cfg(all(unix, feature = "unix-control"))]
-            local_preview::validate_control_plan(tasks, rules)?;
+            {
+                local_preview::validate_control_plan(tasks, rules)?;
+                validate(rules.values().all(|rule| !rule.is_hook()))?;
+            }
             #[cfg(not(all(unix, feature = "unix-control")))]
             return Err(Rejection::Invalid.into());
-            validate(rules.values().all(|rule| !rule.is_hook()))?;
         }
         pins.rules = rules;
         Ok(pins)
