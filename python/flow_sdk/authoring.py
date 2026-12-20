@@ -17,7 +17,9 @@ from contextlib import contextmanager
 from collections.abc import Callable
 from graphlib import CycleError, TopologicalSorter
 from itertools import islice
-from typing import Any, NamedTuple
+from typing import Any, Generic, NamedTuple, overload
+
+from ._dependency import DependencyMarker, P as _P, R as _R, marker_parts
 
 _INVALID = "INVALID_AUTHORING_DEFINITION"
 _CALLABLE = "UNSUPPORTED_PYTHON_CALLABLE"
@@ -541,7 +543,7 @@ class Output:
 
     __slots__ = ("codec", "optional")
 
-    def __init__(self, *, codec="json", optional=False):
+    def __init__(self, *, codec: str = "json", optional: bool = False) -> None:
         _require(codec in ("json", "file") and type(optional) is bool, _CODEC)
         self.codec, self.optional = codec, optional
 
@@ -1080,7 +1082,14 @@ def _branch_contract(declaration):
     )
 
 
-class Task:
+class Task(Generic[_P, _R]):
+    """A declared task. ``Task[P, R]`` wraps a ``Callable[P, R]``.
+
+    ``task.output`` (typed ``R``) and ``task.named_output(name)`` are dependency
+    markers for use as a consumer parameter default; see ``task``.
+    """
+
+    __wrapped__: Callable[_P, _R]
     provider: dict[str, str]
     asset_keys: "types.MappingProxyType[str, AssetKey]"
     asset_scope: dict[str, Any]
@@ -1089,7 +1098,7 @@ class Task:
 
     def __init__(
         self,
-        function,
+        function: Callable[_P, _R],
         task_id=None,
         codec="json",
         max_bytes=None,
@@ -1201,15 +1210,44 @@ class Task:
         _require(inputs is None or type(inputs) is dict)
         _require(after is None or type(after) in (list, tuple))
         self.infer_inputs = infer_inputs
-        self.input_references = types.MappingProxyType(dict(inputs or {}))
+        references = dict(inputs or {})
+        # A parameter default ``producer.output`` (or ``.named_output(name)``)
+        # is the same data binding as ``inputs={parameter: producer}``.
+        for name, parameter in self.signature.parameters.items():
+            parts = marker_parts(parameter.default)
+            if parts is None:
+                continue
+            producer, output = parts
+            _require(isinstance(producer, Task), detail="dependency default must name a task")
+            _require(name not in references,
+                     detail=f"parameter {name} has both a dependency default and an inputs binding")
+            references[name] = producer if output is None else parameter.default
+        self.input_references = types.MappingProxyType(references)
         self.after_references = tuple(after or ())
         _require(self.input_references.keys() <= self.signature.parameters.keys())
         for reference in (*self.input_references.values(), *self.after_references):
             if type(reference) is str:
                 _identifier(reference, True)
-            else:
+            elif type(reference) is not DependencyMarker:
                 _require(isinstance(reference, (Task, TaskRef)))
         self._declaration_identity = object()
+
+    @property
+    def output(self) -> _R:
+        """Dependency marker for this task's one output, typed as its return type.
+
+        Use it only as a consumer parameter default:
+        ``def consumer(rows: list[dict] = producer.output)``. Any other use
+        raises ``DependencyMarkerError``.
+        """
+        _require(len(self.outputs) == 1,
+                 detail="task declares several outputs; use named_output(name)")
+        return DependencyMarker(self)  # type: ignore[return-value]
+
+    def named_output(self, name: str) -> Any:
+        """Dependency marker for one declared output, for a parameter default."""
+        _require(_identifier(name) in self.outputs, detail="unknown output name")
+        return DependencyMarker(self, name)
 
     def __call__(self, *args, **kwargs):
         graph = _active.get()
@@ -1235,6 +1273,33 @@ class Task:
         return graph._call(self, arguments.arguments)
 
 
+@overload
+def task(function: Callable[_P, _R], /) -> Task[_P, _R]: ...
+
+
+@overload
+def task(
+    function: None = None,
+    /,
+    *,
+    task_id: str | None = None,
+    codec: str = "json",
+    max_bytes: int | None = None,
+    configuration: dict[str, Any] | None = None,
+    optional: bool = False,
+    output_name: str = "result",
+    outputs: dict[str, Output] | None = None,
+    resources: dict[str, int] | None = None,
+    reuse: bool = False,
+    input_windows: dict[str, RequiredInputWindow] | types.EllipsisType = ABSENT,
+    trigger_rule: str = "all_success",
+    branch: bool = False,
+    inputs: dict[str, str | Task | TaskRef] | None = None,
+    after: list[str | Task | TaskRef] | tuple[str | Task | TaskRef, ...] | None = None,
+    infer_inputs: bool | None = None,
+) -> Callable[[Callable[_P, _R]], Task[_P, _R]]: ...
+
+
 def task(
     function: Callable[..., Any] | None = None,
     *,
@@ -1254,7 +1319,14 @@ def task(
     after: list[str | Task | TaskRef] | tuple[str | Task | TaskRef, ...] | None = None,
     infer_inputs: bool | None = None,
 ) -> Task | Callable[[Callable[..., Any]], Task]:
-    """Declare a task; bind data or control using paths, tasks or concrete refs."""
+    """Declare a task; bind data or control using paths, tasks or concrete refs.
+
+    A parameter default can declare a data binding instead of ``inputs``:
+    ``def consumer(rows: list[dict] = producer.output)`` is the same as
+    ``inputs={"rows": producer}``; ``producer.named_output("slot")`` selects
+    one declared output. Define the producer first (Python evaluates defaults
+    when the function is defined); use ``inputs`` for a forward reference.
+    """
 
     def decorate(function):
         return Task(
@@ -1615,6 +1687,8 @@ def _asset_metadata(signature, outputs, keys, inputs, scope):
     arguments.apply_defaults()
     bindings: dict[str, Any] = {}
     for name, value in arguments.arguments.items():
+        _require(type(value) is not DependencyMarker,
+                 detail="dependency defaults apply to @task; assets bind through inputs")
         if type(value) is _DeclaredAsset:
             bindings[name] = value
         elif type(value) in (Task, GraphAsset):
@@ -2275,12 +2349,19 @@ class DAG:
             if members is not None and target not in members:
                 continue
             for name, reference in inputs.items():
+                selected = None
+                if (parts := marker_parts(reference)) is not None:
+                    reference, selected = parts
                 source = resolve(reference)
                 if source is None:
                     continue
                 ports = self._output_names[source]
-                _require(len(ports) == 1, detail="upstream task requires an explicit output")
-                port = ports[0]
+                if selected is None:
+                    _require(len(ports) == 1, detail="upstream task requires an explicit output")
+                    port = ports[0]
+                else:
+                    _require(selected in ports, detail="unknown output reference")
+                    port = selected
                 bindings.setdefault(target, {})[name] = dict(
                     kind="output", task_path=source, output_name=port,
                 )
@@ -2313,6 +2394,16 @@ class DAG:
                 reference._validate()
                 reference = reference.task_path
             after.append(reference)
+        parameters = declaration.signature.parameters
+        # A dependency default that apply_defaults filled in is the binding
+        # itself; any other marker passed as an argument is not a value.
+        arguments = {
+            name: value for name, value in arguments.items()
+            if not (type(value) is DependencyMarker and name in declaration.input_references
+                    and value is parameters[name].default)
+        }
+        _require(all(type(value) is not DependencyMarker for value in arguments.values()),
+                 detail="a dependency marker is valid only as a task parameter default")
         _require(declaration.input_references.keys().isdisjoint(arguments),
                  detail="duplicate explicit input")
         supplied = {**arguments, **declaration.input_references}
@@ -2328,7 +2419,8 @@ class DAG:
         reads = []
         prerequisites: set[str] = set()
         for name, value in supplied.items():
-            if isinstance(value, Task) or (name in declaration.input_references and type(value) is str):
+            if (isinstance(value, Task) or type(value) is DependencyMarker
+                    or (name in declaration.input_references and type(value) is str)):
                 pending_inputs[name] = value
                 continue
             if name in declaration.input_references and hasattr(self, "_blueprint_reference"):

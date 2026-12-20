@@ -106,8 +106,9 @@ Many runs share one deployment. `slots` bounds concurrent task bodies
 (`workers` is its old spelling); `max_attempts` is any positive count. Every
 trigger rule combines with `inputs`, `retry` and `deadline_at_ms`; follow-up
 hooks keep their `after`-only shape. A data input of a join whose rule
-tolerates a failed predecessor must be declared `x: T | None = None` and then
-receives None (the only annotation the SDK admits). `submit(source, db,
+tolerates a failed predecessor must be declared `x: T | None = None` (or,
+with a [dependency default](../runbooks/local-preview.md#declare-an-input-with-a-parameter-default),
+`x: T | None = producer.output`) and then receives None. `submit(source, db,
 run_id=None)` submits without executing. `runs(db)` (`flow runs list`),
 `inspect_run(run_id, db)` (`flow inspect --run-id`), `explain_run(run_id,
 task, db, worker=None)` (`flow explain --run-id R --task T`), `cancel(task,
@@ -326,9 +327,13 @@ report without source or CAS access.
   The combined graph rejects unknown tasks, self-dependencies, and cycles.
   `retry` is a literal dictionary. Tasks cannot have positional-only or variadic
   parameters or be generators. Module-level functions (including undecorated
-  helpers) cannot have defaults, annotations or type parameters. Nested
-  decorators are unsupported. Use `inputs` or `after`, not direct calls, to
-  depend on another task.
+  helpers) cannot have type parameters. Defaults are passive literals or, on a
+  task parameter, a dependency default `producer.output` or
+  `producer.named_output("slot")` naming a task defined above it. Annotations
+  are refused except a passive type expression on a dependency-default
+  parameter or a task's return, and the optional-input form `x: T | None =
+  None`. Nested decorators are unsupported. Use `inputs`, a dependency default
+  or `after`, not direct calls, to depend on another task.
 - Source declares 1 to the configured plan limit of tasks (default 10,000;
   `RUSTFLOW_MAX_PLAN_TASKS` sets 1–100,000) and at most 64 bindings per task.
   A larger plan is refused with `PLAN_TOO_LARGE` before any state is written;

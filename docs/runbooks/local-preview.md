@@ -167,6 +167,46 @@ without trying inference. Multiple named outputs require an explicit slot,
 for example `inputs={"value": {"task": produce, "output": "right"}}`.
 Neither planning nor inspection runs task bodies.
 
+### Declare an input with a parameter default
+
+A parameter default can name the upstream output instead of an `inputs`
+entry. `producer.output` binds the producer's result, and
+`producer.named_output("right")` binds one named output:
+
+```python
+from flow_sdk.local import task
+
+@task(output_codec="json")
+def captured() -> list[dict]:
+    raise RuntimeError("requires linked capture input")
+
+@task
+def count_orders(rows: list[dict] = captured.output) -> int:
+    return len(rows)
+```
+
+This plans exactly as `@task(inputs={"rows": captured})`: the same data
+binding, ordering and plan. RustFlow always passes the upstream value.
+Python evaluates defaults when it defines the function, so define the
+producer above the consumer. For a forward reference, use `inputs`. A
+parameter with both a dependency default and an `inputs` entry is refused.
+
+Type checkers see `captured.output` as the producer's return type
+(`list[dict]` here), so the default matches the parameter annotation. At
+runtime it is a dependency marker. Calling `count_orders()` directly without
+`rows`, or using the marker as a value in any way, raises
+`DependencyMarkerError`. Pass the argument to call the function directly.
+The package ships `py.typed`.
+
+Planning admits passive type annotations, which name types without calls,
+on a dependency-default parameter and on a task's return. Other parameter
+annotations are still refused, except the optional form described next.
+On the execution engine, a join whose trigger rule tolerates a failed
+producer needs optional data inputs. A dependency default is optional when its
+annotation includes `None`:
+`def join(rows: list[dict] | None = captured.output)` receives `None` when
+`captured` did not succeed.
+
 ### Pass a Python object between tasks
 
 Choose an output codec on the producer and bind its return to an ordinary
