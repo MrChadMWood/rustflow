@@ -35,6 +35,7 @@ JOIN = 'after=["b_parent", "a_parent"], trigger_rule="all_done"'
 # Only its redacted form may be retained, as the attempt failure message.
 FAIL = f'raise ValueError("{FAILURE_EXCEPTION}")'
 RETRY = "raise RetryTask()"
+# Execution route refusals report the native admission-table code.
 UNSUPPORTED = "TRIGGER_RULE_REQUEST_SCOPE"
 SDK = """\
 import json
@@ -587,7 +588,8 @@ def check_preflight(journey, site_packages):
             [*storage, "--artifact-root", artifact_root],
             ["--dry-run", "--asset", "example:result"],
         ):
-            refuse("materialize", MATERIALIZE, "materialize", source, *args)
+            refuse("materialize", MATERIALIZE, "materialize", source, *args,
+                   error="all_done execution requires unconfigured scalar run or resume")
 
     # Route refusals are native admission-table rows: the real engine checks
     # the request before launch and leaves no state.
