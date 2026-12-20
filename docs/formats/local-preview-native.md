@@ -238,15 +238,18 @@ hooks, plan size above the engine's task limit, ...) names the PLAN.md stage
 that moves it. A plan with any facet behaves exactly as before on its old,
 frozen route.
 
-Until the stage 2 worker loop is linked into the build
-(`executor_linked: false`), `run` and `resume` reach the engine only when they
-name it with `--slots N` (concurrent task bodies, 0 to 64; `--workers` is
-accepted as its old spelling) or `--run NAME`; plain `run`/`resume` keep the
-old route. `--slots 0` submits without executing; a positive `--slots` in a
-build without the worker loop refuses with `ENGINE_NOT_LINKED`. A plan with a
-facet refuses an explicit engine request with `ENGINE_ROUTE_UNAVAILABLE`,
-listing its facets. Once linked, every facet-free run or resume takes the
-engine.
+The worker loop (`flow_runtime::exec`) is linked into the build
+(`executor_linked: true`). `run` and `resume` reach the engine when they name
+it with `--slots N` (concurrent task bodies, 0 to 64; `--workers` is accepted
+as its old spelling) or `--run NAME`; plain `run`/`resume` keep the old route
+until the tests and installed journeys written against the old responses are
+rebound (`PLAIN_RUNS_USE_ENGINE` in `engine.rs`). `--slots 0` submits without
+executing; a positive `--slots` executes the run in this process: one worker
+with that many slots claims, runs each task as one
+`python -I -m flow_sdk._local_worker` child, renews leases, and returns when
+the run is settled. `--max-attempts N` stops the worker after N attempts and
+leaves the run resumable. A plan with a facet refuses an explicit engine
+request with `ENGINE_ROUTE_UNAVAILABLE`, listing its facets.
 
 On the engine, the fixed run name and fresh-database requirement are gone:
 many runs share one deployment (SQLite `--db PATH`, created on first submit;

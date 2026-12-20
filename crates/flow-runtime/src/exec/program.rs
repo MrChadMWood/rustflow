@@ -1,0 +1,254 @@
+//! What a worker runs: programs, one attempt's inputs, its outcome and the
+//! stop signal a body must obey.
+
+use flow_engine::{BodyStarted, PlanSpec, SlotContract};
+use flow_model::native_lifecycle::{AttemptReport, redact_failure};
+use flow_model::native_task::Fence;
+use flow_store_api::{EdgeKind, InvocationState};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
+
+/// The single output slot of a task that returns one value.
+pub const RETURN_SLOT: &str = "return";
+
+/// Failure classes the worker itself reports. A retry policy classifies them
+/// like any class a body returns.
+pub mod class {
+    /// The body raised, or returned a value the program cannot encode.
+    pub const TASK: &str = "task";
+    /// The body asked to be retried.
+    pub const RETRYABLE: &str = "retryable";
+    /// The per-attempt timeout elapsed and the body was stopped.
+    pub const TIMEOUT: &str = "timeout";
+    /// The absolute deadline was about to pass and the body was stopped.
+    pub const DEADLINE: &str = flow_engine::decide::FAILURE_DEADLINE;
+    /// The child ended without a well-formed reply.
+    pub const CHILD_PROTOCOL: &str = "child_protocol";
+    /// A required input had no accepted value. The body did not start.
+    pub const INPUT_UNAVAILABLE: &str = "input_unavailable";
+    /// The plan's program could not be loaded. The body did not start.
+    pub const PROGRAM_UNAVAILABLE: &str = "program_unavailable";
+    /// The child process could not be started. The body did not start.
+    pub const LAUNCH: &str = "launch";
+}
+
+/// One edge of the attempt as pinned at admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputValue {
+    pub predecessor: String,
+    pub kind: EdgeKind,
+    /// The parameter a data edge binds. `None` for a control edge.
+    pub parameter: Option<String>,
+    pub slot: Option<String>,
+    pub optional: bool,
+    /// The predecessor's state when the attempt was admitted.
+    pub state: InvocationState,
+    /// The predecessor's accepted output bytes for `slot`. `None` for a
+    /// control edge, and for an optional data edge whose predecessor did not
+    /// succeed: the parameter then receives the program's "no value".
+    pub value: Option<Vec<u8>>,
+}
+
+/// One admitted attempt, ready to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub fence: Fence,
+    /// Accepted failures of this invocation before this attempt.
+    pub retries_used: i64,
+    /// Every edge, ordered by predecessor task.
+    pub inputs: Vec<InputValue>,
+    /// The declared output slots.
+    pub outputs: Vec<SlotContract>,
+}
+
+impl Attempt {
+    pub fn run(&self) -> &str {
+        &self.fence.invocation.run
+    }
+
+    pub fn task(&self) -> &str {
+        &self.fence.invocation.task
+    }
+}
+
+/// What a body produced. The worker adds the fence, the commit id and each
+/// slot's declared codec contract. The report is stored with the attempt and
+/// never decides anything; failure text in it must already be redacted
+/// ([`worker_note`] and `flow_model::native_lifecycle::redact_failure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Succeeded {
+        /// `(slot, bytes)`: inline values, stored as they are.
+        outputs: Vec<(String, Vec<u8>)>,
+        report: AttemptReport,
+    },
+    Failed {
+        class: String,
+        body_started: BodyStarted,
+        report: AttemptReport,
+    },
+    /// The body stopped because [`Stop::reason`] told it to. `Timeout` and
+    /// `Deadline` are recorded as failures of those classes; after
+    /// `LeaseLost` or `Interrupted` nothing is completed.
+    Stopped(StopReason),
+}
+
+impl Outcome {
+    /// Success with one value in the `return` slot.
+    pub fn value(bytes: impl Into<Vec<u8>>) -> Self {
+        Self::Succeeded {
+            outputs: vec![(RETURN_SLOT.to_owned(), bytes.into())],
+            report: AttemptReport::default(),
+        }
+    }
+
+    /// A failure of the body itself.
+    pub fn failed(class: &str) -> Self {
+        Self::Failed {
+            class: class.to_owned(),
+            body_started: BodyStarted::Yes,
+            report: AttemptReport::default(),
+        }
+    }
+
+    /// A failure established before the body could start.
+    pub fn not_started(class: &str, why: &str) -> Self {
+        Self::Failed {
+            class: class.to_owned(),
+            body_started: BodyStarted::No,
+            report: worker_note(why),
+        }
+    }
+}
+
+/// A report carrying only the worker's own explanation of a failure.
+pub fn worker_note(why: &str) -> AttemptReport {
+    AttemptReport {
+        failure_message: Some(redact_failure("flow.Worker", why)),
+        ..AttemptReport::default()
+    }
+}
+
+/// Why a running body must stop now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The per-attempt timeout elapsed.
+    Timeout,
+    /// The absolute deadline is about to pass.
+    Deadline,
+    /// The fence is no longer current (cancellation, recovery by another
+    /// worker, a new incarnation) or the lease could not be renewed in time.
+    /// Nothing this attempt returns will be accepted.
+    LeaseLost,
+    /// The worker itself is stopping.
+    Interrupted,
+}
+
+const LEASE_LOST: u8 = 1;
+const INTERRUPTED: u8 = 2;
+
+#[derive(Debug)]
+struct StopState {
+    flag: AtomicU8,
+    deadline: Option<Instant>,
+    timeout: Option<Instant>,
+}
+
+/// The stop signal of one attempt. Cheap to poll and to clone.
+#[derive(Debug, Clone)]
+pub struct Stop(Arc<StopState>);
+
+impl Stop {
+    pub(crate) fn new(deadline: Option<Instant>, timeout: Option<Instant>) -> Self {
+        Self(Arc::new(StopState {
+            flag: AtomicU8::new(0),
+            deadline,
+            timeout,
+        }))
+    }
+
+    /// A signal that never fires, for running a program outside a worker.
+    pub fn never() -> Self {
+        Self::new(None, None)
+    }
+
+    pub(crate) fn lease_lost(&self) {
+        // Losing the fence outranks an interruption: nothing can be completed.
+        self.0.flag.store(LEASE_LOST, Ordering::SeqCst);
+    }
+
+    pub(crate) fn interrupt(&self) {
+        let _ = self
+            .0
+            .flag
+            .compare_exchange(0, INTERRUPTED, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// `Some` once the body must stop. Bodies poll this; the child launcher
+    /// kills the process group when it turns `Some`.
+    pub fn reason(&self) -> Option<StopReason> {
+        match self.0.flag.load(Ordering::SeqCst) {
+            LEASE_LOST => return Some(StopReason::LeaseLost),
+            INTERRUPTED => return Some(StopReason::Interrupted),
+            _ => {}
+        }
+        let now = Instant::now();
+        let passed = |at: Option<Instant>| at.is_some_and(|at| now >= at);
+        match (passed(self.0.deadline), passed(self.0.timeout)) {
+            (true, _) => Some(StopReason::Deadline),
+            (false, true) => Some(StopReason::Timeout),
+            (false, false) => None,
+        }
+    }
+
+    /// The earliest clock bound, so a waiting body need not poll faster than
+    /// its own tick to honour it.
+    pub fn next_bound(&self) -> Option<Instant> {
+        match (self.0.deadline, self.0.timeout) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+/// The bodies of one plan revision.
+pub trait Program: Send + Sync {
+    /// Run one attempt body. Called on a slot thread, outside any
+    /// transaction, possibly concurrently for different attempts. Must
+    /// return [`Outcome::Stopped`] soon after `stop.reason()` becomes `Some`.
+    fn run(&self, attempt: &Attempt, stop: &Stop) -> Outcome;
+}
+
+impl<F> Program for F
+where
+    F: Fn(&Attempt, &Stop) -> Outcome + Send + Sync,
+{
+    fn run(&self, attempt: &Attempt, stop: &Stop) -> Outcome {
+        self(attempt, stop)
+    }
+}
+
+/// Turns a stored plan into its program. Called once per revision a worker
+/// meets, on the coordinator thread.
+pub trait Programs {
+    fn load(&self, plan: &PlanSpec) -> Result<Arc<dyn Program>, String>;
+}
+
+impl<F> Programs for F
+where
+    F: Fn(&PlanSpec) -> Result<Arc<dyn Program>, String>,
+{
+    fn load(&self, plan: &PlanSpec) -> Result<Arc<dyn Program>, String> {
+        self(plan)
+    }
+}
+
+/// One program for every plan: tests and embedders that run a single plan.
+pub struct Fixed(pub Arc<dyn Program>);
+
+impl Programs for Fixed {
+    fn load(&self, _: &PlanSpec) -> Result<Arc<dyn Program>, String> {
+        Ok(self.0.clone())
+    }
+}

@@ -437,4 +437,15 @@ LIBRARY = (
             "postgres_deliberate_repeat_runs_one_explicit_replacement",
         )
     ),
+    # The worker loop (flow_runtime::exec) over the execution-kernel store:
+    # the shared cases, and a worker process killed in the middle of its tasks.
+    *(
+        Case("", test, (("", f"t_{test}"[:63]),), package="flow-runtime",
+             harness="--test exec_postgres", features="",
+             source="crates/flow-runtime/tests/exec_postgres.rs")
+        for test in (
+            "worker_loop_passes_every_case_on_postgres",
+            "a_killed_worker_process_is_resumed_without_rerunning_successes_on_postgres",
+        )
+    ),
 )

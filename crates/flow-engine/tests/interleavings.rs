@@ -59,9 +59,7 @@ impl World {
             parameter: None,
             optional: false,
         }];
-        let plan = PlanSpec {
-            tasks: vec![child, task("parent", loss_policy)],
-        };
+        let plan = PlanSpec::new(vec![child, task("parent", loss_policy)]);
         let request = RunRequest {
             run: Some("run".into()),
             parameters: blob_digest(b"parameters"),

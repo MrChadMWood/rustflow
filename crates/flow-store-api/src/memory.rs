@@ -472,6 +472,30 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
+        Ok(self.state.plans.get(revision).cloned())
+    }
+
+    fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>> {
+        let Some(row) = self.state.runs.get(run) else {
+            return Ok(None);
+        };
+        let mut states = BTreeMap::new();
+        let from = (run.to_owned(), String::new());
+        for ((_, _), invocation) in self
+            .state
+            .invocations
+            .range(from..)
+            .take_while(|((owner, _), _)| owner == run)
+        {
+            *states.entry(invocation.state).or_insert(0) += 1;
+        }
+        Ok(Some(RunSummary {
+            run: row.clone(),
+            states: states.into_iter().collect(),
+        }))
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return conflict("apply in a read transaction");

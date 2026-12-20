@@ -12,6 +12,9 @@ flow-core = { path = "../flow-core" }
 serde_json.workspace = true
 serde.workspace = true
 flow-store = { path = "../flow-store" }
+# The single execution path (`exec`): the kernel and its store contract.
+flow-engine = { path = "../flow-engine" }
+flow-store-api = { path = "../flow-store-api" }
 rustix = { workspace = true, features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -43,3 +46,5 @@ workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
+flow-store-postgres = { path = "../flow-store-postgres" }
+postgres = "=0.19.14"
