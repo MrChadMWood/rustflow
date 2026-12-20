@@ -178,6 +178,14 @@ pub struct RunPage {
     pub tasks: Vec<(InvocationRow, Option<AttemptRow>)>,
 }
 
+/// A run and how many of its invocations are in each state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSummary {
+    pub run: RunRow,
+    /// States that occur, ascending by state, each with a positive count.
+    pub states: Vec<(InvocationState, i64)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropagationPage {
     pub row: PropagationRow,
@@ -387,6 +395,14 @@ pub trait Tx {
 
     /// Oldest `limit` rows of the event outbox, in insertion order.
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>>;
+
+    /// The stored plan document of a revision. Takes no lock.
+    fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>>;
+
+    /// The run row and its invocation count per state, or `None` when the
+    /// run does not exist. Takes no lock: a summary for following and
+    /// listing, never an input to a decision.
+    fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

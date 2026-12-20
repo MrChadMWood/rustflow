@@ -12,10 +12,9 @@
 //! (`--postgres`, schema [`SCHEMA`]).
 //!
 //! Executing a submitted run belongs to the worker loop (`flow_runtime`),
-//! reached through the one boundary [`executor`]. Until that is linked,
-//! `--slots 0` submits without executing and every other engine run is
-//! refused with `ENGINE_NOT_LINKED`; a plain `run` without engine flags keeps
-//! its old route.
+//! reached through the one boundary [`executor`]. `--slots 0` submits
+//! without executing. A plain `run` without engine flags keeps its old route
+//! while [`PLAIN_RUNS_USE_ENGINE`] is `false`.
 
 use super::wire::{self, Plan};
 use super::{Error, Result, store::SocketEndpoint, write_response};
@@ -148,8 +147,8 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Face
 pub struct Lowered {
     pub plan: PlanSpec,
     pub request: RunRequest,
-    /// The program description the worker loop runs (`PlanSpec.code` once
-    /// the worker branch adds it): `{"kind":"python-source/1","source":...}`.
+    /// The program description the worker loop runs, also stored as
+    /// `PlanSpec.code`: `{"kind":"python-source/1","source":...}`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub code: String,
 }
@@ -222,15 +221,19 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
+    let code = flow_runtime::exec::python::source_code(&plan.source);
     Ok(Lowered {
-        plan: PlanSpec { tasks },
+        plan: PlanSpec {
+            tasks,
+            code: Some(code.clone()),
+        },
         request: RunRequest {
             run: run.map(str::to_owned),
             parameters: digest("rustflow/run-parameters/v1", &json!({})),
             deadline_at_ms: None,
             max_running: None,
         },
-        code: json!({"kind": "python-source/1", "source": plan.source}).to_string(),
+        code,
     })
 }
 
@@ -375,11 +378,47 @@ pub trait Executor: Sync {
     fn run(&self, job: &Job<'_>) -> std::result::Result<(), String>;
 }
 
-/// The linked worker loop. Integration replaces `None` with the
-/// `flow_runtime` implementation; nothing else changes.
-pub fn executor() -> Option<&'static dyn Executor> {
-    None
+/// The worker loop of `flow_runtime::exec`, in this process.
+struct WorkerLoop;
+
+impl Executor for WorkerLoop {
+    fn run(&self, job: &Job<'_>) -> std::result::Result<(), String> {
+        use flow_runtime::exec::{ExecOptions, python::PythonPrograms};
+        let programs = PythonPrograms {
+            python: job.python.to_owned(),
+        };
+        let options = ExecOptions {
+            slots: job.slots,
+            max_attempts: job.stop_after_attempts.map(u64::from),
+            ..ExecOptions::default()
+        };
+        // The caller reads the outcome from the store afterwards.
+        let driven = with_engine!(job.target, false, |engine| match job.mode {
+            JobMode::Execute => {
+                flow_runtime::exec::execute(engine, &programs, job.run, &options)
+            }
+            JobMode::Resume => flow_runtime::exec::resume(engine, &programs, job.run, &options),
+        });
+        match driven {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(Error::Engine(message)) => Err(message),
+            Err(_) => Err("the execution deployment could not be opened".to_owned()),
+        }
+    }
 }
+
+/// The linked worker loop.
+pub fn executor() -> Option<&'static dyn Executor> {
+    Some(&WorkerLoop)
+}
+
+/// Whether a `run`/`resume` without `--slots`/`--run` goes to the engine
+/// when its plan has no legacy facet. While `false`, such commands keep
+/// their old route and the engine runs only what asks for it. The tests and
+/// installed lanes written against the old routes' responses and command
+/// shapes hold this at `false` until they are rebound (D1, D3).
+pub const PLAIN_RUNS_USE_ENGINE: bool = false;
 
 /// Whether an execution command line asks for the engine explicitly.
 pub fn requested(args: &[OsString]) -> bool {
@@ -390,7 +429,9 @@ pub fn requested(args: &[OsString]) -> bool {
 pub fn owns(args: &[OsString]) -> bool {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("runs") => true,
-        Some("run" | "resume") => requested(&args[1..]) || executor().is_some(),
+        Some("run" | "resume") => {
+            requested(&args[1..]) || (PLAIN_RUNS_USE_ENGINE && executor().is_some())
+        }
         Some("inspect" | "explain" | "cancel") => args[1..].iter().any(|arg| arg == "--run"),
         _ => false,
     }

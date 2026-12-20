@@ -82,6 +82,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
                 after: Vec::new(),
             })
             .collect(),
+        code: None,
     }
 }
 

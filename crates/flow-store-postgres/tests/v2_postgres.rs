@@ -79,7 +79,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 19);
+    assert_eq!(all.len(), 20);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -110,7 +110,7 @@ fn task(name: &str) -> TaskSpec {
 
 fn plan(mut tasks: Vec<TaskSpec>) -> PlanSpec {
     tasks.sort_by(|a, b| a.task.cmp(&b.task));
-    PlanSpec { tasks }
+    PlanSpec::new(tasks)
 }
 
 fn after(name: &str, predecessors: &[&str]) -> TaskSpec {

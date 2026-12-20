@@ -933,7 +933,7 @@ pub(crate) fn plan_check(
     request.yaml = yaml;
     request.config = config;
     let routes = matches!(request.command, Command::Run | Command::Resume)
-        && (explicit || engine::executor().is_some());
+        && (explicit || (engine::PLAIN_RUNS_USE_ENGINE && engine::executor().is_some()));
     let storage = engine::Storage {
         artifact_root: request.artifact_root,
         object_store: request.object_store,
