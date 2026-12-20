@@ -218,6 +218,8 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             deadline_at_ms: task.deadline_at_ms,
             attempt_timeout_ms: None,
             after: edges.into_values().collect(),
+            writes: Vec::new(),
+            once: false,
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));

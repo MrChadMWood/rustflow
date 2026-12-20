@@ -119,6 +119,36 @@ pub struct ClaimContext {
     pub predecessors: Vec<Predecessor>,
     /// Invocations of the run currently `running`.
     pub run_running: i64,
+    /// What guards 10 and 12 read. A backend returns it empty; the engine
+    /// fills it from [`Tx::load_scopes`] for an invocation that declares scopes.
+    pub scopes: ScopeContext,
+}
+
+/// Most once admissions a backend returns for one scope key, ascending by
+/// slice, so the admission of the key itself is always among them.
+pub const SCOPE_PAGE: usize = 256;
+
+/// The protection rows that overlap a set of scope keys.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScopeContext {
+    /// Another transaction holds one of the scope locks; nothing was loaded.
+    pub contended: bool,
+    /// Current generation of each distinct `(kind, name)` of the keys, in order.
+    pub generations: Vec<(ScopeKind, String, i64)>,
+    /// Every `reserved` or `held` reservation overlapping a key.
+    pub reservations: Vec<ReservationRow>,
+    /// Every once admission overlapping an asset key, in any state.
+    pub once: Vec<OnceRow>,
+}
+
+/// A hold with everything recorded against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldDetail {
+    pub hold: HoldRow,
+    /// Reservations of the held dispatch, in any state, ordered by scope.
+    pub reservations: Vec<ReservationRow>,
+    /// Ordered by action.
+    pub resolutions: Vec<ResolutionRow>,
 }
 
 /// A waiting invocation with the states its trigger rule reads.
@@ -310,6 +340,31 @@ pub enum Mutation {
         run: String,
         task: String,
     },
+    /// Sets the generation of a scope anchor, creating it when absent.
+    PutScopeGeneration {
+        kind: ScopeKind,
+        name: String,
+        generation: i64,
+    },
+    InsertReservation(ReservationRow),
+    /// Every reservation of the dispatch that is not `released` takes
+    /// `state`. No effect when there is none.
+    SetReservations {
+        run: String,
+        task: String,
+        epoch: i64,
+        state: ReservationState,
+    },
+    /// Insert, or replace every mutable column of, the admission of a target.
+    PutOnce(OnceRow),
+    InsertHold(HoldRow),
+    /// Expects the hold `open`.
+    CloseHold {
+        run: String,
+        task: String,
+        epoch: i64,
+    },
+    InsertResolution(ResolutionRow),
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -361,6 +416,25 @@ pub trait Tx {
     ) -> StoreResult<CompletionContext>;
 
     fn load_settle_context(&mut self, id: &InvocationId) -> StoreResult<SettleContext>;
+
+    /// The protection rows overlapping `keys`, which are distinct and
+    /// ascending. Under `Intent::Write` the scope lock of every distinct
+    /// `(kind, name)` is taken in that order, after every other lock of the
+    /// transaction. With `wait` false a backend that would block on another
+    /// transaction's scope lock returns `contended` and loads nothing.
+    fn load_scopes(&mut self, keys: &[ScopeKey], wait: bool) -> StoreResult<ScopeContext>;
+
+    /// The hold of `(run, task, epoch)` with its reservations and
+    /// resolutions. Call after `load_settle_context` has locked the invocation.
+    fn load_hold(&mut self, run: &str, task: &str, epoch: i64) -> StoreResult<Option<HoldDetail>>;
+
+    /// Up to `limit` `open` holds after `after`, in `(run, task, epoch)`
+    /// order. Locks nothing; for listing, not for decisions.
+    fn load_holds(
+        &mut self,
+        after: Option<&(String, String, i64)>,
+        limit: u32,
+    ) -> StoreResult<Vec<HoldRow>>;
 
     /// Up to `limit` invocations of the run with task greater than `after`.
     /// Locks the run row exclusively.

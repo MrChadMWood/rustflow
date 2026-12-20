@@ -79,7 +79,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 20);
+    assert_eq!(all.len(), 32);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -105,6 +105,8 @@ fn task(name: &str) -> TaskSpec {
         deadline_at_ms: None,
         attempt_timeout_ms: None,
         after: Vec::new(),
+        writes: Vec::new(),
+        once: false,
     }
 }
 
@@ -268,7 +270,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 200"),
+                error.to_string().contains("execution format 201"),
                 "{error}"
             );
         }

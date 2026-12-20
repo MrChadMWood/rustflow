@@ -102,6 +102,62 @@ vocabulary! {
     }
 }
 
+vocabulary! {
+    /// What a scope names. An asset scope may carry a slice (a partition);
+    /// a resource is always whole.
+    ScopeKind {
+        Asset => "asset",
+        Resource => "resource",
+    }
+}
+
+vocabulary! {
+    /// `Reserved` belongs to a running attempt. `Held` is retained by an
+    /// unresolved hold. Only these two exclude other writers.
+    ReservationState {
+        Reserved => "reserved",
+        Held => "held",
+        Released => "released",
+    }
+}
+
+vocabulary! {
+    /// `Admitted`: execution may have started. `Completed`: an accepted
+    /// outcome exists and the admission is history that still forbids an
+    /// automatic repeat. `Void`: execution is established not to have started.
+    OnceState {
+        Admitted => "admitted",
+        Completed => "completed",
+        Void => "void",
+    }
+}
+
+vocabulary! {
+    HoldReason {
+        PriorDispatchUnresolved => "prior_dispatch_unresolved",
+        CancelledAfterAdmission => "cancelled_after_admission",
+        AcceptedFailure => "accepted_failure",
+    }
+}
+
+vocabulary! {
+    /// `Open` holds are what `recovery list` shows.
+    HoldState {
+        Open => "open",
+        Closed => "closed",
+    }
+}
+
+vocabulary! {
+    ResolutionAction {
+        ReconcileCompletion => "reconcile_completion",
+        EstablishedNonStart => "established_non_start",
+        ReleaseExclusion => "release_exclusion",
+        AuthoriseRepeat => "authorise_repeat",
+        Abandon => "abandon",
+    }
+}
+
 pub const LOSS_POLICY_NAMES: &[&str] = &["hold", "retry_safe"];
 pub const OUTCOME_STATUS_NAMES: &[&str] = &["succeeded", "failed"];
 
@@ -195,6 +251,10 @@ pub struct InvocationRow {
     /// Why a terminal state without an accepted success was reached.
     pub failure: Option<String>,
     pub cancel_requested: bool,
+    /// Canonical declared write scopes (`[]` when none), fixed at submission.
+    pub writes: String,
+    /// Every asset scope of `writes` is a once-only target.
+    pub once: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,4 +345,83 @@ pub struct PropagationRow {
     pub run: String,
     pub task: String,
     pub after: Option<String>,
+}
+
+/// A named thing admission is serialised or remembered on. `slice` is empty
+/// for a whole asset and for every resource.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScopeKey {
+    pub kind: ScopeKind,
+    pub name: String,
+    pub slice: String,
+}
+
+impl ScopeKey {
+    /// Same kind and name, and either side is whole or the slices are equal.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.name == other.name
+            && (self.slice.is_empty() || other.slice.is_empty() || self.slice == other.slice)
+    }
+}
+
+/// Write exclusion of one scope by one dispatch of one invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReservationRow {
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    pub scope: ScopeKey,
+    /// The scope generation this reservation took.
+    pub generation: i64,
+    pub state: ReservationState,
+}
+
+/// The durable memory that execution against a once-only target may have
+/// started. Keyed by the target alone: it survives its run, attempt and worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnceRow {
+    /// An asset scope.
+    pub scope: ScopeKey,
+    pub run: String,
+    pub task: String,
+    /// The dispatch that last consumed the admission.
+    pub epoch: i64,
+    pub state: OnceState,
+    /// One recorded operator permission to dispatch the owner again.
+    pub repeat_authorised: bool,
+    pub admitted_at_ms: i64,
+}
+
+/// One per `held` invocation and epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldRow {
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    pub reason: HoldReason,
+    /// The accepted failure that caused an `accepted_failure` hold.
+    pub commit: Option<String>,
+    pub opened_at_ms: i64,
+    pub state: HoldState,
+}
+
+/// One recorded operator action on a hold. At most one per action and hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolutionRow {
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    pub action: ResolutionAction,
+    pub actor: String,
+    pub explanation: String,
+    /// Digest of the operator's assessment evidence.
+    pub evidence: Option<String>,
+    /// The completion a reconciliation accepted.
+    pub commit: Option<String>,
+    /// Canonical affected scopes with their new generations.
+    pub scopes: String,
+    /// Digest of the canonical audit record; identifies an exact replay.
+    pub digest: String,
+    pub at_ms: i64,
 }

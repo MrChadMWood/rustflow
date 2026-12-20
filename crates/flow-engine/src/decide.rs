@@ -2,7 +2,8 @@
 //! the mutations that carry it out. No SQL, no backend names, no clock other
 //! than the `now_ms` a context carries.
 
-use crate::envelope::{Envelope, Status};
+use crate::envelope::{BodyStarted, Envelope, Status};
+use crate::protect;
 use crate::plan::SlotContract;
 use crate::retry::RetryPolicy;
 use crate::trigger::{Readiness, evaluate};
@@ -23,6 +24,23 @@ pub enum Wait {
     NotBefore(i64),
     Predecessors,
     RunBudget { running: i64, limit: i64 },
+    /// Another transaction is deciding one of the declared scopes right now.
+    ScopeBusy,
+    /// A declared write scope is reserved by a running dispatch of another
+    /// invocation, or retained by its unresolved hold.
+    ScopeReserved {
+        scope: ScopeKey,
+        run: String,
+        task: String,
+        held: bool,
+    },
+    /// A once-only admission of an overlapping target is retained. It is
+    /// never consumed a second time without a recorded resolution.
+    OnceAdmitted {
+        scope: ScopeKey,
+        run: String,
+        task: String,
+    },
 }
 
 /// Why this worker may not claim at all.
@@ -51,14 +69,17 @@ pub enum Verdict {
 
 pub type Guard = fn(&ClaimContext) -> Verdict;
 
-/// The fixed guard order. Guards are numbered as in the design; 5, 6 and
-/// 8 to 12 belong to facets that have not moved to this engine yet.
+/// The fixed guard order. Guards are numbered as in the design; 5, 6, 8, 9
+/// and 11 belong to facets that have not moved to this engine yet. The once
+/// admission is last, so an earlier refusal never consumes it.
 pub const GUARDS: &[(&str, Guard)] = &[
     ("1 deployment and worker", guard_deployment),
     ("2 run and invocation state", guard_state),
     ("3 deadline", guard_deadline),
     ("4 dependencies", guard_dependencies),
     ("7 budgets", guard_budget),
+    ("10 write scopes", guard_reservation),
+    ("12 once admission", guard_once),
 ];
 
 fn guard_deployment(ctx: &ClaimContext) -> Verdict {
@@ -113,6 +134,45 @@ fn guard_budget(ctx: &ClaimContext) -> Verdict {
             limit,
         }),
         _ => Verdict::Admit,
+    }
+}
+
+fn guard_reservation(ctx: &ClaimContext) -> Verdict {
+    if ctx.scopes.contended {
+        return Verdict::Wait(Wait::ScopeBusy);
+    }
+    let id = &ctx.invocation.id;
+    let other = ctx.scopes.reservations.iter().find(|reservation| {
+        reservation.state != ReservationState::Released
+            && (reservation.run != id.run || reservation.task != id.task)
+    });
+    match other {
+        Some(reservation) => Verdict::Wait(Wait::ScopeReserved {
+            scope: reservation.scope.clone(),
+            run: reservation.run.clone(),
+            task: reservation.task.clone(),
+            held: reservation.state == ReservationState::Held,
+        }),
+        None => Verdict::Admit,
+    }
+}
+
+fn guard_once(ctx: &ClaimContext) -> Verdict {
+    let id = &ctx.invocation.id;
+    let retained = ctx.scopes.once.iter().find(|once| {
+        let own = once.run == id.run && once.task == id.task;
+        // The owner's one recorded repeat authorisation is the only way past
+        // a retained admission.
+        let authorised = own && once.state == OnceState::Admitted && once.repeat_authorised;
+        once.state != OnceState::Void && !authorised
+    });
+    match retained {
+        Some(once) => Verdict::Wait(Wait::OnceAdmitted {
+            scope: once.scope.clone(),
+            run: once.run.clone(),
+            task: once.task.clone(),
+        }),
+        None => Verdict::Admit,
     }
 }
 
@@ -311,7 +371,7 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
             let Ok(outputs) = serde_json::from_str::<Vec<SlotContract>>(&row.output_slots) else {
                 return corrupt("stored output slots do not parse");
             };
-            let mutations = vec![
+            let mut mutations = vec![
                 update(row, |set| {
                     set.state = InvocationState::Running;
                     set.epoch = epoch;
@@ -333,6 +393,7 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                     report: Vec::new(),
                 }),
             ];
+            mutations.extend(protect::admit(ctx, epoch)?);
             let admission = Admission {
                 fence,
                 invocation: Invocation {
@@ -423,6 +484,9 @@ pub enum Next {
         not_before_ms: i64,
     },
     Failed,
+    /// A once-only body that may have started and did not succeed: its
+    /// effects are unknown, so no retry policy may repeat it.
+    Held,
 }
 
 /// The one function that decides the state after a completion.
@@ -432,9 +496,16 @@ pub fn next_state(
     attempt: &str,
     now_ms: i64,
 ) -> Result<Next, StoreError> {
-    let Status::Failed { class, .. } = status else {
+    let Status::Failed {
+        class,
+        body_started,
+    } = status
+    else {
         return Ok(Next::Succeeded);
     };
+    if row.once && *body_started != BodyStarted::No {
+        return Ok(Next::Held);
+    }
     // The worker stopped the body because the absolute deadline arrived:
     // nothing could run after it, so the little time left is not retried in.
     if class == FAILURE_DEADLINE {
@@ -597,7 +668,28 @@ pub fn decide_complete(
             mutations.push(event(&row.id, row.epoch, EventKind::Failed, commit, now_ms));
             Some(InvocationState::Failed)
         }
+        Next::Held => {
+            mutations.push(update(row, |set| {
+                set.state = InvocationState::Held;
+                set.failure = class.clone();
+            }));
+            mutations.extend(protect::open_hold(
+                row,
+                HoldReason::AcceptedFailure,
+                commit,
+                now_ms,
+            ));
+            mutations.push(event(&row.id, row.epoch, EventKind::Held, commit, now_ms));
+            None
+        }
     };
+    if next != Next::Held {
+        mutations.extend(protect::settle_outcome(
+            row,
+            attempt.started_at_ms,
+            &envelope.status,
+        )?);
+    }
     if let Some(state) = settled {
         match &ctx.dependents {
             Dependents::Loaded(dependents) => mutations.extend(advance_dependents(
@@ -629,7 +721,7 @@ pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), 
                     .is_some_and(|run| run.cancel_requested_at_ms.is_some());
             let now_ms = ctx.now_ms;
             Ok(if row.loss_policy == LossPolicy::RetrySafe && !cancelled {
-                let mutations = vec![
+                let mut mutations = vec![
                     update(row, |set| {
                         set.state = InvocationState::Ready;
                         set.not_before_ms = now_ms;
@@ -640,9 +732,18 @@ pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), 
                     }),
                     event(&row.id, row.epoch, EventKind::Recovered, None, now_ms),
                 ];
+                mutations.extend(protect::release_lost(row));
                 (Recovery::Ready, mutations)
             } else {
-                (Recovery::Held, hold(row, Some(attempt), cancelled, now_ms))
+                let reason = if cancelled {
+                    HoldReason::CancelledAfterAdmission
+                } else {
+                    HoldReason::PriorDispatchUnresolved
+                };
+                (
+                    Recovery::Held,
+                    hold(row, Some(attempt), cancelled, reason, now_ms),
+                )
             })
         }
         (InvocationState::Running, _) => corrupt("running invocation without a running attempt"),
@@ -654,6 +755,7 @@ fn hold(
     row: &InvocationRow,
     running: Option<&AttemptRow>,
     cancel: bool,
+    reason: HoldReason,
     now_ms: i64,
 ) -> Vec<Mutation> {
     let mut mutations = vec![update(row, |set| {
@@ -666,6 +768,7 @@ fn hold(
             set.ended_at_ms = Some(now_ms);
         })
     }));
+    mutations.extend(protect::open_hold(row, reason, None, now_ms));
     mutations.push(event(&row.id, row.epoch, EventKind::Held, None, now_ms));
     mutations
 }
@@ -700,15 +803,22 @@ pub fn decide_cancel(
         S::Running => match attempt {
             Some(attempt) if attempt.state == AttemptState::Running => (
                 Cancellation::HeldForRecovery,
-                hold(row, Some(attempt), true, now_ms),
+                hold(
+                    row,
+                    Some(attempt),
+                    true,
+                    HoldReason::CancelledAfterAdmission,
+                    now_ms,
+                ),
             ),
             _ => return corrupt("running invocation without a running attempt"),
         },
         // Dispatched before: a lost attempt may still be executing, and a
         // failed one ran. Neither is "never started", so the intent holds
         // the invocation and a scheduled retry is never armed.
-        S::Waiting | S::Ready | S::Deferred | S::RetryWait => {
-            (Cancellation::HeldForRecovery, hold(row, None, true, now_ms))
-        }
+        S::Waiting | S::Ready | S::Deferred | S::RetryWait => (
+            Cancellation::HeldForRecovery,
+            hold(row, None, true, HoldReason::CancelledAfterAdmission, now_ms),
+        ),
     })
 }

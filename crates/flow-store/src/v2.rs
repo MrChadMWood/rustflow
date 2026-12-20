@@ -157,7 +157,10 @@ pub struct SqliteTx<'a> {
 
 const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries_used, i.not_before_ms,
     i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs, i.output_contract, i.output_slots,
-    i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested";
+    i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once";
+const RESERVATION: &str = "run, task, epoch, kind, name, slice, generation, state";
+const ONCE: &str = "name, slice, run, task, epoch, state, repeat_authorised, admitted_at_ms";
+const HOLD: &str = "run, task, epoch, reason, commit_id, opened_at_ms, state";
 const ATTEMPT: &str = "id, run, task, epoch, worker_incarnation, deployment_incarnation, state,
     lease_until_ms, started_at_ms, ended_at_ms, commit_id, status, outcome, failure_class, report";
 const RUN: &str =
@@ -212,6 +215,51 @@ fn invocation(row: &Row<'_>) -> rusqlite::Result<InvocationRow> {
         retry: row.get(16)?,
         failure: row.get(17)?,
         cancel_requested: row.get(18)?,
+        writes: row.get(19)?,
+        once: row.get(20)?,
+    })
+}
+
+fn reservation(row: &Row<'_>) -> rusqlite::Result<ReservationRow> {
+    Ok(ReservationRow {
+        run: row.get(0)?,
+        task: row.get(1)?,
+        epoch: row.get(2)?,
+        scope: ScopeKey {
+            kind: word(row, 3, ScopeKind::parse)?,
+            name: row.get(4)?,
+            slice: row.get(5)?,
+        },
+        generation: row.get(6)?,
+        state: word(row, 7, ReservationState::parse)?,
+    })
+}
+
+fn once(row: &Row<'_>) -> rusqlite::Result<OnceRow> {
+    Ok(OnceRow {
+        scope: ScopeKey {
+            kind: ScopeKind::Asset,
+            name: row.get(0)?,
+            slice: row.get(1)?,
+        },
+        run: row.get(2)?,
+        task: row.get(3)?,
+        epoch: row.get(4)?,
+        state: word(row, 5, OnceState::parse)?,
+        repeat_authorised: row.get(6)?,
+        admitted_at_ms: row.get(7)?,
+    })
+}
+
+fn hold(row: &Row<'_>) -> rusqlite::Result<HoldRow> {
+    Ok(HoldRow {
+        run: row.get(0)?,
+        task: row.get(1)?,
+        epoch: row.get(2)?,
+        reason: word(row, 3, HoldReason::parse)?,
+        commit: row.get(4)?,
+        opened_at_ms: row.get(5)?,
+        state: word(row, 6, HoldState::parse)?,
     })
 }
 
@@ -533,6 +581,7 @@ impl Tx for SqliteTx<'_> {
                 .map_err(db)?,
             predecessors,
             invocation: candidate,
+            scopes: ScopeContext::default(),
         }))
     }
 
@@ -580,6 +629,150 @@ impl Tx for SqliteTx<'_> {
             },
             invocation,
         })
+    }
+
+    // One writer at a time: the write transaction is every scope lock.
+    fn load_scopes(&mut self, keys: &[ScopeKey], _wait: bool) -> StoreResult<ScopeContext> {
+        let mut context = ScopeContext::default();
+        let mut generation = self
+            .tx
+            .prepare("SELECT generation FROM scope_generation WHERE (kind, name) = (?1, ?2)")
+            .map_err(db)?;
+        let mut reservations = self
+            .tx
+            .prepare(&format!(
+                "SELECT {RESERVATION} FROM reservation
+                 WHERE kind = ?1 AND name = ?2 AND state IN ('reserved', 'held')
+                   AND (slice = ?3 OR slice = '' OR ?3 = '')
+                 ORDER BY slice, run, task, epoch"
+            ))
+            .map_err(db)?;
+        let mut admissions = self
+            .tx
+            .prepare(&format!(
+                "SELECT {ONCE} FROM once_admission
+                 WHERE name = ?1 AND (slice = ?2 OR slice = '' OR ?2 = '')
+                 ORDER BY slice LIMIT {SCOPE_PAGE}"
+            ))
+            .map_err(db)?;
+        for key in keys {
+            let kind = key.kind.as_str();
+            if context
+                .generations
+                .last()
+                .is_none_or(|(known, name, _)| (*known, name) != (key.kind, &key.name))
+            {
+                let current: Option<i64> = generation
+                    .query_row(params![kind, key.name], |row| row.get(0))
+                    .optional()
+                    .map_err(db)?;
+                context
+                    .generations
+                    .push((key.kind, key.name.clone(), current.unwrap_or(0)));
+            }
+            let rows: Vec<ReservationRow> = reservations
+                .query_map(params![kind, key.name, key.slice], reservation)
+                .and_then(Iterator::collect)
+                .map_err(db)?;
+            for row in rows {
+                if !context.reservations.contains(&row) {
+                    context.reservations.push(row);
+                }
+            }
+            if key.kind == ScopeKind::Asset {
+                let rows: Vec<OnceRow> = admissions
+                    .query_map(params![key.name, key.slice], once)
+                    .and_then(Iterator::collect)
+                    .map_err(db)?;
+                for row in rows {
+                    if !context.once.contains(&row) {
+                        context.once.push(row);
+                    }
+                }
+            }
+        }
+        Ok(context)
+    }
+
+    fn load_hold(&mut self, run: &str, task: &str, epoch: i64) -> StoreResult<Option<HoldDetail>> {
+        let found = self
+            .tx
+            .prepare(&format!(
+                "SELECT {HOLD} FROM hold WHERE (run, task, epoch) = (?1, ?2, ?3)"
+            ))
+            .and_then(|mut query| query.query_row(params![run, task, epoch], hold).optional())
+            .map_err(db)?;
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let reservations = self
+            .tx
+            .prepare(&format!(
+                "SELECT {RESERVATION} FROM reservation WHERE (run, task, epoch) = (?1, ?2, ?3)
+                 ORDER BY kind, name, slice"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![run, task, epoch], reservation)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        let resolutions = self
+            .tx
+            .prepare(
+                "SELECT run, task, epoch, action, actor, explanation, evidence, commit_id, scopes,
+                        digest, at_ms
+                 FROM resolution WHERE (run, task, epoch) = (?1, ?2, ?3) ORDER BY action",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map(params![run, task, epoch], |row| {
+                        Ok(ResolutionRow {
+                            run: row.get(0)?,
+                            task: row.get(1)?,
+                            epoch: row.get(2)?,
+                            action: word(row, 3, ResolutionAction::parse)?,
+                            actor: row.get(4)?,
+                            explanation: row.get(5)?,
+                            evidence: row.get(6)?,
+                            commit: row.get(7)?,
+                            scopes: row.get(8)?,
+                            digest: row.get(9)?,
+                            at_ms: row.get(10)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        Ok(Some(HoldDetail {
+            hold: found,
+            reservations,
+            resolutions,
+        }))
+    }
+
+    fn load_holds(
+        &mut self,
+        after: Option<&(String, String, i64)>,
+        limit: u32,
+    ) -> StoreResult<Vec<HoldRow>> {
+        self.deployment()?;
+        let (run, task, epoch) = match after {
+            Some((run, task, epoch)) => (Some(run), Some(task), Some(epoch)),
+            None => (None, None, None),
+        };
+        self.tx
+            .prepare(&format!(
+                "SELECT {HOLD} FROM hold
+                 WHERE state IN ('open') AND (?1 IS NULL OR (run, task, epoch) > (?1, ?2, ?3))
+                 ORDER BY run, task, epoch LIMIT ?4"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![run, task, epoch, limit], hold)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
     }
 
     fn load_run_page(
@@ -896,8 +1089,9 @@ impl SqliteTx<'_> {
                 "invocation",
                 "INSERT INTO invocation (run, revision, task, state, epoch, retries_used, not_before_ms,
                     deadline_at_ms, attempt_timeout_ms, definition, inputs, output_contract, output_slots,
-                    loss_policy, queue, trigger_rule, retry, failure, cancel_requested)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                    loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                    ?20, ?21)",
                 params![
                     row.id.run,
                     row.id.revision,
@@ -917,7 +1111,9 @@ impl SqliteTx<'_> {
                     row.trigger_rule.as_str(),
                     row.retry,
                     row.failure,
-                    row.cancel_requested
+                    row.cancel_requested,
+                    row.writes,
+                    row.once
                 ],
             ),
             Mutation::InsertEdge(row) => self.one(
@@ -1054,6 +1250,104 @@ impl SqliteTx<'_> {
                 .execute("DELETE FROM propagation WHERE (run, task) = (?1, ?2)", params![run, task])
                 .map(|_| ())
                 .map_err(db),
+            Mutation::PutScopeGeneration {
+                kind,
+                name,
+                generation,
+            } => self.one(
+                "scope generation",
+                "INSERT INTO scope_generation (kind, name, generation) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (kind, name) DO UPDATE SET generation = excluded.generation",
+                params![kind.as_str(), name, generation],
+            ),
+            Mutation::InsertReservation(row) => self.one(
+                "reservation",
+                "INSERT INTO reservation (run, task, epoch, kind, name, slice, generation, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.scope.kind.as_str(),
+                    row.scope.name,
+                    row.scope.slice,
+                    row.generation,
+                    row.state.as_str()
+                ],
+            ),
+            Mutation::SetReservations {
+                run,
+                task,
+                epoch,
+                state,
+            } => self
+                .tx
+                .execute(
+                    "UPDATE reservation SET state = ?4
+                     WHERE (run, task, epoch) = (?1, ?2, ?3) AND state IN ('reserved', 'held')",
+                    params![run, task, epoch, state.as_str()],
+                )
+                .map(|_| ())
+                .map_err(db),
+            Mutation::PutOnce(row) => self.one(
+                "once admission",
+                "INSERT INTO once_admission (name, slice, run, task, epoch, state, repeat_authorised,
+                    admitted_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (name, slice) DO UPDATE SET run = excluded.run, task = excluded.task,
+                    epoch = excluded.epoch, state = excluded.state,
+                    repeat_authorised = excluded.repeat_authorised,
+                    admitted_at_ms = excluded.admitted_at_ms",
+                params![
+                    row.scope.name,
+                    row.scope.slice,
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.state.as_str(),
+                    row.repeat_authorised,
+                    row.admitted_at_ms
+                ],
+            ),
+            Mutation::InsertHold(row) => self.one(
+                "hold",
+                "INSERT INTO hold (run, task, epoch, reason, commit_id, opened_at_ms, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.reason.as_str(),
+                    row.commit,
+                    row.opened_at_ms,
+                    row.state.as_str()
+                ],
+            ),
+            Mutation::CloseHold { run, task, epoch } => self.one(
+                "hold",
+                "UPDATE hold SET state = 'closed'
+                 WHERE (run, task, epoch) = (?1, ?2, ?3) AND state = 'open'",
+                params![run, task, epoch],
+            ),
+            Mutation::InsertResolution(row) => self.one(
+                "resolution",
+                "INSERT INTO resolution (run, task, epoch, action, actor, explanation, evidence,
+                    commit_id, scopes, digest, at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.action.as_str(),
+                    row.actor,
+                    row.explanation,
+                    row.evidence,
+                    row.commit,
+                    row.scopes,
+                    row.digest,
+                    row.at_ms
+                ],
+            ),
         }
     }
 }
