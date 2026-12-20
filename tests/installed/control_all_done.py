@@ -631,7 +631,9 @@ def check_preflight(journey, site_packages):
         ("join with data input", JOIN + ', inputs={"value": "b_parent"}', "TRIGGER_RULE_WITH_INPUTS"),
         ("join with retry", JOIN + ', retry={"delay_ms": 250}', "TRIGGER_RULE_WITH_RETRY"),
     ):
-        invalid = DAG.replace(JOIN, declaration).replace("def cleanup():", "def cleanup(value):")
+        invalid = DAG.replace(JOIN, declaration)
+        if code == "TRIGGER_RULE_WITH_INPUTS":
+            invalid = invalid.replace("def cleanup():", "def cleanup(value):")
         refuse(f"old-route {label} run", invalid, "run", source, *storage, error=code)
 
 
