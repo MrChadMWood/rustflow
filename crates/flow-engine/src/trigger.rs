@@ -1,0 +1,106 @@
+//! Trigger rules over durable predecessor states.
+//!
+//! The one evaluation function behind the ready projection, the claim guard,
+//! propagation and reconcile. It reads only predecessor states, so it is
+//! idempotent and its answer can be rebuilt at any time. Only terminal states
+//! decide; `held` and every other non-terminal state keep a dependant waiting.
+//! A cancelled predecessor counts with the failed ones: its dependants did
+//! not get what they asked for, and nothing was skipped by design.
+
+use flow_store_api::{InvocationState, TriggerRule};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// Not decidable yet.
+    Pending,
+    Ready,
+    /// Becomes `skipped`: user code does not run and nothing failed.
+    Skip,
+    /// Becomes `upstream_failed`: user code does not run.
+    UpstreamFailed,
+}
+
+pub fn evaluate(rule: TriggerRule, states: impl IntoIterator<Item = InvocationState>) -> Readiness {
+    use InvocationState as S;
+    let (mut total, mut succeeded, mut failed, mut skipped) = (0u32, 0u32, 0u32, 0u32);
+    for state in states {
+        total += 1;
+        match state {
+            S::Succeeded => succeeded += 1,
+            S::Failed | S::UpstreamFailed | S::Cancelled => failed += 1,
+            S::Skipped => skipped += 1,
+            S::Waiting | S::Ready | S::Running | S::Deferred | S::RetryWait | S::Held => {}
+        }
+    }
+    let pending = total - succeeded - failed - skipped > 0;
+    let pending_or = |decided| if pending { Readiness::Pending } else { decided };
+    if total == 0 {
+        return Readiness::Ready;
+    }
+    match rule {
+        TriggerRule::AllSuccess if failed > 0 => Readiness::UpstreamFailed,
+        TriggerRule::AllSuccess if skipped > 0 => Readiness::Skip,
+        TriggerRule::AllSuccess => pending_or(Readiness::Ready),
+        TriggerRule::AllDone => pending_or(Readiness::Ready),
+        TriggerRule::OneSuccess if succeeded > 0 => Readiness::Ready,
+        TriggerRule::OneSuccess if failed > 0 => pending_or(Readiness::UpstreamFailed),
+        TriggerRule::OneSuccess => pending_or(Readiness::Skip),
+        TriggerRule::NoneFailed if failed > 0 => Readiness::UpstreamFailed,
+        TriggerRule::NoneFailed => pending_or(Readiness::Ready),
+        TriggerRule::NoneFailedMinOneSuccess if failed > 0 => Readiness::UpstreamFailed,
+        TriggerRule::NoneFailedMinOneSuccess if succeeded > 0 => pending_or(Readiness::Ready),
+        TriggerRule::NoneFailedMinOneSuccess => pending_or(Readiness::Skip),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Readiness::{Pending, Ready, Skip, UpstreamFailed};
+    use super::*;
+    use InvocationState::{Cancelled, Failed, Held, Running, Skipped, Succeeded};
+    use TriggerRule::*;
+
+    #[test]
+    fn every_rule_over_decided_and_undecided_predecessors() {
+        // (states, [all_success, all_done, one_success, none_failed, none_failed_min_one_success])
+        let table: &[(&[InvocationState], [Readiness; 5])] = &[
+            (&[], [Ready; 5]),
+            (&[Succeeded, Succeeded], [Ready; 5]),
+            (&[Succeeded, Running], [Pending, Pending, Ready, Pending, Pending]),
+            (&[Succeeded, Held], [Pending, Pending, Ready, Pending, Pending]),
+            (
+                &[Succeeded, Failed],
+                [UpstreamFailed, Ready, Ready, UpstreamFailed, UpstreamFailed],
+            ),
+            (
+                &[Running, Failed],
+                [UpstreamFailed, Pending, Pending, UpstreamFailed, UpstreamFailed],
+            ),
+            (&[Succeeded, Skipped], [Skip, Ready, Ready, Ready, Ready]),
+            (&[Skipped, Skipped], [Skip, Ready, Skip, Ready, Skip]),
+            (&[Skipped, Running], [Skip, Pending, Pending, Pending, Pending]),
+            (
+                &[Failed, Skipped],
+                [UpstreamFailed, Ready, UpstreamFailed, UpstreamFailed, UpstreamFailed],
+            ),
+            (
+                &[Cancelled, Succeeded],
+                [UpstreamFailed, Ready, Ready, UpstreamFailed, UpstreamFailed],
+            ),
+            (
+                &[InvocationState::UpstreamFailed],
+                [UpstreamFailed, Ready, UpstreamFailed, UpstreamFailed, UpstreamFailed],
+            ),
+        ];
+        let rules = [AllSuccess, AllDone, OneSuccess, NoneFailed, NoneFailedMinOneSuccess];
+        for (states, expected) in table {
+            for (rule, expected) in rules.iter().zip(expected) {
+                assert_eq!(
+                    evaluate(*rule, states.iter().copied()),
+                    *expected,
+                    "{rule:?} over {states:?}"
+                );
+            }
+        }
+    }
+}

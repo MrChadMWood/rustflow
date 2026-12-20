@@ -1,5 +1,5 @@
 [workspace]
-members = ["xtask", "crates/flow-model", "crates/flow-core", "crates/flow-frontends", "crates/flow-inspect", "crates/flow-cli", "crates/flow-store", "crates/flow-store-postgres", "crates/flow-runtime"]
+members = ["xtask", "crates/flow-model", "crates/flow-core", "crates/flow-frontends", "crates/flow-inspect", "crates/flow-cli", "crates/flow-store", "crates/flow-store-api", "crates/flow-engine", "crates/flow-store-postgres", "crates/flow-runtime"]
 exclude = ["third_party/saphyr-parser"]
 resolver = "3"
 

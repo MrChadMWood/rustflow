@@ -1,0 +1,622 @@
+//! The single task lifecycle: submit, claim, renew, complete and settle,
+//! written once over the row interface of `flow-store-api`.
+//!
+//! Every command is one short transaction: load a context under the
+//! backend's locks, decide with the pure functions of [`decide`], apply the
+//! resulting mutations, commit. There is no SQL and no backend name here.
+//! See `ARCHITECTURE.md` in this crate.
+
+#[cfg(feature = "conformance")]
+pub mod conformance;
+pub mod decide;
+pub mod envelope;
+pub mod plan;
+pub mod retry;
+pub mod trigger;
+
+pub use decide::{Admission, Input, Refusal, Settlement, Verdict, Wait};
+pub use envelope::{BodyStarted, Envelope, Output, Status};
+pub use plan::{Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec};
+pub use retry::{Backoff, RetryOn, RetryPolicy};
+
+use decide::{ClaimDecision, CompleteDecision};
+use flow_model::native_task::{
+    Cancellation, Deployment, Fence, InvocationId, MAX_DISCOVERY_PAGE, MAX_LEASE_MS, Receipt,
+    Recovery, Rejection, RunCancellation, valid_key,
+};
+use flow_store_api::*;
+use std::fmt;
+
+#[derive(Debug)]
+pub enum Error {
+    /// A definite refusal. Nothing was written.
+    Rejected(Rejection),
+    /// The plan or run request is not admissible; each diagnostic has a stable code.
+    Invalid(Vec<Diagnostic>),
+    /// The commit's fate is unknown. Resolve by identity (`lookup` for a
+    /// completion, a repeated idempotent call otherwise); never assume rollback.
+    CommitUnknown,
+    Store(StoreError),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected(reason) => write!(f, "command rejected: {reason:?}"),
+            Self::Invalid(found) => {
+                write!(f, "plan refused:")?;
+                found.iter().try_for_each(|d| write!(f, " [{}] {}", d.code, d.message))
+            }
+            Self::CommitUnknown => f.write_str("commit outcome unknown; resolve by lookup"),
+            Self::Store(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<Rejection> for Error {
+    fn from(value: Rejection) -> Self {
+        Self::Rejected(value)
+    }
+}
+
+impl From<StoreError> for Error {
+    fn from(value: StoreError) -> Self {
+        Self::Store(value)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn require(ok: bool) -> Result<()> {
+    if ok { Ok(()) } else { Err(Rejection::Invalid.into()) }
+}
+
+fn committed<T: Tx>(tx: T) -> Result<()> {
+    match tx.commit()? {
+        CommitOutcome::Committed => Ok(()),
+        CommitOutcome::Unknown => Err(Error::CommitUnknown),
+    }
+}
+
+/// Which work a claim may take.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selector {
+    /// Queues served. Empty serves every queue.
+    pub queues: Vec<String>,
+    /// Claim exactly this invocation or nothing.
+    pub only: Option<InvocationId>,
+}
+
+impl Selector {
+    pub fn only(id: &InvocationId) -> Self {
+        Self {
+            queues: Vec::new(),
+            only: Some(id.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submitted {
+    pub run: String,
+    pub revision: String,
+    /// The run already existed, sealed, with identical content.
+    pub replayed: bool,
+}
+
+/// Why an invocation is or is not running, from the guards that decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explanation {
+    pub invocation: InvocationRow,
+    /// Each guard's answer for the asking worker, in guard order.
+    pub guards: Vec<(&'static str, Verdict)>,
+    pub predecessors: Vec<(String, InvocationState)>,
+}
+
+impl Explanation {
+    /// The verdict a claim by this worker would act on now.
+    pub fn verdict(&self) -> &Verdict {
+        self.guards
+            .iter()
+            .map(|(_, verdict)| verdict)
+            .find(|verdict| **verdict != Verdict::Admit)
+            .unwrap_or(&Verdict::Admit)
+    }
+}
+
+/// A handle on one deployment. It pins the incarnation it opened, so a
+/// handle that outlives a deactivation or a new incarnation writes nothing.
+pub struct Engine<S> {
+    store: S,
+    deployment: Deployment,
+    limits: Limits,
+}
+
+impl<S: Store> Engine<S> {
+    /// Refuses any store that does not carry the v2 format marker.
+    pub fn open(store: S) -> Result<Self> {
+        Self::open_with(store, Limits::default())
+    }
+
+    pub fn open_with(mut store: S, limits: Limits) -> Result<Self> {
+        let (row, _) = store.begin(Intent::Read)?.load_deployment()?;
+        if !valid_key(&row.namespace) || !valid_key(&row.incarnation) {
+            return Err(StoreError::Corrupt("deployment identity".into()).into());
+        }
+        Ok(Self {
+            store,
+            deployment: Deployment {
+                namespace: row.namespace,
+                incarnation: row.incarnation,
+            },
+            limits,
+        })
+    }
+
+    pub fn deployment(&self) -> &Deployment {
+        &self.deployment
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    pub fn store_mut(&mut self) -> &mut S {
+        &mut self.store
+    }
+
+    /// The backend clock every decision of this deployment uses.
+    pub fn now_ms(&mut self) -> Result<i64> {
+        Ok(self.store.begin(Intent::Read)?.load_deployment()?.1)
+    }
+
+    fn active(pinned: &Deployment, row: &DeploymentRow) -> Result<()> {
+        if row.active && row.namespace == pinned.namespace && row.incarnation == pinned.incarnation {
+            Ok(())
+        } else {
+            Err(Rejection::Inactive.into())
+        }
+    }
+
+    /// A fresh worker incarnation. Never reused, even for the same logical worker.
+    pub fn register_worker(&mut self, logical_id: &str, host: &str) -> Result<String> {
+        require(valid_key(logical_id) && valid_key(host))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let incarnation = tx.fresh_id()?;
+        tx.apply(vec![Mutation::InsertWorker(WorkerRow {
+            incarnation: incarnation.clone(),
+            deployment_incarnation: row.incarnation,
+            logical_id: logical_id.to_owned(),
+            host: host.to_owned(),
+            registered_at_ms: now_ms,
+        })])?;
+        committed(tx)?;
+        Ok(incarnation)
+    }
+
+    /// Admit a run of a plan revision. Idempotent by run key and content: the
+    /// same key with the same plan and request replays, anything else
+    /// conflicts. Large plans are written in bounded pages; the run is
+    /// claimable only once its last page has committed, and a repeated call
+    /// continues an interrupted submission.
+    pub fn submit(&mut self, plan: &PlanSpec, request: &RunRequest) -> Result<Submitted> {
+        let diagnostics = plan::validate(plan, request, &self.limits);
+        if !diagnostics.is_empty() {
+            return Err(Error::Invalid(diagnostics));
+        }
+        let revision = plan.revision();
+        let mut run = request.run.clone();
+        let mut wrote = false;
+        loop {
+            let mut tx = self.store.begin(Intent::Write)?;
+            let name = match &run {
+                Some(name) => name.clone(),
+                None => format!("run-{}", tx.fresh_id()?),
+            };
+            let ctx = tx.load_submit_context(&name)?;
+            Self::active(&self.deployment, &ctx.deployment)?;
+            let run_deadline = request.deadline_at_ms;
+            let mut mutations = Vec::new();
+            match &ctx.run {
+                Some(row) => {
+                    if row.revision != revision
+                        || row.parameters != request.parameters
+                        || row.deadline_at_ms != run_deadline
+                        || row.max_running != request.max_running.map(i64::from)
+                        || row.cancel_requested_at_ms.is_some()
+                    {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    if row.sealed {
+                        return Ok(Submitted {
+                            run: name,
+                            revision,
+                            replayed: !wrote,
+                        });
+                    }
+                }
+                None => {
+                    mutations.push(Mutation::InsertPlan {
+                        revision: revision.clone(),
+                        document: plan.document(),
+                    });
+                    mutations.push(Mutation::InsertRun(RunRow {
+                        run: name.clone(),
+                        revision: revision.clone(),
+                        parameters: request.parameters.clone(),
+                        created_at_ms: ctx.now_ms,
+                        deadline_at_ms: run_deadline,
+                        max_running: request.max_running.map(i64::from),
+                        tasks: plan.tasks.len() as i64,
+                        sealed: false,
+                        cancel_requested_at_ms: None,
+                    }));
+                }
+            }
+            let start = usize::try_from(ctx.submitted).unwrap_or(usize::MAX);
+            if start > plan.tasks.len() {
+                return Err(StoreError::Corrupt("run holds more invocations than its plan".into()).into());
+            }
+            let end = plan.tasks.len().min(start + self.limits.submit_page);
+            for task in &plan.tasks[start..end] {
+                let (output_slots, output_contract) = plan::output_contract(&task.outputs);
+                let deadline_at_ms = match (task.deadline_at_ms, run_deadline) {
+                    (Some(task), Some(run)) => Some(task.min(run)),
+                    (task, run) => task.or(run),
+                };
+                let retry = task
+                    .retry
+                    .as_ref()
+                    .map(|policy| serde_json::to_string(policy).expect("retry policy serializes"));
+                mutations.push(Mutation::InsertInvocation(InvocationRow {
+                    id: InvocationId {
+                        run: name.clone(),
+                        revision: revision.clone(),
+                        task: task.task.clone(),
+                    },
+                    // Nothing can complete before the run seals, so only a
+                    // task without predecessors starts out ready.
+                    state: if task.after.is_empty() {
+                        InvocationState::Ready
+                    } else {
+                        InvocationState::Waiting
+                    },
+                    epoch: 0,
+                    retries_used: 0,
+                    not_before_ms: ctx.now_ms,
+                    deadline_at_ms,
+                    attempt_timeout_ms: task.attempt_timeout_ms,
+                    definition: task.definition.clone(),
+                    inputs: task.inputs.clone(),
+                    output_contract,
+                    output_slots,
+                    loss_policy: task.loss_policy,
+                    queue: task.queue.clone(),
+                    trigger_rule: task.trigger_rule,
+                    retry,
+                    failure: None,
+                    cancel_requested: false,
+                }));
+                mutations.extend(task.after.iter().map(|edge| {
+                    Mutation::InsertEdge(EdgeRow {
+                        run: name.clone(),
+                        task: task.task.clone(),
+                        predecessor: edge.predecessor.clone(),
+                        kind: edge.kind,
+                        slot: edge.slot.clone(),
+                        parameter: edge.parameter.clone(),
+                        optional: edge.optional,
+                    })
+                }));
+            }
+            if end == plan.tasks.len() {
+                mutations.push(Mutation::SealRun { run: name.clone() });
+            }
+            tx.apply(mutations)?;
+            committed(tx)?;
+            wrote = true;
+            run = Some(name);
+        }
+    }
+
+    /// Admit one invocation to this worker, or nothing. The claim commits
+    /// before any dispatch. Settlements decided on the way (a passed
+    /// deadline, a trigger rule that can no longer be met) commit too.
+    pub fn claim(&mut self, worker: &str, selector: &Selector, lease_ms: u32) -> Result<Option<Admission>> {
+        require(
+            valid_key(worker)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms)
+                && selector.only.as_ref().is_none_or(InvocationId::is_valid)
+                && selector.queues.iter().all(|queue| valid_key(queue)),
+        )?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let mut selector = ClaimSelector {
+            worker_incarnation: worker.to_owned(),
+            queues: selector.queues.clone(),
+            only: selector.only.clone(),
+            after: None,
+        };
+        let mut wrote = false;
+        for _ in 0..self.limits.claim_scan {
+            let Some(ctx) = tx.load_claim_context(&selector)? else {
+                break;
+            };
+            Self::active(&self.deployment, &ctx.deployment)?;
+            match decide::decide_claim(&ctx, lease_ms)? {
+                ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
+                ClaimDecision::Admit(admission, mutations) => {
+                    tx.apply(mutations)?;
+                    committed(tx)?;
+                    return Ok(Some(*admission));
+                }
+                ClaimDecision::Settle(mutations) => {
+                    tx.apply(mutations)?;
+                    wrote = true;
+                }
+                // Candidates come in eligibility order: nothing later is due either.
+                ClaimDecision::Wait(Wait::NotBefore(_)) => break,
+                ClaimDecision::Wait(_) => {}
+            }
+            if selector.only.is_some() {
+                break;
+            }
+            selector.after = Some(ClaimCursor {
+                not_before_ms: ctx.invocation.not_before_ms,
+                run: ctx.invocation.id.run,
+                task: ctx.invocation.id.task,
+            });
+        }
+        if wrote {
+            committed(tx)?;
+        }
+        Ok(None)
+    }
+
+    /// Extend the lease of the current fence. Returns the new lease end.
+    pub fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64> {
+        require(envelope::valid_fence(fence) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let ctx = tx.load_completion_context(fence, None, 0)?;
+        Self::active(&self.deployment, &ctx.deployment)?;
+        let (lease_until_ms, mutations) = decide::decide_renew(&ctx, &self.deployment, fence, lease_ms)?;
+        tx.apply(mutations)?;
+        committed(tx)?;
+        Ok(lease_until_ms)
+    }
+
+    /// Accept an outcome envelope under its fence, in one transaction, or
+    /// replay the receipt of the identical commit. On [`Error::CommitUnknown`]
+    /// call [`Engine::lookup`] with the commit id until it is decided.
+    pub fn complete(&mut self, envelope: &Envelope) -> Result<Receipt> {
+        require(envelope.is_well_formed(&self.limits))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let ctx = tx.load_completion_context(&envelope.fence, Some(&envelope.commit), self.limits.fanout)?;
+        Self::active(&self.deployment, &ctx.deployment)?;
+        match decide::decide_complete(&ctx, &self.deployment, envelope)? {
+            CompleteDecision::Replay(receipt) => Ok(receipt),
+            CompleteDecision::Accept(receipt, mutations) => {
+                tx.apply(mutations)?;
+                committed(tx)?;
+                Ok(receipt)
+            }
+        }
+    }
+
+    /// The receipt of a commit id, if that completion was accepted.
+    pub fn lookup(&mut self, commit: &str) -> Result<Option<Receipt>> {
+        require(valid_key(commit))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let attempt = tx.load_attempt_by_commit(commit)?;
+        Ok(attempt
+            .map(|attempt| decide::receipt(&attempt, &self.deployment.namespace))
+            .transpose()?)
+    }
+
+    /// Inline output values of an accepted success, ordered by slot.
+    pub fn outputs(&mut self, commit: &str) -> Result<Vec<OutputRow>> {
+        require(valid_key(commit))?;
+        Ok(self.store.begin(Intent::Read)?.load_outputs(commit)?)
+    }
+
+    /// Invocations whose running attempt's lease has ended, oldest first.
+    /// A hint: `recover_expired` revalidates under lock.
+    pub fn expired(&mut self, limit: u32) -> Result<Vec<InvocationId>> {
+        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let (_, now_ms) = tx.load_deployment()?;
+        let expiring = tx.load_expiring(limit)?;
+        Ok(expiring
+            .into_iter()
+            .take_while(|(_, lease_until_ms)| *lease_until_ms <= now_ms)
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    /// Settle an attempt whose lease ended: `Ready` under `RetrySafe`,
+    /// otherwise `Held`. An unexpired or absent claim is `NotExpired`.
+    pub fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery> {
+        require(id.is_valid())?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let ctx = tx.load_settle_context(id)?;
+        Self::active(&self.deployment, &ctx.deployment)?;
+        let (recovery, mutations) = decide::decide_recover(&ctx)?;
+        if !mutations.is_empty() {
+            tx.apply(mutations)?;
+            committed(tx)?;
+        }
+        Ok(recovery)
+    }
+
+    /// Record a cancellation intent for one invocation.
+    pub fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation> {
+        require(id.is_valid())?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let ctx = tx.load_settle_context(id)?;
+        Self::active(&self.deployment, &ctx.deployment)?;
+        let Some(row) = &ctx.invocation else {
+            return Ok(Cancellation::NotFound);
+        };
+        let (outcome, mutations) = decide::decide_cancel(row, ctx.attempt.as_ref(), ctx.now_ms)?;
+        if !mutations.is_empty() {
+            tx.apply(mutations)?;
+            committed(tx)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Record a run-wide cancellation intent and settle every invocation, in
+    /// bounded transactions. The intent commits first, so no further claim
+    /// of the run is admitted even if this call is interrupted; repeating it
+    /// finishes the sweep and reports the same per-task results.
+    pub fn cancel_run(&mut self, run: &str) -> Result<RunCancellation> {
+        require(valid_key(run))?;
+        let mut cancellation = RunCancellation {
+            tasks: Default::default(),
+        };
+        let mut after: Option<String> = None;
+        loop {
+            let mut tx = self.store.begin(Intent::Write)?;
+            let page = tx.load_run_page(run, after.as_deref(), self.limits.cancel_page)?;
+            Self::active(&self.deployment, &page.deployment)?;
+            let Some(row) = &page.run else {
+                return Ok(cancellation);
+            };
+            let mut mutations = Vec::new();
+            if row.cancel_requested_at_ms.is_none() {
+                mutations.push(Mutation::RequestRunCancel {
+                    run: run.to_owned(),
+                    at_ms: page.now_ms,
+                });
+            }
+            for (invocation, attempt) in &page.tasks {
+                let (outcome, settle) = decide::decide_cancel(invocation, attempt.as_ref(), page.now_ms)?;
+                mutations.extend(settle);
+                cancellation.tasks.insert(invocation.id.task.clone(), outcome);
+            }
+            if !mutations.is_empty() {
+                tx.apply(mutations)?;
+                committed(tx)?;
+            }
+            match page.tasks.last() {
+                Some((last, _)) if page.tasks.len() == self.limits.cancel_page as usize => {
+                    after = Some(last.id.task.clone());
+                }
+                _ => return Ok(cancellation),
+            }
+        }
+    }
+
+    /// One bounded control step: evaluate the dependants named by up to
+    /// `steps` propagation pages. Returns whether propagation rows may remain.
+    pub fn propagate(&mut self, steps: u32) -> Result<bool> {
+        for _ in 0..steps {
+            let mut tx = self.store.begin(Intent::Write)?;
+            let (deployment, now_ms) = tx.load_deployment()?;
+            Self::active(&self.deployment, &deployment)?;
+            let Some(page) = tx.load_propagation(self.limits.propagation_batch)? else {
+                return Ok(false);
+            };
+            let mut mutations = decide::advance_dependents(&page.dependents, None, now_ms);
+            mutations.push(match page.next {
+                Some(after) => Mutation::PutPropagation(PropagationRow {
+                    after: Some(after),
+                    ..page.row
+                }),
+                None => Mutation::DeletePropagation {
+                    run: page.row.run,
+                    task: page.row.task,
+                },
+            });
+            tx.apply(mutations)?;
+            committed(tx)?;
+        }
+        Ok(true)
+    }
+
+    /// One page of the reconcile sweep: re-evaluate waiting invocations from
+    /// the authoritative predecessor states, repairing any lost readiness
+    /// update. Pass the returned position to continue; `None` ends the sweep.
+    pub fn reconcile(&mut self, after: Option<&InvocationId>) -> Result<Option<InvocationId>> {
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (deployment, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &deployment)?;
+        let page = tx.load_waiting(after, self.limits.propagation_batch)?;
+        let mutations = decide::advance_dependents(&page.dependents, None, now_ms);
+        if !mutations.is_empty() {
+            tx.apply(mutations)?;
+            committed(tx)?;
+        }
+        Ok(page.next)
+    }
+
+    /// Why `id` is or is not running, for `worker`, using the claim guards
+    /// themselves in a read-only transaction.
+    pub fn explain(&mut self, id: &InvocationId, worker: &str) -> Result<Option<Explanation>> {
+        require(id.is_valid())?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let ctx = tx.load_claim_context(&ClaimSelector {
+            worker_incarnation: worker.to_owned(),
+            queues: Vec::new(),
+            only: Some(id.clone()),
+            after: None,
+        })?;
+        Ok(ctx.map(|ctx| Explanation {
+            guards: decide::verdicts(&ctx),
+            predecessors: ctx
+                .predecessors
+                .iter()
+                .map(|predecessor| (predecessor.edge.predecessor.clone(), predecessor.state))
+                .collect(),
+            invocation: ctx.invocation,
+        }))
+    }
+
+    /// The oldest rows of the event outbox.
+    pub fn events(&mut self, limit: u32) -> Result<Vec<EventRow>> {
+        Ok(self.store.begin(Intent::Read)?.load_events(limit)?)
+    }
+
+    /// Stop every write through any handle of this deployment.
+    pub fn deactivate(&mut self) -> Result<()> {
+        self.set_deployment(false)
+    }
+
+    /// Activate an inactive deployment under a fresh incarnation. Every
+    /// fence and worker registration of an earlier incarnation is stale
+    /// afterwards, and this handle pins the new incarnation.
+    pub fn activate(&mut self) -> Result<()> {
+        self.set_deployment(true)
+    }
+
+    fn set_deployment(&mut self, activate: bool) -> Result<()> {
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        // Deactivation needs the pinned, active incarnation; activation an inactive one.
+        require(row.namespace == self.deployment.namespace && row.active != activate)?;
+        let incarnation = if activate {
+            tx.fresh_id()?
+        } else {
+            Self::active(&self.deployment, &row)?;
+            row.incarnation.clone()
+        };
+        let mut mutations = vec![Mutation::SetDeployment {
+            expect_incarnation: row.incarnation,
+            incarnation: incarnation.clone(),
+            active: activate,
+        }];
+        if activate {
+            mutations.push(Mutation::InsertIncarnation {
+                incarnation: incarnation.clone(),
+                at_ms: now_ms,
+            });
+        }
+        tx.apply(mutations)?;
+        committed(tx)?;
+        self.deployment.incarnation = incarnation;
+        Ok(())
+    }
+}

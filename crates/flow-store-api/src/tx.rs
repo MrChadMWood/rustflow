@@ -1,0 +1,362 @@
+//! The transactional row interface every backend implements.
+//!
+//! A command is `begin` -> one or two `load_*` calls -> a pure decision in
+//! `flow-engine` -> one `apply` -> `commit`. Backends never decide; they
+//! lock, load and write exactly what they are told. See `ARCHITECTURE.md` in
+//! this crate for the lock order and isolation rules that are part of this
+//! contract.
+
+use crate::rows::*;
+use flow_model::native_task::{Fence, InvocationId, OutcomeStatus};
+use std::fmt;
+
+#[derive(Debug)]
+pub enum StoreError {
+    /// The database is not a v2 deployment. `found` names what is there.
+    Format { found: String },
+    /// A stored value violates the schema's own vocabulary or shape.
+    Corrupt(String),
+    /// A mutation's expectation did not hold or a key already exists. The
+    /// engine only issues mutations it derived from rows loaded under lock,
+    /// so this means a broken lock order or a defect, never ordinary contention.
+    Conflict(String),
+    /// Lock timeout, deadlock or serialization failure. Nothing was written;
+    /// the whole command may be run again from `begin`.
+    Transient(String),
+    Backend(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Format { found } => write!(
+                f,
+                "unsupported store format: found {found}, this build reads only execution format {}",
+                crate::schema::FORMAT
+            ),
+            Self::Corrupt(what) => write!(f, "stored execution state is invalid: {what}"),
+            Self::Conflict(what) => write!(f, "store mutation precondition failed: {what}"),
+            Self::Transient(what) => write!(f, "store busy, command may be retried: {what}"),
+            Self::Backend(_) => f.write_str("store backend operation failed"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Backend(source) => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+pub type StoreResult<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intent {
+    /// Loads only. `apply` is a contract violation and `commit` only ends the snapshot.
+    Read,
+    /// SQLite: `BEGIN IMMEDIATE`. PostgreSQL: READ COMMITTED with row locks.
+    Write,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitOutcome {
+    Committed,
+    /// The backend cannot tell whether the commit took effect (for example a
+    /// connection lost during COMMIT). The caller resolves by identity, with
+    /// `load_attempt_by_commit`; it must never assume a rollback.
+    Unknown,
+}
+
+pub trait Store {
+    type Tx<'a>: Tx
+    where
+        Self: 'a;
+
+    /// Dropping the transaction without `commit` rolls it back.
+    fn begin(&mut self, intent: Intent) -> StoreResult<Self::Tx<'_>>;
+}
+
+/// Position in claim order: `(not_before_ms, run, task)` ascending.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClaimCursor {
+    pub not_before_ms: i64,
+    pub run: String,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimSelector {
+    pub worker_incarnation: String,
+    /// Queues this worker serves. Empty means every queue.
+    pub queues: Vec<String>,
+    /// Load exactly this invocation, whatever its state (targeted claim, explain).
+    pub only: Option<InvocationId>,
+    /// Resume discovery strictly after this position.
+    pub after: Option<ClaimCursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Predecessor {
+    pub edge: EdgeRow,
+    pub state: InvocationState,
+    pub acceptance: Option<AcceptanceRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimContext {
+    pub now_ms: i64,
+    pub deployment: DeploymentRow,
+    /// The selector's worker, when registered at all.
+    pub worker: Option<WorkerRow>,
+    pub run: RunRow,
+    pub invocation: InvocationRow,
+    /// Every edge of the invocation, ordered by predecessor task.
+    pub predecessors: Vec<Predecessor>,
+    /// Invocations of the run currently `running`.
+    pub run_running: i64,
+}
+
+/// A waiting invocation with the states its trigger rule reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependent {
+    pub invocation: InvocationRow,
+    /// `(predecessor task, state)`, ordered by task.
+    pub predecessors: Vec<(String, InvocationState)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dependents {
+    /// Every `waiting` direct successor, ordered by task.
+    Loaded(Vec<Dependent>),
+    /// More direct successors than the requested bound; none were loaded or locked.
+    Deferred,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionContext {
+    pub now_ms: i64,
+    pub deployment: DeploymentRow,
+    pub run: Option<RunRow>,
+    pub invocation: Option<InvocationRow>,
+    /// The attempt named by the fence's attempt id, whatever its state.
+    pub attempt: Option<AttemptRow>,
+    /// The attempt already ended by the requested commit id, if any.
+    pub prior: Option<AttemptRow>,
+    pub dependents: Dependents,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettleContext {
+    pub now_ms: i64,
+    pub deployment: DeploymentRow,
+    pub run: Option<RunRow>,
+    pub invocation: Option<InvocationRow>,
+    /// The attempt at the invocation's current epoch, if it was ever dispatched.
+    pub attempt: Option<AttemptRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmitContext {
+    pub now_ms: i64,
+    pub deployment: DeploymentRow,
+    pub run: Option<RunRow>,
+    /// Invocations of the run already stored.
+    pub submitted: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPage {
+    pub now_ms: i64,
+    pub deployment: DeploymentRow,
+    pub run: Option<RunRow>,
+    /// Invocations in task order with the attempt at their current epoch.
+    pub tasks: Vec<(InvocationRow, Option<AttemptRow>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropagationPage {
+    pub row: PropagationRow,
+    /// The `waiting` ones among the examined successors.
+    pub dependents: Vec<Dependent>,
+    /// Last examined successor when more remain; `None` when the row is drained.
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingPage {
+    pub dependents: Vec<Dependent>,
+    pub next: Option<InvocationId>,
+}
+
+/// New values of every mutable invocation column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvocationUpdate {
+    pub state: InvocationState,
+    pub epoch: i64,
+    pub retries_used: i64,
+    pub not_before_ms: i64,
+    pub failure: Option<String>,
+    pub cancel_requested: bool,
+}
+
+impl InvocationUpdate {
+    /// Start from the row's current values.
+    pub fn of(row: &InvocationRow) -> Self {
+        Self {
+            state: row.state,
+            epoch: row.epoch,
+            retries_used: row.retries_used,
+            not_before_ms: row.not_before_ms,
+            failure: row.failure.clone(),
+            cancel_requested: row.cancel_requested,
+        }
+    }
+}
+
+/// New values of every mutable attempt column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptUpdate {
+    pub state: AttemptState,
+    pub lease_until_ms: i64,
+    pub ended_at_ms: Option<i64>,
+    pub commit: Option<String>,
+    pub status: Option<OutcomeStatus>,
+    pub outcome: Option<String>,
+    pub failure_class: Option<String>,
+    pub report: Vec<u8>,
+}
+
+impl AttemptUpdate {
+    pub fn of(row: &AttemptRow) -> Self {
+        Self {
+            state: row.state,
+            lease_until_ms: row.lease_until_ms,
+            ended_at_ms: row.ended_at_ms,
+            commit: row.commit.clone(),
+            status: row.status,
+            outcome: row.outcome.clone(),
+            failure_class: row.failure_class.clone(),
+            report: row.report.clone(),
+        }
+    }
+}
+
+/// A typed write. Inserts fail with [`StoreError::Conflict`] on an existing
+/// key unless stated otherwise; updates fail with it unless exactly one row
+/// matches the stated expectation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mutation {
+    /// Expects the stored incarnation; replaces incarnation and active flag.
+    SetDeployment {
+        expect_incarnation: String,
+        incarnation: String,
+        active: bool,
+    },
+    /// Appends to the incarnation history.
+    InsertIncarnation { incarnation: String, at_ms: i64 },
+    /// No effect when the revision already holds the identical document.
+    InsertPlan { revision: String, document: Vec<u8> },
+    InsertRun(RunRow),
+    /// Expects the run unsealed.
+    SealRun { run: String },
+    /// Expects no cancellation intent yet.
+    RequestRunCancel { run: String, at_ms: i64 },
+    InsertInvocation(InvocationRow),
+    InsertEdge(EdgeRow),
+    InsertWorker(WorkerRow),
+    UpdateInvocation {
+        id: InvocationId,
+        expect_state: InvocationState,
+        expect_epoch: i64,
+        set: InvocationUpdate,
+    },
+    InsertAttempt(AttemptRow),
+    UpdateAttempt {
+        attempt: String,
+        expect_state: AttemptState,
+        set: AttemptUpdate,
+    },
+    InsertAcceptance(AcceptanceRow),
+    InsertOutput(OutputRow),
+    InsertEvent(EventRow),
+    /// Insert, or replace the cursor of, the propagation row of `(run, task)`.
+    PutPropagation(PropagationRow),
+    /// No effect when absent.
+    DeletePropagation { run: String, task: String },
+}
+
+/// One transaction. Loads observe this transaction's own applied mutations.
+///
+/// Every `load_*` that returns a `DeploymentRow` first takes the deployment
+/// lock (lock 1) and fails with [`StoreError::Format`] unless the store
+/// carries the v2 marker. Loads return rows as stored; they never filter on
+/// lifecycle rules beyond what their documentation states.
+pub trait Tx {
+    /// The deployment row and the backend clock in Unix milliseconds. The
+    /// clock is constant within a transaction and is the only use a backend
+    /// makes of time: no load filters on it.
+    fn load_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)>;
+
+    /// A new identifier, unique in the deployment: 32 lowercase hex digits.
+    fn fresh_id(&mut self) -> StoreResult<String>;
+
+    /// Locks the run row exclusively when it exists.
+    fn load_submit_context(&mut self, run: &str) -> StoreResult<SubmitContext>;
+
+    /// With `selector.only`: that invocation, in any state, or `None` when it
+    /// does not exist. Otherwise the first invocation in claim order after
+    /// `selector.after` that is claimable (`ready` or `retry_wait`), is in a
+    /// served queue and belongs to a sealed run; PostgreSQL may skip
+    /// candidates locked by another transaction. The backend does not compare
+    /// `not_before_ms` with its clock: the engine stops at the first
+    /// candidate that is not yet due. Under `Intent::Write` the run, worker
+    /// and invocation are locked.
+    fn load_claim_context(&mut self, selector: &ClaimSelector) -> StoreResult<Option<ClaimContext>>;
+
+    /// Locks the fence's invocation and attempt, then, when `commit` is given,
+    /// the `waiting` direct successors, provided there are at most `fanout`
+    /// direct successors in any state. Predecessor states of those successors
+    /// are read only after their locks are held. Without `commit` (renewal)
+    /// `prior` is `None` and `dependents` is `Loaded(vec![])`.
+    fn load_completion_context(
+        &mut self,
+        fence: &Fence,
+        commit: Option<&str>,
+        fanout: u32,
+    ) -> StoreResult<CompletionContext>;
+
+    fn load_settle_context(&mut self, id: &InvocationId) -> StoreResult<SettleContext>;
+
+    /// Up to `limit` invocations of the run with task greater than `after`.
+    /// Locks the run row exclusively.
+    fn load_run_page(&mut self, run: &str, after: Option<&str>, limit: u32) -> StoreResult<RunPage>;
+
+    /// One propagation row (the smallest `(run, task)`; PostgreSQL may skip
+    /// locked rows) and up to `limit` successors of its task after its cursor.
+    fn load_propagation(&mut self, limit: u32) -> StoreResult<Option<PropagationPage>>;
+
+    /// Up to `limit` `waiting` invocations of sealed runs after `after`, in
+    /// `(run, task)` order.
+    fn load_waiting(&mut self, after: Option<&InvocationId>, limit: u32) -> StoreResult<WaitingPage>;
+
+    fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>>;
+
+    fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>>;
+
+    /// Up to `limit` invocations with a `running` attempt and that attempt's
+    /// lease end, earliest lease first, whether or not the lease has ended.
+    /// Discovery only: the engine compares with the clock and recovery
+    /// revalidates under lock.
+    fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>>;
+
+    /// Oldest `limit` rows of the event outbox, in insertion order.
+    fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>>;
+
+    /// Applies in order. Any failure poisons the transaction: drop it.
+    fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;
+
+    fn commit(self) -> StoreResult<CommitOutcome>;
+}
