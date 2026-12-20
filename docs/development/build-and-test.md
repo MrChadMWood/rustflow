@@ -143,7 +143,14 @@ recomputed profile identity; every work and space limit is unchanged. A
 checked-in store fixture is bound to its candidate identity and stored profile
 record, so its lifetime cannot be raised (an injected payload is refused as
 `CORRUPT_STORE`); such tests give each independent observation its own fresh
-reader lease instead of aging one reader. Deadline
+reader lease instead of aging one reader. A fixture workspace that a shipped
+`flow-local` also opens (the installed mapped sensor and condition journeys and
+the exported native origin fixture) cannot be re-identified, because the binary
+refuses any profile identity but its embedded candidate with
+`PROFILE_CONFLICT`. Such a fixture keeps the candidate identity and raises only
+`reader_lifetime_ms` on its in-process profile values; the owner
+`invocation_deadline_ms` is persisted in the owner record, so it stays the
+candidate's own value. Deadline
 oracles inside those fixtures back-date the reader opening anchor or advance
 the active operation's clock sample, so they stay deterministic under load. Do
 not reach a fixture deadline by sleeping, and do not raise a lifetime to hide a

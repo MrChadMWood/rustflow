@@ -37,6 +37,19 @@ pub(crate) fn fixture_profile_bytes(candidate: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&document).unwrap()
 }
 
+/// Raise only the reader wall-clock lifetime on an in-process profile value
+/// and keep its candidate identity. Only for a fixture whose workspace a
+/// shipped binary also opens: that binary binds its embedded candidate
+/// `profile_id`, so the workspace cannot be re-identified, while the long
+/// native fixture still needs a load-independent reader lifetime. The owner
+/// `invocation_deadline_ms` stays genuine because the workspace persists it in
+/// its owner record, which the binary verifies against its own profile. This is
+/// not an admitted profile; the binary applies its genuine lifetimes to its own
+/// commands.
+pub(crate) fn raise_reader_lifetime_in_process(profile: &mut OperationalProfile) {
+    profile.payload["limits"]["reader_lifetime_ms"] = FIXTURE_READER_LIFETIME_MS.into();
+}
+
 pub(crate) fn fixture_profile(candidate: &[u8]) -> OperationalProfile {
     profile::parse(&fixture_profile_bytes(candidate), true).unwrap()
 }
@@ -59,4 +72,22 @@ fn fixture_profile_raises_only_wall_clock_lifetimes_under_its_own_identity() {
     );
     assert_eq!(fixture.query_rows, original.query_rows);
     assert_eq!(fixture.query_bytes, original.query_bytes);
+}
+
+#[test]
+fn in_process_reader_lifetime_keeps_the_shipped_candidate_identity() {
+    let candidate: &[u8] =
+        include_bytes!("../../../profiles/candidates/prepared-python-linux-dx008.json");
+    let original = profile::parse(candidate, true).unwrap();
+    let mut raised = original.clone();
+    raise_reader_lifetime_in_process(&mut raised);
+    assert_eq!(raised.profile_id, original.profile_id);
+    assert_eq!(raised.limit("reader_lifetime_ms").unwrap(), 300_000);
+    let mut expected = original.payload.clone();
+    expected["limits"]["reader_lifetime_ms"] = FIXTURE_READER_LIFETIME_MS.into();
+    assert_eq!(raised.payload, expected);
+    assert_eq!(
+        format!("{:?}", raised.limits),
+        format!("{:?}", original.limits)
+    );
 }

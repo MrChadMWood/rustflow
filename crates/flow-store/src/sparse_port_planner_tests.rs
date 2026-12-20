@@ -245,6 +245,14 @@ fn sparse_port_planner_exports_native_origin_fixture() {
     }
 }
 
+/// Whether this run hands the sparse fixture workspace to a shipped
+/// `flow-local` binary, which opens it only under its embedded profile.
+pub(super) fn hands_workspace_to_shipped_binary() -> bool {
+    (cfg!(target_os = "linux")
+        && std::env::var_os("RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL").is_some())
+        || std::env::var_os("RF_MAPPED_CONDITION_FLOW").is_some()
+}
+
 fn exercise_sparse(executable: bool) {
     exercise(PartitionPlannerFixture::SparseRegions { executable });
 }
