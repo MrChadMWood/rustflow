@@ -3601,8 +3601,8 @@ flow inspect --run-id etl --attempts --db engine.db
 
 `history export-engine` resumes a batch whose acknowledgement was lost and
 can run while engines commit; OpenLineage events replay byte-identically.
-Commands and replies are in
-[the native format reference](../formats/local-preview-native.md).
+Commands and replies are in the repository's
+`docs/formats/local-preview-native.md` (engine read verbs).
 
 ### Browse native metadata and observed lineage with the engine stopped
 
