@@ -249,17 +249,11 @@ def check_loss(cwd, source, flow, storage, invoke, snapshot):
         "abrupt opted-in body exit", [flow, "run", source, *storage], code=2
     )
     expected = {"lost": ("held", NO_VALUE)}
-    initial_hold = None
-    if storage == ["--postgres"]:
-        require(not stdout, "uncertain PostgreSQL dispatch returned a completion report")
-        # The bounded owner leaves the unresolved claim alone. Expiry, rather
-        # than cancellation by invocation, settles the original hold on resume.
-        check_report(
-            invoke("inspect unconfirmed dispatch", [flow, "inspect", *storage]),
-            {"lost": ("pending", NO_VALUE)},
-        )
-    else:
-        initial_hold = check_report(stdout, expected)
+    # Every renewal of the lost body was acknowledged, so no completion is
+    # unconfirmed. On both stores the unconfigured scalar worker leaves the
+    # fence to lease expiry and the run reports the hold with exit 2. (On
+    # PostgreSQL an unacknowledged exchange would exit 2 without a report.)
+    initial_hold = check_report(stdout, expected)
     marker = cwd / "lost.effect"
     require(marker.read_bytes() == b"lost\n", "missing effect before abrupt exit")
     # No retry deadline was reported. Wait beyond the policy's delay before
@@ -268,7 +262,7 @@ def check_loss(cwd, source, flow, storage, invoke, snapshot):
     held = check_report(
         invoke("held resume", [flow, "resume", source, *storage], code=1), expected
     )
-    require(initial_hold is None or held == initial_hold, "resume changed the original hold")
+    require(held == initial_hold, "resume changed the original hold")
     retained = snapshot()
     require(
         check_report(invoke("held inspect", [flow, "inspect", *storage]), expected)

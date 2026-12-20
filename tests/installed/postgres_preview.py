@@ -602,7 +602,16 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
 
             def requests():
                 try:
-                    while data := client.recv(65536):
+                    while True:
+                        try:
+                            data = client.recv(65536)
+                        except ConnectionResetError:
+                            # The client closed with relayed reply frames
+                            # still unread (e.g. ReadyForQuery after an
+                            # ErrorResponse). That ends the session too.
+                            data = b""
+                        if not data:
+                            break
                         upstream.sendall(data)
                     if selected and ready.is_set():
                         retired.set()

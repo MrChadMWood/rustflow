@@ -102,9 +102,14 @@ def resume_across_pages(pg, db, resume, original_attempt):
     finally:
         pg.sql("postgres", f"ALTER DATABASE {db} RESET log_statement")
     scans = ready_scans(pg)[previous_scans:]
-    assert scans[:3] == [("", 32), ("waiting_30", 32), ("", 32)], (
-        "installed runner did not traverse the all-blocked page and start a fresh sweep",
-        scans[:3],
+    # The first page is all blocked, so the cursor advances. The independent
+    # tail runs from the second page, whose window is read again after the
+    # attempt; only once that sweep ends does a fresh sweep start at the first
+    # key (local-preview.md, bounded ordinary plans).
+    assert scans[:4] == [("", 32), ("waiting_30", 32), ("waiting_30", 32), ("", 32)], (
+        "installed runner did not traverse the all-blocked page, re-read the window"
+        " after its attempt and start a fresh sweep",
+        scans[:6],
     )
     return output
 

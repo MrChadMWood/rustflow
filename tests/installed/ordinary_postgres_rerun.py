@@ -210,42 +210,48 @@ def check_uncertainty(journey):
     env = journey.flow_env(parent)
     (cwd / "value.json").write_text("false", encoding="utf-8")
     (cwd / "lose-b").touch()
-    require(
-        not journey.command(
+    # B's body is lost after its effect while every renewal exchange was
+    # acknowledged, so no completion is unconfirmed. As on SQLite, the
+    # unconfigured scalar worker leaves B's fence to expiry, finishes D, and
+    # the run reports the durable frontier with exit 2: B held, C blocked.
+    # (An unacknowledged exchange would instead exit 2 without a report.)
+    expected = {
+        "A": ("succeeded", False),
+        "B": ("held", NO_VALUE),
+        "C": ("blocked", NO_VALUE),
+        "D": ("succeeded", -9),
+        "Gate": ("succeeded", 17),
+    }
+    lost = check_report(
+        journey.command(
             "lose B after its effect", journey.run_args(source), cwd=cwd, env=env, code=2
-        ).strip(),
-        "uncertain exchange returned a result report",
+        ),
+        expected,
     )
-    before = journey.snapshot(parent)
-    pending = json.loads(
+    check_effects(cwd, dict.fromkeys(("A", "B", "D", "Gate"), 1))
+    retained = journey.snapshot(parent)
+    inspected = check_report(
         journey.command(
-            "inspect pending B", [journey.flow, "inspect", "--postgres"], cwd=cwd, env=env
-        )
+            "inspect held B", [journey.flow, "inspect", "--postgres"], cwd=cwd, env=env
+        ),
+        expected,
     )
-    require(
-        pending["tasks"]["B"] == {"status": "pending"}
-        and pending["tasks"]["C"] == {"status": "pending"},
-        "inspection did not preserve the pending loss frontier",
-    )
-    require(journey.snapshot(parent) == before, "pre-expiry inspection changed source")
-    original = json.loads(
+    require(inspected == lost, "inspect differs from the loss run report")
+    require(journey.snapshot(parent) == retained, "inspection changed source")
+    # Expiry never admits a repeat: resume reports the same hold and runs
+    # nothing. (Resume opens its own engine session, so it may write.)
+    resumed = check_report(
         journey.command(
-            "resume after lease expiry",
+            "resume held B",
             [journey.flow, "resume", source, "--postgres", "--workers", "2"],
             cwd=cwd,
             env=env,
             code=1,
-        )
+        ),
+        expected,
     )
-    require(
-        original["tasks"]["B"]["status"] == "held"
-        and original["tasks"]["C"]["status"] == "blocked",
-        "worker loss did not leave B held and C blocked",
-    )
-    require(
-        (cwd / "B.effect").read_bytes() == b"B\n" and not (cwd / "C.effect").exists(),
-        "B should have one uncertain effect and C should not have run",
-    )
+    require(resumed == lost, "resume changed the held report")
+    check_effects(cwd, dict.fromkeys(("A", "B", "D", "Gate"), 1))
     retained = journey.snapshot(parent)
     effects = {p.stem: p.read_text().count("\n") for p in cwd.glob("*.effect")}
     imports = (cwd / "source-imports").read_bytes()
