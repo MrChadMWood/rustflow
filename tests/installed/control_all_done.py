@@ -145,7 +145,11 @@ def receipts(db):
     # Retained native receipts are not exposed by the report. Do not create or
     # patch scheduler state, and verify a failure never carries a result bundle.
     # Execution-engine tables: the acceptance and its return-slot output.
+    # Plans with a legacy facet (hooks, resources) keep the old route's table.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'acceptance'").fetchone():
+            rows = conn.execute("SELECT task, commit_id, digest, succeeded, bundle FROM accepted")
+            return {name: tuple(row) for name, *row in rows}
         rows = conn.execute(
             "SELECT a.task, a.commit_id, a.outcome, a.status = 'succeeded', o.bytes,"
             " a.run, a.attempt, a.epoch FROM acceptance a"
@@ -155,6 +159,16 @@ def receipts(db):
 
 
 def postgres_receipts(journey, db):
+    if journey.sql(db, "SELECT to_regnamespace('flow_native_v2') IS NULL").strip() == "t":
+        # A legacy-facet plan keeps the old route's schema.
+        return dict(json.loads(journey.sql(db, """
+            SELECT coalesce(json_agg(json_build_array(a.task, json_build_array(
+                a.commit_id, a.outcome, a.succeeded, encode(a.bundle, 'hex'),
+                a.run, a.revision, a.attempt, t.epoch, t.worker, w.deployment))), '[]')
+            FROM flow_native_v1.acceptance a
+            JOIN flow_native_v1.attempt t ON t.id = a.attempt
+            JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+        """)))
     return dict(json.loads(journey.sql(db, """
         SELECT coalesce(json_agg(json_build_array(a.task, json_build_array(
             a.commit_id, a.outcome, a.status = 'succeeded', encode(o.bytes, 'hex'),
