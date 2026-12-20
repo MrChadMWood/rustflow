@@ -164,7 +164,7 @@ fn main() -> std::process::ExitCode {
             catalog_publication::postgres::export_workspace
         }
         #[cfg(not(test))]
-        Some("__engine_read") => runner::engine_read::execute,
+        Some("__engine_read") => engine_read,
         #[cfg(not(test))]
         Some("__catalog_export_postgres") => catalog_publication::postgres::execute,
         #[cfg(not(test))]
@@ -208,6 +208,20 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::from(flow_model::command::exit_code(&[error]))
         }
     }
+}
+
+/// The shared v2 reader with the installed catalog presentation.
+#[cfg(all(target_os = "linux", not(test)))]
+fn engine_read(args: &[std::ffi::OsString]) -> Result<serde_json::Value, flow_model::Error> {
+    use catalog_publication::catalog;
+    runner::engine_read::execute(
+        args,
+        &runner::engine_read::Exporters {
+            publish: catalog::publish_engine_workspace,
+            lineage: catalog::engine_lineage::events,
+            max_rows: catalog::engine_source::MAX_ROWS,
+        },
+    )
 }
 
 #[cfg(not(target_os = "linux"))]

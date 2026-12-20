@@ -13,9 +13,6 @@
 //! reservation and acknowledgement rows).
 use super::engine::SCHEMA;
 use super::store::SocketEndpoint;
-use crate::catalog_publication::catalog::{
-    engine_lineage, engine_source, publish_engine_workspace,
-};
 use flow_model::Error;
 use flow_store::native_history::{EngineOutbox, HistoryArchive};
 use flow_store::v2::SqliteStore;
@@ -25,6 +22,20 @@ use flow_store_postgres::v2::PostgresStore;
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+/// Deployment snapshots with their backend (`sqlite` or `postgres`).
+pub(crate) type Sources = [(Snapshot, &'static str)];
+
+/// The presentation side, which lives with the catalog commands of the
+/// installed binary that links this reader.
+pub(crate) struct Exporters {
+    /// Publish one rustflow.read/2 generation from `(snapshot, backend)`s.
+    pub publish: fn(&Path, &Sources) -> Result<Value, Error>,
+    /// OpenLineage run events of one run, or of every run.
+    pub lineage: fn(&Snapshot, Option<&str>) -> Result<Vec<Value>, Error>,
+    /// Rows per table one snapshot may hold.
+    pub max_rows: usize,
+}
 
 const USAGE: Error = Error("INVALID_ARGUMENTS");
 const SOURCE: Error = Error("ENGINE_SOURCE_FAILED");
@@ -87,9 +98,9 @@ fn open(source: &Source, write: bool) -> Result<Opened, Error> {
     }
 }
 
-fn snapshot(opened: &mut Opened, scope: Scope<'_>) -> Result<Snapshot, Error> {
+fn snapshot(opened: &mut Opened, scope: Scope<'_>, max_rows: usize) -> Result<Snapshot, Error> {
     read::session(opened.sessions(), Intent::Read, |session| {
-        read::snapshot(session, scope, engine_source::MAX_ROWS)
+        read::snapshot(session, scope, max_rows)
     })
     .map_err(store_error)?
     .ok_or(TOO_LARGE)
@@ -145,7 +156,7 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
     Ok(out)
 }
 
-pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value, Error> {
     let [verb, rest @ ..] = args else {
         return Err(USAGE);
     };
@@ -162,9 +173,12 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             let mut snapshots = Vec::with_capacity(args.sources.len());
             for source in &args.sources {
                 let mut opened = open(source, false)?;
-                snapshots.push((snapshot(&mut opened, Scope::Deployment)?, opened.backend()));
+                snapshots.push((
+                    snapshot(&mut opened, Scope::Deployment, exporters.max_rows)?,
+                    opened.backend(),
+                ));
             }
-            publish_engine_workspace(Path::new(destination), &snapshots)
+            (exporters.publish)(Path::new(destination), &snapshots)
         }
         (Some("history"), [archive]) => {
             if args.run.is_some() {
@@ -183,11 +197,11 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             }
             let mut opened = open(single()?, false)?;
             let scope = args.run.as_deref().map_or(Scope::Deployment, Scope::Run);
-            let snapshot = snapshot(&mut opened, scope)?;
+            let snapshot = snapshot(&mut opened, scope, exporters.max_rows)?;
             if args.run.is_some() && snapshot.runs.is_empty() {
                 return Err(NOT_FOUND);
             }
-            let events = engine_lineage::events(&snapshot, args.run.as_deref())?;
+            let events = (exporters.lineage)(&snapshot, args.run.as_deref())?;
             Ok(json!({"schema":"rustflow.openlineage-export/1",
                 "deployment":snapshot.deployment.incarnation,"events":events}))
         }
@@ -197,7 +211,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
                 return Err(USAGE);
             }
             let mut opened = open(single()?, false)?;
-            let snapshot = snapshot(&mut opened, Scope::Run(run))?;
+            let snapshot = snapshot(&mut opened, Scope::Run(run), exporters.max_rows)?;
             inspect(&snapshot, opened.backend())
         }
         _ => Err(USAGE),
