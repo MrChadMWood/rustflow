@@ -2651,6 +2651,9 @@ def limits():
     return report
 
 
+_LINKED_COMMANDS = frozenset(("rerun", "rerun-postgres", "resume-linked"))
+
+
 def _execution_request(
     command,
     source,
@@ -2681,6 +2684,12 @@ def _execution_request(
         ]
         if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
             raise ValueError("max_attempts must be a positive integer")
+    elif command in _LINKED_COMMANDS:
+        # Linked runs stay on the old route until migration stage 5.
+        if type(workers) is not int or workers not in (1, 2):
+            raise ValueError("workers must be 1 or 2")
+        if max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
+            raise ValueError("max_attempts must be 1")
     elif type(workers) is not int or not 1 <= workers <= _ENGINE_SLOTS:
         raise ValueError(f"workers must be an integer from 1 to {_ENGINE_SLOTS}")
     elif max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
@@ -2804,7 +2813,7 @@ def _engine_reply(result):
     """Whether a run, resume, inspect or cancel command answered from the
     execution engine: its JSON reply names ``"route": "engine"``, or it
     refused with an ``ENGINE_*`` code."""
-    if (result.stderr or b"").startswith(b"flow-local: ENGINE_"):
+    if (getattr(result, "stderr", None) or b"").startswith(b"flow-local: ENGINE_"):
         return True
     try:
         reply = _decode(result.stdout or b"")

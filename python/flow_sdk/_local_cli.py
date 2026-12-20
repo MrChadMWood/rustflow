@@ -655,7 +655,7 @@ def main(argv=None):
             "run",
             "run a local Python DAG",
             "trusted UTF-8 Python file",
-            "new SQLite database",
+            "SQLite database: an engine deployment of many runs (old routes: a new file)",
         ),
         (
             "resume",

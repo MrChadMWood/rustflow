@@ -44,7 +44,8 @@ class LocalCancelSDK(unittest.TestCase):
                         input=None,
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
+                        # Captured so ENGINE_* refusals can be recognized.
+                        stderr=subprocess.PIPE,
                         check=False,
                     )
             self.assertFalse(db.exists())  # Python does not create a store.

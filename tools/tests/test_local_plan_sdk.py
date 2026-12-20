@@ -186,7 +186,9 @@ class LocalDeadlineSDK(unittest.TestCase):
         self.source.unlink()
         with patch.object(local, "_native", return_value=result(0)) as native:
             self.assertEqual(local.inspect(self.db), report)
-            native.assert_called_once_with((["inspect", "--db", str(self.db)], None), capture=True)
+            native.assert_called_once_with(
+                (["inspect", "--db", str(self.db)], None), capture=True, diagnostic=True,
+            )
         with self.assertRaises(local.LocalRunIncomplete) as incomplete:
             local._report(result(1), running=True)
         self.assertEqual(incomplete.exception.report, report)
