@@ -241,10 +241,11 @@ impl<S: Store> Worker<'_, S> {
                 };
                 return Ok((exit, status));
             }
-            if let Some(status) = &settled {
-                if self.running.is_empty() && self.pending.is_empty() {
-                    return Ok((Exit::Settled, Some(status.clone())));
-                }
+            if let Some(status) = &settled
+                && self.running.is_empty()
+                && self.pending.is_empty()
+            {
+                return Ok((Exit::Settled, Some(status.clone())));
             }
 
             let mut claimed = false;
@@ -291,9 +292,7 @@ impl<S: Store> Worker<'_, S> {
                 && last_reconcile.elapsed() >= IDLE_RECONCILE
             {
                 last_reconcile = Instant::now();
-                if self.reconcile(1)? {
-                    continue;
-                }
+                self.reconcile(1)?;
             }
 
             if progressed {
@@ -351,10 +350,15 @@ impl<S: Store> Worker<'_, S> {
         // Nothing is claimable, yet not everything is terminal. Before that
         // is reported as blocked, make sure no readiness update is merely
         // outstanding: drain propagation and sweep the waiting invocations.
-        while busy(self.engine.propagate(CONTROL_PROPAGATION))?.unwrap_or(true) {}
+        self.drain_propagation()?;
         self.reconcile_after = None;
-        while self.reconcile(RECONCILE_PAGES)? || self.reconcile_after.is_some() {}
-        while busy(self.engine.propagate(CONTROL_PROPAGATION))?.unwrap_or(true) {}
+        loop {
+            self.reconcile(RECONCILE_PAGES)?;
+            if self.reconcile_after.is_none() {
+                break;
+            }
+        }
+        self.drain_propagation()?;
         let Some(again) = super::run_status(self.engine, run)? else {
             return Err(ExecError::RunNotFound(run.to_owned()));
         };
@@ -368,27 +372,42 @@ impl<S: Store> Worker<'_, S> {
         Ok(Some(status))
     }
 
-    /// Up to `pages` pages of the reconcile sweep. Returns whether a page
-    /// could have changed something; the cursor is `None` after a full sweep.
-    fn reconcile(&mut self, pages: u32) -> Result<bool, ExecError> {
-        let mut moved = false;
-        for _ in 0..pages {
-            let after = self.reconcile_after.take();
-            match busy(self.engine.reconcile(after.as_ref()))? {
-                Some(next) => {
-                    moved |= next.is_some();
-                    self.reconcile_after = next;
-                    if self.reconcile_after.is_none() {
-                        break;
-                    }
+    /// Deliver every outstanding readiness update. A busy store or an
+    /// unknown commit is simply asked again: the command is idempotent.
+    fn drain_propagation(&mut self) -> Result<(), ExecError> {
+        loop {
+            match self.engine.propagate(CONTROL_PROPAGATION) {
+                Ok(false) => return Ok(()),
+                Ok(true) => {}
+                Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                    thread::sleep(Duration::from_millis(10));
                 }
-                None => {
-                    self.reconcile_after = after;
-                    break;
-                }
+                Err(error) => return Err(error.into()),
             }
         }
-        Ok(moved)
+    }
+
+    /// Up to `pages` pages of the reconcile sweep, continuing at the cursor;
+    /// the cursor is `None` again after a full sweep.
+    fn reconcile(&mut self, pages: u32) -> Result<(), ExecError> {
+        for _ in 0..pages {
+            let after = self.reconcile_after.take();
+            match self.engine.reconcile(after.as_ref()) {
+                Ok(None) => break,
+                Ok(next) => self.reconcile_after = next,
+                // Idempotent: the same page is swept again.
+                Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                    self.reconcile_after = after;
+                    thread::sleep(Duration::from_millis(10));
+                    if self.reconcile_after.is_none() {
+                        // Keep "unfinished" distinguishable from "done".
+                        return self.reconcile(pages);
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
     }
 
     /// One bounded control step. Returns whether it changed anything a claim

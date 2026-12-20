@@ -139,7 +139,10 @@ pub fn submit<S: Store>(engine: &mut Engine<S>, plan: &PlanSpec, run: &str) -> S
 
 /// Every body start: task, retries used, worker incarnation, instant.
 #[derive(Clone, Default)]
-pub struct Ledger(Arc<Mutex<Vec<(String, i64, String, Instant)>>>);
+pub struct Ledger(Arc<Mutex<Vec<Start>>>);
+
+/// Run and task, retries used, worker incarnation, instant.
+type Start = (String, i64, String, Instant);
 
 impl Ledger {
     fn note(&self, attempt: &Attempt) {
@@ -669,17 +672,10 @@ fn stopped_worker<D: Deployment>(h: &Harness<D>) {
     let mut safe = after("safe", &["s1"]);
     safe.loss_policy = LossPolicy::RetrySafe;
     let kept = after("kept", &["s2"]);
-    let run = submit(
-        &mut h.engine(),
-        &plan(vec![
-            task("s1"),
-            task("s2"),
-            safe,
-            kept,
-            after("tail", &["safe"]),
-        ]),
-        "resumed",
-    );
+    let mut tasks = vec![task("s1"), task("s2"), safe, kept, after("tail", &["safe"])];
+    // More waiting work behind the held task than one reconcile page.
+    tasks.extend((0..600).map(|n| after(&format!("w{n:03}"), &["kept"])));
+    let run = submit(&mut h.engine(), &plan(tasks), "resumed");
     let ledger = Ledger::default();
     let seen = ledger.clone();
     let programs = program(move |attempt, stop| {
@@ -734,6 +730,7 @@ fn stopped_worker<D: Deployment>(h: &Harness<D>) {
         (resumed.status.counts.succeeded, resumed.status.counts.held),
         (4, 1)
     );
+    assert_eq!(resumed.status.counts.waiting, 600);
     // Resuming a settled run changes nothing.
     let again = resume(&mut h.engine(), &programs, &run.run, &lease).unwrap();
     assert_eq!(again.worker.claimed, 0);
