@@ -20,7 +20,12 @@ request to `flow-local plan check --json` before launch and raise or print its
 diagnostics (stable code, task, path, message and hint) at the author's Python
 or YAML line; `flow run ... --check` prints the report without running. The
 generated ledger `docs/reference/refusals.tsv` lists every feature-combination
-refusal with the migration stage that removes it.
+refusal with the migration stage that removes it. Ordinary scalar DAGs
+without a legacy facet go to the stage 2 execution engine
+(`flow-local plan route --json`; dispatch rules in the native runner protocol format),
+so the ledger omits the rows stages 0-2 removed; they still guard the frozen
+old routes (`--all` lists them). Until the stage 2 worker loop is linked,
+engine execution needs `--slots`/`--run`, and `--slots 0` submits only.
 
 Ordinary explicit body retry, selected reexecution, exact acceptance replay,
 and continuation after worker loss have different authorizations. The preview

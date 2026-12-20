@@ -700,6 +700,7 @@ fn reads() -> [(&'static str, rules::Read); 6] {
                 ordinary,
                 allow_linked_named,
                 scheduled_root,
+                engine: false,
             }
         };
     [
@@ -811,7 +812,9 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // The random corpus does not build plans past 64 tasks or 64 assets
     // (`large_plans_keep_their_size_refusals` compares those), mapping
     // envelopes (covered by the mapped-window and all-mapping tests) or an
-    // invalid configured limit (the configured-limit tests).
+    // invalid configured limit (the configured-limit tests). It reads only
+    // old-route frames, so the rows added with the stage 2 dispatcher are
+    // covered by `engine::tests` instead.
     assert_eq!(
         unexercised,
         [
@@ -819,6 +822,9 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
             "PLAN_TOO_LARGE_FOR_ROUTE",
             "MAPPING_REQUIRES_SQLITE_RUN",
             "MONTHLY_WINDOW_WITH_ALL_MAPPING",
+            "OPTIONAL_INPUT_UNBOUND",
+            "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
+            "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
             "ASSET_PRODUCERS",
         ],
         "differential coverage changed"
@@ -984,7 +990,7 @@ fn refusal_ledger_and_sdk_limits_are_generated_from_the_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let ledger = std::fs::read_to_string(root.join("docs/reference/refusals.tsv")).unwrap();
     assert!(
-        ledger == rules::ledger(),
+        ledger == rules::ledger_with(false),
         "docs/reference/refusals.tsv is stale: regenerate it with `flow-local plan rules --tsv`"
     );
     let sdk = std::fs::read_to_string(root.join("python/flow_sdk/local.py")).unwrap();
@@ -1316,9 +1322,16 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Rows the stage 2 dispatcher added; no old refusal site precedes them.
+const DISPATCHER_ROWS: &[&str] = &[
+    "OPTIONAL_INPUT_UNBOUND",
+    "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
+    "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
+];
+
 #[test]
 fn every_old_refusal_site_maps_to_a_ledger_row_and_every_row_to_a_site() {
-    let ledger = rules::ledger();
+    let ledger = rules::ledger_with(false);
     let mut mapped = std::collections::BTreeSet::new();
     for (site, codes) in OLD_SITES {
         assert!(!codes.is_empty(), "{site}");
@@ -1327,11 +1340,14 @@ fn every_old_refusal_site_maps_to_a_ledger_row_and_every_row_to_a_site() {
                 rules::rule(code).is_some(),
                 "{site}: {code} is not a table row"
             );
-            assert!(
+            // A row of a completed stage leaves the ledger; it still
+            // guards the old routes of plans the dispatcher keeps there.
+            assert_eq!(
                 ledger
                     .lines()
                     .any(|line| line.split('\t').next() == Some(*code)),
-                "{site}: {code} is not a ledger row"
+                !rules::rule(code).unwrap().removal.lifted(),
+                "{site}: {code} ledger presence"
             );
             mapped.insert(*code);
         }
@@ -1339,7 +1355,7 @@ fn every_old_refusal_site_maps_to_a_ledger_row_and_every_row_to_a_site() {
     let unmapped: Vec<_> = rules::RULES
         .iter()
         .map(|rule| rule.code)
-        .filter(|code| !mapped.contains(code))
+        .filter(|code| !mapped.contains(code) && !DISPATCHER_ROWS.contains(code))
         .collect();
     assert!(
         unmapped.is_empty(),
@@ -1354,7 +1370,7 @@ fn plan_check_reports_code_task_and_path_for_one_request() {
         {"name":"b","inputs":{},"after":["a"],"trigger_rule":"all_done","retry":{"delay_ms":5}}]}"#;
     let mut request = requests()[0];
     request.artifact_root = true;
-    let diagnostics = Plan::check_request(&frame[..], &request, |_| None);
+    let diagnostics = Plan::check_request(&frame[..], &request, |_| None, |_| false);
     let rendered = serde_json::to_value(&diagnostics).unwrap();
     assert_eq!(
         rendered,
@@ -1365,7 +1381,7 @@ fn plan_check_reports_code_task_and_path_for_one_request() {
         }])
     );
     assert_eq!(
-        Plan::check_request(&b"{"[..], &request, |_| None)[0].code,
+        Plan::check_request(&b"{"[..], &request, |_| None, |_| false)[0].code,
         "PLAN_MALFORMED"
     );
     let error = Plan::read_ordinary_sqlite(&frame[..]).err().unwrap();

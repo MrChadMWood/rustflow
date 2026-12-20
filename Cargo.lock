@@ -313,11 +313,13 @@ version = "0.0.1-alpha.1"
 dependencies = [
  "flate2",
  "flow-core",
+ "flow-engine",
  "flow-frontends",
  "flow-inspect",
  "flow-model",
  "flow-runtime",
  "flow-store",
+ "flow-store-api",
  "flow-store-postgres",
  "postgres",
  "rustix",

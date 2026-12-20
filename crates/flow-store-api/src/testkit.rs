@@ -164,6 +164,10 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_expiring(limit)
     }
 
+    fn load_runs(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<RunRow>> {
+        self.inner.load_runs(after, limit)
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.inner.load_events(limit)
     }

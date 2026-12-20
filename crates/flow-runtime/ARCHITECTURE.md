@@ -43,6 +43,7 @@ pub struct ExecOptions {
     pub lease_ms: u32,                   // default 15_000; renewed at a third of it
     pub poll: Duration,                  // longest idle wait; default 50 ms
     pub deadline: Option<Duration>,      // bound on this call, not on the run
+    pub max_attempts: Option<u64>,       // claim at most this many, then Exit::AttemptLimit
     pub idle_exit: Option<Duration>,     // serve only: return after this long with no work
     pub stop: Option<Arc<AtomicBool>>,   // set to interrupt (SIGINT handler, tests)
     pub queues: Vec<String>,             // empty serves every queue
@@ -53,7 +54,7 @@ pub struct RunStatus { pub run: String, pub revision: String, pub state: RunStat
                        pub sealed: bool, pub cancel_requested: bool, pub tasks: u64,
                        pub counts: Counts }      // Counts: invocations per state
 pub enum RunState { Active, Succeeded, Failed, Cancelled, Blocked }
-pub enum Exit { Settled, Deadline, Interrupted, Idle }
+pub enum Exit { Settled, Deadline, Interrupted, Idle, AttemptLimit }
 pub struct WorkerReport { pub incarnation: String, pub claimed: u64, pub succeeded: u64,
                           pub failed: u64, pub lost: u64, pub abandoned: u64,
                           pub renewals: u64, pub recovered_ready: u64,

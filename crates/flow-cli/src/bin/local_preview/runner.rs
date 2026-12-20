@@ -48,6 +48,8 @@ mod child;
 #[cfg(test)]
 #[path = "db_host_registration.rs"]
 mod db_host_registration;
+#[path = "engine.rs"]
+mod engine;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "keyed.rs"]
@@ -201,6 +203,8 @@ pub(crate) enum Error {
     CaptureSnapshot,
     NotApproved,
     ApprovalConflict,
+    /// An execution-engine command failed; the message starts with its code.
+    Engine(String),
 }
 
 impl Error {
@@ -222,6 +226,7 @@ impl Error {
             Self::Usage => {
                 "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement (TASK | --worker WORKER_INCARNATION) (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
             }
+            Self::Engine(message) => return message.clone().into(),
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) | Self::AllMapping(error) => {
                 return error.to_string().into();
             }
@@ -868,19 +873,29 @@ impl Args {
 fn plan_command(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("rules") => {
-            if args.next().as_deref() != Some(std::ffi::OsStr::new("--tsv"))
-                || args.next().is_some()
-            {
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("--tsv")) {
                 return Err(Error::Usage);
             }
+            // `--all` adds the rows that now guard only the frozen old routes.
+            let all = match args.next() {
+                None => false,
+                Some(flag) if flag == "--all" && args.next().is_none() => true,
+                Some(_) => return Err(Error::Usage),
+            };
             let mut output = io::stdout().lock();
             output
-                .write_all(wire::rules::ledger().as_bytes())
+                .write_all(wire::rules::ledger_with(all).as_bytes())
                 .and_then(|()| output.flush())
                 .map_err(|_| Error::Output)?;
             return Ok(0);
         }
         Some("check") => {}
+        Some("route") => {
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("--json")) {
+                return Err(Error::Usage);
+            }
+            return engine::route_command(args, io::stdin().lock());
+        }
         _ => return Err(Error::Usage),
     }
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--json")) {
@@ -912,15 +927,29 @@ pub(crate) fn plan_check(
         }
         args.next();
     }
-    let mut request = check_request(args)?;
+    let args: Vec<OsString> = args.collect();
+    let explicit = engine::requested(&args);
+    let mut request = check_request(args.into_iter())?;
     request.yaml = yaml;
     request.config = config;
-    Ok(Plan::check_request(stdin, &request, |plan| {
-        plan.monthly_window
-            .as_ref()
-            .and_then(|window| window.validate(plan).ok())
-            .map(|sink| sink.is_some())
-    }))
+    let routes = matches!(request.command, Command::Run | Command::Resume)
+        && (explicit || (engine::PLAIN_RUNS_USE_ENGINE && engine::executor().is_some()));
+    let storage = engine::Storage {
+        artifact_root: request.artifact_root,
+        object_store: request.object_store,
+    };
+    let postgres = request.postgres;
+    Ok(Plan::check_request(
+        stdin,
+        &request,
+        |plan| {
+            plan.monthly_window
+                .as_ref()
+                .and_then(|window| window.validate(plan).ok())
+                .map(|sink| sink.is_some())
+        },
+        |plan| routes && engine::legacy_facets(plan, postgres, storage).is_empty(),
+    ))
 }
 
 /// The facts of one execution command line that the admission table reads.
@@ -966,6 +995,8 @@ fn check_request(mut args: impl Iterator<Item = OsString>) -> Result<wire::rules
             | "--environment-json"
             | "--expect-incarnation"
             | "--workers"
+            | "--slots"
+            | "--run"
             | "--max-attempts" => {
                 let value = args.next().ok_or(Error::Usage)?;
                 match flag.as_str() {
@@ -1436,7 +1467,17 @@ pub fn main() -> ExitCode {
 }
 
 fn command() -> Result<u8> {
-    let mut args = std::env::args_os().skip(1).peekable();
+    let all: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // The dispatcher: engine commands, and run/resume of a plan without
+    // legacy facets, go to the execution engine; the rest is unchanged.
+    let mut planned = None;
+    if engine::owns(&all) {
+        match engine::command(all.clone(), io::stdin().lock())? {
+            engine::Outcome::Exit(code) | engine::Outcome::Reply(_, code) => return Ok(code),
+            engine::Outcome::Legacy(raw) => planned = Some(raw),
+        }
+    }
+    let mut args = all.into_iter().peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("provision-postgres") => {
             args.next();
@@ -1838,7 +1879,10 @@ fn command() -> Result<u8> {
             environment,
             expected_incarnation,
         } => {
-            let input = io::stdin().lock();
+            let input: Box<dyn Read> = match planned.take() {
+                Some(raw) => Box::new(io::Cursor::new(raw)),
+                None => Box::new(io::stdin().lock()),
+            };
             let plan = if matches!(mode, Mode::Run | Mode::Resume) {
                 match backend {
                     Backend::Sqlite(_) => Plan::read_ordinary_sqlite(input)?,
@@ -3421,6 +3465,7 @@ impl<'a> Graph<'a> {
                 entry
                     .task
                     .trigger_rule
+                    .and_then(wire::TriggerRule::terminal)
                     .map(|rule| (entry.task.name.clone(), rule))
             })
             .collect()
@@ -4814,8 +4859,13 @@ fn exchange<'a>(
             .inputs
             .values()
             .any(|upstream| upstream == &evidence.task);
-        let Some(bundle) =
-            store.predecessor(claim, evidence, entry.task.trigger_rule, with_data, timing)?
+        let Some(bundle) = store.predecessor(
+            claim,
+            evidence,
+            entry.task.terminal_rule(),
+            with_data,
+            timing,
+        )?
         else {
             continue;
         };

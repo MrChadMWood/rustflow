@@ -114,6 +114,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
             "plan_document_and_run_summary_read_back_what_was_stored",
             plan_and_summary,
         ),
+        ("many_runs_share_one_deployment", many_runs),
     ]
 }
 
@@ -1698,4 +1699,59 @@ fn plan_and_summary<B: Backend>(h: &mut Harness<B>) {
         e.run_summary("other").unwrap().unwrap().states,
         vec![(InvocationState::Waiting, 2), (InvocationState::Ready, 1)]
     );
+}
+
+fn many_runs<B: Backend>(h: &mut Harness<B>) {
+    let mut engine = h.engine();
+    let plan = plan_of(vec![task("a"), after("b", TriggerRule::AllSuccess, &["a"])]);
+    let first = engine.submit(&plan, &request("run-b")).unwrap();
+    let second = engine.submit(&plan, &request("run-a")).unwrap();
+    let generated = engine
+        .submit(
+            &plan,
+            &RunRequest {
+                run: None,
+                ..request("unused")
+            },
+        )
+        .unwrap();
+    assert!(generated.run.starts_with("run-") && generated.run != first.run);
+    let listed: Vec<String> = engine
+        .runs(None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.run)
+        .collect();
+    let mut expected = vec![
+        "run-a".to_owned(),
+        "run-b".to_owned(),
+        generated.run.clone(),
+    ];
+    expected.sort();
+    assert_eq!(listed, expected);
+    let paged = engine.runs(Some(&expected[0]), 1).unwrap();
+    assert_eq!(paged.len(), 1);
+    assert_eq!(paged[0].run, expected[1]);
+    // Runs are independent: completing one leaves the other untouched.
+    let worker = engine.register_worker("many", "host").unwrap();
+    let a = admit(&mut engine, &worker, &id(&first, "a"));
+    engine.complete(&succeed(&a, "commit-many-a")).unwrap();
+    assert_eq!(state(&mut engine, &id(&first, "b")), InvocationState::Ready);
+    assert_eq!(
+        state(&mut engine, &id(&second, "b")),
+        InvocationState::Waiting
+    );
+    let page = engine.run_page(&second.run, None, 10).unwrap();
+    assert_eq!(page.run.as_ref().map(|run| run.sealed), Some(true));
+    assert_eq!(
+        page.tasks
+            .iter()
+            .map(|(row, attempt)| (row.id.task.as_str(), row.state, attempt.is_some()))
+            .collect::<Vec<_>>(),
+        [
+            ("a", InvocationState::Ready, false),
+            ("b", InvocationState::Waiting, false)
+        ]
+    );
+    assert!(engine.run_page("missing", None, 10).unwrap().run.is_none());
 }

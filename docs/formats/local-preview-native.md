@@ -225,6 +225,62 @@ and exits `0` if admitted, `1` if refused (`PLAN_MALFORMED` for an unreadable
 frame), `2` for unusable arguments. `flow-local limits --json` writes the static
 plan, wire and request limits and the effective `max_plan_tasks`.
 
+## Execution engine dispatch (migration stage 2)
+
+`flow-local` sends an ordinary scalar DAG to the execution engine
+(`flow-engine` over the v2 SQLite or PostgreSQL store) when the request names
+the engine and the plan has no legacy facet. `flow-local plan route --json`
+reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
+"facets":[{"name","stage"}],"executor_linked":BOOL}`; each facet (artifact
+root, object store, managed objects, named outputs, budgets, placement,
+deferral, once, loss policy, keyed children, assets, resources, follow-up
+hooks, plan size above the engine's task limit, ...) names the PLAN.md stage
+that moves it. A plan with any facet behaves exactly as before on its old,
+frozen route.
+
+The worker loop (`flow_runtime::exec`) is linked into the build
+(`executor_linked: true`). `run` and `resume` reach the engine when they name
+it with `--slots N` (concurrent task bodies, 0 to 64; `--workers` is accepted
+as its old spelling) or `--run NAME`; plain `run`/`resume` keep the old route
+until the tests and installed journeys written against the old responses are
+rebound (`PLAIN_RUNS_USE_ENGINE` in `engine.rs`). `--slots 0` submits without
+executing; a positive `--slots` executes the run in this process: one worker
+with that many slots claims, runs each task as one
+`python -I -m flow_sdk._local_worker` child, renews leases, and returns when
+the run is settled. `--max-attempts N` stops the worker after N attempts and
+leaves the run resumable. A plan with a facet refuses an explicit engine
+request with `ENGINE_ROUTE_UNAVAILABLE`, listing its facets.
+
+On the engine, the fixed run name and fresh-database requirement are gone:
+many runs share one deployment (SQLite `--db PATH`, created on first submit;
+PostgreSQL schema `flow_native_v2` in the `RUSTFLOW_POSTGRES_DSN` database).
+`run` submits (the same `--run` name and plan replay the submission; without
+`--run` the engine names the run), then executes and follows it. `resume
+--run NAME` requires the same plan revision (`ENGINE_RESUME_MISMATCH`) and
+continues the run; nothing succeeded reruns. `--max-attempts N` (any positive
+count) stops dispatching after N attempts. All seven trigger rules
+(`all_success`, `all_done`, `one_success`, `none_failed`,
+`none_failed_min_one_success`) combine with data inputs, `after`, the retry
+policy and `deadline_at_ms`. A data input from a predecessor that a tolerant
+trigger rule lets fail must be declared optional (`optional_inputs` in the
+frame; `x: T | None = None` in Python) and then receives None; otherwise
+`REQUIRED_INPUT_FROM_TOLERATED_FAILURE` refuses the plan (decision D6).
+Retry maps to the engine's retry policy with the retryable failure class
+(`RetryTask`). A store of another format refuses with `ENGINE_STORE_FORMAT`:
+older stores are not migrated (D7).
+
+The engine path evaluates only the wire rows of the admission table; rows
+that stages 0-2 removed still guard the old routes (`flow-local plan rules
+--tsv --all`). Engine verbs, all with `--db PATH` or `--postgres`:
+
+| Command | Reply |
+| --- | --- |
+| `run|resume ... --slots N [--run NAME]` | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, cancel_requested?, value?}}}`; exit 1 when executed and not all succeeded |
+| `runs list [--after RUN] [--limit N]` | `{version, route, runs:[{run, revision, created_at_ms, task_count, sealed, cancel_requested}], next}` in run-key order, at most 256 per page |
+| `inspect --run NAME` | the run report |
+| `explain --run NAME --task T [--worker W]` | the claim guards' verdicts in guard order and the decisive one; guard 1 is `not_evaluated` without a registered worker |
+| `cancel --run NAME [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
+
 ## Limits
 
 The Python body, interpreter, and local environment are trusted: this is not a

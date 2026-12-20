@@ -1,0 +1,170 @@
+"""The SDK and `flow` CLI surface of the execution engine (migration stage 2).
+
+Request building is checked without a native build. With
+``RUSTFLOW_LOCAL_ENGINE`` naming a built ``flow-local``, the engine verbs run
+for real on SQLite: submit (``slots=0``), many runs per deployment, list,
+inspect, explain, cancel, the optional-input rule (D6), dispatch by legacy
+facet, and the refusal of execution while the worker loop is not linked.
+"""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from flow_sdk import _local_cli, local
+from local_plan_check import admit_checks
+
+_DAG = """\
+from flow_sdk.local import task
+@task()
+def a(): return 1
+@task(retry={"delay_ms": 10, "max_retries": 3, "backoff": "exponential"})
+def b(): return 2
+@task(inputs={"x": "a", "y": "b"}, trigger_rule="none_failed", deadline_at_ms=99999999999999)
+def c(x: int | None = None, y: int | None = None): return x
+"""
+
+
+class EngineRequests(unittest.TestCase):
+    def setUp(self):
+        admit_checks(self)
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.directory / "dag.py"
+        self.source.write_text(_DAG, encoding="utf-8")
+        self.db = self.directory / "run.db"
+
+    def test_engine_flags_replace_the_old_worker_and_attempt_restrictions(self):
+        args, frame = local._run_request(
+            self.source, self.db, 1, slots=8, run_id="nightly", max_attempts=5,
+        )
+        self.assertEqual(args[args.index("--slots") + 1], "8")
+        self.assertEqual(args[args.index("--run") + 1], "nightly")
+        self.assertEqual(args[args.index("--max-attempts") + 1], "5")
+        self.assertNotIn("--workers", args)
+        tasks = {task["name"]: task for task in json.loads(frame)["tasks"]}
+        self.assertEqual(tasks["c"]["trigger_rule"], "none_failed")
+        self.assertEqual(tasks["c"]["optional_inputs"], ["x", "y"])
+        self.assertNotIn("optional_inputs", tasks["a"])
+        # `workers` is the old spelling of slots on the engine.
+        args, _ = local._run_request(self.source, self.db, 6, run_id="r")
+        self.assertEqual(args[args.index("--slots") + 1], "6")
+        # The old route keeps its exact restrictions.
+        for kwargs in ({"max_attempts": 2}, {}):
+            with self.assertRaises(ValueError):
+                local._run_request(self.source, self.db, 3, **kwargs)
+        for bad in ({"slots": -1}, {"slots": 65}, {"slots": True}, {"run_id": "bad name"},
+                    {"slots": 1, "max_attempts": 0}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                local._run_request(self.source, self.db, 1, **bad)
+        with self.assertRaisesRegex(ValueError, "run_id"):
+            local._run_request(self.source, self.db, 1, command="resume", slots=1)
+
+    def test_only_optional_annotations_are_admitted(self):
+        for signature in ("def c(x: int, y=None)", "def c(x: int = None, y=None)", "def c(x, y) -> int"):
+            with self.subTest(signature=signature):
+                self.source.write_text(
+                    _DAG.replace("def c(x: int | None = None, y: int | None = None)", signature),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, "annotations"):
+                    local.plan(self.source)
+        for signature in ("x: None | int = None", "x: Optional[int] = None", "x: typing.Optional[int] = None"):
+            with self.subTest(signature=signature):
+                self.source.write_text(
+                    _DAG.replace("x: int | None = None", signature), encoding="utf-8",
+                )
+                _, frame = local._run_request(self.source, self.db, 1, slots=0)
+                tasks = {task["name"]: task for task in json.loads(frame)["tasks"]}
+                self.assertEqual(tasks["c"]["optional_inputs"], ["x", "y"])
+
+    def test_hooks_keep_their_old_shape(self):
+        self.source.write_text(
+            _DAG.replace('trigger_rule="none_failed"', 'trigger_rule="on_failure"'), encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "requires nonempty after and no inputs"):
+            local.plan(self.source)
+
+    def test_cli_parses_engine_options(self):
+        with patch.object(local, "_native") as native:
+            native.return_value.returncode = 0
+            native.return_value.stdout = b""
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                _local_cli.main(["cancel", "--run", "--run-id", "r", "--db", str(self.db)])
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                _local_cli.main(["explain", "--run-id", "r", "--db", str(self.db)])
+        native.assert_not_called()
+
+
+@unittest.skipUnless(os.environ.get("RUSTFLOW_LOCAL_ENGINE"), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
+class EngineVerbs(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(local, "_NATIVE", Path(os.environ["RUSTFLOW_LOCAL_ENGINE"])))
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.directory / "dag.py"
+        self.source.write_text(_DAG, encoding="utf-8")
+        self.db = self.directory / "engine.db"
+
+    def test_submit_list_inspect_explain_and_cancel_many_runs(self):
+        first = local.submit(self.source, self.db, run_id="r1")
+        self.assertEqual((first["route"], first["run"], first["state"]), ("engine", "r1", "active"))
+        self.assertEqual(first["counts"], {"ready": 2, "waiting": 1})
+        self.assertEqual(first["tasks"]["c"]["trigger_rule"], "none_failed")
+        self.assertEqual(local.submit(self.source, self.db, run_id="r1")["revision"], first["revision"])
+        generated = local.submit(self.source, self.db)["run"]
+        self.assertNotEqual(generated, "r1")
+        page = local.runs(self.db, limit=1)
+        self.assertEqual([row["run"] for row in page["runs"]], ["r1"])
+        rest = local.runs(self.db, after=page["next"])
+        self.assertEqual([row["run"] for row in rest["runs"]], [generated])
+        self.assertEqual(local.inspect_run("r1", self.db)["tasks"].keys(), {"a", "b", "c"})
+        why = local.explain_run("r1", "c", self.db)
+        self.assertEqual(why["guards"][0]["verdict"], "not_evaluated")
+        self.assertEqual(why["decisive"]["verdict"], "wait")
+        self.assertEqual(
+            local.cancel("c", self.db, run_id="r1")["outcome"], "cancelled_before_dispatch",
+        )
+        whole = local.cancel_run(self.db, run_id="r1")
+        self.assertEqual(set(whole["tasks"].values()), {"cancelled_before_dispatch"})
+        self.assertEqual(local.inspect_run("r1", self.db)["state"], "cancelled")
+        self.assertEqual(local.inspect_run(generated, self.db)["state"], "active")
+        self.assertIs(local.cancel("c", self.db, run_id="missing")["found"], False)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(_local_cli.main(["runs", "list", "--db", str(self.db)]), 0)
+        self.assertEqual(len(json.loads(stdout.getvalue())["runs"]), 2)
+
+    def test_required_input_after_a_tolerated_failure_is_refused(self):
+        self.source.write_text(
+            _DAG.replace("x: int | None = None", "x"), encoding="utf-8",
+        )
+        with self.assertRaises(local.PlanRefused) as refused:
+            local.submit(self.source, self.db)
+        self.assertEqual(refused.exception.codes, ["REQUIRED_INPUT_FROM_TOLERATED_FAILURE"])
+        self.assertFalse(self.db.exists())
+
+    def test_engine_refusals_are_coded(self):
+        with self.assertRaisesRegex(local.LocalCommandError, "^ENGINE_STORE_MISSING"):
+            local.runs(self.db)
+        local.submit(self.source, self.db, run_id="r")
+        with self.assertRaisesRegex(local.LocalCommandError, "^ENGINE_RUN_NOT_FOUND"):
+            local.inspect_run("nothing", self.db)
+        with self.assertRaisesRegex(local.LocalCommandError, "^ENGINE_RUN_NOT_FOUND"):
+            local.resume(self.source, self.db, slots=0, run_id="absent")
+        try:
+            report = local.run(self.source, self.db, slots=2, run_id="executed")
+        except local.LocalCommandError as error:
+            # Until the stage 2 worker loop is linked into this build.
+            self.assertRegex(str(error), "^ENGINE_NOT_LINKED")
+        except local.LocalRunIncomplete as incomplete:
+            self.fail(f"engine run did not complete: {incomplete}")
+        else:
+            self.assertEqual(report["state"], "succeeded")
+
+
+if __name__ == "__main__":
+    unittest.main()

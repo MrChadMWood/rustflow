@@ -248,15 +248,30 @@ impl<S: Store> Worker<'_, S> {
                 return Ok((Exit::Settled, Some(status.clone())));
             }
 
+            let spent = self
+                .options
+                .max_attempts
+                .is_some_and(|limit| self.report.claimed >= limit);
+            if spent && self.running.is_empty() && self.pending.is_empty() {
+                let status = self.status()?;
+                return Ok((Exit::AttemptLimit, status));
+            }
             let mut claimed = false;
-            while settled.is_none() && self.running.len() < self.options.slots {
+            while settled.is_none()
+                && !spent
+                && self.running.len() < self.options.slots
+                && self
+                    .options
+                    .max_attempts
+                    .is_none_or(|limit| self.report.claimed < limit)
+            {
                 if !self.claim()? {
                     break;
                 }
                 claimed = true;
             }
             progressed |= claimed;
-            let starved = settled.is_none() && self.running.len() < self.options.slots;
+            let starved = settled.is_none() && !spent && self.running.len() < self.options.slots;
             if (starved && !claimed) || last_control.elapsed() >= CONTROL_INTERVAL {
                 last_control = Instant::now();
                 if self.control()? {

@@ -205,6 +205,12 @@ def main(argv=None):
     )
     work.add_argument("--postgres", action="store_true", required=True)
     work.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    listing_runs = runs_commands.add_parser(
+        "list", help="list the execution engine's runs in one deployment", allow_abbrev=False,
+    )
+    _add_backend(listing_runs, db_help="existing execution-engine SQLite database")
+    listing_runs.add_argument("--after", metavar="RUN", help="continue after this run key")
+    listing_runs.add_argument("--limit", type=int, metavar="N", help="at most N runs (1-256)")
     asset_yaml = commands.add_parser(
         "validate-asset-yaml", help="validate an AssetWorkflow YAML file without running it",
         allow_abbrev=False,
@@ -523,9 +529,14 @@ def main(argv=None):
     explain = commands.add_parser(
         "explain", help="explain prospective worker placement as JSON", allow_abbrev=False
     )
-    explain.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+    explain.add_argument("source", metavar="SOURCE", nargs="?", help="trusted UTF-8 Python file")
     _add_yaml(explain)
-    explain.add_argument("--placement", metavar="FILE", required=True, help="fresh UTF-8 JSON placement")
+    explain.add_argument("--placement", metavar="FILE", help="fresh UTF-8 JSON placement")
+    explain.add_argument(
+        "--run-id", metavar="RUN",
+        help="explain one task of this execution-engine run instead (with --task and a backend)",
+    )
+    _add_backend(explain, db_help="existing execution-engine SQLite database", required=False)
     selector = explain.add_mutually_exclusive_group(required=True)
     selector.add_argument("--task", metavar="NAME", action="append", help="show matches for this task")
     selector.add_argument("--worker", metavar="SLOT", action="append", help="show matches for this worker")
@@ -671,8 +682,19 @@ def main(argv=None):
             help="nonsecret UTF-8 JSON snapshot (schema and values; Python SQLite with --artifact-root)",
         )
         command.add_argument(
-            "--max-attempts", type=int, choices=(1,),
-            help="stop after one attempt (unconfigured local object plans with one worker)",
+            "--max-attempts", type=int,
+            help="stop after this many attempts (old routes: 1, for unconfigured local object "
+            "plans with one worker)",
+        )
+        command.add_argument(
+            "--slots", type=int, metavar="N",
+            help="run a scalar DAG on the execution engine with N concurrent task bodies "
+            "(0 submits without executing); only plans without legacy facets",
+        )
+        command.add_argument(
+            "--run-id", metavar="RUN",
+            help="execution-engine run name; many runs share one deployment "
+            "(required for resume on the engine)",
         )
         worker_selection = command.add_mutually_exclusive_group()
         worker_selection.add_argument("--workers", type=int, choices=(1, 2))
@@ -801,6 +823,7 @@ def main(argv=None):
         "--attempts", action="store_true",
         help="read recorded run, worker and attempt lifecycle instants instead of the task report",
     )
+    inspect.add_argument("--run-id", metavar="RUN", help="read one execution-engine run")
     discover_placement = commands.add_parser(
         "discover-placement", help="find retained placement selectors for a configured ordinary task",
         allow_abbrev=False,
@@ -849,6 +872,10 @@ def main(argv=None):
     cancel.add_argument(
         "--run", action="store_true",
         help="record a run-wide cancellation intent and report each task's winner",
+    )
+    cancel.add_argument(
+        "--run-id", metavar="RUN",
+        help="cancel TASK, or with no TASK the whole run, of this execution-engine run",
     )
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
@@ -1214,8 +1241,10 @@ def main(argv=None):
         if verb in ("skip-task", "backfill-skip", "backfill-cancel"):
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
-    if options.command == "cancel" and (options.task is None) != options.run:
+    if options.command == "cancel" and options.run_id is None and (options.task is None) != options.run:
         parser.error("select exactly one of TASK or --run")
+    if options.command == "cancel" and options.run_id is not None and options.run:
+        parser.error("--run-id selects the run; omit --run")
     if options.command == "validate-asset-yaml":
         try:
             status = local._native(
@@ -1227,6 +1256,12 @@ def main(argv=None):
         return status if status >= 0 else 128 - status
     if options.command == "runs":
         try:
+            if options.operation == "list":
+                report = local.runs(
+                    options.db, postgres=options.postgres, after=options.after, limit=options.limit,
+                )
+                print(json.dumps(report, separators=(",", ":")))
+                return 0
             if options.operation == "work":
                 names = [name for name, _ in options.plan]
                 if len(set(names)) != len(names):
@@ -1259,7 +1294,7 @@ def main(argv=None):
             for option in (
                 "source", "yaml", "workers", "placement", "artifact_root", "max_attempts", "config",
                 "expect_incarnation", "object_store",
-                "keyed_child",
+                "keyed_child", "slots", "run_id",
             )
         ):
             run.error("retained run requires exactly one name without ordinary run options")
@@ -1350,7 +1385,23 @@ def main(argv=None):
             else:
                 _print_task_summary(report, "DAG task list")
             return 0
+        if options.command == "explain" and options.run_id is not None:
+            if (
+                options.task is None or len(options.task) != 1 or options.source is not None
+                or options.placement is not None or options.yaml is not None
+            ):
+                explain.error("--run-id requires exactly one --task and no SOURCE")
+            report = local.explain_run(
+                options.run_id, options.task[0], options.db, postgres=options.postgres,
+            )
+            print(json.dumps(report, separators=(",", ":")))
+            return 0
         if options.command == "explain":
+            if (
+                options.source is None or options.placement is None
+                or options.db is not None or options.postgres
+            ):
+                explain.error("explain requires SOURCE and a FILE, or --run-id and a backend")
             values = options.task if options.task is not None else options.worker
             if len(values) != 1:
                 raise ValueError("select exactly one task or worker")
@@ -1572,6 +1623,8 @@ def main(argv=None):
                 expected_incarnation=expected[0] if expected is not None else None,
                 keyed_child=options.keyed_child,
                 object_store=options.object_store,
+                slots=options.slots,
+                run_id=options.run_id,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(
@@ -1607,6 +1660,14 @@ def main(argv=None):
                 repair_tasks=repairs if repairs and len(repairs) > 1 else None,
                 artifact_root=options.artifact_root,
                 max_attempts=options.max_attempts,
+            )
+        elif options.command == "inspect" and options.run_id is not None:
+            if options.attempts or options.retained is not None:
+                inspect.error("--run-id reads one execution-engine run; omit --attempts and --retained")
+            request = (
+                ["inspect", "--run", options.run_id,
+                 *local._backend_args(options.db, options.postgres)],
+                None,
             )
         elif options.command == "inspect":
             if options.attempts and options.retained is None:
@@ -1977,6 +2038,14 @@ def main(argv=None):
                     else:
                         raise ValueError("recency requires --at-ms and --max-age-ms; event-time uses --at-unix-seconds")
             request = args, frame
+        elif options.command == "cancel" and options.run_id is not None:
+            reply = local.cancel(
+                options.task, options.db, postgres=options.postgres, run_id=options.run_id,
+            ) if options.task is not None else local.cancel_run(
+                options.db, postgres=options.postgres, run_id=options.run_id,
+            )
+            print(json.dumps(reply, separators=(",", ":")))
+            return 0 if reply["found"] else 1
         elif options.command == "cancel" and options.run:
             request = local._cancel_run_request(options.db, postgres=options.postgres)
         else:  # cancel

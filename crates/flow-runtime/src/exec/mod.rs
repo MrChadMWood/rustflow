@@ -35,6 +35,9 @@ pub struct ExecOptions {
     /// Bound on this call, not on the run. When it passes the worker stops
     /// its bodies, abandons their attempts and returns [`Exit::Deadline`].
     pub deadline: Option<Duration>,
+    /// Claim at most this many attempts, finish them and return
+    /// [`Exit::AttemptLimit`]. The run stays resumable.
+    pub max_attempts: Option<u64>,
     /// [`serve`] only: return [`Exit::Idle`] after this long without work.
     pub idle_exit: Option<Duration>,
     /// Set it to interrupt the worker: bodies are stopped, their attempts
@@ -55,6 +58,7 @@ impl Default for ExecOptions {
             lease_ms: 15_000,
             poll: Duration::from_millis(50),
             deadline: None,
+            max_attempts: None,
             idle_exit: None,
             stop: None,
             queues: Vec::new(),
@@ -196,6 +200,8 @@ pub enum Exit {
     Interrupted,
     /// [`serve`] found no work for `idle_exit`.
     Idle,
+    /// `max_attempts` attempts were claimed and have finished.
+    AttemptLimit,
 }
 
 /// What this worker did. Counts are of this call only.

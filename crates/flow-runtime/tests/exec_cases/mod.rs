@@ -788,6 +788,29 @@ fn refusals<D: Deployment>(h: &Harness<D>) {
     assert_eq!(report.status.state, RunState::Failed);
     assert_eq!(report.worker.failed, 3);
     assert_eq!(report.worker.lost, 0);
+    // An attempt limit stops the worker after that many claims; the run
+    // stays resumable and nothing ran twice.
+    let run = submit(
+        &mut engine,
+        &plan(vec![task("l1"), task("l2"), task("l3")]),
+        "limited",
+    );
+    let limited = ExecOptions {
+        max_attempts: Some(2),
+        ..options(3)
+    };
+    let report = execute(&mut engine, &programs, &run.run, &limited).unwrap();
+    assert_eq!(report.exit, Exit::AttemptLimit);
+    assert_eq!(
+        (report.worker.claimed, report.status.counts.succeeded),
+        (2, 2)
+    );
+    assert_eq!(report.status.state, RunState::Active);
+    let report = resume(&mut engine, &programs, &run.run, &options(1)).unwrap();
+    assert_eq!(
+        (report.worker.claimed, report.status.state),
+        (1, RunState::Succeeded)
+    );
     // After deactivation the worker stops instead of spinning.
     let run = submit(&mut engine, &plan(vec![task("only")]), "inactive");
     engine.deactivate().unwrap();
