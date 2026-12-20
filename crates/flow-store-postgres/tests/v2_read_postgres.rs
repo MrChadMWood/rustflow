@@ -86,6 +86,8 @@ fn task(name: &str) -> TaskSpec {
         deadline_at_ms: None,
         attempt_timeout_ms: None,
         after: Vec::new(),
+        writes: Vec::new(),
+        once: false,
     }
 }
 

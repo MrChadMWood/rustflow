@@ -27,6 +27,8 @@ fn spec(name: &str, rule: TriggerRule, after: Vec<EdgeSpec>) -> TaskSpec {
         deadline_at_ms: None,
         attempt_timeout_ms: None,
         after,
+        writes: Vec::new(),
+        once: false,
     }
 }
 

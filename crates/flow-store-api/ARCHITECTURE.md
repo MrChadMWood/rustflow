@@ -56,7 +56,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (200). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (201). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -75,6 +75,7 @@ runs at READ COMMITTED and takes row locks, always in this order, never upgradin
 | 5 | its `attempt` | exclusive |
 | 6 | dependants: `waiting` direct successors, ascending by task | exclusive |
 | 7 | `propagation` row | exclusive |
+| 8 | scope anchors: one per `(kind, name)` of the keys given to `load_scopes`, ascending | exclusive, held to the end of the transaction |
 
 Rules that make this order safe:
 
@@ -102,6 +103,14 @@ Rules that make this order safe:
 - **The propagation row comes last.** `load_propagation` finds the row without locking
   it, locks the dependants it names (6), then locks the row (7). If another transaction
   moved its cursor or deleted it meanwhile, the page is stale and the load is `Transient`.
+- **Scope anchors come after everything else and a claim never waits for one.**
+  `load_scopes(keys, wait = false)` tries each anchor and returns `contended` instead of
+  waiting, because a claim already holds its invocation lock. `wait = true` (resolution)
+  waits, in key order. The anchor must exist before the first row of that name does:
+  PostgreSQL uses a transaction-level advisory lock on the schema, kind and name, never an
+  insert, which would wait for a concurrent first use. After the lock, the generation,
+  reservations and once admissions are read in later statements, so they include every
+  commit that held the anchor before.
 - Deadlocks that remain possible (for example two run-wide cancellations) surface as
   `Transient`.
 
@@ -126,6 +135,16 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
 - `load_plan(revision)` returns the stored plan document and `load_run_summary(run)` the
   run row with the number of invocations per state (ascending by state, positive counts
   only). Both take no locks and may be called with either intent.
+
+- `load_scopes` returns the active (`reserved`, `held`) reservations and every once
+  admission overlapping any given key, each row once, and the generation of each
+  `(kind, name)` (0 when none is stored). Under `Intent::Read` it locks nothing.
+  `load_claim_context` leaves `ClaimContext.scopes` empty.
+- `load_hold(run, task, epoch)` returns the hold with every reservation of that dispatch
+  in any state and every resolution of the hold; `load_holds` pages open holds in
+  `(run, task, epoch)` order.
+- `SetReservations` is blind: it sets every not-yet-released reservation of one dispatch
+  and succeeds when there is none.
 
 A networked backend should issue each load as one pipelined exchange; the engine makes at
 most a bounded number of loads per command (claim: up to `Limits::claim_scan`, normally
@@ -153,6 +172,14 @@ guards reject updates of immutable columns and deletes from every table except
 | `worker` | `incarnation` | append-only registrations |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |
+| `scope_generation` | `(kind, name)` | the last generation handed out for that name |
+| `reservation` | `(run, task, epoch, kind, name, slice)` | generation, state `reserved`, `held` or `released` |
+| `once_admission` | `(name, slice)` | owning run, task and epoch, state `admitted`, `completed` or `void`, `repeat_authorised`, admission time |
+| `hold` | `(run, task, epoch)` | reason, the accepted failure's commit id if any, opened time, state `open` or `closed` |
+| `resolution` | `(run, task, epoch, action)` | actor, explanation, evidence digest, commit id, the scopes it released, record digest, time; never updated |
+
+The invocation row also carries its declared `writes` (canonical JSON, `[]` when none) and
+`once`, both immutable.
 
 Indexes that carry the hot paths: `invocation_claimable (not_before_ms, run, task) WHERE
 state IN ('ready','retry_wait')`, `invocation_waiting`, `invocation_running`,

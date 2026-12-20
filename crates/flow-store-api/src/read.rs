@@ -434,6 +434,9 @@ pub fn snapshot(
                 logical_id: c.text()?,
                 host: c.text()?,
                 registered_at_ms: c.int()?,
+                capability_revision: c.text()?,
+                capability: c.text()?,
+                drain_requested_at_ms: c.opt_int()?,
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;
@@ -497,6 +500,8 @@ fn invocation_row(row: Vec<Cell>) -> StoreResult<InvocationRow> {
         retry: c.opt_text()?,
         failure: c.opt_text()?,
         cancel_requested: c.bool()?,
+        writes: c.text()?,
+        once: c.bool()?,
     })
 }
 

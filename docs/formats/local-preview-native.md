@@ -280,6 +280,29 @@ that stages 0-2 removed still guard the old routes (`flow-local plan rules
 | `inspect --run NAME` | the run report |
 | `explain --run NAME --task T [--worker W]` | the claim guards' verdicts in guard order and the decisive one; guard 1 is `not_evaluated` without a registered worker |
 | `cancel --run NAME [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
+| `recovery list [--after RUN/TASK/EPOCH] [--limit N]` | `{version, route, holds:[{run, task, epoch, reason, commit, opened_at_ms, state}], next}`: open holds in key order |
+| `recovery inspect --run NAME --task T [--epoch N]` | `{version, route, found, hold, invocation:{state, epoch, once, cancel_requested}, decides_invocation, reservations, overlapping_reservations, once_admissions, resolutions}`; the latest hold without `--epoch`; exit 1 when there is none |
+| `recovery resolve --run NAME --task T --epoch N --action A --actor WHO --explanation KEY [--evidence DIGEST] [--risk TEXT] [--result PATH]` | `{version, route, replayed, resolution, after}`; `after` is the `inspect` reply once the action is recorded |
+
+`recovery` with `--db` or `--postgres` addresses an engine deployment. Every engine task
+whose dispatch was lost, cancelled after admission, or (for a once-only operation) failed
+after its body may have started is held and listed; nothing leaves that state without one
+recorded action:
+
+| `--action` | Also needs | Effect |
+| --- | --- | --- |
+| `reconcile-completion` | `--evidence`, `--result` | accepts the retained result of the held dispatch without running it again |
+| `established-non-start` | `--evidence` | records that the body never started; the task becomes eligible again |
+| `release-exclusion` | `--evidence` | frees the held write scopes for other work; the task stays held and is not run |
+| `authorise-repeat` | `--risk possible_overlap_and_duplicate_effects` | permits exactly one more dispatch of the held task |
+| `abandon` | | cancels the task; its scopes stay held until released |
+
+`--result` names a JSON file `{"fence": ..., "commit": ..., "outputs": [{"slot",
+"codec_contract", "bytes"}]}`: the fence the result was produced under and the exact
+output bytes as text. The identical command repeats safely and reports `replayed: true`.
+A refusal is `ENGINE_RESOLUTION_REFUSED` with `Invalid` (missing evidence or risk text),
+`Stale` (no open hold at that epoch) or `Conflict` (the record contradicts the action, or
+a different request already recorded it), and records nothing.
 
 `flow-local __engine_read` reads an engine deployment through the shared v2
 reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or

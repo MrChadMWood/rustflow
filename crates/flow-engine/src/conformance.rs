@@ -11,6 +11,9 @@
 //! (`flow-store/src/native_task/tests*`, `preview_retry/tests.rs`). Real
 //! races between connections are backend-specific and live with each backend.
 
+pub mod faults;
+mod protected;
+
 use crate::*;
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{
@@ -65,6 +68,12 @@ impl<B: Backend> Harness<B> {
 pub type Case<B> = (&'static str, fn(&mut Harness<B>));
 
 pub fn cases<B: Backend>() -> Vec<Case<B>> {
+    let mut cases = core_cases::<B>();
+    cases.extend(protected::cases::<B>());
+    cases
+}
+
+fn core_cases<B: Backend>() -> Vec<Case<B>> {
     vec![
         (
             "submit_is_idempotent_by_run_key_and_content",
@@ -165,6 +174,8 @@ fn task(name: &str) -> TaskSpec {
         deadline_at_ms: None,
         attempt_timeout_ms: None,
         after: Vec::new(),
+        writes: Vec::new(),
+        once: false,
     }
 }
 

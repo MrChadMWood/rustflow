@@ -218,6 +218,8 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             deadline_at_ms: task.deadline_at_ms,
             attempt_timeout_ms: None,
             after: edges.into_values().collect(),
+            writes: Vec::new(),
+            once: false,
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
@@ -433,6 +435,7 @@ pub fn owns(args: &[OsString]) -> bool {
             requested(&args[1..]) || (PLAIN_RUNS_USE_ENGINE && executor().is_some())
         }
         Some("inspect" | "explain" | "cancel") => args[1..].iter().any(|arg| arg == "--run"),
+        Some("recovery") => recovery::owns(&args[1..]),
         _ => false,
     }
 }
@@ -612,6 +615,7 @@ pub fn dispatch(
     let mut args = args.into_iter();
     let verb = args.next().and_then(|verb| verb.into_string().ok());
     match verb.as_deref() {
+        Some("recovery") => recovery::dispatch(args.collect()),
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
         Some("runs") => {
@@ -1043,6 +1047,9 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
     }))?;
     Ok(0)
 }
+
+#[path = "engine_recovery.rs"]
+mod recovery;
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]

@@ -37,6 +37,13 @@ struct State {
     events: Vec<EventRow>,
     event_keys: BTreeSet<(String, String, i64, EventKind)>,
     propagation: BTreeMap<Key2, PropagationRow>,
+    generations: BTreeMap<(ScopeKind, String), i64>,
+    /// `(run, task, epoch, scope)`.
+    reservations: BTreeMap<(String, String, i64, ScopeKey), ReservationRow>,
+    /// `(name, slice)` of the asset target.
+    once: BTreeMap<Key2, OnceRow>,
+    holds: BTreeMap<(String, String, i64), HoldRow>,
+    resolutions: BTreeMap<(String, String, i64, ResolutionAction), ResolutionRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -203,6 +210,14 @@ impl State {
             .collect()
     }
 
+    fn reservations_of(&self, run: &str, task: &str, epoch: i64) -> Vec<ReservationRow> {
+        self.reservations
+            .values()
+            .filter(|row| row.run == run && row.task == task && row.epoch == epoch)
+            .cloned()
+            .collect()
+    }
+
     fn current_attempt(&self, row: &InvocationRow) -> Option<AttemptRow> {
         self.attempt_epochs
             .get(&(row.id.run.clone(), row.id.task.clone(), row.epoch))
@@ -298,6 +313,7 @@ impl Tx for MemoryTx<'_> {
                 .count() as i64,
             predecessors,
             invocation,
+            scopes: ScopeContext::default(),
         }))
     }
 
@@ -346,6 +362,79 @@ impl Tx for MemoryTx<'_> {
                 .and_then(|row| state.current_attempt(row)),
             invocation,
         })
+    }
+
+    fn load_scopes(&mut self, keys: &[ScopeKey], _wait: bool) -> StoreResult<ScopeContext> {
+        let state = &*self.state;
+        let mut context = ScopeContext::default();
+        for key in keys {
+            let anchor = (key.kind, key.name.clone());
+            if context
+                .generations
+                .last()
+                .is_none_or(|(kind, name, _)| (*kind, name) != (anchor.0, &anchor.1))
+            {
+                let generation = state.generations.get(&anchor).copied().unwrap_or(0);
+                context.generations.push((anchor.0, anchor.1, generation));
+            }
+            for row in state.reservations.values() {
+                if row.state != ReservationState::Released
+                    && row.scope.overlaps(key)
+                    && !context.reservations.contains(row)
+                {
+                    context.reservations.push(row.clone());
+                }
+            }
+            if key.kind == ScopeKind::Asset {
+                let from = (key.name.clone(), String::new());
+                for row in state
+                    .once
+                    .range(from..)
+                    .take_while(|((name, _), _)| name == &key.name)
+                    .map(|(_, row)| row)
+                    .filter(|row| row.scope.overlaps(key))
+                    .take(SCOPE_PAGE)
+                {
+                    if !context.once.contains(row) {
+                        context.once.push(row.clone());
+                    }
+                }
+            }
+        }
+        Ok(context)
+    }
+
+    fn load_hold(&mut self, run: &str, task: &str, epoch: i64) -> StoreResult<Option<HoldDetail>> {
+        let state = &*self.state;
+        let position = (run.to_owned(), task.to_owned(), epoch);
+        Ok(state.holds.get(&position).map(|hold| HoldDetail {
+            hold: hold.clone(),
+            reservations: state.reservations_of(run, task, epoch),
+            resolutions: state
+                .resolutions
+                .values()
+                .filter(|row| row.run == run && row.task == task && row.epoch == epoch)
+                .cloned()
+                .collect(),
+        }))
+    }
+
+    fn load_holds(
+        &mut self,
+        after: Option<&(String, String, i64)>,
+        limit: u32,
+    ) -> StoreResult<Vec<HoldRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state
+            .holds
+            .iter()
+            .filter(|(position, row)| {
+                row.state == HoldState::Open && after.is_none_or(|after| *position > after)
+            })
+            .take(limit as usize)
+            .map(|(_, row)| row.clone())
+            .collect())
     }
 
     fn load_run_page(
@@ -685,6 +774,61 @@ impl Tx for MemoryTx<'_> {
                 Mutation::DeletePropagation { run, task } => {
                     state.propagation.remove(&(run, task));
                 }
+                Mutation::PutScopeGeneration {
+                    kind,
+                    name,
+                    generation,
+                } => {
+                    state.generations.insert((kind, name), generation);
+                }
+                Mutation::InsertReservation(row) => {
+                    let position = (
+                        row.run.clone(),
+                        row.task.clone(),
+                        row.epoch,
+                        row.scope.clone(),
+                    );
+                    if state.reservations.insert(position, row).is_some() {
+                        return conflict("reservation exists");
+                    }
+                }
+                Mutation::SetReservations {
+                    run,
+                    task,
+                    epoch,
+                    state: next,
+                } => {
+                    for row in state.reservations.values_mut().filter(|row| {
+                        row.run == run
+                            && row.task == task
+                            && row.epoch == epoch
+                            && row.state != ReservationState::Released
+                    }) {
+                        row.state = next;
+                    }
+                }
+                Mutation::PutOnce(row) => {
+                    let position = (row.scope.name.clone(), row.scope.slice.clone());
+                    state.once.insert(position, row);
+                }
+                Mutation::InsertHold(row) => {
+                    let position = (row.run.clone(), row.task.clone(), row.epoch);
+                    if state.holds.insert(position, row).is_some() {
+                        return conflict("hold exists");
+                    }
+                }
+                Mutation::CloseHold { run, task, epoch } => {
+                    match state.holds.get_mut(&(run, task, epoch)) {
+                        Some(row) if row.state == HoldState::Open => row.state = HoldState::Closed,
+                        _ => return conflict("hold missing or closed"),
+                    }
+                }
+                Mutation::InsertResolution(row) => {
+                    let position = (row.run.clone(), row.task.clone(), row.epoch, row.action);
+                    if state.resolutions.insert(position, row).is_some() {
+                        return conflict("resolution exists");
+                    }
+                }
             }
         }
         Ok(())
@@ -763,7 +907,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 200"
+            "unsupported store format: found execution format 106, this build reads only execution format 201"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

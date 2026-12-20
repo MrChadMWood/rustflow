@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 200;
+pub const FORMAT: i64 = 201;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -188,6 +188,8 @@ pub const TABLES: &[Table] = &[
             col("retry", Text).null(),
             col("failure", Text).null().mutable(),
             col("cancel_requested", Bool).mutable(),
+            col("writes", Text),
+            col("once", Bool),
         ],
         primary_key: &["run", "task"],
         indexes: &[
@@ -356,6 +358,94 @@ pub const TABLES: &[Table] = &[
         indexes: &[],
         checks: &[],
         deletable: true,
+    },
+    // The lock anchor of every scope of one asset or resource, and the
+    // counter its reservations and releases draw generations from.
+    Table {
+        name: "scope_generation",
+        columns: &[
+            col("kind", Text).one_of(ScopeKind::NAMES),
+            col("name", Text),
+            col("generation", Int).mutable(),
+        ],
+        primary_key: &["kind", "name"],
+        indexes: &[],
+        checks: &["generation >= 0"],
+        deletable: false,
+    },
+    Table {
+        name: "reservation",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("kind", Text).one_of(ScopeKind::NAMES),
+            col("name", Text),
+            col("slice", Text),
+            col("generation", Int),
+            col("state", Text).mutable().one_of(ReservationState::NAMES),
+        ],
+        primary_key: &["run", "task", "epoch", "kind", "name", "slice"],
+        // Guard 10: who excludes writers of this asset or resource now.
+        indexes: &[index("reservation_active", &["kind", "name", "slice"])
+            .where_in("state", &["reserved", "held"])],
+        checks: &["epoch > 0", "generation > 0"],
+        deletable: false,
+    },
+    // Keyed by the once-only target alone, never by run, attempt or worker.
+    Table {
+        name: "once_admission",
+        columns: &[
+            col("name", Text),
+            col("slice", Text),
+            col("run", Text).mutable(),
+            col("task", Text).mutable(),
+            col("epoch", Int).mutable(),
+            col("state", Text).mutable().one_of(OnceState::NAMES),
+            col("repeat_authorised", Bool).mutable(),
+            col("admitted_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name", "slice"],
+        indexes: &[index("once_owner", &["run", "task"])],
+        checks: &["epoch > 0"],
+        deletable: false,
+    },
+    Table {
+        name: "hold",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("reason", Text).one_of(HoldReason::NAMES),
+            col("commit_id", Text).null(),
+            col("opened_at_ms", Int),
+            col("state", Text).mutable().one_of(HoldState::NAMES),
+        ],
+        primary_key: &["run", "task", "epoch"],
+        // Recovery listing.
+        indexes: &[index("hold_open", &["run", "task", "epoch"]).where_in("state", &["open"])],
+        checks: &[],
+        deletable: false,
+    },
+    Table {
+        name: "resolution",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("action", Text).one_of(ResolutionAction::NAMES),
+            col("actor", Text),
+            col("explanation", Text),
+            col("evidence", Text).null(),
+            col("commit_id", Text).null(),
+            col("scopes", Text),
+            col("digest", Text),
+            col("at_ms", Int),
+        ],
+        primary_key: &["run", "task", "epoch", "action"],
+        indexes: &[],
+        checks: &[],
+        deletable: false,
     },
 ];
 

@@ -271,6 +271,9 @@ SOCKET = (
             "a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit",
             "commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup",
             "exchanges_and_latency_per_command_stay_within_the_claim_budget",
+            "postgres_store_never_duplicates_an_effect_across_the_fault_corpus",
+            "overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope",
+            "resolutions_serialize_with_claims_and_with_each_other",
         )
     ),
     # The shared v2 reader and history export over event_outbox.

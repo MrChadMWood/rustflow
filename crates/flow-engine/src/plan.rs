@@ -7,7 +7,7 @@
 use crate::retry::RetryPolicy;
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{LossPolicy, valid_digest, valid_key};
-use flow_store_api::{EdgeKind, TriggerRule};
+use flow_store_api::{EdgeKind, ScopeKey, ScopeKind, TriggerRule};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -29,6 +29,63 @@ macro_rules! text_serde {
 }
 text_serde!(trigger_rule_text, flow_store_api::TriggerRule);
 text_serde!(edge_kind_text, flow_store_api::EdgeKind);
+text_serde!(scope_kind_text, flow_store_api::ScopeKind);
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Most write scopes one task declares.
+pub const MAX_WRITE_SCOPES: usize = 256;
+
+/// A declared write scope: an asset, one slice (partition) of an asset, or a
+/// resource. `slice` is empty for a whole asset and for every resource.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteScope {
+    #[serde(with = "scope_kind_text")]
+    pub kind: ScopeKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slice: String,
+}
+
+impl WriteScope {
+    pub fn asset(name: &str, partition: Option<&str>) -> Self {
+        Self {
+            kind: ScopeKind::Asset,
+            name: name.to_owned(),
+            slice: partition.unwrap_or_default().to_owned(),
+        }
+    }
+
+    pub fn resource(name: &str) -> Self {
+        Self {
+            kind: ScopeKind::Resource,
+            name: name.to_owned(),
+            slice: String::new(),
+        }
+    }
+
+    pub fn key(&self) -> ScopeKey {
+        ScopeKey {
+            kind: self.kind,
+            name: self.name.clone(),
+            slice: self.slice.clone(),
+        }
+    }
+}
+
+/// Canonical stored text of a task's write scopes.
+pub fn writes_text(writes: &[WriteScope]) -> String {
+    serde_json::to_string(writes).expect("write scopes serialize")
+}
+
+/// The scope keys of a stored invocation, ascending.
+pub fn stored_writes(text: &str) -> Option<Vec<ScopeKey>> {
+    let scopes: Vec<WriteScope> = serde_json::from_str(text).ok()?;
+    Some(scopes.iter().map(WriteScope::key).collect())
+}
 
 fn default_queue() -> String {
     DEFAULT_QUEUE.to_owned()
@@ -110,6 +167,14 @@ pub struct TaskSpec {
     /// Edges, strictly ascending by predecessor.
     #[serde(default)]
     pub after: Vec<EdgeSpec>,
+    /// Write scopes reserved while the task runs or is held, strictly
+    /// ascending and not overlapping each other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<WriteScope>,
+    /// Once-only: every asset scope of `writes` is a target that is never
+    /// dispatched a second time without a recorded resolution.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub once: bool,
 }
 
 /// Tasks strictly ascending by task key.
@@ -291,6 +356,7 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
         .enumerate()
         .map(|(position, task)| (task.task.as_str(), position))
         .collect();
+    let mut once_targets: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for task in &plan.tasks {
         let name = Some(task.task.as_str());
         if !valid_key(&task.task) || !valid_key(&task.queue) {
@@ -348,6 +414,61 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 name,
                 "deadline and timeout must be positive",
             ));
+        }
+        let scopes_valid = task.writes.len() <= MAX_WRITE_SCOPES
+            && task.writes.windows(2).all(|pair| pair[0] < pair[1])
+            && task.writes.iter().all(|scope| {
+                valid_key(&scope.name)
+                    && (scope.slice.is_empty()
+                        || (scope.kind == ScopeKind::Asset && valid_key(&scope.slice)))
+            })
+            && task.writes.iter().enumerate().all(|(position, scope)| {
+                task.writes[..position]
+                    .iter()
+                    .all(|earlier| !earlier.key().overlaps(&scope.key()))
+            });
+        if !scopes_valid {
+            found.push(diagnostic(
+                "INVALID_WRITE_SCOPES",
+                name,
+                "write scopes must be valid keys, unique, ascending and not overlapping",
+            ));
+        }
+        if task.once {
+            if !task
+                .writes
+                .iter()
+                .any(|scope| scope.kind == ScopeKind::Asset)
+            {
+                found.push(diagnostic(
+                    "ONCE_WITHOUT_TARGET",
+                    name,
+                    "a once-only task must declare at least one asset write scope",
+                ));
+            }
+            if task.loss_policy == LossPolicy::RetrySafe {
+                found.push(diagnostic(
+                    "LOSS_RETRY_SAFE_WITH_ONCE",
+                    name,
+                    "retry_safe repeats after a lost attempt; once-only never repeats without a resolution",
+                ));
+            }
+            for scope in task.writes.iter().filter(|s| s.kind == ScopeKind::Asset) {
+                let claimed = once_targets.entry(scope.name.as_str()).or_default();
+                if claimed.iter().any(|slice: &&str| {
+                    slice.is_empty() || scope.slice.is_empty() || *slice == scope.slice
+                }) {
+                    found.push(diagnostic(
+                        "ONCE_TARGET_OVERLAP",
+                        name,
+                        format!(
+                            "once-only target {} overlaps a once-only target of another task of this plan",
+                            scope.name
+                        ),
+                    ));
+                }
+                claimed.push(scope.slice.as_str());
+            }
         }
         if task.after.len() > limits.max_edges_per_task {
             found.push(diagnostic(
