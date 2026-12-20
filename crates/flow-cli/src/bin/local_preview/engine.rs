@@ -15,7 +15,9 @@
 //! reached through the one boundary [`executor`]. `--slots 0` submits
 //! without executing. A plain `run`/`resume` (no `--slots`/`--run`) of a plan
 //! without legacy facets runs on the engine too; old command forms without
-//! `--run` choose the deployment's one run ([`select_run`]).
+//! `--run` choose the deployment's one run ([`select_run`]); with several
+//! runs they refuse with `ENGINE_RUN_REQUIRED`. Old-route verbs that would
+//! open an engine deployment refuse first ([`refuse_engine_store`]).
 
 use super::wire::{self, Plan};
 use super::{Error, Result, store::SocketEndpoint, write_response};
