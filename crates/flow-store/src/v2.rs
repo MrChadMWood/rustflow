@@ -28,6 +28,8 @@ fn corrupt(what: &str) -> StoreError {
     StoreError::Corrupt(what.to_owned())
 }
 
+mod read;
+
 pub struct SqliteStore {
     conn: Connection,
 }

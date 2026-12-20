@@ -19,6 +19,8 @@ use flow_model::native_task::{
 };
 use flow_store_api::testkit::{CommitFault, Controlled, Controls};
 
+pub mod reader;
+
 pub trait Backend {
     type Store: Store;
 
@@ -40,6 +42,11 @@ impl<B: Backend> Harness<B> {
             backend,
             controls: Controls::default(),
         }
+    }
+
+    /// Another plain handle on this case's deployment.
+    pub fn connect(&mut self) -> B::Store {
+        self.backend.connect()
     }
 
     pub fn engine(&mut self) -> E<B> {

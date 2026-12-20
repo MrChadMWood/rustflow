@@ -25,6 +25,8 @@ use postgres::error::SqlState;
 use postgres::types::ToSql;
 use postgres::{Client, IsolationLevel, Row, Statement, Transaction};
 
+mod read;
+
 fn db(error: postgres::Error) -> StoreError {
     match error.code() {
         Some(code)

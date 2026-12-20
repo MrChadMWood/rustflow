@@ -272,6 +272,15 @@ SOCKET = (
             "exchanges_and_latency_per_command_stay_within_the_claim_budget",
         )
     ),
+    # The shared v2 reader and history export over event_outbox.
+    *(
+        case("v2_read_postgres", test)
+        for test in (
+            "postgres_store_passes_every_reader_conformance_case",
+            "engine_history_on_postgres_replays_a_lost_acknowledgement",
+            "an_exporter_never_skips_an_event_committed_after_a_later_one",
+        )
+    ),
 )
 
 # A persistent server: acknowledged state must survive one hard server restart.
