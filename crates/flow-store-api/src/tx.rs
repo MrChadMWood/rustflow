@@ -288,6 +288,11 @@ pub enum Mutation {
     InsertInvocation(InvocationRow),
     InsertEdge(EdgeRow),
     InsertWorker(WorkerRow),
+    /// Sets `drain_requested_at_ms`. Expects the worker without a drain request.
+    DrainWorker {
+        incarnation: String,
+        at_ms: i64,
+    },
     UpdateInvocation {
         id: InvocationId,
         expect_state: InvocationState,
@@ -392,6 +397,15 @@ pub trait Tx {
     /// Up to `limit` runs with key greater than `after`, ascending by key.
     /// Locks nothing; for listing, not for decisions.
     fn load_runs(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<RunRow>>;
+
+    /// One registered worker incarnation, without lock: for its own drain
+    /// check and for listing, never an input to a claim decision (the claim
+    /// context carries the locked row).
+    fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>>;
+
+    /// Up to `limit` worker incarnations with key greater than `after`,
+    /// ascending by key. Locks nothing; for listing.
+    fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>>;
 
     /// Oldest `limit` rows of the event outbox, in insertion order.
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>>;

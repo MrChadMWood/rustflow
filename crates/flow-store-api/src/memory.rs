@@ -462,6 +462,24 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state.workers.get(incarnation).cloned())
+    }
+
+    fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state
+            .workers
+            .values()
+            .filter(|row| after.is_none_or(|after| row.incarnation.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         Ok(self
             .state
@@ -562,6 +580,14 @@ impl Tx for MemoryTx<'_> {
                 Mutation::InsertWorker(row) => {
                     if state.workers.insert(row.incarnation.clone(), row).is_some() {
                         return conflict("worker exists");
+                    }
+                }
+                Mutation::DrainWorker { incarnation, at_ms } => {
+                    match state.workers.get_mut(&incarnation) {
+                        Some(row) if row.drain_requested_at_ms.is_none() => {
+                            row.drain_requested_at_ms = Some(at_ms);
+                        }
+                        _ => return conflict("worker missing or already draining"),
                     }
                 }
                 Mutation::UpdateInvocation {
@@ -681,6 +707,9 @@ mod tests {
             logical_id: "w".into(),
             host: "h".into(),
             registered_at_ms: 0,
+            capability_revision: "c".into(),
+            capability: "{}".into(),
+            drain_requested_at_ms: None,
         })
     }
 

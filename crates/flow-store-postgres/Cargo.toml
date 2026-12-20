@@ -14,7 +14,7 @@ retained-registration = ["unix-control"]
 # Cross-crate fixture seams; never selected by a shipped command.
 unix-control-test = ["unix-control"]
 # Trusted, explicitly provisioned native connector; no installed selector.
-remote-pg-startup = ["dep:tokio", "dep:tokio-postgres", "dep:rustls", "dep:tokio-postgres-rustls"]
+remote-pg-startup = ["dep:tokio", "dep:tokio-postgres"]
 
 [dependencies]
 flow-core = { path = "../flow-core" }
@@ -34,8 +34,9 @@ flow-runtime = { path = "../flow-runtime" }
 [target.'cfg(unix)'.dependencies]
 tokio = { version = "=1.54.1", features = ["net", "rt", "time"], optional = true }
 tokio-postgres = { version = "=0.7.18", optional = true }
-rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12", "ring"], optional = true }
-tokio-postgres-rustls = { version = "=0.14.0", default-features = false, optional = true }
+# The engine's transport (`transport`): TLS for every TCP session.
+rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12", "ring"] }
+tokio-postgres-rustls = { version = "=0.14.0", default-features = false }
 
 [target.'cfg(unix)'.dev-dependencies]
 tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }

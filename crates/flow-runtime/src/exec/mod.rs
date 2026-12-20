@@ -49,6 +49,17 @@ pub struct ExecOptions {
     /// Registration labels of this worker; both must be valid keys.
     pub worker: String,
     pub host: String,
+    /// The capability document this worker measured (canonical JSON), stored
+    /// with its registration. `None` registers the empty document.
+    pub capability: Option<String>,
+    /// Serve as this already registered worker incarnation instead of
+    /// registering a new one (for a caller that registers first, for
+    /// example to report the incarnation before the loop starts).
+    pub incarnation: Option<String>,
+    /// Set it to drain the worker: it claims nothing new, completes what
+    /// runs and returns [`Exit::Drained`]. A drain requested in the
+    /// deployment (`Engine::drain_worker`) has the same effect.
+    pub drain: Option<Arc<AtomicBool>>,
 }
 
 impl Default for ExecOptions {
@@ -64,6 +75,9 @@ impl Default for ExecOptions {
             queues: Vec::new(),
             worker: "local".into(),
             host: "localhost".into(),
+            capability: None,
+            incarnation: None,
+            drain: None,
         }
     }
 }
@@ -202,6 +216,9 @@ pub enum Exit {
     Idle,
     /// `max_attempts` attempts were claimed and have finished.
     AttemptLimit,
+    /// A drain was requested (`drain`, or in the deployment) and every
+    /// attempt this worker held has completed or was lost.
+    Drained,
 }
 
 /// What this worker did. Counts are of this call only.
@@ -215,6 +232,9 @@ pub struct WorkerReport {
     pub failed: u64,
     /// Attempts whose fence was lost before they could complete.
     pub lost: u64,
+    /// Of `lost`: completions the deployment refused (a stale fence, for
+    /// example of a worker that returned after its lease was recovered).
+    pub rejected: u64,
     /// Attempts stopped and left to the loss policy because this worker stopped.
     pub abandoned: u64,
     pub renewals: u64,
@@ -334,5 +354,15 @@ pub fn serve<S: Store>(
     programs: &dyn Programs,
     options: &ExecOptions,
 ) -> Result<WorkerReport, ExecError> {
-    worker::run(engine, programs, None, options).map(|(_, _, report)| report)
+    serve_with_exit(engine, programs, options).map(|(_, report)| report)
+}
+
+/// [`serve`], also saying why the worker returned: `stop`, `deadline`,
+/// `idle_exit` or a drain ([`Exit::Drained`]).
+pub fn serve_with_exit<S: Store>(
+    engine: &mut Engine<S>,
+    programs: &dyn Programs,
+    options: &ExecOptions,
+) -> Result<(Exit, WorkerReport), ExecError> {
+    worker::run(engine, programs, None, options).map(|(exit, _, report)| (exit, report))
 }

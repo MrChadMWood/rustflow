@@ -158,6 +158,10 @@ def main(argv=None):
             print(f"flow: {exc}", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
+    if argv[:1] in (["deploy"], ["worker"], ["workers"]):
+        from . import _local_deployment
+
+        return _local_deployment.main(argv)
     if argv[:2] == ["local", "materialize"]:
         argv = argv[1:]
     parser = _ArgumentParser(
@@ -167,7 +171,8 @@ def main(argv=None):
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
             "recover a local deployment, or operate a provisioned SQLite schedule or projection."
         ),
-        epilog="Use 'flow recovery --help' for protected-hold commands, or 'flow --version' for the package version.",
+        epilog="Use 'flow recovery --help' for protected-hold commands, 'flow deploy --help' for "
+        "shared deployments and workers, or 'flow --version' for the package version.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
