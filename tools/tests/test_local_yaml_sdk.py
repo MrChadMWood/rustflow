@@ -12,6 +12,9 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_cli, _local_worker, local
+from local_plan_check import (
+    admit_checks, assert_cli_refused, assert_refused, refusing_native,
+)
 
 
 _YAML = (
@@ -52,6 +55,7 @@ def _report(raw):
 
 class LocalYamlSDK(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.source, self.yaml, self.db = (Path(folder) / name for name in ("tasks.py", "dag.yaml", "db"))
         self.source.write_bytes(_PYTHON.encode())
@@ -173,13 +177,20 @@ class LocalYamlSDK(unittest.TestCase):
         self.native.reset_mock()
         for postgres in (False, True):
             db = None if postgres else self.db
-            with self.assertRaisesRegex(ValueError, "all_done execution requires"):
-                local.resume_linked(self.source, db, yaml=self.yaml, postgres=postgres)
-            with self.assertRaisesRegex(ValueError, "all_done execution requires"):
-                local.rerun(self.source, db, ["gate"], dry_run=True, yaml=self.yaml, postgres=postgres)
+            assert_refused(
+                self, ["TRIGGER_RULE_REQUEST_SCOPE"], local.resume_linked,
+                self.source, db, yaml=self.yaml, postgres=postgres, other=self.native,
+            )
+            assert_refused(
+                self, ["TRIGGER_RULE_REQUEST_SCOPE"], local.rerun,
+                self.source, db, ["gate"], dry_run=True, yaml=self.yaml, postgres=postgres,
+                other=self.native,
+            )
         for execute in (local.run, local.resume):
-            with self.assertRaisesRegex(ValueError, "all_done execution requires"):
-                execute(self.source, yaml=self.yaml, postgres=True)
+            assert_refused(
+                self, ["TRIGGER_RULE_REQUEST_SCOPE"], execute,
+                self.source, yaml=self.yaml, postgres=True, other=self.native,
+            )
         self.assertEqual([call.args[0][0] for call in self.native.call_args_list], [["authoring-yaml"]] * 6)
         self.assertFalse(self.db.exists())
 
@@ -251,10 +262,15 @@ class LocalYamlSDK(unittest.TestCase):
         self.project_retry({"delay_ms": 100})
         for postgres in (False, True):
             database = None if postgres else self.db
-            with self.assertRaisesRegex(ValueError, "YAML retry policy requires ordinary run or resume"):
-                local.resume_linked(self.source, database, yaml=self.yaml, postgres=postgres)
-            with self.assertRaisesRegex(ValueError, "YAML retry policy requires ordinary run or resume"):
-                local.rerun(self.source, database, ["join"], dry_run=True, yaml=self.yaml, postgres=postgres)
+            assert_refused(
+                self, ["YAML_RETRY_OUTSIDE_RUN"], local.resume_linked,
+                self.source, database, yaml=self.yaml, postgres=postgres, other=self.native,
+            )
+            assert_refused(
+                self, ["YAML_RETRY_OUTSIDE_RUN"], local.rerun,
+                self.source, database, ["join"], dry_run=True, yaml=self.yaml, postgres=postgres,
+                other=self.native,
+            )
         self.assertFalse(self.db.exists())
 
     def test_deadline_lowering_uses_exact_i64_and_the_ordinary_route_gate(self):
@@ -291,10 +307,11 @@ class LocalYamlSDK(unittest.TestCase):
             frame["source"],
         )
         for execute in (local.run, local.resume):
-            with self.subTest(execute=execute), self.assertRaisesRegex(
-                ValueError, "PostgreSQL deadline_at_ms and retry cannot be declared on the same task",
-            ):
-                execute(self.source, yaml=self.yaml, postgres=True)
+            with self.subTest(execute=execute):
+                assert_refused(
+                    self, ["POSTGRES_DEADLINE_WITH_RETRY"], execute,
+                    self.source, yaml=self.yaml, postgres=True, other=self.native,
+                )
         self.assertFalse(self.db.exists())
 
     def test_deadline_without_retry_refuses_linked_execution(self):
@@ -304,14 +321,15 @@ class LocalYamlSDK(unittest.TestCase):
         self.native.return_value = subprocess.CompletedProcess([], 0, stdout=local._encode(report))
         for postgres in (False, True):
             database = None if postgres else self.db
-            with self.assertRaisesRegex(
-                ValueError, "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
-            ):
-                local.resume_linked(self.source, database, yaml=self.yaml, postgres=postgres)
-            with self.assertRaisesRegex(
-                ValueError, "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
-            ):
-                local.rerun(self.source, database, ["join"], dry_run=True, yaml=self.yaml, postgres=postgres)
+            assert_refused(
+                self, ["DEADLINE_REQUEST_SCOPE"], local.resume_linked,
+                self.source, database, yaml=self.yaml, postgres=postgres, other=self.native,
+            )
+            assert_refused(
+                self, ["DEADLINE_REQUEST_SCOPE"], local.rerun,
+                self.source, database, ["join"], dry_run=True, yaml=self.yaml, postgres=postgres,
+                other=self.native,
+            )
         self.assertEqual([call.args[0][0] for call in self.native.call_args_list], [["authoring-yaml"]] * 4)
         self.assertFalse(self.db.exists())
 
@@ -401,13 +419,16 @@ class LocalYamlSDK(unittest.TestCase):
                 self.assertFalse(self.db.exists())
 
     def test_bounds_and_unsupported_options_refuse_before_execution(self):
-        artifact_error = "YAML requires --artifact-root exactly when output_codec is declared"
         for execute in (local.run, local.resume):
             for args in (
                 {"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3},
                 {"postgres": True}, {"placement": {"profiles": {"local": {}}}, "workers": 2},
             ):
-                with self.subTest(execute=execute, args=args), self.assertRaises(ValueError):
+                with (
+                    self.subTest(execute=execute, args=args),
+                    refusing_native(other=self.native),
+                    self.assertRaises(ValueError),
+                ):
                     execute(self.source, self.db, yaml=self.yaml, **args)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             _local_cli.main([
@@ -415,31 +436,45 @@ class LocalYamlSDK(unittest.TestCase):
                 "--asset", "key", "--dry-run",
             ])
         self.assertEqual(error.exception.code, 2)
-        for args, diagnostic in (
-            ({"repair_source": "repair.py"}, "YAML execution does not support repair"),
-            ({"artifact_root": "ignored"}, artifact_error),
+        repair = self.source.with_name("repair.py")
+        repair.write_bytes(_PYTHON.encode())
+        for args, code in (
+            ({"repair_source": repair}, "YAML_WITH_REPAIR"),
+            ({"artifact_root": "ignored"}, "YAML_STORAGE_MISMATCH"),
         ):
-            with self.subTest(linked=args), self.assertRaisesRegex(ValueError, diagnostic):
-                local.resume_linked(self.source, self.db, yaml=self.yaml, **args)
-        for args, diagnostic in (
-            ({"repair_source": "repair.py", "repair_task": "root"}, "YAML execution"),
-            ({"artifact_root": "ignored"}, artifact_error),
-            ({"assets": ["sales:daily"]}, "YAML rerun supports task selection only"),
+            with self.subTest(linked=args):
+                assert_refused(
+                    self, [code], local.resume_linked,
+                    self.source, self.db, yaml=self.yaml, other=self.native, **args,
+                )
+        for args, code in (
+            ({"repair_source": repair, "repair_task": "root"}, "YAML_WITH_REPAIR"),
+            ({"artifact_root": "ignored"}, "YAML_STORAGE_MISMATCH"),
         ):
-            with self.subTest(rerun=args), self.assertRaisesRegex(ValueError, diagnostic):
-                local.rerun(self.source, self.db, ["root"], dry_run=True, yaml=self.yaml, **args)
+            with self.subTest(rerun=args):
+                assert_refused(
+                    self, [code], local.rerun,
+                    self.source, self.db, ["root"], dry_run=True, yaml=self.yaml,
+                    other=self.native, **args,
+                )
+        with self.assertRaisesRegex(ValueError, "YAML rerun supports task selection only"):
+            local.rerun(
+                self.source, self.db, ["root"], dry_run=True, yaml=self.yaml, assets=["sales:daily"],
+            )
         for verb in ("run", "resume"):
-            for extras, diagnostic in (
-                (["--artifact-root", "private-path-not-in-output"], artifact_error),
-                (["--placement", "private-path-not-in-output"], "cannot read placement file"),
-            ):
-                with self.subTest(verb=verb, extras=extras), redirect_stderr(io.StringIO()) as error:
-                    self.assertEqual(_local_cli.main([
-                        verb, str(self.source), "--yaml", str(self.yaml),
-                        "--db", str(self.db), *extras,
-                    ]), 2)
-                self.assertIn(diagnostic, error.getvalue())
-                self.assertNotIn("private-path-not-in-output", error.getvalue())
+            with self.subTest(verb=verb):
+                stderr = assert_cli_refused(self, ["YAML_STORAGE_MISMATCH"], [
+                    verb, str(self.source), "--yaml", str(self.yaml), "--db", str(self.db),
+                    "--artifact-root", "private-path-not-in-output",
+                ], other=self.native)
+                self.assertNotIn("private-path-not-in-output", stderr)
+            with self.subTest(verb=verb), redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(_local_cli.main([
+                    verb, str(self.source), "--yaml", str(self.yaml),
+                    "--db", str(self.db), "--placement", "private-path-not-in-output",
+                ]), 2)
+            self.assertIn("cannot read placement file", error.getvalue())
+            self.assertNotIn("private-path-not-in-output", error.getvalue())
         # A bounded authoring projection may have run to detect whether the
         # manifest declares a codec. Invalid file shapes must stop before it.
         self.native.reset_mock()

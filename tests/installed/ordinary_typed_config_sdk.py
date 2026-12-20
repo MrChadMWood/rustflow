@@ -87,7 +87,9 @@ def journey(cwd, python, env):
     for mode, values, diagnostic in (
         ("run", dict(VALUES, count=True), b"configuration field count requires int"),
         ("raw", VALUES, b"config requires a checked ConfigSnapshot"),
-        ("deferral", VALUES, b"deferral requires a supported scalar run or resume"),
+        # The configuration producer is a second root: authoring refuses the
+        # checkpoint shape before the native route check.
+        ("deferral", VALUES, b"deferral requires one scalar root"),
     ):
         refuse(mode, values, diagnostic)
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),

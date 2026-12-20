@@ -535,7 +535,7 @@ def postgres_journey(pg, flow, python, *, yaml=False, repair=False):
         ], parent, code=2, error="at most one repair task")
     elif manifest:
         invoke("refuse YAML body repair", [*launch, "--repair-task", "b", "--repair-source", source],
-               parent, code=2, error="YAML execution does not support repair")
+               parent, code=2, error="YAML_WITH_REPAIR")
     corrupt(a_blob, a_bytes)
     invoke("refuse corrupt A during preview", [*rerun, "--dry-run"], parent, code=2)
     invoke("refuse corrupt A before launch", launch, parent, code=2)

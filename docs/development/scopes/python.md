@@ -15,6 +15,21 @@ and factories lower to the common lifecycle. Ordinary packages supply integratio
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
+### Plan admission lives in the native table
+
+The SDK validates argument values and builds the request; it does not decide
+whether a backend, storage kind or route admits a plan. Those rules are rows of
+the native admission table (`crates/flow-cli/src/bin/local_preview/wire/rules.rs`),
+checked before launch through `flow-local plan check --json` and rendered as
+`PlanRefused` at the author's source line (see the
+[SDK protocol](../../formats/local-preview-python.md#plan-admission-diagnostics)).
+Add a new combination refusal as a table row with its removing stage, which
+regenerates `docs/reference/refusals.tsv`. `tools/tests/test_local_sdk_route_rules.py`
+fails when `python/flow_sdk` gains a raise naming a backend, storage kind or route;
+its allowance for the remaining sites only falls. Tests assert diagnostic codes;
+with `RUSTFLOW_LOCAL_ENGINE` set to a built `flow-local`, the SDK refusal tests and
+`test_local_plan_request_rules` ask the engine itself.
+
 ### Ordinary resource failures
 
 Ordinary scalar and named runs on SQLite and PostgreSQL retain

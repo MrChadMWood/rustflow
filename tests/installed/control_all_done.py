@@ -35,7 +35,8 @@ JOIN = 'after=["b_parent", "a_parent"], trigger_rule="all_done"'
 # Only its redacted form may be retained, as the attempt failure message.
 FAIL = f'raise ValueError("{FAILURE_EXCEPTION}")'
 RETRY = "raise RetryTask()"
-UNSUPPORTED = "all_done execution requires unconfigured scalar run or resume"
+# Execution route refusals report the native admission-table code.
+UNSUPPORTED = "TRIGGER_RULE_REQUEST_SCOPE"
 SDK = """\
 import json
 import sys
@@ -583,41 +584,45 @@ def check_preflight(journey, site_packages):
             refuse(label + " plan", invalid, "plan", source, error=reason)
             refuse(label + " run", invalid, "run", source, *storage, error=reason)
 
-        pg = {
-            **env,
-            DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
-        }
-        for verb in ("run", "resume"):
-            cfg = {"profiles": {"worker": {"capabilities": []}}}
-            if verb == "resume":
-                cfg["expected_revision"] = 1
-            placement.write_text(json.dumps(cfg), encoding="utf-8")
-            refuse(
-                f"configured placement {verb}",
-                DAG,
-                verb,
-                source,
-                *storage,
-                "--placement",
-                placement,
-            )
-            refuse(
-                f"artifact-backed {verb}",
-                DAG,
-                verb,
-                source,
-                *storage,
-                "--artifact-root",
-                artifact_root,
-            )
-            for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
-                refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
-                       "--postgres", option, value, env=pg)
         for args in (
             [*storage, "--artifact-root", artifact_root],
             ["--dry-run", "--asset", "example:result"],
         ):
-            refuse("materialize", MATERIALIZE, "materialize", source, *args)
+            refuse("materialize", MATERIALIZE, "materialize", source, *args,
+                   error="all_done execution requires unconfigured scalar run or resume")
+
+    # Route refusals are native admission-table rows: the real engine checks
+    # the request before launch and leaves no state.
+    pg = {
+        **env,
+        DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
+    }
+    for verb in ("run", "resume"):
+        cfg = {"profiles": {"worker": {"capabilities": []}}}
+        if verb == "resume":
+            cfg["expected_revision"] = 1
+        placement.write_text(json.dumps(cfg), encoding="utf-8")
+        refuse(
+            f"configured placement {verb}",
+            DAG,
+            verb,
+            source,
+            *storage,
+            "--placement",
+            placement,
+        )
+        refuse(
+            f"artifact-backed {verb}",
+            DAG,
+            verb,
+            source,
+            *storage,
+            "--artifact-root",
+            artifact_root,
+        )
+        for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
+            refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
+                   "--postgres", option, value, env=pg)
 
 
 def check_yaml_preflight(journey):
@@ -679,7 +684,7 @@ def check_yaml_preflight(journey):
         refuse(f"placement {verb}", verb, *storage, "--placement", placement, error=UNSUPPORTED)
         refuse(
             f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root,
-            error="YAML requires --artifact-root exactly when output_codec is declared",
+            error="YAML_STORAGE_MISMATCH",
         )
 
 

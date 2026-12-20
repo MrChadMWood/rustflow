@@ -418,10 +418,6 @@ fn slot_list<'a>(slots: impl IntoIterator<Item = &'a String>) -> String {
 }
 
 impl Config {
-    pub(super) fn has_owned_domains(&self) -> bool {
-        self.domains.is_some()
-    }
-
     /// Select and measure the interpreter of every online slot, in slot order.
     /// A slot without `python` uses the runner's interpreter. Offline profiles
     /// are not launched by this command and are not measured.

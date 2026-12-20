@@ -198,7 +198,7 @@ producers:
     def test_placed_deferral_survives_early_replacement_and_one_fixed_retry(self):
         self.author()
         path, _ = self.placement("initial")
-        self.assertIn(b"deadline_at_ms requires unconfigured scalar SQLite",
+        self.assertIn(b"DEADLINE_REQUEST_SCOPE",
                       self.cli("run", 2, placement=path))
         self.assertFalse(self.db.exists())
         exact = self.placed_source()
@@ -652,15 +652,19 @@ producers:
             self.assertIn(b"Python line", self.cli("run", 2))
         self.source.write_text(source)
         for options in ({"artifact_root": self.db.parent}, {"max_attempts": 1}):
-            with self.assertRaisesRegex(ValueError, "deferral requires a supported scalar"):
+            with self.assertRaises(local.PlanRefused) as refused:
                 local.run(self.source, self.db, yaml=self.manifest, **options)
-        with self.assertRaisesRegex(ValueError, "deferral requires a supported scalar"):
+            self.assertIn("DEFERRAL_REQUEST_SCOPE", refused.exception.codes)
+        with self.assertRaises(local.PlanRefused) as refused:
             local.rerun(self.source, from_db=self.db, tasks=["poll"], dry_run=True,
                         yaml=self.manifest)
-        with self.assertRaisesRegex(ValueError, "deferral requires a supported scalar"):
+        self.assertIn("DEFERRAL_REQUEST_SCOPE", refused.exception.codes)
+        with self.assertRaises(local.PlanRefused) as refused:
             local.resume_linked(self.source, self.db, yaml=self.manifest)
-        with self.assertRaisesRegex(ValueError, "YAML execution does not support repair"):
+        self.assertIn("DEFERRAL_REQUEST_SCOPE", refused.exception.codes)
+        with self.assertRaises(local.PlanRefused) as refused:
             local.resume_linked(self.source, self.db, yaml=self.manifest, repair_source=self.source)
+        self.assertIn("YAML_WITH_REPAIR", refused.exception.codes)
         self.assertFalse(self.db.exists())
         self.assertFalse(effect.exists())
 

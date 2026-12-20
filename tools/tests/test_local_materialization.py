@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_cli, local
+from local_plan_check import admit_checks, assert_cli_refused
 
 
 _TASK = "produce"
@@ -215,6 +216,7 @@ def _both_backends(test):
 
 class LocalMaterialization(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = scratch / "trusted source.py"
         self.root = scratch / "private cas"
@@ -579,9 +581,13 @@ class LocalMaterialization(unittest.TestCase):
                 ["rerun", str(self.source), *(backend if self.postgres else ["--from-db", _DB]),
                  "--asset", _OTHER, "--dry-run"],
             ):
-                with self.subTest(args=args), redirect_stderr(StringIO()) as stderr:
-                    self.assertEqual(_local_cli.main(args), 2)
-                    self.assertIn("require selected", stderr.getvalue())
+                with self.subTest(args=args):
+                    if args[0] == "plan":
+                        with redirect_stderr(StringIO()) as stderr:
+                            self.assertEqual(_local_cli.main(args), 2)
+                        self.assertIn("require selected", stderr.getvalue())
+                    else:
+                        assert_cli_refused(self, ["ASSET_SELECTION_OUTSIDE_MATERIALIZATION"], args)
 
     @_both_backends
     def test_subset_report_validation_rejects_wrong_selection_and_sibling_evidence(self):

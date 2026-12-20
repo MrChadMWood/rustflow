@@ -504,6 +504,10 @@ def main(argv=None):
     environment.add_argument(
         "--db", metavar="PATH", help="read the launch diagnostics from an existing SQLite run"
     )
+    commands.add_parser(
+        "limits", help="show the native plan, wire and request limits as JSON",
+        allow_abbrev=False,
+    )
     plan = commands.add_parser(
         "plan", help="show the static DAG without running it", allow_abbrev=False
     )
@@ -630,6 +634,11 @@ def main(argv=None):
         )
         _add_yaml(command)
         backend = _add_backend(command, db_help=db_help)
+        command.add_argument(
+            "--check", action="store_true",
+            help="check the request against the native admission table; print diagnostics "
+            "as JSON and exit 1 if refused, without running",
+        )
         if verb == "run":
             run = command
             run.epilog = (
@@ -685,6 +694,11 @@ def main(argv=None):
         "source", metavar="ORIGINAL", help="exact original complete UTF-8 Python file"
     )
     _add_yaml(resume_linked)
+    resume_linked.add_argument(
+        "--check", action="store_true",
+        help="check the request against the native admission table; print diagnostics "
+        "as JSON and exit 1 if refused, without running",
+    )
     _add_backend(resume_linked, db_help="existing linked SQLite target")
     resume_linked.add_argument(
         "--repair-source",
@@ -707,6 +721,11 @@ def main(argv=None):
         "source", metavar="SOURCE", help="exact original complete UTF-8 Python file"
     )
     _add_yaml(rerun)
+    rerun.add_argument(
+        "--check", action="store_true",
+        help="check the request against the native admission table; print diagnostics "
+        "as JSON and exit 1 if refused, without running",
+    )
     parent = rerun.add_mutually_exclusive_group(required=True)
     parent.add_argument("--from-db", metavar="PATH", help="parent SQLite database")
     parent.add_argument(
@@ -1314,6 +1333,9 @@ def main(argv=None):
         if options.command == "environment":
             print(json.dumps(local.environment(db=options.db), separators=(",", ":")))
             return 0
+        if options.command == "limits":
+            print(json.dumps(local.limits(), separators=(",", ":")))
+            return 0
         if options.command == "plan":
             report = local.plan(options.source, yaml=options.yaml)
             if options.yaml is not None and not options.json:
@@ -1425,7 +1447,9 @@ def main(argv=None):
             request = ["mapped", "bind-all", os.path.abspath(options.profile)], local._encode(graph)
         elif options.command == "mapped" and options.operation in ("run-all", "resume-all"):
             mode = "run" if options.operation == "run-all" else "resume"
-            args, frame = local._run_request(options.graph, options.db, 1, command=mode)
+            checked = local._run_request(options.graph, options.db, 1, command=mode)
+            local._check_plan(local._NATIVE, checked)
+            args, frame = checked
             graph = json.loads(frame)
             graph["all_mapping"] = {
                 "profile": os.path.abspath(options.profile),
@@ -1437,7 +1461,9 @@ def main(argv=None):
             request = args, local._encode(graph)
         elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
             mode = "run" if options.operation == "run-window" else "resume"
-            args, frame = local._run_request(options.graph, options.db, 1, command=mode)
+            checked = local._run_request(options.graph, options.db, 1, command=mode)
+            local._check_plan(local._NATIVE, checked)
+            args, frame = checked
             prepare = ["mapped", "run-window", options.profile, options.window_pin, options.plan_revision]
             if options.exact_input_pin is not None:
                 prepare.append(options.exact_input_pin)
@@ -1957,6 +1983,15 @@ def main(argv=None):
             request = local._cancel_request(
                 options.task, options.db, postgres=options.postgres
             )
+        if getattr(options, "check", False):
+            if not isinstance(request, local._ExecutionRequest):
+                raise ValueError("--check does not apply to a retained named execution")
+            diagnostics = local._plan_diagnostics(local._NATIVE, request)
+            print(json.dumps(
+                {"version": 1, "ok": not diagnostics, "diagnostics": diagnostics},
+                separators=(",", ":"),
+            ))
+            return 1 if diagnostics else 0
         status = local._native(request, capture=False).returncode
         if options.command == "cancel" and status not in (0, 2):
             print("flow: no usable cancellation acknowledgement", file=sys.stderr)

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_repair, _local_worker, local
+from local_plan_check import admit_checks, assert_refused, assert_refused_or_raises
 
 
 _IMPORT = "from flow_sdk.local import task, RetryTask\n"
@@ -76,6 +77,7 @@ _DEADLINE_DAG = (
 
 class LocalDeadlineSDK(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.folder / "dag.py"
         self.source.write_text(_DEADLINE_DAG, encoding="utf-8")
@@ -140,29 +142,30 @@ class LocalDeadlineSDK(unittest.TestCase):
             patch.object(local, "environment", side_effect=AssertionError),
         ):
             for command in (local.run, local.resume):
-                for db, kwargs, diagnostic in (
-                    (None, {"postgres": True}, "PostgreSQL deadline_at_ms and retry cannot be declared on the same task"),
-                    (self.db, {"artifact_root": self.folder}, "deadline_at_ms requires"),
+                for db, kwargs, code in (
+                    (None, {"postgres": True}, "POSTGRES_DEADLINE_WITH_RETRY"),
+                    (self.db, {"artifact_root": self.folder}, "DEADLINE_REQUEST_SCOPE"),
                     (self.db, {"placement": {
                         "profiles": {"worker": {}},
                         **({"expected_revision": 1} if command is local.resume else {}),
-                    }}, "deadline_at_ms requires"),
+                    }}, "DEADLINE_REQUEST_SCOPE"),
                 ):
                     with self.subTest(command=command.__name__, kwargs=kwargs):
-                        with self.assertRaisesRegex(ValueError, diagnostic):
-                            command(self.source, db, **kwargs)
-            operations = (
-                lambda: local.rerun(self.source, from_db=self.db, tasks=["join"], dry_run=True),
-                lambda: local.resume_linked(self.source, self.db),
-                lambda: local.materialize(self.source, self.db, completed_empty=True),
-                lambda: local.preview_materialization(self.source, asset="ns:a"),
-            )
-            for operation in operations:
-                with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
-                    operation()
+                        assert_refused(self, [code], command, self.source, db, **kwargs)
+            for operation, args, kwargs in (
+                (local.rerun, (self.source,), {"from_db": self.db, "tasks": ["join"], "dry_run": True}),
+                (local.resume_linked, (self.source, self.db), {}),
+                (local.materialize, (self.source, self.db), {"completed_empty": True}),
+                (local.preview_materialization, (self.source,), {"asset": "ns:a"}),
+            ):
+                assert_refused_or_raises(
+                    self, "deadline_at_ms requires", ["DEADLINE_REQUEST_SCOPE"],
+                    operation, *args, **kwargs,
+                )
             for declaration in ('assets=[]', 'assets=["ns:a"]', 'after=["join"], trigger_rule="all_done"'):
                 with self.subTest(declaration=declaration):
                     self.source.write_text(_DEADLINE_DAG + f"@task({declaration})\ndef other(): pass\n")
+                    # Plan authoring still refuses these shapes (a later-stage rule).
                     with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
                         local.run(self.source, self.db)
         self.assertFalse(self.db.exists())
@@ -198,6 +201,9 @@ class LocalDeadlineSDK(unittest.TestCase):
 
 
 class LocalPlanSDK(unittest.TestCase):
+    def setUp(self):
+        admit_checks(self)
+
     def test_plan_is_source_free_and_needs_no_imports_engine_or_backend(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "dag.py"
@@ -316,8 +322,10 @@ class LocalPlanSDK(unittest.TestCase):
                 )
                 for operation, args, kwargs in cases:
                     with self.subTest(command=operation.__name__, kwargs=kwargs, extended=extended):
-                        with self.assertRaisesRegex(ValueError, "extended retry requires"):
-                            operation(*args, **kwargs)
+                        assert_refused_or_raises(
+                            self, "extended retry requires", ["EXTENDED_RETRY_REQUEST_SCOPE"],
+                            operation, *args, **kwargs,
+                        )
                 # Unconfigured scalar PostgreSQL pins the same extended policy.
                 for command in ("run", "resume"):
                     _, frame = local._run_request(path, None, 1, postgres=True, command=command)
@@ -360,14 +368,14 @@ class LocalPlanSDK(unittest.TestCase):
                 self.assertEqual(plan["placement"], placement)
                 self.assertEqual(plan["tasks"][0]["retry"], retry)
                 self.assertEqual(plan["tasks"][0]["output_codec"]["id"], "json")
-                with self.assertRaisesRegex(ValueError, "PostgreSQL.*fixed one-retry policy"):
-                    getattr(local, command)(
-                        path, postgres=True, artifact_root=folder, placement=placement,
-                    )
-                with self.assertRaisesRegex(ValueError, "no --max-attempts"):
-                    getattr(local, command)(
-                        path, postgres=True, artifact_root=folder, placement=placement, max_attempts=1,
-                    )
+                assert_refused(
+                    self, ["PLACED_POSTGRES_OBJECT_RETRY"], getattr(local, command),
+                    path, postgres=True, artifact_root=folder, placement=placement,
+                )
+                assert_refused(
+                    self, ["PLACEMENT_WITH_MAX_ATTEMPTS"], getattr(local, command),
+                    path, postgres=True, artifact_root=folder, placement=placement, max_attempts=1,
+                )
                 fixed = {"delay_ms": 25}
                 path.write_text(source.replace(repr(retry), repr(fixed)), encoding="utf-8")
                 _, pg_frame = local._run_request(
@@ -436,8 +444,10 @@ class LocalPlanSDK(unittest.TestCase):
                 ))
             for operation, args, kwargs in cases:
                 with self.subTest(command=operation.__name__, kwargs=kwargs):
-                    with self.assertRaisesRegex(ValueError, "all_done execution requires unconfigured scalar"):
-                        operation(*args, **kwargs)
+                    assert_refused_or_raises(
+                        self, "all_done execution requires unconfigured scalar",
+                        ["TRIGGER_RULE_REQUEST_SCOPE"], operation, *args, **kwargs,
+                    )
             native.assert_not_called()
             self.assertFalse(db.exists())
             self.assertFalse(target.exists())
@@ -550,8 +560,7 @@ class LocalPlanSDK(unittest.TestCase):
                 (local.run, (path, None), {"postgres": True, "artifact_root": Path(folder) / "cas"}),
             ):
                 with self.subTest(command=command.__name__, **kwargs):
-                    with self.assertRaisesRegex(ValueError, "once requires an unconfigured"):
-                        command(*args, **kwargs)
+                    assert_refused(self, ["ONCE_REQUEST_SCOPE"], command, *args, **kwargs)
             native.assert_not_called()
             self.assertFalse(db.exists())
             # The unconfigured scalar PostgreSQL route carries the same pins.

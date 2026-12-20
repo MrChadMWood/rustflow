@@ -204,11 +204,11 @@ def check_scope(case):
     ]
     refused = [
         ("run", [*case.authoring, *case.storage],
-         "YAML requires --artifact-root exactly when output_codec is declared"),
+         "YAML_STORAGE_MISMATCH"),
         ("run", [*case.execution, "--placement", placement, "--max-attempts", "1"],
-         "without --max-attempts" if not case.pg else "no --max-attempts"),
+         "PLACEMENT_WITH_MAX_ATTEMPTS"),
         ("rerun", [*rerun, "--repair-source", python, "--repair-task", "z_consumer"],
-         "YAML execution does not support repair"),
+         "YAML_WITH_REPAIR"),
     ]
     for verb, args, error in refused:
         assert not case.cli(

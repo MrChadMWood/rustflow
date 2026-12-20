@@ -7,9 +7,9 @@ use flow_model::native_task::{Rejection, valid_digest, valid_key};
 const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 const MAX_BINDING_BYTES: usize = 8192;
 const MAX_TASKS: usize = 256;
-const MAX_GROUPS: usize = 64;
-const MAX_WORKERS: usize = 32;
-const MAX_FACTS: usize = 32;
+pub const MAX_GROUPS: usize = 64;
+pub const MAX_WORKERS: usize = 32;
+pub const MAX_FACTS: usize = 32;
 
 /// Placement metadata from the trusted submitter. The executable digest is
 /// separately pinned by the invocation, not by policy.

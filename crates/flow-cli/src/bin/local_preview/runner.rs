@@ -107,6 +107,7 @@ mod typed_config;
 mod wire;
 use child::authored_deferral;
 use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
+use wire::rules::{Command, Kind, Phase};
 use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 
 #[derive(Debug)]
@@ -126,6 +127,8 @@ pub(crate) enum Error {
     RetainedLaunch(flow_model::Error),
     AllMapping(flow_model::Error),
     Contract,
+    /// A plan refused by the admission table: its diagnostics in table order.
+    Plan(Vec<wire::rules::Diagnostic>),
     KeyedExpansion(flow_model::Error),
     ResumeMismatch,
     LinkedResumeMismatch,
@@ -223,6 +226,16 @@ impl Error {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
+            Self::Plan(diagnostics) => {
+                let Some(first) = diagnostics.first() else {
+                    return "invalid version-1 ordinary DAG request".into();
+                };
+                return match diagnostics.len() - 1 {
+                    0 => first.line(),
+                    more => format!("{} (+{more} more; see flow-local plan check --json)", first.line()),
+                }
+                .into();
+            }
             Self::PlanTooLarge(limit) => return format!("PLAN_TOO_LARGE: the plan has more than {limit} tasks, the configured limit; set RUSTFLOW_MAX_PLAN_TASKS (at most {}) or split the plan; nothing was written", flow_model::preview_submission::MAX_PLAN_TASKS).into(),
             Self::PlanLimitConfig => return format!("PLAN_LIMIT_INVALID: RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer from 1 to {}; nothing was written", flow_model::preview_submission::MAX_PLAN_TASKS).into(),
             Self::RouteTooLarge => return format!("PLAN_TOO_LARGE_FOR_ROUTE: placement, named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most {ROUTE_TASKS} tasks; nothing was written").into(),
@@ -847,6 +860,191 @@ impl Args {
     }
 }
 
+/// `flow-local plan rules --tsv` prints the refusal ledger;
+/// `flow-local plan check --json [--yaml] [--config] COMMAND ARGS...` reads
+/// the plan frame of an execution command from stdin and reports every
+/// admission-table diagnostic for that exact request without opening any
+/// store. Exit 0 when admitted, 1 with diagnostics.
+fn plan_command(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("rules") => {
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("--tsv"))
+                || args.next().is_some()
+            {
+                return Err(Error::Usage);
+            }
+            let mut output = io::stdout().lock();
+            output
+                .write_all(wire::rules::ledger().as_bytes())
+                .and_then(|()| output.flush())
+                .map_err(|_| Error::Output)?;
+            return Ok(0);
+        }
+        Some("check") => {}
+        _ => return Err(Error::Usage),
+    }
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--json")) {
+        return Err(Error::Usage);
+    }
+    let diagnostics = plan_check(args, io::stdin().lock())?;
+    let admitted = diagnostics.is_empty();
+    write_response(&serde_json::json!({
+        "version": 1,
+        "ok": admitted,
+        "diagnostics": diagnostics,
+    }))?;
+    Ok(if admitted { 0 } else { 1 })
+}
+
+/// `flow-local plan check --json [--yaml] [--config] ARGS`: every admission
+/// table diagnostic for one execution command line and its plan frame.
+pub(crate) fn plan_check(
+    args: impl Iterator<Item = OsString>,
+    stdin: impl Read,
+) -> Result<Vec<wire::rules::Diagnostic>> {
+    let mut args = args.peekable();
+    let (mut yaml, mut config) = (false, false);
+    loop {
+        match args.peek().and_then(|arg| arg.to_str()) {
+            Some("--yaml") if !yaml => yaml = true,
+            Some("--config") if !config => config = true,
+            _ => break,
+        }
+        args.next();
+    }
+    let mut request = check_request(args)?;
+    request.yaml = yaml;
+    request.config = config;
+    Ok(Plan::check_request(stdin, &request, |plan| {
+        plan.monthly_window
+            .as_ref()
+            .and_then(|window| window.validate(plan).ok())
+            .map(|sink| sink.is_some())
+    }))
+}
+
+/// The facts of one execution command line that the admission table reads.
+/// Unlike `Args::parse` it does not refuse flag combinations: those are
+/// table rows reported as diagnostics.
+fn check_request(mut args: impl Iterator<Item = OsString>) -> Result<wire::rules::Request> {
+    let command = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("run") => Command::Run,
+        Some("resume") => Command::Resume,
+        Some("resume-linked") => Command::ResumeLinked,
+        Some("rerun") => Command::Rerun,
+        Some("rerun-postgres") => Command::RerunPostgres,
+        _ => return Err(Error::Usage),
+    };
+    let mut request = wire::rules::Request {
+        command,
+        postgres: command == Command::RerunPostgres,
+        artifact_root: false,
+        object_store: false,
+        workers: 1,
+        max_attempts: false,
+        expected_incarnation: false,
+        environment: false,
+        yaml: false,
+        config: false,
+        asset_seeds: false,
+        repair_tasks: 0,
+    };
+    while let Some(flag) = args.next() {
+        let flag = flag.into_string().map_err(|_| Error::Usage)?;
+        match flag.as_str() {
+            "--postgres" => request.postgres = true,
+            "--include-downstream" | "--include-upstream" | "--dry-run" => {}
+            "--db"
+            | "--from-db"
+            | "--python"
+            | "--target-database"
+            | "--task"
+            | "--asset"
+            | "--repair-task"
+            | "--artifact-root"
+            | "--object-store"
+            | "--environment-json"
+            | "--expect-incarnation"
+            | "--workers"
+            | "--max-attempts" => {
+                let value = args.next().ok_or(Error::Usage)?;
+                match flag.as_str() {
+                    "--asset" => request.asset_seeds = true,
+                    "--repair-task" => request.repair_tasks += 1,
+                    "--artifact-root" => request.artifact_root = true,
+                    "--object-store" => request.object_store = true,
+                    "--environment-json" => request.environment = true,
+                    "--expect-incarnation" => request.expected_incarnation = true,
+                    "--max-attempts" => request.max_attempts = true,
+                    "--workers" => {
+                        request.workers = value
+                            .to_str()
+                            .and_then(|workers| workers.parse().ok())
+                            .ok_or(Error::Usage)?;
+                    }
+                    _ => {}
+                }
+            }
+            _ => return Err(Error::Usage),
+        }
+    }
+    Ok(request)
+}
+
+/// The table request of an ordinary run or resume command.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+fn execute_request(
+    mode: Mode,
+    backend: &Backend,
+    artifact_root: bool,
+    object_store: bool,
+    workers: usize,
+    max_attempts: bool,
+    expected_incarnation: bool,
+    environment: bool,
+) -> wire::rules::Request {
+    wire::rules::Request {
+        command: match mode {
+            Mode::Run => Command::Run,
+            Mode::Resume => Command::Resume,
+            Mode::LinkedResume => Command::ResumeLinked,
+        },
+        postgres: matches!(backend, Backend::Postgres),
+        artifact_root,
+        object_store,
+        workers,
+        max_attempts,
+        expected_incarnation,
+        environment,
+        yaml: false,
+        config: false,
+        asset_seeds: false,
+        repair_tasks: 0,
+    }
+}
+
+/// Refuse with the first diagnostic of one run/resume table phase, as the
+/// error the ordered checks it replaced returned.
+fn admit(
+    plan: &Plan,
+    request: &wire::rules::Request,
+    window_sink: Option<bool>,
+    phase: Phase,
+) -> Result<()> {
+    let diagnostics = plan.diagnose(
+        Plan::ordinary_read(request.postgres),
+        Some(request),
+        window_sink,
+        phase,
+    );
+    match diagnostics.first().map(|diagnostic| diagnostic.kind) {
+        Some(Kind::ObjectStoreUnsupported) => Err(Error::ObjectStoreUnsupported),
+        Some(Kind::Usage) => Err(Error::Usage),
+        Some(Kind::RepairMismatch) => Err(Error::RepairMismatch),
+        _ => wire::refuse(diagnostics),
+    }
+}
+
 fn absolute_path(value: OsString) -> Result<PathBuf> {
     let path = PathBuf::from(value);
     if path.is_absolute() {
@@ -1272,6 +1470,24 @@ fn command() -> Result<u8> {
             args.next();
             return materialize::run(args);
         }
+        Some("plan") => {
+            args.next();
+            return plan_command(args);
+        }
+        Some("limits") => {
+            args.next();
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("--json"))
+                || args.next().is_some()
+            {
+                return Err(Error::Usage);
+            }
+            let mut limits =
+                serde_json::to_value(wire::rules::static_limits()).map_err(|_| Error::Output)?;
+            limits["version"] = 1.into();
+            limits["max_plan_tasks"] = wire::configured_task_limit()?.into();
+            write_response(&limits)?;
+            return Ok(0);
+        }
         Some("approved-runs") => {
             args.next();
             return approved_runs::execute(args);
@@ -1631,12 +1847,20 @@ fn command() -> Result<u8> {
             } else {
                 Plan::read(input)?
             };
+            let checked = execute_request(
+                mode,
+                &backend,
+                artifact_root.is_some(),
+                object_store.is_some(),
+                workers,
+                stop_after_attempt,
+                expected_incarnation.is_some(),
+                environment.is_some(),
+            );
             if let Some(all) = &plan.all_mapping {
                 // Keep the ordinary first-run environment observation; it
                 // is diagnostic metadata, not mapping or dispatch authority.
-                if artifact_root.is_some() {
-                    return Err(Error::Contract);
-                }
+                admit(&plan, &checked, None, Phase::Mapping)?;
                 all.validate(&plan).map_err(Error::AllMapping)?;
             }
             if let Some(window) = &plan.monthly_window {
@@ -1644,9 +1868,7 @@ fn command() -> Result<u8> {
                     let Backend::Sqlite(db) = backend else {
                         return Err(Error::Contract);
                     };
-                    if workers != 1 {
-                        return Err(Error::Contract);
-                    }
+                    admit(&plan, &checked, Some(true), Phase::Window)?;
                     let mut graph = Graph::build(&plan, pin.invocation().revision.clone())?;
                     graph.stop_after_attempt = stop_after_attempt;
                     graph.entries[*graph
@@ -1666,108 +1888,16 @@ fn command() -> Result<u8> {
                         &request,
                     );
                 }
-                if artifact_root.is_some() {
-                    return Err(Error::Contract);
-                }
+                admit(&plan, &checked, Some(false), Phase::Window)?;
             }
-            if object_store.is_some()
-                && (!matches!(mode, Mode::Run | Mode::Resume)
-                    || !plan.artifacts
-                    || !plan.has_objects()
-                    || plan.has_named()
-                    || plan.has_deferral()
-                    || plan.keyed_child.is_some()
-                    || plan.monthly_window.is_some()
-                    || plan.all_mapping.is_some()
-                    || expected_incarnation.is_some()
-                    || plan
-                        .placement
-                        .as_ref()
-                        .is_some_and(placement::Config::has_owned_domains))
-            {
-                return Err(Error::ObjectStoreUnsupported);
-            }
+            // The run/resume admission matrix: object store, expected
+            // incarnation, storage, attempts, trigger rules, retries,
+            // deadlines, environment report, repair and owned domains.
+            admit(&plan, &checked, None, Phase::Admission)?;
             // Either a private local CAS root or a configured S3 store holds
             // the managed objects of this graph.
             let has_storage = artifact_root.is_some() || object_store.is_some();
             let pg_local_json = matches!(backend, Backend::Postgres) && plan.has_objects();
-            if expected_incarnation.is_some()
-                && (!pg_local_json || !plan.artifacts || plan.placement.is_some())
-            {
-                return Err(Error::Contract);
-            }
-            if ((plan.has_objects() || plan.has_named()) && !has_storage)
-                || (stop_after_attempt
-                    && (!(plan.has_objects()
-                        || plan.has_named()
-                        || plan.monthly_window.is_some()
-                        || plan.all_mapping.is_some())
-                        || workers != 1
-                        || (pg_local_json && plan.placement.is_some())))
-                || (pg_local_json
-                    && (!matches!(mode, Mode::Run | Mode::Resume)
-                        // Built-in JSON, trusted pickle or a pinned custom
-                        // codec, configured or unconfigured.
-                        || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
-                        // Placed graphs pin one fixed retry. The unconfigured
-                        // route (local CAS, configured object store or a
-                        // pre-provisioned first launch) pins the bounded
-                        // retry budget.
-                        || (plan.has_extended_retry() && plan.placement.is_some())
-                        // The pre-provisioned launch installs no terminal
-                        // rules or cutoffs: refuse rather than drop them.
-                        || (expected_incarnation.is_some()
-                            && (plan.has_all_done() || plan.has_deadlines()))))
-            {
-                return Err(Error::Contract);
-            }
-            // An unconfigured object graph keeps its managed storage (local
-            // CAS or a configured versioned bucket) with joins and cutoffs,
-            // on run, bounded run and exact resume; wire validation pinned
-            // that route.
-            let scheduled_objects = plan.has_objects() && plan.placement.is_none() && has_storage;
-            if (plan.has_all_done()
-                && (plan.placement.is_some()
-                    || ((plan.artifacts || artifact_root.is_some()) && !scheduled_objects)
-                    || (matches!(backend, Backend::Postgres)
-                        && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
-                // An extended scalar budget runs on the unconfigured route of
-                // either local store; objects keep their own retry checks.
-                || (plan.has_extended_retry()
-                    && !plan.has_objects()
-                    && (plan.placement.is_some() || plan.artifacts || artifact_root.is_some()))
-            {
-                return Err(Error::Contract);
-            }
-            if plan.has_deadlines() && has_storage && !scheduled_objects {
-                return Err(Error::Contract);
-            }
-            if environment.is_some()
-                && (plan.placement.is_some() || plan.has_named() || plan.keyed_child.is_some())
-            {
-                return Err(Error::Usage);
-            }
-            if plan.repair_source.is_some() {
-                return Err(Error::RepairMismatch);
-            }
-            if plan
-                .placement
-                .as_ref()
-                .is_some_and(placement::Config::has_owned_domains)
-                && (!matches!(backend, Backend::Postgres)
-                    || plan.has_named()
-                    || plan.has_deferral()
-                    || stop_after_attempt
-                    // Owned scalar graphs have no artifact root. Owned object
-                    // graphs use the placed local managed-object route.
-                    || if plan.has_objects() {
-                        !plan.is_placed_object_plan() || artifact_root.is_none()
-                    } else {
-                        plan.artifacts || artifact_root.is_some()
-                    })
-            {
-                return Err(Error::PlacementUnsupported);
-            }
             if plan.has_deferral() && !plan.has_objects() {
                 authored_deferral::verify(&python, &plan)?;
             } else {

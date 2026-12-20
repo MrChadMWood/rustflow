@@ -49,7 +49,8 @@ pub use dag::{DependentScalarPlan, InstalledMaterializationGraphPlan, Materializ
 pub use staging::StoppedPreviewMaterialization;
 
 pub const RUN: &str = "local-materialization-v1";
-const MAX_OUTPUTS: usize = 4;
+/// Declared assets of one materialized task.
+pub const MAX_OUTPUTS: usize = 4;
 /// Declared assets per ordinary `flow run` task (the plan's per-task bound).
 pub const MAX_ORDINARY_OUTPUTS: usize = 16;
 const ID_LIMITS: Limits = Limits {

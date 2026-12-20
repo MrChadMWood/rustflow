@@ -82,15 +82,19 @@ def check_past(pg, site_packages):
     case = Case(pg, "past", ROOT_TASK + INDEPENDENT)
     source = case.source.read_text()
     with native_probe(site_packages):
-        for option in ('retry={"delay_ms": 1}', 'loss_policy="retry_safe"'):
-            invalid = source.replace("deadline_at_ms=1", f"deadline_at_ms=1, {option}")
-            case.source.write_text(with_import_probe(invalid), encoding="utf-8")
-            assert not case.command("run", *case.arguments, code=2, error="deadline_at_ms")
-        case.source.write_text(with_import_probe(source), encoding="utf-8")
-        cas = case.cwd / "cas"
-        cas.mkdir(mode=0o700)
-        assert not case.command("run", *case.arguments, "--artifact-root", cas,
-                                code=2, error="deadline_at_ms")
+        # loss_policy with a cutoff is a declaration refusal, before any native call.
+        invalid = source.replace("deadline_at_ms=1", 'deadline_at_ms=1, loss_policy="retry_safe"')
+        case.source.write_text(with_import_probe(invalid), encoding="utf-8")
+        assert not case.command("run", *case.arguments, code=2, error="deadline_at_ms")
+    # Route refusals are native admission-table rows checked before launch.
+    invalid = source.replace("deadline_at_ms=1", 'deadline_at_ms=1, retry={"delay_ms": 1}')
+    case.source.write_text(with_import_probe(invalid), encoding="utf-8")
+    assert not case.command("run", *case.arguments, code=2, error="POSTGRES_DEADLINE_WITH_RETRY")
+    case.source.write_text(with_import_probe(source), encoding="utf-8")
+    cas = case.cwd / "cas"
+    cas.mkdir(mode=0o700)
+    assert not case.command("run", *case.arguments, "--artifact-root", cas,
+                            code=2, error="DEADLINE_REQUEST_SCOPE")
     case.source.write_text(source, encoding="utf-8")
     assert pg.sql(case.db, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t"
     expect = {"independent": ("succeeded", False)}
