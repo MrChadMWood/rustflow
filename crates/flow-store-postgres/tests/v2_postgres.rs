@@ -1,0 +1,965 @@
+//! The execution-kernel store on PostgreSQL: the engine conformance suite,
+//! the format marker and rendered guards, real races between connections
+//! with explicit pause points, a COMMIT lost on the wire, and the exchange
+//! and latency measurement of the hot commands.
+//!
+//! Every test reads one fresh disposable database from
+//! `RUSTFLOW_TEST_POSTGRES` (any libpq-style DSN: socket or TCP). The lost
+//! COMMIT test reaches it through a fixture-only TCP relay, so the store is
+//! also exercised over a network connection.
+
+use flow_engine::conformance::{Backend, Harness, cases};
+use flow_engine::{
+    Admission, EdgeSpec, Engine, Envelope, Error, Limits, Output, PlanSpec, RunRequest, Selector,
+    SlotContract, Status, Submitted, TaskSpec,
+};
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{Cancellation, InvocationId, LossPolicy, Recovery, Rejection};
+use flow_store_api::testkit::{Controlled, Controls};
+use flow_store_api::{EventKind, InvocationState, StoreError, TriggerRule, schema};
+use flow_store_postgres::v2::PostgresStore;
+use postgres::config::{Host, SslMode};
+use postgres::{Client, Config, NoTls};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(20);
+const LEASE: u32 = 60_000;
+
+fn config() -> Config {
+    let mut config: Config = std::env::var("RUSTFLOW_TEST_POSTGRES")
+        .expect("fresh disposable PostgreSQL database required")
+        .parse()
+        .unwrap();
+    config.connect_timeout(Duration::from_secs(5));
+    // Bounds a broken fixture; never reached by a passing test.
+    config.options("-c statement_timeout=30000 -c lock_timeout=25000");
+    config
+}
+
+fn session() -> Client {
+    config().connect(NoTls).unwrap()
+}
+
+static NEXT_SCHEMA: AtomicU64 = AtomicU64::new(0);
+
+fn fresh_schema(label: &str) -> String {
+    format!(
+        "v2_{label}_{}_{}",
+        std::process::id(),
+        NEXT_SCHEMA.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
+fn initialize(schema: &str) {
+    drop(PostgresStore::initialize(session(), schema, "deployment").unwrap());
+}
+
+fn open(schema: &str) -> PostgresStore {
+    PostgresStore::open(session(), schema).unwrap()
+}
+
+struct Pg {
+    schema: String,
+}
+
+impl Backend for Pg {
+    type Store = PostgresStore;
+
+    fn connect(&mut self) -> PostgresStore {
+        open(&self.schema)
+    }
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn postgres_store_passes_every_conformance_case() {
+    let all = cases::<Pg>();
+    assert_eq!(all.len(), 18);
+    for (name, case) in all {
+        eprintln!("conformance case: {name}");
+        let schema = fresh_schema("conformance");
+        initialize(&schema);
+        case(&mut Harness::new(Pg { schema }));
+    }
+}
+
+fn task(name: &str) -> TaskSpec {
+    TaskSpec {
+        task: name.into(),
+        definition: blob_digest(name.as_bytes()),
+        inputs: blob_digest(b"inputs"),
+        outputs: vec![SlotContract {
+            slot: "return".into(),
+            codec_contract: blob_digest(b"codec"),
+            required: false,
+        }],
+        loss_policy: LossPolicy::Hold,
+        queue: "default".into(),
+        trigger_rule: TriggerRule::AllSuccess,
+        retry: None,
+        deadline_at_ms: None,
+        attempt_timeout_ms: None,
+        after: Vec::new(),
+    }
+}
+
+fn plan(mut tasks: Vec<TaskSpec>) -> PlanSpec {
+    tasks.sort_by(|a, b| a.task.cmp(&b.task));
+    PlanSpec { tasks }
+}
+
+fn after(name: &str, predecessors: &[&str]) -> TaskSpec {
+    let mut spec = task(name);
+    spec.after = predecessors.iter().map(|p| EdgeSpec::control(p)).collect();
+    spec
+}
+
+fn request(run: &str) -> RunRequest {
+    RunRequest {
+        run: Some(run.into()),
+        parameters: blob_digest(b"parameters"),
+        deadline_at_ms: None,
+        max_running: None,
+    }
+}
+
+fn id(run: &Submitted, task: &str) -> InvocationId {
+    InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: task.into(),
+    }
+}
+
+fn succeed(admission: &Admission, commit: &str) -> Envelope {
+    Envelope {
+        fence: admission.fence.clone(),
+        commit: commit.into(),
+        status: Status::Succeeded,
+        outputs: vec![Output {
+            slot: "return".into(),
+            codec_contract: blob_digest(b"codec"),
+            bytes: b"null".to_vec(),
+        }],
+        report: Vec::new(),
+    }
+}
+
+type E = Engine<Controlled<PostgresStore>>;
+
+/// One handle; `controls` moves only this handle's clock.
+fn engine(schema: &str, controls: &Controls) -> E {
+    Engine::open(Controlled {
+        inner: open(schema),
+        controls: controls.clone(),
+    })
+    .unwrap()
+}
+
+fn pid(engine: &mut E) -> i32 {
+    engine.store_mut().inner.backend_pid()
+}
+
+fn admit(engine: &mut E, worker: &str, id: &InvocationId) -> Admission {
+    engine
+        .claim(worker, &Selector::only(id), LEASE)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{} must be admitted", id.task))
+}
+
+fn state(engine: &mut E, id: &InvocationId) -> InvocationState {
+    engine
+        .explain(id, "observer")
+        .unwrap()
+        .unwrap()
+        .invocation
+        .state
+}
+
+/// Wait until `waiter` is blocked on a lock held by `holder`.
+fn wait_blocked(observer: &mut Client, waiter: i32, holder: i32) {
+    let deadline = Instant::now() + LIMIT;
+    while !observer
+        .query_one("SELECT $2 = ANY(pg_blocking_pids($1))", &[&waiter, &holder])
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{waiter} never waited for {holder}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// How the second command meets the first, which is paused inside its
+/// commit with every lock held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meets {
+    /// The second waits on the first's locks until the first commits.
+    Waits,
+    /// The second finishes while the first is still paused.
+    Passes,
+}
+
+/// Run `first` on `a` until it is about to send COMMIT, then `second` on
+/// `b`; release `first` once `second` waits (or has finished).
+fn race<A: Send, B: Send>(
+    a: &mut E,
+    first: impl FnOnce(&mut E) -> A + Send,
+    b: &mut E,
+    second: impl FnOnce(&mut E) -> B + Send,
+    meets: Meets,
+) -> (A, B) {
+    let mut observer = session();
+    let (a_pid, b_pid) = (pid(a), pid(b));
+    let (reached, in_commit) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    a.store_mut()
+        .inner
+        .pause_before_commit(Some(Box::new(move || {
+            reached.send(()).unwrap();
+            released.recv_timeout(LIMIT).unwrap();
+        })));
+    let result = std::thread::scope(|scope| {
+        let first = scope.spawn(|| first(a));
+        in_commit
+            .recv_timeout(LIMIT)
+            .expect("first command commits");
+        let second = scope.spawn(|| second(b));
+        let early = match meets {
+            Meets::Waits => {
+                wait_blocked(&mut observer, b_pid, a_pid);
+                assert!(!second.is_finished());
+                Err(second)
+            }
+            Meets::Passes => Ok(second.join().unwrap()),
+        };
+        release.send(()).unwrap();
+        let first = first.join().unwrap();
+        let second = early.unwrap_or_else(|second| second.join().unwrap());
+        (first, second)
+    });
+    a.store_mut().inner.pause_before_commit(None);
+    result
+}
+
+fn succeeded_events(engine: &mut E, task: &str) -> usize {
+    engine
+        .events(1_000)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.task == task && event.kind == EventKind::Succeeded)
+        .count()
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
+    let mut raw = session();
+    // A missing schema and a schema of another store are refused by name.
+    let missing = fresh_schema("missing");
+    match PostgresStore::open(session(), &missing) {
+        Err(error @ StoreError::Format { .. }) => {
+            assert!(error.to_string().contains(&missing), "{error}");
+            assert!(
+                error.to_string().contains("execution format 200"),
+                "{error}"
+            );
+        }
+        other => panic!("expected a format refusal, got {:?}", other.err()),
+    }
+    let foreign = fresh_schema("foreign");
+    raw.batch_execute(&format!(
+        "CREATE SCHEMA {foreign}; CREATE TABLE {foreign}.deployment (singleton int, incarnation text);
+         INSERT INTO {foreign}.deployment VALUES (1, 'other')"
+    ))
+    .unwrap();
+    assert!(matches!(
+        PostgresStore::open(session(), &foreign),
+        Err(StoreError::Format { .. })
+    ));
+    let untouched: String = raw
+        .query_one(
+            &format!("SELECT incarnation FROM {foreign}.deployment"),
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(untouched, "other");
+    assert!(PostgresStore::open(session(), "Robert'); DROP").is_err());
+
+    let schema = fresh_schema("format");
+    initialize(&schema);
+    assert!(
+        matches!(
+            PostgresStore::initialize(session(), &schema, "deployment"),
+            Err(StoreError::Conflict(_))
+        ),
+        "an existing schema is never adopted"
+    );
+    let format: i64 = raw
+        .query_one(&format!("SELECT format FROM {schema}.deployment"), &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(format, schema::FORMAT);
+
+    let clock = Controls::default();
+    let mut e = engine(&schema, &clock);
+    let run = e
+        .submit(&plan(vec![task("a"), task("b")]), &request("run"))
+        .unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let admitted = admit(&mut e, &worker, &id(&run, "a"));
+    e.complete(&succeed(&admitted, "commit-a")).unwrap();
+    for refused in [
+        // Immutable columns, generated from the description's annotation.
+        "UPDATE {s}.invocation SET inputs = 'changed'",
+        "UPDATE {s}.attempt SET epoch = 9",
+        "UPDATE {s}.run SET revision = 'changed'",
+        "UPDATE {s}.deployment SET namespace = 'other'",
+        "UPDATE {s}.output SET bytes = 'x'",
+        // History is never deleted.
+        "DELETE FROM {s}.attempt",
+        "DELETE FROM {s}.invocation",
+        "DELETE FROM {s}.acceptance",
+        // Closed vocabularies and one outcome per invocation.
+        "UPDATE {s}.invocation SET state = 'claimed'",
+        "UPDATE {s}.attempt SET state = 'dispatch'",
+        "INSERT INTO {s}.acceptance VALUES ('c2', 'run', 'a', 1, 'x', 'succeeded', 'o', 0)",
+    ] {
+        let sql = refused.replace("{s}", &schema);
+        assert!(raw.batch_execute(&sql).is_err(), "{sql}");
+    }
+    raw.batch_execute(&format!("DELETE FROM {schema}.propagation"))
+        .unwrap();
+
+    // Discovery walks the claim index in claim order: no sort, no table scan
+    // once the planner may not prefer a scan of this tiny table.
+    raw.batch_execute("SET enable_seqscan = off; SET enable_bitmapscan = off")
+        .unwrap();
+    let plan_text: Vec<String> = raw
+        .query(
+            &format!(
+                "EXPLAIN {}",
+                flow_store_postgres::v2::claim_discovery_sql(&schema)
+            ),
+            &[&Vec::<String>::new()],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let plan_text = plan_text.join("\n");
+    assert!(plan_text.contains("invocation_claimable"), "{plan_text}");
+    assert!(!plan_text.contains("Sort"), "{plan_text}");
+    raw.batch_execute("RESET enable_seqscan; RESET enable_bitmapscan")
+        .unwrap();
+
+    // The marker inside the deployment row is checked by open and by every command.
+    raw.batch_execute(&format!(
+        "ALTER TABLE {schema}.deployment DISABLE TRIGGER deployment_immutable;
+         UPDATE {schema}.deployment SET format = 199"
+    ))
+    .unwrap();
+    assert!(matches!(
+        e.submit(&plan(vec![task("c")]), &request("later")),
+        Err(Error::Store(StoreError::Format { .. }))
+    ));
+    match PostgresStore::open(session(), &schema) {
+        Err(error @ StoreError::Format { .. }) => {
+            assert!(
+                error.to_string().contains("execution format 199"),
+                "{error}"
+            )
+        }
+        other => panic!("expected a format refusal, got {:?}", other.err()),
+    }
+    let format: i64 = raw
+        .query_one(&format!("SELECT format FROM {schema}.deployment"), &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(format, 199, "a refused deployment is left as found");
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn claims_race_on_the_invocation_lock_and_discovery_skips_locked_rows() {
+    let schema = fresh_schema("claims");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let run = a
+        .submit(
+            &plan(vec![task("contended"), task("other")]),
+            &request("targeted"),
+        )
+        .unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+
+    // Targeted: the loser waits on the winner's invocation lock, then sees it running.
+    let contended = id(&run, "contended");
+    let (won, lost) = race(
+        &mut a,
+        |e| e.claim(&wa, &Selector::only(&contended), LEASE),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&contended), LEASE),
+        Meets::Waits,
+    );
+    assert_eq!(won.unwrap().unwrap().fence.epoch, 1);
+    assert!(lost.unwrap().is_none(), "one invocation, one attempt");
+    assert_eq!(state(&mut b, &contended), InvocationState::Running);
+
+    // Discovery: the second claim skips the row the first holds and takes
+    // the next one without waiting.
+    let wide = a
+        .submit(&plan(vec![task("x"), task("y")]), &request("discovery"))
+        .unwrap();
+    let (first, second) = race(
+        &mut a,
+        |e| e.claim(&wa, &Selector::default(), LEASE),
+        &mut b,
+        |e| e.claim(&wb, &Selector::default(), LEASE),
+        Meets::Passes,
+    );
+    let (first, second) = (first.unwrap().unwrap(), second.unwrap().unwrap());
+    let mut taken = [first.invocation.id.clone(), second.invocation.id.clone()];
+    taken.sort_by(|l, r| l.task.cmp(&r.task));
+    // "other" of the first run is older than both and goes first.
+    assert_eq!(first.invocation.id, id(&run, "other"));
+    assert_eq!(second.invocation.id, id(&wide, "x"));
+    let third = b.claim(&wb, &Selector::default(), LEASE).unwrap().unwrap();
+    assert_eq!(third.invocation.id, id(&wide, "y"));
+    assert!(b.claim(&wb, &Selector::default(), LEASE).unwrap().is_none());
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn claim_and_cancellation_have_one_winner() {
+    let schema = fresh_schema("cancel");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let run = a
+        .submit(
+            &plan(vec![task("claim-first"), task("cancel-first")]),
+            &request("cancel"),
+        )
+        .unwrap();
+    let wa = a.register_worker("first", "host").unwrap();
+
+    // The claim commits first: the intent waits, then reports a held dispatch.
+    let racing = id(&run, "claim-first");
+    let (claimed, cancelled) = race(
+        &mut a,
+        |e| e.claim(&wa, &Selector::only(&racing), LEASE),
+        &mut b,
+        |e| e.cancel(&racing),
+        Meets::Waits,
+    );
+    let admission = claimed.unwrap().unwrap();
+    assert_eq!(cancelled.unwrap(), Cancellation::HeldForRecovery);
+    assert_eq!(state(&mut b, &racing), InvocationState::Held);
+    assert!(matches!(
+        a.complete(&succeed(&admission, "late")),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+
+    // The intent commits first: the claim waits, then admits nothing.
+    let racing = id(&run, "cancel-first");
+    let (cancelled, claimed) = race(
+        &mut b,
+        |e| e.cancel(&racing),
+        &mut a,
+        |e| e.claim(&wa, &Selector::only(&racing), LEASE),
+        Meets::Waits,
+    );
+    assert_eq!(cancelled.unwrap(), Cancellation::CancelledBeforeDispatch);
+    assert!(claimed.unwrap().is_none());
+    assert_eq!(state(&mut a, &racing), InvocationState::Cancelled);
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn completion_and_expiry_recovery_have_one_winner() {
+    let schema = fresh_schema("expire");
+    initialize(&schema);
+    let (now, late) = (Controls::default(), Controls::default());
+    // The recovering handle's clock is past every lease of the worker's.
+    late.advance(i64::from(LEASE) + 60_000);
+    let (mut worker, mut recovery) = (engine(&schema, &now), engine(&schema, &late));
+    let run = worker
+        .submit(
+            &plan(vec![task("complete-first"), task("expire-first")]),
+            &request("expire"),
+        )
+        .unwrap();
+    let w = worker.register_worker("worker", "host").unwrap();
+
+    // The completion commits first; recovery waits, then finds nothing to recover.
+    let racing = id(&run, "complete-first");
+    let envelope = succeed(&admit(&mut worker, &w, &racing), "complete-first");
+    let (receipt, recovered) = race(
+        &mut worker,
+        |e| e.complete(&envelope),
+        &mut recovery,
+        |e| e.recover_expired(&racing),
+        Meets::Waits,
+    );
+    let receipt = receipt.unwrap();
+    assert_eq!(recovered.unwrap(), Recovery::NotExpired);
+    assert_eq!(recovery.lookup("complete-first").unwrap(), Some(receipt));
+    assert_eq!(state(&mut recovery, &racing), InvocationState::Succeeded);
+
+    // Recovery commits first; the completion waits, then is stale.
+    let racing = id(&run, "expire-first");
+    let envelope = succeed(&admit(&mut worker, &w, &racing), "expire-first");
+    let (recovered, completed) = race(
+        &mut recovery,
+        |e| e.recover_expired(&racing),
+        &mut worker,
+        |e| e.complete(&envelope),
+        Meets::Waits,
+    );
+    assert_eq!(recovered.unwrap(), Recovery::Held);
+    assert!(matches!(completed, Err(Error::Rejected(Rejection::Stale))));
+    assert_eq!(worker.lookup("expire-first").unwrap(), None);
+    assert_eq!(state(&mut worker, &racing), InvocationState::Held);
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn concurrent_identical_completions_accept_once_and_replay_the_receipt() {
+    let schema = fresh_schema("replay");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let run = a
+        .submit(&plan(vec![task("replayed")]), &request("replay"))
+        .unwrap();
+    let w = a.register_worker("worker", "host").unwrap();
+    let envelope = succeed(&admit(&mut a, &w, &id(&run, "replayed")), "replayed");
+    let (first, second) = race(
+        &mut a,
+        |e| e.complete(&envelope),
+        &mut b,
+        |e| e.complete(&envelope),
+        Meets::Waits,
+    );
+    let receipt = first.unwrap();
+    assert_eq!(
+        second.unwrap(),
+        receipt,
+        "the waiter replays the stored receipt"
+    );
+    assert_eq!(b.lookup("replayed").unwrap(), Some(receipt));
+    assert_eq!(succeeded_events(&mut b, "replayed"), 1);
+    let mut changed = envelope.clone();
+    changed.outputs[0].bytes = b"1".to_vec();
+    assert!(matches!(
+        b.complete(&changed),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+}
+
+/// The lost-readiness case: two predecessors of one dependant complete at
+/// once. The second waits on the dependant's lock and then reads the first's
+/// committed outcome, so the dependant becomes ready inside the completion,
+/// with no propagation row and no reconcile.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn two_predecessors_completing_together_make_their_dependant_ready() {
+    let schema = fresh_schema("join");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let run = a
+        .submit(
+            &plan(vec![
+                task("left"),
+                task("right"),
+                after("joined", &["left", "right"]),
+            ]),
+            &request("join"),
+        )
+        .unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let left = succeed(&admit(&mut a, &wa, &id(&run, "left")), "left");
+    let right = succeed(&admit(&mut b, &wb, &id(&run, "right")), "right");
+    let joined = id(&run, "joined");
+    assert_eq!(state(&mut a, &joined), InvocationState::Waiting);
+    let (l, r) = race(
+        &mut a,
+        |e| e.complete(&left),
+        &mut b,
+        |e| e.complete(&right),
+        Meets::Waits,
+    );
+    l.unwrap();
+    r.unwrap();
+    assert_eq!(state(&mut a, &joined), InvocationState::Ready);
+    assert!(!a.propagate(1).unwrap(), "no propagation row was needed");
+    let admitted = admit(&mut b, &wb, &joined);
+    assert_eq!(admitted.inputs.len(), 2);
+}
+
+/// Which COMMIT the relay interferes with, once.
+const PASS: u8 = 0;
+/// Forward COMMIT, wait for the server's reply, then cut the connection.
+const DROP_REPLY: u8 = 1;
+/// Cut the connection instead of forwarding COMMIT.
+const DROP_REQUEST: u8 = 2;
+
+/// Fixture-only TCP relay in front of the test database (socket or TCP).
+/// Counts the client's exchanges (`Q` simple queries and `S` syncs).
+struct Relay {
+    address: std::net::SocketAddr,
+    mode: Arc<AtomicU8>,
+    exchanges: Arc<AtomicU64>,
+}
+
+enum Upstream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+}
+
+impl Upstream {
+    fn connect(config: &Config) -> io::Result<Self> {
+        let port = config.get_ports().first().copied().unwrap_or(5432);
+        match config.get_hosts().first() {
+            Some(Host::Tcp(host)) => Ok(Self::Tcp(TcpStream::connect((host.as_str(), port))?)),
+            #[cfg(unix)]
+            Some(Host::Unix(dir)) => Ok(Self::Unix(std::os::unix::net::UnixStream::connect(
+                dir.join(format!(".s.PGSQL.{port}")),
+            )?)),
+            _ => Err(io::Error::other("no PostgreSQL host in the fixture DSN")),
+        }
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(match self {
+            Self::Tcp(s) => Self::Tcp(s.try_clone()?),
+            #[cfg(unix)]
+            Self::Unix(s) => Self::Unix(s.try_clone()?),
+        })
+    }
+
+    fn shutdown(&self) {
+        let _ = match self {
+            Self::Tcp(s) => s.shutdown(Shutdown::Both),
+            #[cfg(unix)]
+            Self::Unix(s) => s.shutdown(Shutdown::Both),
+        };
+    }
+}
+
+impl Read for Upstream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.read(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Upstream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.write(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One protocol frame: tag and length-prefixed body.
+fn frame(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    let mut header = [0; 5];
+    from.read_exact(&mut header)?;
+    let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    let mut body = vec![0; length.saturating_sub(4)];
+    from.read_exact(&mut body)?;
+    Ok((header[0], body))
+}
+
+fn send(to: &mut impl Write, tag: u8, body: &[u8]) -> io::Result<()> {
+    let mut out = vec![tag];
+    out.extend_from_slice(&(body.len() as u32 + 4).to_be_bytes());
+    out.extend_from_slice(body);
+    to.write_all(&out)
+}
+
+impl Relay {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = Self {
+            address: listener.local_addr().unwrap(),
+            mode: Arc::default(),
+            exchanges: Arc::default(),
+        };
+        let (mode, exchanges) = (relay.mode.clone(), relay.exchanges.clone());
+        std::thread::spawn(move || {
+            for caller in listener.incoming() {
+                let Ok(caller) = caller else { return };
+                let (mode, exchanges) = (mode.clone(), exchanges.clone());
+                std::thread::spawn(move || {
+                    let _ = Self::serve(caller, &mode, &exchanges);
+                });
+            }
+        });
+        relay
+    }
+
+    fn serve(mut caller: TcpStream, mode: &AtomicU8, exchanges: &AtomicU64) -> io::Result<()> {
+        let mut server = Upstream::connect(&config())?;
+        // Startup message: untagged, length-prefixed.
+        let mut length = [0; 4];
+        caller.read_exact(&mut length)?;
+        let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+        caller.read_exact(&mut startup)?;
+        server.write_all(&length)?;
+        server.write_all(&startup)?;
+        let awaiting_reply = Arc::new(AtomicBool::new(false));
+        let (mut replies, mut back) = (server.try_clone()?, caller.try_clone()?);
+        let (cut_server, cut_caller) = (server.try_clone()?, caller.try_clone()?);
+        let awaiting = awaiting_reply.clone();
+        std::thread::spawn(move || -> io::Result<()> {
+            loop {
+                let (tag, body) = frame(&mut replies)?;
+                if tag == b'C' && body == b"COMMIT\0" && awaiting.swap(false, Ordering::SeqCst) {
+                    // Committed on the server; the caller never hears it.
+                    cut_server.shutdown();
+                    let _ = cut_caller.shutdown(Shutdown::Both);
+                    return Ok(());
+                }
+                send(&mut back, tag, &body)?;
+            }
+        });
+        loop {
+            let (tag, body) = frame(&mut caller)?;
+            if tag == b'Q' || tag == b'S' {
+                exchanges.fetch_add(1, Ordering::SeqCst);
+            }
+            if tag == b'Q' && body == b"COMMIT\0" {
+                match mode.swap(PASS, Ordering::SeqCst) {
+                    DROP_REQUEST => {
+                        server.shutdown();
+                        let _ = caller.shutdown(Shutdown::Both);
+                        return Ok(());
+                    }
+                    DROP_REPLY => awaiting_reply.store(true, Ordering::SeqCst),
+                    _ => {}
+                }
+            }
+            send(&mut server, tag, &body)?;
+        }
+    }
+
+    /// A client of the test database through this relay, over TCP.
+    fn client(&self) -> Client {
+        let base = config();
+        let mut config = Config::new();
+        config
+            .host(&self.address.ip().to_string())
+            .port(self.address.port())
+            .user(base.get_user().unwrap_or("postgres"))
+            .dbname(base.get_dbname().unwrap_or("postgres"))
+            .ssl_mode(SslMode::Disable)
+            .connect_timeout(Duration::from_secs(5))
+            .options("-c statement_timeout=30000 -c lock_timeout=25000");
+        if let Some(password) = base.get_password() {
+            config.password(password);
+        }
+        config.connect(NoTls).unwrap()
+    }
+
+    fn arm(&self, mode: u8) {
+        self.mode.store(mode, Ordering::SeqCst);
+    }
+
+    fn exchanges(&self) -> u64 {
+        self.exchanges.load(Ordering::SeqCst)
+    }
+}
+
+/// A completion whose COMMIT is cut on the wire is `CommitUnknown`, never
+/// assumed rolled back; `lookup` on another connection decides it both ways.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup() {
+    let schema = fresh_schema("unknown");
+    initialize(&schema);
+    let clock = Controls::default();
+    let mut direct = engine(&schema, &clock);
+    let run = direct
+        .submit(&plan(vec![task("landed"), task("lost")]), &request("wire"))
+        .unwrap();
+    let worker = direct.register_worker("worker", "host").unwrap();
+    let relay = Relay::start();
+    let remote = |relay: &Relay| {
+        Engine::open(PostgresStore::open(relay.client(), &schema).unwrap()).unwrap()
+    };
+
+    // The COMMIT reaches the server and commits; its reply is lost.
+    let mut networked = remote(&relay);
+    let landed = id(&run, "landed");
+    let admission = networked
+        .claim(&worker, &Selector::only(&landed), LEASE)
+        .unwrap()
+        .unwrap();
+    let envelope = succeed(&admission, "landed");
+    relay.arm(DROP_REPLY);
+    assert!(matches!(
+        networked.complete(&envelope),
+        Err(Error::CommitUnknown)
+    ));
+    let receipt = direct
+        .lookup("landed")
+        .unwrap()
+        .expect("the commit took effect");
+    assert_eq!(direct.complete(&envelope).unwrap(), receipt);
+    assert_eq!(state(&mut direct, &landed), InvocationState::Succeeded);
+    assert_eq!(succeeded_events(&mut direct, "landed"), 1);
+
+    // The COMMIT never reaches the server: the transaction rolls back and
+    // the same envelope is accepted on retry.
+    let mut networked = remote(&relay);
+    let lost = id(&run, "lost");
+    let admission = networked
+        .claim(&worker, &Selector::only(&lost), LEASE)
+        .unwrap()
+        .unwrap();
+    let envelope = succeed(&admission, "lost");
+    relay.arm(DROP_REQUEST);
+    assert!(matches!(
+        networked.complete(&envelope),
+        Err(Error::CommitUnknown)
+    ));
+    assert_eq!(direct.lookup("lost").unwrap(), None);
+    assert_eq!(state(&mut direct, &lost), InvocationState::Running);
+    let receipt = direct.complete(&envelope).unwrap();
+    assert_eq!(direct.lookup("lost").unwrap(), Some(receipt));
+}
+
+fn measure<T>(
+    store: impl Fn(&mut E) -> u64,
+    e: &mut E,
+    run: impl FnOnce(&mut E) -> T,
+) -> (T, u64, Duration) {
+    let before = store(e);
+    let started = Instant::now();
+    let value = run(e);
+    (value, store(e) - before, started.elapsed())
+}
+
+/// Exchanges and latency per command on a real connection. Asserts the
+/// claim budget (no more exchanges than today's 16 per claim) and that the
+/// store's own count matches what a relay sees on the wire.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn exchanges_and_latency_per_command_stay_within_the_claim_budget() {
+    let schema = fresh_schema("measure");
+    initialize(&schema);
+    let clock = Controls::default();
+    let mut e = engine(&schema, &clock);
+    let exchanges = |e: &mut E| e.store_mut().inner.exchanges();
+    let page = Limits::default().submit_page;
+    let (count, half) = (4 * page, 2 * page);
+    let names: Vec<String> = (0..count).map(|n| format!("task-{n:05}")).collect();
+    let mut tasks: Vec<TaskSpec> = names.iter().map(|name| task(name)).collect();
+    // The second half depends on the first half, pairwise.
+    for n in half..count {
+        tasks[n].after = vec![EdgeSpec::control(&names[n - half])];
+    }
+    let (run, submit_exchanges, submit_time) = measure(exchanges, &mut e, |e| {
+        e.submit(&plan(tasks), &request("measure")).unwrap()
+    });
+    let pages = count.div_ceil(page) as u64;
+    let worker = e.register_worker("worker", "host").unwrap();
+
+    let cycles = 200u32;
+    let mut totals = [(0u64, Duration::ZERO); 3];
+    let mut worst = [0u64; 3];
+    for n in 0..cycles {
+        let (admission, x, t) = measure(exchanges, &mut e, |e| {
+            e.claim(&worker, &Selector::default(), LEASE)
+                .unwrap()
+                .unwrap()
+        });
+        totals[0].0 += x;
+        totals[0].1 += t;
+        worst[0] = worst[0].max(x);
+        let (_, x, t) = measure(exchanges, &mut e, |e| {
+            e.renew(&admission.fence, LEASE).unwrap()
+        });
+        totals[1].0 += x;
+        totals[1].1 += t;
+        worst[1] = worst[1].max(x);
+        let envelope = succeed(&admission, &format!("measure-{n}"));
+        let (_, x, t) = measure(exchanges, &mut e, |e| e.complete(&envelope).unwrap());
+        totals[2].0 += x;
+        totals[2].1 += t;
+        worst[2] = worst[2].max(x);
+    }
+    let cycles64 = u64::from(cycles);
+    println!(
+        "v2 PostgreSQL measurement: {count} tasks, {} edges, {cycles} claim/renew/complete cycles",
+        count - half
+    );
+    println!(
+        "submit: {pages} pages of {page}: {} exchanges/page, {:?}/page",
+        submit_exchanges / pages,
+        submit_time / pages as u32
+    );
+    for (n, name) in ["claim", "renew", "complete (+1 successor)"]
+        .iter()
+        .enumerate()
+    {
+        println!(
+            "{name}: {:.2} exchanges/op (max {}), {:?}/op",
+            totals[n].0 as f64 / cycles64 as f64,
+            worst[n],
+            totals[n].1 / cycles
+        );
+    }
+    assert!(
+        worst[0] <= 16,
+        "claim exchanges {} exceed the budget",
+        worst[0]
+    );
+
+    // The store's count is what goes over the wire.
+    let relay = Relay::start();
+    let mut networked =
+        Engine::open(PostgresStore::open(relay.client(), &schema).unwrap()).unwrap();
+    let (before, wire) = (networked.store_mut().exchanges(), relay.exchanges());
+    let admission = networked
+        .claim(&worker, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    networked.renew(&admission.fence, LEASE).unwrap();
+    networked
+        .complete(&succeed(&admission, "measure-wire"))
+        .unwrap();
+    let counted = networked.store_mut().exchanges() - before;
+    let seen = relay.exchanges() - wire;
+    println!("wire check: claim+renew+complete counted {counted}, relay saw {seen}");
+    assert_eq!(counted, seen);
+    assert_eq!(run.run, "measure");
+}

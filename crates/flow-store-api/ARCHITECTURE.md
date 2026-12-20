@@ -23,8 +23,10 @@ missing mutation, and belongs in this crate.
 | `src/memory.rs` | The reference implementation: serial, deterministic clock and identifiers |
 | `src/testkit.rs` | `Controlled<S>`: clock offset, commit faults and lost hints over any store |
 
-Implementations: `memory::MemoryStore` here, `flow_store::v2::SqliteStore`. PostgreSQL is
-the next one.
+Implementations: `memory::MemoryStore` here, `flow_store::v2::SqliteStore` and
+`flow_store_postgres::v2::PostgresStore` (one deployment per PostgreSQL schema, over any
+connected `postgres::Client`: Unix socket, TCP or TLS is the caller's choice; it does not
+depend on `flow-store`).
 
 ## What a backend must guarantee
 
@@ -60,8 +62,8 @@ runs at READ COMMITTED and takes row locks, always in this order, never upgradin
 
 | # | Row | Mode |
 | --- | --- | --- |
-| 1 | `deployment` singleton | share; exclusive for `SetDeployment` |
-| 2 | `run` | share; exclusive in `load_submit_context` and `load_run_page`, and in `load_claim_context` when the run has `max_running` (the budget counts rows of that run) |
+| 1 | `deployment` singleton | share; exclusive through `Tx::lock_deployment`, which the engine uses before `SetDeployment` |
+| 2 | `run` | share; exclusive in `load_submit_context` and `load_run_page`, and in `load_claim_context` when the run has `max_running` (the budget counts rows of that run). A run that does not exist yet cannot be row-locked: `load_submit_context` first takes a transaction-scoped lock on the run key, so two first submissions of one key serialise instead of meeting at the insert |
 | 3 | `worker` (claim only) | share |
 | 4 | the command's own `invocation` | exclusive |
 | 5 | its `attempt` | exclusive |
@@ -91,6 +93,9 @@ Rules that make this order safe:
   needed exclusively (budget) and the invocation was locked first by `SKIP LOCKED`, the
   order 4-before-2 is safe only because discovery skips rather than waits; a targeted
   load (`only`) must take the run lock first.
+- **The propagation row comes last.** `load_propagation` finds the row without locking
+  it, locks the dependants it names (6), then locks the row (7). If another transaction
+  moved its cursor or deleted it meanwhile, the page is stale and the load is `Transient`.
 - Deadlocks that remain possible (for example two run-wide cancellations) surface as
   `Transient`.
 
@@ -145,6 +150,10 @@ state IN ('ready','retry_wait')`, `invocation_waiting`, `invocation_running`,
 `attempt_lease`, `edge_successor`. Write queries so the planner can use them (the SQLite
 test asserts this with `EXPLAIN QUERY PLAN`).
 
+Text columns render as `text COLLATE "C"` on PostgreSQL, so claim order, lock order and
+cursor comparisons are byte order on every backend (SQLite `BINARY`, Rust `str`), never the
+database locale.
+
 Every attempt that ends through a completion records its commit id, status and outcome
 digest, so `lookup(commit)` answers for a failure that scheduled a retry as well as for a
 final outcome. `acceptance` holds only the final one.
@@ -156,11 +165,26 @@ implements `conformance::Backend::connect` (open another handle on the case's de
 namespace `"deployment"`) and runs every case of `conformance::cases()` on a fresh
 deployment each. The cases assert only on engine results, use `testkit::Controlled` for
 time and faults, and keep a wide margin from every time boundary, so they run on a real
-clock. See `crates/flow-engine/tests/memory_conformance.rs` and
-`crates/flow-store/tests/v2_conformance.rs`.
+clock. See `crates/flow-engine/tests/memory_conformance.rs`,
+`crates/flow-store/tests/v2_conformance.rs` and
+`crates/flow-store-postgres/tests/v2_postgres.rs` (one schema per case).
 
 Backend-specific tests belong beside the backend: the format marker, the rendered schema's
 guards, index use, and real races between connections with explicit pause points. For
 PostgreSQL that means claim/claim, claim/cancel, complete/expire, complete/complete-replay
 and two completions of two predecessors of one dependant, plus a connection dropped during
-COMMIT for the `Unknown` path.
+COMMIT for the `Unknown` path. `tests/v2_postgres.rs` has each of them: the first command
+pauses inside its commit with every lock held (`PostgresStore::pause_before_commit`), the
+second is observed waiting on it in `pg_blocking_pids`, and the COMMIT cases go through a
+fixture TCP relay that either withholds COMMIT or cuts the connection after the server's
+reply. They are registered in `tools/native_postgres_cases.py` for the gate's
+`native-postgres` phase.
+
+PostgreSQL maps deadlock, serialization failure, lock timeout and statement cancellation to
+`Transient`, integrity and guard violations to `Conflict`, and a COMMIT that gets no answer
+(connection lost, closed or timed out) to `Unknown`; a COMMIT the server refuses is a
+definite rollback. Each load and each mutation is one exchange (statements are prepared once
+per connection, and a run of invocation and edge inserts is one statement per table). On
+the reference fixture: claim 9, renew 7, complete with one successor 16, a 256-task submit
+page 8 (`exchanges_and_latency_per_command_stay_within_the_claim_budget` asserts the claim
+budget of 16 and that the store's count equals what crosses the wire).

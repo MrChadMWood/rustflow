@@ -1,0 +1,1438 @@
+//! PostgreSQL implementation of the `flow-store-api` row interface.
+//!
+//! Loads and typed writes only: every lifecycle rule is in `flow-engine`.
+//! Independent of the route-based preview code in this crate and of
+//! `flow-store`. Not reachable from a shipped command yet.
+//!
+//! A write transaction runs at READ COMMITTED and takes row locks in the
+//! contract's order (`flow-store-api/ARCHITECTURE.md`, "Lock order"):
+//! deployment, run, worker, the command's invocation, its attempt, `waiting`
+//! dependants ascending, the propagation row. Dependants are locked in one
+//! statement and their predecessors' states are read in a later one, so two
+//! completions of two predecessors of one dependant serialise on it and the
+//! second sees the first. A read transaction is REPEATABLE READ READ ONLY and
+//! locks nothing.
+//!
+//! The schema is `schema::render_postgres(schema)`, nothing else. The store
+//! takes any connected [`postgres::Client`]: a Unix socket, TCP or TLS
+//! session is the caller's choice. Every statement is prepared once per
+//! connection, so each load and each mutation is one exchange.
+
+use flow_model::native_task::{Fence, InvocationId, valid_key};
+use flow_store_api::schema::{FORMAT, render_postgres};
+use flow_store_api::*;
+use postgres::error::SqlState;
+use postgres::types::ToSql;
+use postgres::{Client, IsolationLevel, Row, Statement, Transaction};
+
+fn db(error: postgres::Error) -> StoreError {
+    match error.code() {
+        Some(code)
+            if *code == SqlState::T_R_SERIALIZATION_FAILURE
+                || *code == SqlState::T_R_DEADLOCK_DETECTED
+                || *code == SqlState::LOCK_NOT_AVAILABLE
+                || *code == SqlState::QUERY_CANCELED =>
+        {
+            StoreError::Transient(error.to_string())
+        }
+        // Integrity constraints and the rendered schema's own guards.
+        Some(code) if code.code().starts_with("23") || *code == SqlState::RAISE_EXCEPTION => {
+            StoreError::Conflict(error.to_string())
+        }
+        _ => StoreError::Backend(Box::new(error)),
+    }
+}
+
+fn corrupt(what: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(what.into())
+}
+
+macro_rules! queries {
+    ($($name:ident = $sql:expr;)+) => {
+        #[derive(Clone, Copy)]
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        enum Q { $($name),+ }
+
+        const QUERIES: &[&str] = &[$($sql),+];
+    };
+}
+
+// `@` is the quoted schema prefix. `/*lock*/ ...` ends a statement whose lock
+// clause is dropped in read transactions; both forms are prepared.
+queries! {
+    DEPLOYMENT = "SELECT namespace, incarnation, active, format,
+        floor(extract(epoch FROM now()) * 1000)::bigint
+        FROM @deployment WHERE singleton = 1 /*lock*/ FOR SHARE";
+    DEPLOYMENT_EXCLUSIVE = "SELECT namespace, incarnation, active, format,
+        floor(extract(epoch FROM now()) * 1000)::bigint
+        FROM @deployment WHERE singleton = 1 /*lock*/ FOR UPDATE";
+    FRESH_ID = "SELECT replace(gen_random_uuid()::text, '-', '')";
+    // A run that does not exist yet cannot be row-locked; this transaction
+    // lock on its key is lock 2 for a first submission.
+    SUBMIT_KEY = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+    // Only submissions insert invocations and each holds the key lock, so the
+    // count in the same statement is current.
+    SUBMIT_RUN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms,
+        r.deadline_at_ms, r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms,
+        (SELECT count(*) FROM @invocation c WHERE c.run = r.run)
+        FROM @run r WHERE r.run = $1 /*lock*/ FOR UPDATE";
+    RUN_EXCLUSIVE = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+        FROM @run r WHERE r.run = $1 /*lock*/ FOR UPDATE";
+    INVOCATION_COUNT = "SELECT count(*) FROM @invocation WHERE run = $1";
+    RUN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+        FROM @run r WHERE r.run = $1 /*lock*/ FOR SHARE";
+    // Lock 2 of a claim: exclusive only when the run has a budget, because
+    // the budget counts rows of that run. `max_running` is immutable.
+    RUN_FOR_CLAIM = "WITH s AS (SELECT * FROM @run WHERE run = $1 AND max_running IS NULL
+            FOR SHARE),
+        x AS (SELECT * FROM @run WHERE run = $1 AND max_running IS NOT NULL FOR UPDATE)
+        SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
+            r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+        FROM (SELECT * FROM s UNION ALL SELECT * FROM x) r";
+    INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
+        i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
+        i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
+        i.failure, i.cancel_requested
+        FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
+        /*lock*/ FOR UPDATE";
+    // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
+    // served queues (empty: every queue). Skips rows another claim holds.
+    DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
+        i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
+        i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
+        i.failure, i.cancel_requested
+        FROM @invocation i
+        WHERE i.state IN ('ready', 'retry_wait')
+          AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
+          AND EXISTS (SELECT 1 FROM @run r WHERE r.run = i.run AND r.sealed)
+        ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
+    DISCOVER_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
+        i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
+        i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
+        i.failure, i.cancel_requested
+        FROM @invocation i
+        WHERE i.state IN ('ready', 'retry_wait')
+          AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
+          AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
+          AND EXISTS (SELECT 1 FROM @run r WHERE r.run = i.run AND r.sealed)
+        ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
+    // Lock 3, with the run's running count read after lock 2 is held.
+    WORKER = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id, w.host,
+        w.registered_at_ms,
+        (SELECT count(*) FROM @invocation c WHERE c.run = $2 AND c.state = 'running')
+        FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
+    RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
+    CLAIM_PREDECESSORS = "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional,
+        p.state, a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms
+        FROM @edge e JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
+        LEFT JOIN @acceptance a ON a.run = e.run AND a.task = e.predecessor
+        WHERE e.run = $1 AND e.task = $2 ORDER BY e.predecessor";
+    // Lock 5: the fence's attempt, when it belongs to the fence's invocation.
+    ATTEMPT_OF = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
+        a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
+        WHERE a.id = $1 AND a.run = $2 AND a.task = $3 /*lock*/ FOR UPDATE OF a";
+    ATTEMPT_BY_ID = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
+        a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
+        WHERE a.id = $1";
+    ATTEMPT_BY_COMMIT = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
+        a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
+        WHERE a.commit_id = $1";
+    ATTEMPT_AT = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
+        a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
+        WHERE a.run = $1 AND a.task = $2 AND a.epoch = $3 /*lock*/ FOR UPDATE OF a";
+    SUCCESSORS = "SELECT task FROM @edge WHERE run = $1 AND predecessor = $2
+        ORDER BY task LIMIT $3";
+    SUCCESSORS_AFTER = "SELECT task FROM @edge WHERE run = $1 AND predecessor = $2
+        AND task > $3 ORDER BY task LIMIT $4";
+    // Lock 6: the `waiting` ones among `(run, task)` pairs, ascending.
+    WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
+        i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
+        i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
+        i.failure, i.cancel_requested
+        FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
+          ON i.run = k.run AND i.task = k.task
+        WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
+    // Always a statement after `WAITING`, so it sees every commit before the lock.
+    DEPENDANT_PREDECESSORS = "SELECT e.run, e.task, e.predecessor, p.state
+        FROM @edge e JOIN unnest($1::text[], $2::text[]) AS k(run, task)
+          ON e.run = k.run AND e.task = k.task
+        JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
+        ORDER BY e.run, e.task, e.predecessor";
+    RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
+        i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
+        i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
+        i.failure, i.cancel_requested
+        FROM @invocation i WHERE i.run = $1 ORDER BY i.task LIMIT $2 /*lock*/ FOR UPDATE";
+    RUN_PAGE_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
+        i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
+        i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
+        i.failure, i.cancel_requested
+        FROM @invocation i WHERE i.run = $1 AND i.task > $3 ORDER BY i.task LIMIT $2
+        /*lock*/ FOR UPDATE";
+    RUN_PAGE_ATTEMPTS = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
+        a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
+        JOIN unnest($2::text[], $3::bigint[]) AS k(task, epoch)
+          ON a.task = k.task AND a.epoch = k.epoch
+        WHERE a.run = $1 ORDER BY a.task /*lock*/ FOR UPDATE OF a";
+    PROPAGATION_PEEK = "SELECT run, task, after_task FROM @propagation
+        ORDER BY run, task LIMIT 1";
+    // Lock 7, taken after the dependants it names.
+    PROPAGATION = "SELECT after_task FROM @propagation WHERE run = $1 AND task = $2
+        /*lock*/ FOR UPDATE";
+    WAITING_SCAN = "SELECT i.run, i.task FROM @invocation i JOIN @run r ON r.run = i.run
+        WHERE i.state = 'waiting' AND r.sealed ORDER BY i.run, i.task LIMIT $1";
+    WAITING_SCAN_AFTER = "SELECT i.run, i.task FROM @invocation i JOIN @run r ON r.run = i.run
+        WHERE i.state = 'waiting' AND r.sealed AND (i.run, i.task) > ($2, $3)
+        ORDER BY i.run, i.task LIMIT $1";
+    OUTPUTS = "SELECT commit_id, slot, codec_contract, bytes, size, digest FROM @output
+        WHERE commit_id = $1 ORDER BY slot";
+    EXPIRING = "SELECT a.run, i.revision, a.task, a.lease_until_ms
+        FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
+        WHERE a.state = 'running' ORDER BY a.lease_until_ms, a.run, a.task LIMIT $1";
+    EVENTS = "SELECT run, task, epoch, kind, commit_id, at_ms FROM @event_outbox
+        ORDER BY seq LIMIT $1";
+    SET_DEPLOYMENT = "UPDATE @deployment SET incarnation = $2, active = $3
+        WHERE singleton = 1 AND incarnation = $1";
+    INSERT_INCARNATION = "INSERT INTO @deployment_incarnation (incarnation, activated_at_ms)
+        VALUES ($1, $2)";
+    INSERT_PLAN = "INSERT INTO @plan (revision, document) VALUES ($1, $2)
+        ON CONFLICT (revision) DO NOTHING";
+    PLAN_DOCUMENT = "SELECT document FROM @plan WHERE revision = $1";
+    INSERT_RUN = "INSERT INTO @run (run, revision, parameters, created_at_ms, deadline_at_ms,
+        max_running, tasks, sealed, cancel_requested_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+    SEAL_RUN = "UPDATE @run SET sealed = true WHERE run = $1 AND NOT sealed";
+    REQUEST_RUN_CANCEL = "UPDATE @run SET cancel_requested_at_ms = $2
+        WHERE run = $1 AND cancel_requested_at_ms IS NULL";
+    // A submission page in one exchange per table.
+    INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
+        retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
+        output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
+        cancel_requested)
+        SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
+        $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
+        $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
+        $18::text[], $19::boolean[])";
+    INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional)
+        SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+        $6::text[], $7::boolean[])";
+    INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
+        host, registered_at_ms) VALUES ($1, $2, $3, $4, $5)";
+    UPDATE_INVOCATION = "UPDATE @invocation SET state = $6, epoch = $7, retries_used = $8,
+        not_before_ms = $9, failure = $10, cancel_requested = $11
+        WHERE run = $1 AND task = $2 AND revision = $3 AND state = $4 AND epoch = $5";
+    INSERT_ATTEMPT = "INSERT INTO @attempt (id, run, task, epoch, worker_incarnation,
+        deployment_incarnation, state, lease_until_ms, started_at_ms, ended_at_ms, commit_id,
+        status, outcome, failure_class, report)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
+    UPDATE_ATTEMPT = "UPDATE @attempt SET state = $3, lease_until_ms = $4, ended_at_ms = $5,
+        commit_id = $6, status = $7, outcome = $8, failure_class = $9, report = $10
+        WHERE id = $1 AND state = $2";
+    INSERT_ACCEPTANCE = "INSERT INTO @acceptance (commit_id, run, task, epoch, attempt,
+        status, outcome, accepted_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, bytes, size, digest)
+        VALUES ($1, $2, $3, $4, $5, $6)";
+    INSERT_EVENT = "INSERT INTO @event_outbox (run, task, epoch, kind, commit_id, at_ms,
+        exported) VALUES ($1, $2, $3, $4, $5, $6, false)";
+    PUT_PROPAGATION = "INSERT INTO @propagation (run, task, after_task) VALUES ($1, $2, $3)
+        ON CONFLICT (run, task) DO UPDATE SET after_task = excluded.after_task";
+    DELETE_PROPAGATION = "DELETE FROM @propagation WHERE run = $1 AND task = $2";
+}
+
+const LOCK_MARK: &str = "/*lock*/";
+
+/// The statements of one connection, in a locking and a plain form.
+struct Prepared {
+    locking: Vec<Statement>,
+    plain: Vec<Statement>,
+}
+
+impl Prepared {
+    fn new(client: &mut Client, schema: &str) -> Result<Self, postgres::Error> {
+        let prefix = format!("\"{schema}\".");
+        let (mut locking, mut plain) = (Vec::new(), Vec::new());
+        for sql in QUERIES {
+            let sql = sql.replace('@', &prefix);
+            let unlocked = match sql.find(LOCK_MARK) {
+                Some(at) => sql[..at].to_owned(),
+                None => sql.clone(),
+            };
+            let locked = sql.replace(LOCK_MARK, "");
+            plain.push(client.prepare(&unlocked)?);
+            locking.push(if locked == unlocked {
+                plain.last().expect("just prepared").clone()
+            } else {
+                client.prepare(&locked)?
+            });
+        }
+        Ok(Self { locking, plain })
+    }
+}
+
+/// Claim discovery as a write transaction sends it, in schema `schema`:
+/// `$1` the served queues. For plan assertions in tests.
+#[doc(hidden)]
+pub fn claim_discovery_sql(schema: &str) -> String {
+    QUERIES[Q::DISCOVER as usize]
+        .replace('@', &format!("\"{schema}\"."))
+        .replace(LOCK_MARK, "")
+}
+
+type Hook = Box<dyn FnMut() + Send>;
+
+/// A connection to one v2 deployment, which is one PostgreSQL schema.
+pub struct PostgresStore {
+    client: Client,
+    schema: String,
+    prepared: Prepared,
+    backend_pid: i32,
+    exchanges: u64,
+    before_commit: Option<Hook>,
+}
+
+fn valid_schema(schema: &str) -> StoreResult<Vec<String>> {
+    render_postgres(schema).ok_or_else(|| corrupt("schema name is not a plain identifier"))
+}
+
+impl PostgresStore {
+    /// Create a fresh, active deployment in a new schema `schema`. An existing
+    /// schema is never adopted.
+    pub fn initialize(mut client: Client, schema: &str, namespace: &str) -> StoreResult<Self> {
+        if !valid_key(namespace) {
+            return Err(corrupt("deployment namespace is not a valid key"));
+        }
+        let statements = valid_schema(schema)?;
+        let mut tx = client.transaction().map_err(db)?;
+        let exists: bool = tx
+            .query_one(
+                "SELECT to_regnamespace(quote_ident($1)) IS NOT NULL",
+                &[&schema],
+            )
+            .map_err(db)?
+            .get(0);
+        if exists {
+            return Err(StoreError::Conflict(format!(
+                "schema {schema} already exists; an existing schema is never adopted"
+            )));
+        }
+        for statement in statements {
+            tx.batch_execute(&statement).map_err(db)?;
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO \"{schema}\".deployment (singleton, namespace, incarnation, active, format)
+                 VALUES (1, $1, replace(gen_random_uuid()::text, '-', ''), true, $2)"
+            ),
+            &[&namespace, &FORMAT],
+        )
+        .map_err(db)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO \"{schema}\".deployment_incarnation (incarnation, activated_at_ms)
+                 SELECT incarnation, floor(extract(epoch FROM now()) * 1000)::bigint
+                 FROM \"{schema}\".deployment"
+            ),
+            &[],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Self::open(client, schema)
+    }
+
+    /// Open the v2 deployment in schema `schema`. Refuses anything else by
+    /// name and writes nothing: a missing schema, a schema without the
+    /// deployment row, and any format marker other than `schema::FORMAT`.
+    pub fn open(mut client: Client, schema: &str) -> StoreResult<Self> {
+        valid_schema(schema)?;
+        let present: bool = client
+            .query_one(
+                "SELECT to_regclass(quote_ident($1) || '.deployment') IS NOT NULL",
+                &[&schema],
+            )
+            .map_err(db)?
+            .get(0);
+        if !present {
+            return Err(StoreError::Format {
+                found: format!("no execution deployment in PostgreSQL schema {schema}"),
+            });
+        }
+        // Autocommit read; an unexpected table shape is reported, not adopted.
+        let marker = client
+            .query_opt(
+                &format!("SELECT format::bigint FROM \"{schema}\".deployment WHERE singleton = 1"),
+                &[],
+            )
+            .map_err(|error| StoreError::Format {
+                found: format!("PostgreSQL schema {schema} without a format marker ({error})"),
+            })?;
+        match marker.map(|row| row.try_get::<_, i64>(0)) {
+            Some(Ok(FORMAT)) => {}
+            Some(Ok(other)) => {
+                return Err(StoreError::Format {
+                    found: format!("execution format {other} in PostgreSQL schema {schema}"),
+                });
+            }
+            Some(Err(error)) => return Err(corrupt(error.to_string())),
+            None => {
+                return Err(StoreError::Format {
+                    found: format!("no deployment row in PostgreSQL schema {schema}"),
+                });
+            }
+        }
+        let prepared = Prepared::new(&mut client, schema).map_err(|error| match error.code() {
+            Some(code)
+                if *code == SqlState::UNDEFINED_TABLE
+                    || *code == SqlState::UNDEFINED_COLUMN
+                    || *code == SqlState::UNDEFINED_FUNCTION =>
+            {
+                StoreError::Format {
+                    found: format!("incomplete execution schema {schema} ({error})"),
+                }
+            }
+            _ => db(error),
+        })?;
+        let backend_pid = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .map_err(db)?
+            .get(0);
+        Ok(Self {
+            client,
+            schema: schema.to_owned(),
+            prepared,
+            backend_pid,
+            exchanges: 0,
+            before_commit: None,
+        })
+    }
+
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    /// Server process of this connection, for diagnostics and lock tests.
+    pub fn backend_pid(&self) -> i32 {
+        self.backend_pid
+    }
+
+    /// Exchanges with the server since open: one per BEGIN, load statement,
+    /// mutation and COMMIT or ROLLBACK. Development measurement.
+    #[doc(hidden)]
+    pub fn exchanges(&self) -> u64 {
+        self.exchanges
+    }
+
+    /// Test seam: run `hook` inside every write commit, after the last
+    /// statement and before COMMIT is sent, while every lock is held.
+    #[doc(hidden)]
+    pub fn pause_before_commit(&mut self, hook: Option<Hook>) {
+        self.before_commit = hook;
+    }
+
+    #[doc(hidden)]
+    pub fn client_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+}
+
+impl Store for PostgresStore {
+    type Tx<'a> = PostgresTx<'a>;
+
+    fn begin(&mut self, intent: Intent) -> StoreResult<PostgresTx<'_>> {
+        let Self {
+            client,
+            prepared,
+            exchanges,
+            before_commit,
+            ..
+        } = self;
+        let builder = client.build_transaction();
+        let builder = match intent {
+            Intent::Read => builder
+                .isolation_level(IsolationLevel::RepeatableRead)
+                .read_only(true),
+            Intent::Write => builder.isolation_level(IsolationLevel::ReadCommitted),
+        };
+        *exchanges += 1;
+        let tx = builder.start().map_err(db)?;
+        Ok(PostgresTx {
+            tx: Some(tx),
+            statements: match intent {
+                Intent::Read => &prepared.plain,
+                Intent::Write => &prepared.locking,
+            },
+            intent,
+            poisoned: false,
+            exchanges,
+            before_commit: before_commit.as_mut(),
+        })
+    }
+}
+
+pub struct PostgresTx<'a> {
+    // `None` only inside `commit`.
+    tx: Option<Transaction<'a>>,
+    statements: &'a [Statement],
+    intent: Intent,
+    poisoned: bool,
+    exchanges: &'a mut u64,
+    before_commit: Option<&'a mut Hook>,
+}
+
+impl Drop for PostgresTx<'_> {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            // Transaction's own drop sends ROLLBACK.
+            *self.exchanges += 1;
+        }
+    }
+}
+
+fn word<T>(row: &Row, column: usize, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
+    let text: String = get(row, column)?;
+    parse(&text).ok_or_else(|| corrupt(format!("unknown stored word {text:?}")))
+}
+
+fn get<'r, T: postgres::types::FromSql<'r>>(row: &'r Row, column: usize) -> StoreResult<T> {
+    row.try_get(column)
+        .map_err(|error| corrupt(error.to_string()))
+}
+
+fn invocation(row: &Row) -> StoreResult<InvocationRow> {
+    Ok(InvocationRow {
+        id: InvocationId {
+            run: get(row, 0)?,
+            revision: get(row, 1)?,
+            task: get(row, 2)?,
+        },
+        state: word(row, 3, InvocationState::parse)?,
+        epoch: get(row, 4)?,
+        retries_used: get(row, 5)?,
+        not_before_ms: get(row, 6)?,
+        deadline_at_ms: get(row, 7)?,
+        attempt_timeout_ms: get(row, 8)?,
+        definition: get(row, 9)?,
+        inputs: get(row, 10)?,
+        output_contract: get(row, 11)?,
+        output_slots: get(row, 12)?,
+        loss_policy: word(row, 13, parse_loss_policy)?,
+        queue: get(row, 14)?,
+        trigger_rule: word(row, 15, TriggerRule::parse)?,
+        retry: get(row, 16)?,
+        failure: get(row, 17)?,
+        cancel_requested: get(row, 18)?,
+    })
+}
+
+fn attempt(row: &Row) -> StoreResult<AttemptRow> {
+    let status: Option<String> = get(row, 11)?;
+    Ok(AttemptRow {
+        id: get(row, 0)?,
+        invocation: InvocationId {
+            run: get(row, 1)?,
+            revision: get(row, 15)?,
+            task: get(row, 2)?,
+        },
+        epoch: get(row, 3)?,
+        worker_incarnation: get(row, 4)?,
+        deployment_incarnation: get(row, 5)?,
+        state: word(row, 6, AttemptState::parse)?,
+        lease_until_ms: get(row, 7)?,
+        started_at_ms: get(row, 8)?,
+        ended_at_ms: get(row, 9)?,
+        commit: get(row, 10)?,
+        status: match status {
+            Some(_) => Some(word(row, 11, parse_outcome_status)?),
+            None => None,
+        },
+        outcome: get(row, 12)?,
+        failure_class: get(row, 13)?,
+        report: get(row, 14)?,
+    })
+}
+
+fn run_row(row: &Row) -> StoreResult<RunRow> {
+    Ok(RunRow {
+        run: get(row, 0)?,
+        revision: get(row, 1)?,
+        parameters: get(row, 2)?,
+        created_at_ms: get(row, 3)?,
+        deadline_at_ms: get(row, 4)?,
+        max_running: get(row, 5)?,
+        tasks: get(row, 6)?,
+        sealed: get(row, 7)?,
+        cancel_requested_at_ms: get(row, 8)?,
+    })
+}
+
+fn worker_row(row: &Row) -> StoreResult<WorkerRow> {
+    Ok(WorkerRow {
+        incarnation: get(row, 0)?,
+        deployment_incarnation: get(row, 1)?,
+        logical_id: get(row, 2)?,
+        host: get(row, 3)?,
+        registered_at_ms: get(row, 4)?,
+    })
+}
+
+impl PostgresTx<'_> {
+    fn query(&mut self, q: Q, params: &[&(dyn ToSql + Sync)]) -> StoreResult<Vec<Row>> {
+        let statement = &self.statements[q as usize];
+        *self.exchanges += 1;
+        let result = self
+            .tx
+            .as_mut()
+            .expect("open transaction")
+            .query(statement, params);
+        result.map_err(|error| {
+            self.poisoned = true;
+            db(error)
+        })
+    }
+
+    fn query_opt(&mut self, q: Q, params: &[&(dyn ToSql + Sync)]) -> StoreResult<Option<Row>> {
+        let mut rows = self.query(q, params)?;
+        match rows.len() {
+            0 | 1 => Ok(rows.pop()),
+            _ => Err(corrupt("a key matched more than one row")),
+        }
+    }
+
+    fn execute(&mut self, q: Q, params: &[&(dyn ToSql + Sync)]) -> StoreResult<u64> {
+        let statement = &self.statements[q as usize];
+        *self.exchanges += 1;
+        let result = self
+            .tx
+            .as_mut()
+            .expect("open transaction")
+            .execute(statement, params);
+        result.map_err(|error| {
+            self.poisoned = true;
+            db(error)
+        })
+    }
+
+    /// Run one write and require that it changed exactly one row.
+    fn one(&mut self, what: &str, q: Q, params: &[&(dyn ToSql + Sync)]) -> StoreResult<()> {
+        if self.execute(q, params)? == 1 {
+            Ok(())
+        } else {
+            self.poisoned = true;
+            Err(StoreError::Conflict(what.to_owned()))
+        }
+    }
+
+    /// Lock 1, the format check and the transaction's clock.
+    fn deployment_with(&mut self, q: Q) -> StoreResult<(DeploymentRow, i64)> {
+        let row = self.query_opt(q, &[])?;
+        let Some(row) = row else {
+            return Err(StoreError::Format {
+                found: "no deployment".into(),
+            });
+        };
+        let deployment = DeploymentRow {
+            namespace: get(&row, 0)?,
+            incarnation: get(&row, 1)?,
+            active: get(&row, 2)?,
+            format: get(&row, 3)?,
+        };
+        if deployment.format != FORMAT {
+            return Err(StoreError::Format {
+                found: format!("execution format {}", deployment.format),
+            });
+        }
+        Ok((deployment, get(&row, 4)?))
+    }
+
+    fn deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
+        self.deployment_with(Q::DEPLOYMENT)
+    }
+
+    fn run(&mut self, run: &str) -> StoreResult<Option<RunRow>> {
+        self.query_opt(Q::RUN, &[&run])?
+            .map(|row| run_row(&row))
+            .transpose()
+    }
+
+    fn invocation(&mut self, id: &InvocationId) -> StoreResult<Option<InvocationRow>> {
+        self.query_opt(Q::INVOCATION, &[&id.run, &id.task, &id.revision])?
+            .map(|row| invocation(&row))
+            .transpose()
+    }
+
+    fn attempt(&mut self, q: Q, params: &[&(dyn ToSql + Sync)]) -> StoreResult<Option<AttemptRow>> {
+        self.query_opt(q, params)?
+            .map(|row| attempt(&row))
+            .transpose()
+    }
+
+    fn current_attempt(&mut self, row: &InvocationRow) -> StoreResult<Option<AttemptRow>> {
+        self.attempt(Q::ATTEMPT_AT, &[&row.id.run, &row.id.task, &row.epoch])
+    }
+
+    /// Lock the `waiting` invocations among `keys`, then read their
+    /// predecessors' states in a later statement.
+    fn waiting_dependents(&mut self, keys: &[(String, String)]) -> StoreResult<Vec<Dependent>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runs: Vec<&str> = keys.iter().map(|(run, _)| run.as_str()).collect();
+        let tasks: Vec<&str> = keys.iter().map(|(_, task)| task.as_str()).collect();
+        let locked = self
+            .query(Q::WAITING, &[&runs, &tasks])?
+            .iter()
+            .map(invocation)
+            .collect::<StoreResult<Vec<_>>>()?;
+        if locked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runs: Vec<&str> = locked.iter().map(|row| row.id.run.as_str()).collect();
+        let tasks: Vec<&str> = locked.iter().map(|row| row.id.task.as_str()).collect();
+        let edges = self.query(Q::DEPENDANT_PREDECESSORS, &[&runs, &tasks])?;
+        let mut dependents: Vec<Dependent> = locked
+            .into_iter()
+            .map(|row| Dependent {
+                invocation: row,
+                predecessors: Vec::new(),
+            })
+            .collect();
+        for edge in &edges {
+            let (run, task): (String, String) = (get(edge, 0)?, get(edge, 1)?);
+            let dependent = dependents
+                .iter_mut()
+                .find(|d| d.invocation.id.run == run && d.invocation.id.task == task)
+                .ok_or_else(|| corrupt("predecessor of an unlocked dependant"))?;
+            dependent
+                .predecessors
+                .push((get(edge, 2)?, word(edge, 3, InvocationState::parse)?));
+        }
+        Ok(dependents)
+    }
+
+    /// Up to `limit` successor tasks of `task` after `after`, ascending.
+    fn successors(
+        &mut self,
+        run: &str,
+        task: &str,
+        after: Option<&str>,
+        limit: i64,
+    ) -> StoreResult<Vec<String>> {
+        let rows = match after {
+            None => self.query(Q::SUCCESSORS, &[&run, &task, &limit])?,
+            Some(after) => self.query(Q::SUCCESSORS_AFTER, &[&run, &task, &after, &limit])?,
+        };
+        rows.iter().map(|row| get(row, 0)).collect()
+    }
+}
+
+impl Tx for PostgresTx<'_> {
+    fn load_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
+        self.deployment()
+    }
+
+    fn lock_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
+        self.deployment_with(Q::DEPLOYMENT_EXCLUSIVE)
+    }
+
+    fn fresh_id(&mut self) -> StoreResult<String> {
+        let row = self.query_opt(Q::FRESH_ID, &[])?;
+        get(&row.ok_or_else(|| corrupt("no identifier"))?, 0)
+    }
+
+    fn load_submit_context(&mut self, run: &str) -> StoreResult<SubmitContext> {
+        let (deployment, now_ms) = self.deployment()?;
+        if self.intent == Intent::Write {
+            let key = format!("flow-store-api run {run}");
+            self.query(Q::SUBMIT_KEY, &[&key])?;
+        }
+        let (run_row, submitted) = match self.query_opt(Q::SUBMIT_RUN, &[&run])? {
+            Some(row) => (Some(run_row(&row)?), get(&row, 9)?),
+            None => {
+                let row = self.query_opt(Q::INVOCATION_COUNT, &[&run])?;
+                (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
+            }
+        };
+        Ok(SubmitContext {
+            now_ms,
+            deployment,
+            run: run_row,
+            submitted,
+        })
+    }
+
+    fn load_claim_context(
+        &mut self,
+        selector: &ClaimSelector,
+    ) -> StoreResult<Option<ClaimContext>> {
+        let (deployment, now_ms) = self.deployment()?;
+        let (run, candidate) = match &selector.only {
+            // Targeted: lock 2 before lock 4.
+            Some(id) => {
+                let run = match self.intent {
+                    Intent::Write => self.query_opt(Q::RUN_FOR_CLAIM, &[&id.run])?,
+                    Intent::Read => self.query_opt(Q::RUN, &[&id.run])?,
+                };
+                let run = run.map(|row| run_row(&row)).transpose()?;
+                (run, self.invocation(id)?)
+            }
+            // Discovery skips locked rows, so lock 4 before lock 2 never waits.
+            None => {
+                let candidate = match &selector.after {
+                    None => self.query_opt(Q::DISCOVER, &[&selector.queues])?,
+                    Some(after) => self.query_opt(
+                        Q::DISCOVER_AFTER,
+                        &[
+                            &selector.queues,
+                            &after.not_before_ms,
+                            &after.run,
+                            &after.task,
+                        ],
+                    )?,
+                };
+                let candidate = candidate.map(|row| invocation(&row)).transpose()?;
+                let run = match &candidate {
+                    Some(row) => {
+                        let q = match self.intent {
+                            Intent::Write => Q::RUN_FOR_CLAIM,
+                            Intent::Read => Q::RUN,
+                        };
+                        self.query_opt(q, &[&row.id.run])?
+                            .map(|row| run_row(&row))
+                            .transpose()?
+                    }
+                    None => None,
+                };
+                (run, candidate)
+            }
+        };
+        let Some(candidate) = candidate else {
+            return Ok(None);
+        };
+        let run = run.ok_or_else(|| corrupt("invocation without run"))?;
+        let id = candidate.id.clone();
+        let (worker, run_running) =
+            match self.query_opt(Q::WORKER, &[&selector.worker_incarnation, &id.run])? {
+                Some(row) => (Some(worker_row(&row)?), get(&row, 5)?),
+                None => {
+                    let row = self.query_opt(Q::RUNNING, &[&id.run])?;
+                    (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
+                }
+            };
+        let predecessors = self
+            .query(Q::CLAIM_PREDECESSORS, &[&id.run, &id.task])?
+            .iter()
+            .map(|r| {
+                let predecessor: String = get(r, 0)?;
+                let commit: Option<String> = get(r, 6)?;
+                let acceptance = match commit {
+                    None => None,
+                    Some(commit) => Some(AcceptanceRow {
+                        commit,
+                        invocation: InvocationId {
+                            task: predecessor.clone(),
+                            ..id.clone()
+                        },
+                        epoch: get(r, 7)?,
+                        attempt: get(r, 8)?,
+                        status: word(r, 9, parse_outcome_status)?,
+                        outcome: get(r, 10)?,
+                        accepted_at_ms: get(r, 11)?,
+                    }),
+                };
+                Ok(Predecessor {
+                    edge: EdgeRow {
+                        run: id.run.clone(),
+                        task: id.task.clone(),
+                        predecessor,
+                        kind: word(r, 1, EdgeKind::parse)?,
+                        slot: get(r, 2)?,
+                        parameter: get(r, 3)?,
+                        optional: get(r, 4)?,
+                    },
+                    state: word(r, 5, InvocationState::parse)?,
+                    acceptance,
+                })
+            })
+            .collect::<StoreResult<_>>()?;
+        Ok(Some(ClaimContext {
+            now_ms,
+            deployment,
+            worker,
+            run,
+            invocation: candidate,
+            predecessors,
+            run_running,
+        }))
+    }
+
+    fn load_completion_context(
+        &mut self,
+        fence: &Fence,
+        commit: Option<&str>,
+        fanout: u32,
+    ) -> StoreResult<CompletionContext> {
+        let id = &fence.invocation;
+        let (deployment, now_ms) = self.deployment()?;
+        let run = self.run(&id.run)?;
+        let invocation = self.invocation(id)?;
+        let attempt = match self.attempt(Q::ATTEMPT_OF, &[&fence.attempt, &id.run, &id.task])? {
+            Some(row) => Some(row),
+            // Another invocation's attempt is read, never locked, and is stale anyway.
+            None => self.attempt(Q::ATTEMPT_BY_ID, &[&fence.attempt])?,
+        };
+        let (prior, dependents) = match commit {
+            None => (None, Dependents::Loaded(Vec::new())),
+            Some(commit) => {
+                // After lock 4: a replay of this invocation's commit is visible.
+                let prior = self.attempt(Q::ATTEMPT_BY_COMMIT, &[&commit])?;
+                let successors = self.successors(&id.run, &id.task, None, i64::from(fanout) + 1)?;
+                let dependents = if successors.len() > fanout as usize {
+                    Dependents::Deferred
+                } else {
+                    let keys: Vec<_> = successors
+                        .into_iter()
+                        .map(|task| (id.run.clone(), task))
+                        .collect();
+                    Dependents::Loaded(self.waiting_dependents(&keys)?)
+                };
+                (prior, dependents)
+            }
+        };
+        Ok(CompletionContext {
+            now_ms,
+            deployment,
+            run,
+            invocation,
+            attempt,
+            prior,
+            dependents,
+        })
+    }
+
+    fn load_settle_context(&mut self, id: &InvocationId) -> StoreResult<SettleContext> {
+        let (deployment, now_ms) = self.deployment()?;
+        let run = self.run(&id.run)?;
+        let invocation = self.invocation(id)?;
+        let attempt = match &invocation {
+            Some(row) => self.current_attempt(row)?,
+            None => None,
+        };
+        Ok(SettleContext {
+            now_ms,
+            deployment,
+            run,
+            invocation,
+            attempt,
+        })
+    }
+
+    fn load_run_page(
+        &mut self,
+        run: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<RunPage> {
+        let (deployment, now_ms) = self.deployment()?;
+        let run_row = self
+            .query_opt(Q::RUN_EXCLUSIVE, &[&run])?
+            .map(|row| run_row(&row))
+            .transpose()?;
+        let limit = i64::from(limit);
+        let rows = match after {
+            None => self.query(Q::RUN_PAGE, &[&run, &limit])?,
+            Some(after) => self.query(Q::RUN_PAGE_AFTER, &[&run, &limit, &after])?,
+        };
+        let rows = rows
+            .iter()
+            .map(invocation)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let mut attempts = if rows.iter().any(|row| row.epoch > 0) {
+            let tasks: Vec<&str> = rows.iter().map(|row| row.id.task.as_str()).collect();
+            let epochs: Vec<i64> = rows.iter().map(|row| row.epoch).collect();
+            self.query(Q::RUN_PAGE_ATTEMPTS, &[&run, &tasks, &epochs])?
+                .iter()
+                .map(attempt)
+                .collect::<StoreResult<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
+        let tasks = rows
+            .into_iter()
+            .map(|row| {
+                let at = attempts
+                    .iter()
+                    .position(|a| a.invocation.task == row.id.task && a.epoch == row.epoch);
+                (row, at.map(|at| attempts.swap_remove(at)))
+            })
+            .collect();
+        Ok(RunPage {
+            now_ms,
+            deployment,
+            run: run_row,
+            tasks,
+        })
+    }
+
+    fn load_propagation(&mut self, limit: u32) -> StoreResult<Option<PropagationPage>> {
+        self.deployment()?;
+        let Some(peek) = self.query_opt(Q::PROPAGATION_PEEK, &[])? else {
+            return Ok(None);
+        };
+        let row = PropagationRow {
+            run: get(&peek, 0)?,
+            task: get(&peek, 1)?,
+            after: get(&peek, 2)?,
+        };
+        let mut examined = self.successors(
+            &row.run,
+            &row.task,
+            row.after.as_deref(),
+            i64::from(limit) + 1,
+        )?;
+        let more = examined.len() > limit as usize;
+        examined.truncate(limit as usize);
+        let keys: Vec<_> = examined
+            .iter()
+            .map(|task| (row.run.clone(), task.clone()))
+            .collect();
+        // Lock 6, then lock 7. Another transaction that moved this row's
+        // cursor meanwhile makes the page stale: run the command again.
+        let dependents = self.waiting_dependents(&keys)?;
+        let current = self.query_opt(Q::PROPAGATION, &[&row.run, &row.task])?;
+        match current.map(|current| get::<Option<String>>(&current, 0)) {
+            Some(Ok(after)) if after == row.after => {}
+            Some(Err(error)) => return Err(error),
+            _ => {
+                self.poisoned = true;
+                return Err(StoreError::Transient(
+                    "propagation row changed by a concurrent transaction".into(),
+                ));
+            }
+        }
+        Ok(Some(PropagationPage {
+            dependents,
+            next: examined.pop().filter(|_| more),
+            row,
+        }))
+    }
+
+    fn load_waiting(
+        &mut self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> StoreResult<WaitingPage> {
+        self.deployment()?;
+        let scan = i64::from(limit) + 1;
+        let rows = match after {
+            None => self.query(Q::WAITING_SCAN, &[&scan])?,
+            Some(id) => self.query(Q::WAITING_SCAN_AFTER, &[&scan, &id.run, &id.task])?,
+        };
+        let mut keys = rows
+            .iter()
+            .map(|row| Ok((get::<String>(row, 0)?, get::<String>(row, 1)?)))
+            .collect::<StoreResult<Vec<_>>>()?;
+        let more = keys.len() > limit as usize;
+        keys.truncate(limit as usize);
+        let dependents = self.waiting_dependents(&keys)?;
+        let next = match keys.last() {
+            Some((run, task)) if more => {
+                // The cursor names a position; its revision is that of the
+                // locked row when it is still waiting, else of the run.
+                let revision = match dependents
+                    .iter()
+                    .find(|d| &d.invocation.id.run == run && &d.invocation.id.task == task)
+                {
+                    Some(d) => d.invocation.id.revision.clone(),
+                    None => {
+                        self.run(run)?
+                            .ok_or_else(|| corrupt("invocation without run"))?
+                            .revision
+                    }
+                };
+                Some(InvocationId {
+                    run: run.clone(),
+                    revision,
+                    task: task.clone(),
+                })
+            }
+            _ => None,
+        };
+        Ok(WaitingPage { dependents, next })
+    }
+
+    fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>> {
+        self.deployment()?;
+        self.attempt(Q::ATTEMPT_BY_COMMIT, &[&commit])
+    }
+
+    fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
+        self.query(Q::OUTPUTS, &[&commit])?
+            .iter()
+            .map(|r| {
+                Ok(OutputRow {
+                    commit: get(r, 0)?,
+                    slot: get(r, 1)?,
+                    codec_contract: get(r, 2)?,
+                    bytes: get(r, 3)?,
+                    size: get(r, 4)?,
+                    digest: get(r, 5)?,
+                })
+            })
+            .collect()
+    }
+
+    fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
+        self.query(Q::EXPIRING, &[&i64::from(limit)])?
+            .iter()
+            .map(|r| {
+                let id = InvocationId {
+                    run: get(r, 0)?,
+                    revision: get(r, 1)?,
+                    task: get(r, 2)?,
+                };
+                Ok((id, get(r, 3)?))
+            })
+            .collect()
+    }
+
+    fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
+        self.query(Q::EVENTS, &[&i64::from(limit)])?
+            .iter()
+            .map(|r| {
+                Ok(EventRow {
+                    run: get(r, 0)?,
+                    task: get(r, 1)?,
+                    epoch: get(r, 2)?,
+                    kind: word(r, 3, EventKind::parse)?,
+                    commit: get(r, 4)?,
+                    at_ms: get(r, 5)?,
+                })
+            })
+            .collect()
+    }
+
+    fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
+        if self.intent != Intent::Write {
+            return Err(StoreError::Conflict("apply in a read transaction".into()));
+        }
+        if self.poisoned {
+            return Err(StoreError::Conflict(
+                "apply after a failed statement".into(),
+            ));
+        }
+        let mut mutations = mutations.into_iter().peekable();
+        while let Some(mutation) = mutations.next() {
+            let (mut invocations, mut edges) = (Vec::new(), Vec::new());
+            match mutation {
+                Mutation::InsertInvocation(row) => invocations.push(row),
+                Mutation::InsertEdge(row) => edges.push(row),
+                other => {
+                    self.apply_one(other)?;
+                    continue;
+                }
+            }
+            // Inserts into two tables without keys between them commute, so
+            // a run of them is written as one statement per table.
+            while let Some(Mutation::InsertInvocation(_) | Mutation::InsertEdge(_)) =
+                mutations.peek()
+            {
+                match mutations.next() {
+                    Some(Mutation::InsertInvocation(row)) => invocations.push(row),
+                    Some(Mutation::InsertEdge(row)) => edges.push(row),
+                    _ => unreachable!("peeked"),
+                }
+            }
+            self.insert_invocations(invocations)?;
+            self.insert_edges(edges)?;
+        }
+        Ok(())
+    }
+
+    fn commit(mut self) -> StoreResult<CommitOutcome> {
+        if self.poisoned {
+            // PostgreSQL answers COMMIT of a failed transaction with ROLLBACK.
+            return Err(StoreError::Conflict(
+                "commit of a transaction with a failed statement".into(),
+            ));
+        }
+        if self.intent == Intent::Write
+            && let Some(hook) = self.before_commit.as_mut()
+        {
+            hook();
+        }
+        let tx = self.tx.take().expect("open transaction");
+        *self.exchanges += 1;
+        match tx.commit() {
+            Ok(()) => Ok(CommitOutcome::Committed),
+            // The server answered: the transaction did not commit.
+            Err(error) if error.as_db_error().is_some() => Err(db(error)),
+            // No answer (connection lost, closed or timed out during COMMIT):
+            // the commit may or may not have taken effect.
+            Err(_) => Ok(CommitOutcome::Unknown),
+        }
+    }
+}
+
+impl PostgresTx<'_> {
+    fn rows(
+        &mut self,
+        what: &str,
+        q: Q,
+        expected: usize,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> StoreResult<()> {
+        if self.execute(q, params)? == expected as u64 {
+            Ok(())
+        } else {
+            self.poisoned = true;
+            Err(StoreError::Conflict(what.to_owned()))
+        }
+    }
+
+    fn insert_invocations(&mut self, rows: Vec<InvocationRow>) -> StoreResult<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let text = |f: fn(&InvocationRow) -> &str| rows.iter().map(f).collect::<Vec<_>>();
+        let int = |f: fn(&InvocationRow) -> i64| rows.iter().map(f).collect::<Vec<_>>();
+        let maybe = |f: fn(&InvocationRow) -> Option<i64>| rows.iter().map(f).collect::<Vec<_>>();
+        let optional =
+            |f: fn(&InvocationRow) -> Option<&str>| rows.iter().map(f).collect::<Vec<_>>();
+        self.rows(
+            "invocation",
+            Q::INSERT_INVOCATIONS,
+            rows.len(),
+            &[
+                &text(|r| &r.id.run),
+                &text(|r| &r.id.revision),
+                &text(|r| &r.id.task),
+                &text(|r| r.state.as_str()),
+                &int(|r| r.epoch),
+                &int(|r| r.retries_used),
+                &int(|r| r.not_before_ms),
+                &maybe(|r| r.deadline_at_ms),
+                &maybe(|r| r.attempt_timeout_ms),
+                &text(|r| &r.definition),
+                &text(|r| &r.inputs),
+                &text(|r| &r.output_contract),
+                &text(|r| &r.output_slots),
+                &text(|r| loss_policy_str(r.loss_policy)),
+                &text(|r| &r.queue),
+                &text(|r| r.trigger_rule.as_str()),
+                &optional(|r| r.retry.as_deref()),
+                &optional(|r| r.failure.as_deref()),
+                &rows.iter().map(|r| r.cancel_requested).collect::<Vec<_>>(),
+            ],
+        )
+    }
+
+    fn insert_edges(&mut self, rows: Vec<EdgeRow>) -> StoreResult<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let text = |f: fn(&EdgeRow) -> &str| rows.iter().map(f).collect::<Vec<_>>();
+        let optional = |f: fn(&EdgeRow) -> Option<&str>| rows.iter().map(f).collect::<Vec<_>>();
+        self.rows(
+            "edge",
+            Q::INSERT_EDGES,
+            rows.len(),
+            &[
+                &text(|r| &r.run),
+                &text(|r| &r.task),
+                &text(|r| &r.predecessor),
+                &text(|r| r.kind.as_str()),
+                &optional(|r| r.slot.as_deref()),
+                &optional(|r| r.parameter.as_deref()),
+                &rows.iter().map(|r| r.optional).collect::<Vec<_>>(),
+            ],
+        )
+    }
+
+    fn apply_one(&mut self, mutation: Mutation) -> StoreResult<()> {
+        match mutation {
+            Mutation::SetDeployment {
+                expect_incarnation,
+                incarnation,
+                active,
+            } => self.one(
+                "deployment incarnation changed",
+                Q::SET_DEPLOYMENT,
+                &[&expect_incarnation, &incarnation, &active],
+            ),
+            Mutation::InsertIncarnation { incarnation, at_ms } => self.one(
+                "incarnation",
+                Q::INSERT_INCARNATION,
+                &[&incarnation, &at_ms],
+            ),
+            Mutation::InsertPlan { revision, document } => {
+                if self.execute(Q::INSERT_PLAN, &[&revision, &document])? == 1 {
+                    return Ok(());
+                }
+                let stored = self.query_opt(Q::PLAN_DOCUMENT, &[&revision])?;
+                match stored.map(|row| get::<Vec<u8>>(&row, 0)).transpose()? {
+                    Some(stored) if stored == document => Ok(()),
+                    _ => {
+                        self.poisoned = true;
+                        Err(StoreError::Conflict(
+                            "plan revision holds another document".into(),
+                        ))
+                    }
+                }
+            }
+            Mutation::InsertRun(row) => self.one(
+                "run",
+                Q::INSERT_RUN,
+                &[
+                    &row.run,
+                    &row.revision,
+                    &row.parameters,
+                    &row.created_at_ms,
+                    &row.deadline_at_ms,
+                    &row.max_running,
+                    &row.tasks,
+                    &row.sealed,
+                    &row.cancel_requested_at_ms,
+                ],
+            ),
+            Mutation::SealRun { run } => self.one("run missing or sealed", Q::SEAL_RUN, &[&run]),
+            Mutation::RequestRunCancel { run, at_ms } => self.one(
+                "run missing or already cancelled",
+                Q::REQUEST_RUN_CANCEL,
+                &[&run, &at_ms],
+            ),
+            Mutation::InsertInvocation(row) => self.insert_invocations(vec![row]),
+            Mutation::InsertEdge(row) => self.insert_edges(vec![row]),
+            Mutation::InsertWorker(row) => self.one(
+                "worker",
+                Q::INSERT_WORKER,
+                &[
+                    &row.incarnation,
+                    &row.deployment_incarnation,
+                    &row.logical_id,
+                    &row.host,
+                    &row.registered_at_ms,
+                ],
+            ),
+            Mutation::UpdateInvocation {
+                id,
+                expect_state,
+                expect_epoch,
+                set,
+            } => self.one(
+                "invocation changed",
+                Q::UPDATE_INVOCATION,
+                &[
+                    &id.run,
+                    &id.task,
+                    &id.revision,
+                    &expect_state.as_str(),
+                    &expect_epoch,
+                    &set.state.as_str(),
+                    &set.epoch,
+                    &set.retries_used,
+                    &set.not_before_ms,
+                    &set.failure,
+                    &set.cancel_requested,
+                ],
+            ),
+            Mutation::InsertAttempt(row) => self.one(
+                "attempt",
+                Q::INSERT_ATTEMPT,
+                &[
+                    &row.id,
+                    &row.invocation.run,
+                    &row.invocation.task,
+                    &row.epoch,
+                    &row.worker_incarnation,
+                    &row.deployment_incarnation,
+                    &row.state.as_str(),
+                    &row.lease_until_ms,
+                    &row.started_at_ms,
+                    &row.ended_at_ms,
+                    &row.commit,
+                    &row.status.map(outcome_status_str),
+                    &row.outcome,
+                    &row.failure_class,
+                    &row.report,
+                ],
+            ),
+            Mutation::UpdateAttempt {
+                attempt,
+                expect_state,
+                set,
+            } => self.one(
+                "attempt changed",
+                Q::UPDATE_ATTEMPT,
+                &[
+                    &attempt,
+                    &expect_state.as_str(),
+                    &set.state.as_str(),
+                    &set.lease_until_ms,
+                    &set.ended_at_ms,
+                    &set.commit,
+                    &set.status.map(outcome_status_str),
+                    &set.outcome,
+                    &set.failure_class,
+                    &set.report,
+                ],
+            ),
+            Mutation::InsertAcceptance(row) => self.one(
+                "acceptance",
+                Q::INSERT_ACCEPTANCE,
+                &[
+                    &row.commit,
+                    &row.invocation.run,
+                    &row.invocation.task,
+                    &row.epoch,
+                    &row.attempt,
+                    &outcome_status_str(row.status),
+                    &row.outcome,
+                    &row.accepted_at_ms,
+                ],
+            ),
+            Mutation::InsertOutput(row) => self.one(
+                "output",
+                Q::INSERT_OUTPUT,
+                &[
+                    &row.commit,
+                    &row.slot,
+                    &row.codec_contract,
+                    &row.bytes,
+                    &row.size,
+                    &row.digest,
+                ],
+            ),
+            Mutation::InsertEvent(row) => self.one(
+                "event",
+                Q::INSERT_EVENT,
+                &[
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.kind.as_str(),
+                    &row.commit,
+                    &row.at_ms,
+                ],
+            ),
+            Mutation::PutPropagation(row) => self.one(
+                "propagation",
+                Q::PUT_PROPAGATION,
+                &[&row.run, &row.task, &row.after],
+            ),
+            Mutation::DeletePropagation { run, task } => self
+                .execute(Q::DELETE_PROPAGATION, &[&run, &task])
+                .map(|_| ()),
+        }
+    }
+}

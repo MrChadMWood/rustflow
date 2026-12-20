@@ -316,6 +316,13 @@ pub trait Tx {
     /// makes of time: no load filters on it.
     fn load_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)>;
 
+    /// `load_deployment` with lock 1 taken exclusively, for a transaction
+    /// that applies `Mutation::SetDeployment`. Backends whose write
+    /// transaction already excludes every other writer keep the default.
+    fn lock_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
+        self.load_deployment()
+    }
+
     /// A new identifier, unique in the deployment: 32 lowercase hex digits.
     fn fresh_id(&mut self) -> StoreResult<String>;
 

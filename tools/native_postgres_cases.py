@@ -255,6 +255,23 @@ SOCKET = (
     case("write_scope_postgres", "declared_overlap_arbitrates_without_blocking_other_assets"),
     case("write_scope_postgres", "ordinary_compaction_and_ingestion_share_resource_admission"),
     case("regroup_cases_postgres", "completed_b1_regrouped_with_b2_is_refused_and_b2_proceeds"),
+    # The execution-kernel store (flow_store_postgres::v2): conformance, format
+    # and guards, races with pause points, a COMMIT lost on the wire (through
+    # a TCP relay) and the per-command exchange budget.
+    *(
+        case("v2_postgres", test)
+        for test in (
+            "postgres_store_passes_every_conformance_case",
+            "only_the_v2_marker_opens_and_the_rendered_schema_guards_itself",
+            "claims_race_on_the_invocation_lock_and_discovery_skips_locked_rows",
+            "claim_and_cancellation_have_one_winner",
+            "completion_and_expiry_recovery_have_one_winner",
+            "concurrent_identical_completions_accept_once_and_replay_the_receipt",
+            "two_predecessors_completing_together_make_their_dependant_ready",
+            "commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup",
+            "exchanges_and_latency_per_command_stay_within_the_claim_budget",
+        )
+    ),
 )
 
 # A persistent server: acknowledged state must survive one hard server restart.

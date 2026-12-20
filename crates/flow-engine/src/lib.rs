@@ -616,7 +616,7 @@ impl<S: Store> Engine<S> {
 
     fn set_deployment(&mut self, activate: bool) -> Result<()> {
         let mut tx = self.store.begin(Intent::Write)?;
-        let (row, now_ms) = tx.load_deployment()?;
+        let (row, now_ms) = tx.lock_deployment()?;
         // Deactivation needs the pinned, active incarnation; activation an inactive one.
         require(row.namespace == self.deployment.namespace && row.active != activate)?;
         let incarnation = if activate {
