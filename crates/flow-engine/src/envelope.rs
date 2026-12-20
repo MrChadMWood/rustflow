@@ -73,7 +73,10 @@ impl Envelope {
         let mut text = String::from("rustflow/outcome-envelope/v2\0");
         match &self.status {
             Status::Succeeded => text.push_str("succeeded\0\0\0"),
-            Status::Failed { class, body_started } => {
+            Status::Failed {
+                class,
+                body_started,
+            } => {
                 text.push_str(&format!("failed\0{class}\0{body_started:?}\0"));
             }
         }
@@ -104,7 +107,11 @@ impl Envelope {
 
     /// Shape checks that need no stored state.
     pub fn is_well_formed(&self, limits: &Limits) -> bool {
-        let mut slots: Vec<&str> = self.outputs.iter().map(|output| output.slot.as_str()).collect();
+        let mut slots: Vec<&str> = self
+            .outputs
+            .iter()
+            .map(|output| output.slot.as_str())
+            .collect();
         slots.sort_unstable();
         valid_fence(&self.fence)
             && valid_key(&self.commit)

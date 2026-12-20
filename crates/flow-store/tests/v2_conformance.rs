@@ -1,0 +1,375 @@
+//! The engine conformance suite and the SQLite-specific boundaries of the v2
+//! store: the format marker, the rendered schema's own guards, index use and
+//! a real two-connection claim race on the writer lock.
+
+use flow_engine::conformance::{Backend, Harness, cases};
+use flow_engine::{Engine, Error, PlanSpec, RunRequest, Selector, SlotContract, TaskSpec};
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{InvocationId, LossPolicy};
+use flow_store::v2::SqliteStore;
+use flow_store_api::{StoreError, TriggerRule, schema};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "flow-v2-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn database(&self) -> PathBuf {
+        self.0.join("tasks.db")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+struct Sqlite(Scratch);
+
+impl Backend for Sqlite {
+    type Store = SqliteStore;
+
+    fn connect(&mut self) -> SqliteStore {
+        SqliteStore::open(&self.0.database()).unwrap()
+    }
+}
+
+#[test]
+fn sqlite_store_passes_every_conformance_case() {
+    for (name, case) in cases::<Sqlite>() {
+        eprintln!("conformance case: {name}");
+        let scratch = Scratch::new("conformance");
+        drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
+        case(&mut Harness::new(Sqlite(scratch)));
+    }
+}
+
+fn plan(tasks: &[&str]) -> PlanSpec {
+    PlanSpec {
+        tasks: tasks
+            .iter()
+            .map(|name| TaskSpec {
+                task: (*name).into(),
+                definition: blob_digest(name.as_bytes()),
+                inputs: blob_digest(b"inputs"),
+                outputs: vec![SlotContract {
+                    slot: "return".into(),
+                    codec_contract: blob_digest(b"codec"),
+                    required: false,
+                }],
+                loss_policy: LossPolicy::Hold,
+                queue: "default".into(),
+                trigger_rule: TriggerRule::AllSuccess,
+                retry: None,
+                deadline_at_ms: None,
+                attempt_timeout_ms: None,
+                after: Vec::new(),
+            })
+            .collect(),
+    }
+}
+
+fn request(run: &str) -> RunRequest {
+    RunRequest {
+        run: Some(run.into()),
+        parameters: blob_digest(b"parameters"),
+        deadline_at_ms: None,
+        max_running: None,
+    }
+}
+
+#[test]
+fn only_the_v2_format_marker_opens_and_refusal_names_what_was_found() {
+    let scratch = Scratch::new("format");
+    let path = scratch.database();
+    assert!(
+        SqliteStore::open(&path).is_err(),
+        "a missing file is not created"
+    );
+    assert!(!path.exists());
+    drop(SqliteStore::initialize(&path, "deployment").unwrap());
+    assert!(
+        SqliteStore::initialize(&path, "deployment").is_err(),
+        "never adopted"
+    );
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let marker = |name: &str| -> i64 { raw.pragma_query_value(None, name, |r| r.get(0)).unwrap() };
+    assert_eq!(marker("user_version"), schema::FORMAT);
+    assert_eq!(
+        marker("application_id"),
+        i64::from(schema::SQLITE_APPLICATION_ID)
+    );
+
+    // The route-based native store's current marker, and a foreign application.
+    for (pragma, value, expected) in [
+        ("user_version", 106, "format 106"),
+        ("application_id", 7, "application id 0x7"),
+    ] {
+        let before = marker(pragma);
+        raw.pragma_update(None, pragma, value).unwrap();
+        match SqliteStore::open(&path) {
+            Err(error @ StoreError::Format { .. }) => {
+                let text = error.to_string();
+                assert!(text.contains(expected), "{text}");
+                assert!(text.contains("execution format 200"), "{text}");
+            }
+            other => panic!("expected a format refusal, got {:?}", other.err()),
+        }
+        assert_eq!(marker(pragma), value, "a refused file is left as found");
+        raw.pragma_update(None, pragma, before).unwrap();
+    }
+    // The marker inside the deployment row is checked by every command.
+    let mut engine = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    raw.execute_batch("DROP TRIGGER deployment_immutable; UPDATE deployment SET format = 199")
+        .unwrap();
+    assert!(matches!(
+        engine.submit(&plan(&["a"]), &request("run")),
+        Err(Error::Store(StoreError::Format { .. }))
+    ));
+    assert!(matches!(
+        Engine::open(SqliteStore::open(&path).unwrap()),
+        Err(Error::Store(StoreError::Format { .. }))
+    ));
+}
+
+#[test]
+fn rendered_schema_guards_its_own_invariants_and_serves_claims_from_the_index() {
+    let scratch = Scratch::new("schema");
+    let path = scratch.database();
+    let mut engine = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    let run = engine.submit(&plan(&["a", "b"]), &request("run")).unwrap();
+    let worker = engine.register_worker("worker", "host").unwrap();
+    let admitted = engine
+        .claim(&worker, &Selector::default(), 60_000)
+        .unwrap()
+        .unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    for refused in [
+        // Immutable columns, generated from the description's annotation.
+        "UPDATE invocation SET inputs = 'changed'",
+        "UPDATE attempt SET epoch = 9",
+        "UPDATE run SET revision = 'changed'",
+        "UPDATE deployment SET namespace = 'other'",
+        // History is never deleted.
+        "DELETE FROM attempt",
+        "DELETE FROM invocation",
+        "DELETE FROM worker",
+        // Closed vocabularies and one outcome per invocation.
+        "UPDATE invocation SET state = 'claimed'",
+        "UPDATE attempt SET state = 'dispatch'",
+        "INSERT INTO acceptance VALUES ('c1', 'run', 'a', 1, 'x', 'succeeded', 'o', 0);
+         INSERT INTO acceptance VALUES ('c2', 'run', 'a', 1, 'x', 'succeeded', 'o', 0)",
+    ] {
+        assert!(
+            raw.execute_batch(&format!("BEGIN; {refused}; COMMIT"))
+                .is_err(),
+            "{refused}"
+        );
+        raw.execute_batch("ROLLBACK").unwrap();
+    }
+    raw.execute_batch("DELETE FROM propagation").unwrap();
+
+    let uses = |sql: &str, index: &str| {
+        let detail: Vec<String> = raw
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            detail.iter().any(|step| step.contains(index)),
+            "{index}: {detail:?}"
+        );
+    };
+    // The store's own discovery query walks the claim index in order: no
+    // scan of the invocation table and no sort.
+    let discovery = flow_store::v2::claim_candidate_sql()
+        .replace("?1", "NULL")
+        .replace("?2", "NULL")
+        .replace("?3", "NULL")
+        .replace("?4", "'[]'");
+    uses(&discovery, "invocation_claimable");
+    let steps: Vec<String> = raw
+        .prepare(&format!("EXPLAIN QUERY PLAN {discovery}"))
+        .unwrap()
+        .query_map([], |row| row.get(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        !steps.iter().any(|step| step.contains("TEMP B-TREE")
+            || step.contains("SCAN i ") && !step.contains("INDEX")),
+        "{steps:?}"
+    );
+    uses(
+        "SELECT count(*) FROM invocation WHERE run = 'run' AND state IN ('running')",
+        "invocation_running",
+    );
+    uses(
+        "SELECT a.task FROM attempt a WHERE a.state IN ('running') ORDER BY a.lease_until_ms LIMIT 1",
+        "attempt_lease",
+    );
+    assert_eq!(admitted.invocation.id.run, run.run);
+}
+
+thread_local! {
+    static BLOCKED: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Busy handler of the losing connection: report the first real
+/// `SQLITE_BUSY`, then keep waiting for the writer lock.
+fn report_blocked(_: i32) -> bool {
+    BLOCKED.with(|slot| {
+        if let Some(blocked) = slot.borrow_mut().take() {
+            let _ = blocked.send(());
+        }
+    });
+    std::thread::sleep(Duration::from_millis(1));
+    true
+}
+
+/// R32-P01 at the real SQLite claim boundary. The winner's claim is paused
+/// inside its COMMIT while it holds the writer lock; the loser's claim is
+/// released only after it has really waited on that lock.
+#[test]
+fn two_connections_claiming_one_invocation_have_one_winner() {
+    let scratch = Scratch::new("race");
+    let path = scratch.database();
+    let mut setup = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    let run = setup
+        .submit(&plan(&["contended", "independent"]), &request("run"))
+        .unwrap();
+    let contended = InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: "contended".into(),
+    };
+    let mut winner = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    let mut loser = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    let winner_worker = winner.register_worker("first", "host").unwrap();
+    let loser_worker = loser.register_worker("second", "host").unwrap();
+
+    let wait = Duration::from_secs(10);
+    let (in_commit, winner_in_commit) = mpsc::channel();
+    let (blocked, loser_is_blocked) = mpsc::channel::<()>();
+    winner
+        .store_mut()
+        .connection()
+        .commit_hook(Some(move || {
+            // Returning true would roll the claim back; only a broken fixture does.
+            in_commit.send(()).is_err() || loser_is_blocked.recv_timeout(wait).is_err()
+        }))
+        .unwrap();
+    let (won, lost) = std::thread::scope(|scope| {
+        let target = contended.clone();
+        let claim = scope.spawn(move || {
+            let admitted = winner.claim(&winner_worker, &Selector::only(&target), 60_000);
+            (admitted, winner)
+        });
+        winner_in_commit.recv_timeout(wait).unwrap();
+        // The loser's BEGIN IMMEDIATE now meets SQLITE_BUSY; report it once,
+        // which lets the winner's commit finish, then keep waiting for the lock.
+        BLOCKED.with(|slot| slot.replace(Some(blocked)));
+        loser
+            .store_mut()
+            .connection()
+            .busy_handler(Some(report_blocked))
+            .unwrap();
+        let lost = loser
+            .claim(&loser_worker, &Selector::only(&contended), 60_000)
+            .unwrap();
+        let (won, winner) = claim.join().unwrap();
+        (won.unwrap().map(|admission| (admission, winner)), lost)
+    });
+    let (won, mut winner) = won.expect("the paused claim commits its admission");
+    assert!(
+        lost.is_none(),
+        "the waiting claim must not admit a second attempt"
+    );
+    assert!(
+        BLOCKED.with(|slot| slot.borrow().is_none()),
+        "the loser really waited on the lock"
+    );
+    assert_eq!(won.fence.epoch, 1);
+    // The loser refreshes and takes the other task.
+    let other = loser
+        .claim(&loser_worker, &Selector::default(), 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.invocation.id.task, "independent");
+    let attempts: i64 = winner
+        .store_mut()
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM attempt WHERE task = 'contended'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1);
+}
+
+/// Development measurement, not a gate: `cargo test -p flow-store --test
+/// v2_conformance -- --ignored --nocapture measure`.
+#[test]
+#[ignore = "prints timings"]
+fn measure_submit_claim_and_complete_on_a_large_ready_queue() {
+    use flow_engine::{Envelope, Status};
+    use std::time::Instant;
+    let scratch = Scratch::new("measure");
+    let mut engine =
+        Engine::open(SqliteStore::initialize(&scratch.database(), "deployment").unwrap()).unwrap();
+    let names: Vec<String> = (0..20_000).map(|n| format!("task-{n:05}")).collect();
+    let mut wide = plan(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    // The second half depends on the first half, pairwise.
+    for n in 10_000..20_000 {
+        wide.tasks[n].after = vec![flow_engine::EdgeSpec::control(&names[n - 10_000])];
+    }
+    let started = Instant::now();
+    let run = engine.submit(&wide, &request("wide")).unwrap();
+    println!("submit 20000 tasks, 10000 edges: {:?}", started.elapsed());
+    let worker = engine.register_worker("worker", "host").unwrap();
+    let cycles = 1_000;
+    let (mut claiming, mut completing) = (Duration::ZERO, Duration::ZERO);
+    for n in 0..cycles {
+        let started = Instant::now();
+        let admitted = engine
+            .claim(&worker, &Selector::default(), 60_000)
+            .unwrap()
+            .unwrap();
+        claiming += started.elapsed();
+        let envelope = Envelope {
+            fence: admitted.fence,
+            commit: format!("commit-{n}"),
+            status: Status::Succeeded,
+            outputs: Vec::new(),
+            report: Vec::new(),
+        };
+        let started = Instant::now();
+        engine.complete(&envelope).unwrap();
+        completing += started.elapsed();
+    }
+    println!(
+        "{cycles} cycles with ~20000 claimable or waiting rows: claim {:?}/op, complete (+1 successor) {:?}/op",
+        claiming / cycles,
+        completing / cycles
+    );
+    assert_eq!(run.run, "wide");
+}

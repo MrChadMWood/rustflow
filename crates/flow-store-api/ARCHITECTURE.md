@@ -1,0 +1,166 @@
+# The store contract
+
+This crate is the boundary between the single task lifecycle (`flow-engine`) and a
+database. It is not reachable from a shipped command yet; the route-based stores are
+unchanged beside it.
+
+A command is always the same five steps:
+
+```
+begin(intent) -> load_*(...) -> decide (pure, in flow-engine) -> apply(mutations) -> commit
+```
+
+A backend implements `Store` and `Tx` and nothing else. It never decides: it locks, loads
+the rows a context names, writes the mutations it is given and reports whether the commit
+took effect. A rule that seems to need backend code is a missing field in a context or a
+missing mutation, and belongs in this crate.
+
+| File | Owns |
+| --- | --- |
+| `src/rows.rs` | Row types and the state vocabularies (one spelling, used by the schema's CHECKs) |
+| `src/tx.rs` | `Store`, `Tx`, the contexts, `Mutation`, `StoreError`, `CommitOutcome` |
+| `src/schema.rs` | The table description, its SQLite and PostgreSQL renderings, the format marker |
+| `src/memory.rs` | The reference implementation: serial, deterministic clock and identifiers |
+| `src/testkit.rs` | `Controlled<S>`: clock offset, commit faults and lost hints over any store |
+
+Implementations: `memory::MemoryStore` here, `flow_store::v2::SqliteStore`. PostgreSQL is
+the next one.
+
+## What a backend must guarantee
+
+1. **Atomicity.** Everything applied in a transaction commits together or not at all.
+   Dropping a `Tx` rolls back. A failed `apply` poisons the transaction.
+2. **Read your writes.** A load observes mutations already applied in the same
+   transaction. `claim` relies on it when it settles one candidate and loads the next.
+3. **Checked writes.** An insert of an existing key and an update whose expectation does
+   not match exactly one row fail with `StoreError::Conflict`. The engine only writes what
+   it derived from rows loaded under lock, so `Conflict` means a broken lock order or a
+   defect. It must never be swallowed or retried.
+4. **No clock in queries.** `now_ms` is read once per transaction and returned in the
+   contexts. No load filters or orders by the backend clock; the engine compares times.
+   This is what lets `testkit::Controlled` move time on a real database. PostgreSQL
+   returns database time; SQLite returns host time (same host by definition).
+5. **`commit` tells the truth.** `Committed` only when the commit is known durable.
+   `Unknown` when it cannot tell (a connection lost during COMMIT, a failed fsync). The
+   caller then resolves by identity (`load_attempt_by_commit`), never by assuming rollback.
+6. **Transient failures are whole-command.** A lock timeout, deadlock or serialization
+   failure is `StoreError::Transient` and leaves nothing written. The caller may run the
+   command again from `begin`; a backend may also retry internally only if it restarts the
+   transaction, because the decision must be made again from fresh rows.
+7. **Format.** Every load that returns the deployment row fails with
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (200). A
+   backend's `open` also checks its physical marker (SQLite `application_id` and
+   `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
+   in a database it refuses. There is no reader or converter for any other format.
+
+## Lock order
+
+SQLite takes the writer lock at `BEGIN IMMEDIATE`, which is the whole order. PostgreSQL
+runs at READ COMMITTED and takes row locks, always in this order, never upgrading:
+
+| # | Row | Mode |
+| --- | --- | --- |
+| 1 | `deployment` singleton | share; exclusive for `SetDeployment` |
+| 2 | `run` | share; exclusive in `load_submit_context` and `load_run_page`, and in `load_claim_context` when the run has `max_running` (the budget counts rows of that run) |
+| 3 | `worker` (claim only) | share |
+| 4 | the command's own `invocation` | exclusive |
+| 5 | its `attempt` | exclusive |
+| 6 | dependants: `waiting` direct successors, ascending by task | exclusive |
+| 7 | `propagation` row | exclusive |
+
+Rules that make this order safe:
+
+- **Lock dependants before reading their predecessors.** In `load_completion_context`,
+  `load_propagation` and `load_waiting`, first lock the `waiting` dependants (one
+  statement), then read their predecessors' states (a later statement, so it sees every
+  commit that preceded the lock). Two completions of two predecessors of the same
+  dependant then serialise on the dependant, and the second sees the first's outcome.
+  Reading states in the same statement that takes the lock loses that update: both
+  completions would see the other predecessor still running and the dependant would never
+  become ready. The engine overlays the state its own transaction is about to write;
+  everything else must come from committed rows read after the lock.
+- **Only `waiting` dependants are locked.** A `waiting` invocation cannot be the target of
+  a claim or a completion, so step 6 never waits on a transaction that is itself waiting
+  at step 4 for one of our rows. Predecessor rows are read, never locked.
+- **Terminal states are immutable**, so an unlocked read of a predecessor that shows a
+  terminal state is final. A stale non-terminal read can only make a dependant wait, and
+  `reconcile` repairs any lost update from the authoritative rows.
+- **Candidate discovery** (`load_claim_context` without `only`) may use
+  `FOR UPDATE SKIP LOCKED` on the invocation; after the lock the returned row must be the
+  re-read row. Take locks 2 and 3 for that candidate before returning. If the run row is
+  needed exclusively (budget) and the invocation was locked first by `SKIP LOCKED`, the
+  order 4-before-2 is safe only because discovery skips rather than waits; a targeted
+  load (`only`) must take the run lock first.
+- Deadlocks that remain possible (for example two run-wide cancellations) surface as
+  `Transient`.
+
+## Loads
+
+The method documentation in `src/tx.rs` is normative. Points that are easy to get wrong:
+
+- `load_claim_context` without `only` returns the first invocation in
+  `(not_before_ms, run, task)` order after the cursor that is `ready` or `retry_wait`, in
+  a served queue (empty list: every queue) and in a sealed run. It does **not** test
+  `not_before_ms` against the clock. With `only` it returns that invocation in any state;
+  `explain` uses this under `Intent::Read`.
+- `load_completion_context` with `commit = None` is the renewal load: `prior` is `None`,
+  `dependents` is `Loaded(vec![])`. With a commit, `prior` is the attempt that already
+  carries that commit id on **any** invocation, and `dependents` is `Deferred` when the
+  task has more than `fanout` direct successors in any state (then none is loaded or
+  locked), else the `waiting` ones.
+- `load_propagation` examines up to `limit` successors after the row's cursor, returns the
+  `waiting` ones among them, and sets `next` to the last examined successor only when
+  more remain.
+- `load_expiring` returns running attempts by lease end whether or not they have expired.
+
+A networked backend should issue each load as one pipelined exchange; the engine makes at
+most a bounded number of loads per command (claim: up to `Limits::claim_scan`, normally
+one; every other command: one or two).
+
+## Schema
+
+`schema::TABLES` is the single description: tables, columns, keys, vocabularies, the
+immutable-column annotation, deletability and the indexes. `render_sqlite()` and
+`render_postgres(schema_name)` are the only DDL. A backend adds no table, column or
+constraint of its own; change the description and both renderings follow. Generated
+guards reject updates of immutable columns and deletes from every table except
+`propagation`.
+
+| Table | Key | Notes |
+| --- | --- | --- |
+| `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker; incarnation history |
+| `plan` | `revision` | plan document bytes, stored once |
+| `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent |
+| `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, loss policy, queue, trigger rule, retry policy, failure, cancel flag |
+| `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
+| `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
+| `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |
+| `output` | `(commit_id, slot)` | inline value bytes with codec contract, size and digest |
+| `worker` | `incarnation` | append-only registrations |
+| `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
+| `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |
+
+Indexes that carry the hot paths: `invocation_claimable (not_before_ms, run, task) WHERE
+state IN ('ready','retry_wait')`, `invocation_waiting`, `invocation_running`,
+`attempt_lease`, `edge_successor`. Write queries so the planner can use them (the SQLite
+test asserts this with `EXPLAIN QUERY PLAN`).
+
+Every attempt that ends through a completion records its commit id, status and outcome
+digest, so `lookup(commit)` answers for a failure that scheduled a retry as well as for a
+final outcome. `acceptance` holds only the final one.
+
+## Proving an implementation
+
+`flow_engine::conformance` (feature `conformance`) is the definition of parity. A backend
+implements `conformance::Backend::connect` (open another handle on the case's deployment,
+namespace `"deployment"`) and runs every case of `conformance::cases()` on a fresh
+deployment each. The cases assert only on engine results, use `testkit::Controlled` for
+time and faults, and keep a wide margin from every time boundary, so they run on a real
+clock. See `crates/flow-engine/tests/memory_conformance.rs` and
+`crates/flow-store/tests/v2_conformance.rs`.
+
+Backend-specific tests belong beside the backend: the format marker, the rendered schema's
+guards, index use, and real races between connections with explicit pause points. For
+PostgreSQL that means claim/claim, claim/cancel, complete/expire, complete/complete-replay
+and two completions of two predecessors of one dependant, plus a connection dropped during
+COMMIT for the `Unknown` path.

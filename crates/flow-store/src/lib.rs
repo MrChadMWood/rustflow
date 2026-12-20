@@ -29,6 +29,7 @@ pub mod storage_format;
 mod test_profiles;
 #[cfg(all(test, target_os = "linux"))]
 mod test_scratch;
+pub mod v2;
 pub mod worker_checkpoint;
 #[cfg(target_os = "linux")]
 mod workspace;

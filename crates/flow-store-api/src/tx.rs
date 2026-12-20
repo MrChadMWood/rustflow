@@ -13,7 +13,9 @@ use std::fmt;
 #[derive(Debug)]
 pub enum StoreError {
     /// The database is not a v2 deployment. `found` names what is there.
-    Format { found: String },
+    Format {
+        found: String,
+    },
     /// A stored value violates the schema's own vocabulary or shape.
     Corrupt(String),
     /// A mutation's expectation did not hold or a key already exists. The
@@ -256,14 +258,25 @@ pub enum Mutation {
         active: bool,
     },
     /// Appends to the incarnation history.
-    InsertIncarnation { incarnation: String, at_ms: i64 },
+    InsertIncarnation {
+        incarnation: String,
+        at_ms: i64,
+    },
     /// No effect when the revision already holds the identical document.
-    InsertPlan { revision: String, document: Vec<u8> },
+    InsertPlan {
+        revision: String,
+        document: Vec<u8>,
+    },
     InsertRun(RunRow),
     /// Expects the run unsealed.
-    SealRun { run: String },
+    SealRun {
+        run: String,
+    },
     /// Expects no cancellation intent yet.
-    RequestRunCancel { run: String, at_ms: i64 },
+    RequestRunCancel {
+        run: String,
+        at_ms: i64,
+    },
     InsertInvocation(InvocationRow),
     InsertEdge(EdgeRow),
     InsertWorker(WorkerRow),
@@ -285,7 +298,10 @@ pub enum Mutation {
     /// Insert, or replace the cursor of, the propagation row of `(run, task)`.
     PutPropagation(PropagationRow),
     /// No effect when absent.
-    DeletePropagation { run: String, task: String },
+    DeletePropagation {
+        run: String,
+        task: String,
+    },
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -314,7 +330,8 @@ pub trait Tx {
     /// `not_before_ms` with its clock: the engine stops at the first
     /// candidate that is not yet due. Under `Intent::Write` the run, worker
     /// and invocation are locked.
-    fn load_claim_context(&mut self, selector: &ClaimSelector) -> StoreResult<Option<ClaimContext>>;
+    fn load_claim_context(&mut self, selector: &ClaimSelector)
+    -> StoreResult<Option<ClaimContext>>;
 
     /// Locks the fence's invocation and attempt, then, when `commit` is given,
     /// the `waiting` direct successors, provided there are at most `fanout`
@@ -332,7 +349,8 @@ pub trait Tx {
 
     /// Up to `limit` invocations of the run with task greater than `after`.
     /// Locks the run row exclusively.
-    fn load_run_page(&mut self, run: &str, after: Option<&str>, limit: u32) -> StoreResult<RunPage>;
+    fn load_run_page(&mut self, run: &str, after: Option<&str>, limit: u32)
+    -> StoreResult<RunPage>;
 
     /// One propagation row (the smallest `(run, task)`; PostgreSQL may skip
     /// locked rows) and up to `limit` successors of its task after its cursor.
@@ -340,7 +358,11 @@ pub trait Tx {
 
     /// Up to `limit` `waiting` invocations of sealed runs after `after`, in
     /// `(run, task)` order.
-    fn load_waiting(&mut self, after: Option<&InvocationId>, limit: u32) -> StoreResult<WaitingPage>;
+    fn load_waiting(
+        &mut self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> StoreResult<WaitingPage>;
 
     fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>>;
 

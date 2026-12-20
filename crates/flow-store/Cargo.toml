@@ -10,11 +10,15 @@ license.workspace = true
 bytes = "1"
 flow-model = { path = "../flow-model" }
 flow-core = { path = "../flow-core" }
+flow-store-api = { path = "../flow-store-api" }
 serde_json.workspace = true
 serde.workspace = true
 rusqlite.workspace = true
 rustix.workspace = true
 parquet = { version = "=60.2.0", default-features = false }
+
+[dev-dependencies]
+flow-engine = { path = "../flow-engine", features = ["conformance"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["mount", "net"] }

@@ -17,6 +17,8 @@ impl Backend for Memory {
 fn memory_store_passes_every_conformance_case() {
     for (name, case) in cases::<Memory>() {
         eprintln!("conformance case: {name}");
-        case(&mut Harness::new(Memory(MemoryStore::initialize("deployment"))));
+        case(&mut Harness::new(Memory(MemoryStore::initialize(
+            "deployment",
+        ))));
     }
 }

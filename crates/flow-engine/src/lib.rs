@@ -45,7 +45,9 @@ impl fmt::Display for Error {
             Self::Rejected(reason) => write!(f, "command rejected: {reason:?}"),
             Self::Invalid(found) => {
                 write!(f, "plan refused:")?;
-                found.iter().try_for_each(|d| write!(f, " [{}] {}", d.code, d.message))
+                found
+                    .iter()
+                    .try_for_each(|d| write!(f, " [{}] {}", d.code, d.message))
             }
             Self::CommitUnknown => f.write_str("commit outcome unknown; resolve by lookup"),
             Self::Store(error) => error.fmt(f),
@@ -70,7 +72,11 @@ impl From<StoreError> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 fn require(ok: bool) -> Result<()> {
-    if ok { Ok(()) } else { Err(Rejection::Invalid.into()) }
+    if ok {
+        Ok(())
+    } else {
+        Err(Rejection::Invalid.into())
+    }
 }
 
 fn committed<T: Tx>(tx: T) -> Result<()> {
@@ -173,7 +179,8 @@ impl<S: Store> Engine<S> {
     }
 
     fn active(pinned: &Deployment, row: &DeploymentRow) -> Result<()> {
-        if row.active && row.namespace == pinned.namespace && row.incarnation == pinned.incarnation {
+        if row.active && row.namespace == pinned.namespace && row.incarnation == pinned.incarnation
+        {
             Ok(())
         } else {
             Err(Rejection::Inactive.into())
@@ -259,7 +266,9 @@ impl<S: Store> Engine<S> {
             }
             let start = usize::try_from(ctx.submitted).unwrap_or(usize::MAX);
             if start > plan.tasks.len() {
-                return Err(StoreError::Corrupt("run holds more invocations than its plan".into()).into());
+                return Err(
+                    StoreError::Corrupt("run holds more invocations than its plan".into()).into(),
+                );
             }
             let end = plan.tasks.len().min(start + self.limits.submit_page);
             for task in &plan.tasks[start..end] {
@@ -326,7 +335,12 @@ impl<S: Store> Engine<S> {
     /// Admit one invocation to this worker, or nothing. The claim commits
     /// before any dispatch. Settlements decided on the way (a passed
     /// deadline, a trigger rule that can no longer be met) commit too.
-    pub fn claim(&mut self, worker: &str, selector: &Selector, lease_ms: u32) -> Result<Option<Admission>> {
+    pub fn claim(
+        &mut self,
+        worker: &str,
+        selector: &Selector,
+        lease_ms: u32,
+    ) -> Result<Option<Admission>> {
         require(
             valid_key(worker)
                 && (1..=MAX_LEASE_MS).contains(&lease_ms)
@@ -382,7 +396,8 @@ impl<S: Store> Engine<S> {
         let mut tx = self.store.begin(Intent::Write)?;
         let ctx = tx.load_completion_context(fence, None, 0)?;
         Self::active(&self.deployment, &ctx.deployment)?;
-        let (lease_until_ms, mutations) = decide::decide_renew(&ctx, &self.deployment, fence, lease_ms)?;
+        let (lease_until_ms, mutations) =
+            decide::decide_renew(&ctx, &self.deployment, fence, lease_ms)?;
         tx.apply(mutations)?;
         committed(tx)?;
         Ok(lease_until_ms)
@@ -394,7 +409,11 @@ impl<S: Store> Engine<S> {
     pub fn complete(&mut self, envelope: &Envelope) -> Result<Receipt> {
         require(envelope.is_well_formed(&self.limits))?;
         let mut tx = self.store.begin(Intent::Write)?;
-        let ctx = tx.load_completion_context(&envelope.fence, Some(&envelope.commit), self.limits.fanout)?;
+        let ctx = tx.load_completion_context(
+            &envelope.fence,
+            Some(&envelope.commit),
+            self.limits.fanout,
+        )?;
         Self::active(&self.deployment, &ctx.deployment)?;
         match decide::decide_complete(&ctx, &self.deployment, envelope)? {
             CompleteDecision::Replay(receipt) => Ok(receipt),
@@ -493,9 +512,12 @@ impl<S: Store> Engine<S> {
                 });
             }
             for (invocation, attempt) in &page.tasks {
-                let (outcome, settle) = decide::decide_cancel(invocation, attempt.as_ref(), page.now_ms)?;
+                let (outcome, settle) =
+                    decide::decide_cancel(invocation, attempt.as_ref(), page.now_ms)?;
                 mutations.extend(settle);
-                cancellation.tasks.insert(invocation.id.task.clone(), outcome);
+                cancellation
+                    .tasks
+                    .insert(invocation.id.task.clone(), outcome);
             }
             if !mutations.is_empty() {
                 tx.apply(mutations)?;

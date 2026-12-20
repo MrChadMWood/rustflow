@@ -9,8 +9,8 @@
 use crate::rows::*;
 use crate::tx::*;
 use flow_model::native_task::{Fence, InvocationId};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitFault {
@@ -96,7 +96,10 @@ impl<T: Tx> Tx for ControlledTx<T> {
         Ok(context)
     }
 
-    fn load_claim_context(&mut self, selector: &ClaimSelector) -> StoreResult<Option<ClaimContext>> {
+    fn load_claim_context(
+        &mut self,
+        selector: &ClaimSelector,
+    ) -> StoreResult<Option<ClaimContext>> {
         let mut context = self.inner.load_claim_context(selector)?;
         if let Some(context) = &mut context {
             context.now_ms += self.offset();
@@ -121,7 +124,12 @@ impl<T: Tx> Tx for ControlledTx<T> {
         Ok(context)
     }
 
-    fn load_run_page(&mut self, run: &str, after: Option<&str>, limit: u32) -> StoreResult<RunPage> {
+    fn load_run_page(
+        &mut self,
+        run: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<RunPage> {
         let mut page = self.inner.load_run_page(run, after, limit)?;
         page.now_ms += self.offset();
         Ok(page)
@@ -131,7 +139,11 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_propagation(limit)
     }
 
-    fn load_waiting(&mut self, after: Option<&InvocationId>, limit: u32) -> StoreResult<WaitingPage> {
+    fn load_waiting(
+        &mut self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> StoreResult<WaitingPage> {
         self.inner.load_waiting(after, limit)
     }
 

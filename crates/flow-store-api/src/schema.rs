@@ -225,7 +225,10 @@ pub const TABLES: &[Table] = &[
             col("started_at_ms", Int),
             col("ended_at_ms", Int).null().mutable(),
             col("commit_id", Text).null().mutable(),
-            col("status", Text).null().mutable().one_of(OUTCOME_STATUS_NAMES),
+            col("status", Text)
+                .null()
+                .mutable()
+                .one_of(OUTCOME_STATUS_NAMES),
             col("outcome", Text).null().mutable(),
             col("failure_class", Text).null().mutable(),
             col("report", Bytes).mutable(),
@@ -486,7 +489,11 @@ mod tests {
     fn description_is_internally_consistent() {
         for table in TABLES {
             let has = |name: &str| table.columns.iter().any(|column| column.name == name);
-            assert!(table.primary_key.iter().all(|name| has(name)), "{}", table.name);
+            assert!(
+                table.primary_key.iter().all(|name| has(name)),
+                "{}",
+                table.name
+            );
             for index in table.indexes {
                 assert!(index.columns.iter().all(|name| has(name)), "{}", index.name);
                 if let Some((column, _)) = index.where_in {

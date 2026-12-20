@@ -119,7 +119,10 @@ fn guard_budget(ctx: &ClaimContext) -> Verdict {
 /// Every guard's answer, in order. `claim` acts on the first that is not
 /// `Admit`; `explain` shows them all.
 pub fn verdicts(ctx: &ClaimContext) -> Vec<(&'static str, Verdict)> {
-    GUARDS.iter().map(|(name, guard)| (*name, guard(ctx))).collect()
+    GUARDS
+        .iter()
+        .map(|(name, guard)| (*name, guard(ctx)))
+        .collect()
 }
 
 /// One input edge as pinned at admission.
@@ -188,7 +191,13 @@ fn update_attempt(row: &AttemptRow, change: impl FnOnce(&mut AttemptUpdate)) -> 
     }
 }
 
-fn event(id: &InvocationId, epoch: i64, kind: EventKind, commit: Option<&str>, at_ms: i64) -> Mutation {
+fn event(
+    id: &InvocationId,
+    epoch: i64,
+    kind: EventKind,
+    commit: Option<&str>,
+    at_ms: i64,
+) -> Mutation {
     Mutation::InsertEvent(EventRow {
         run: id.run.clone(),
         task: id.task.clone(),
@@ -210,7 +219,12 @@ fn propagate(id: &InvocationId) -> Mutation {
 }
 
 /// Settle an undispatchable invocation without running user code.
-fn settle(row: &InvocationRow, state: InvocationState, failure: Option<&str>, now_ms: i64) -> Vec<Mutation> {
+fn settle(
+    row: &InvocationRow,
+    state: InvocationState,
+    failure: Option<&str>,
+    now_ms: i64,
+) -> Vec<Mutation> {
     let kind = match state {
         InvocationState::Skipped => EventKind::Skipped,
         InvocationState::UpstreamFailed => EventKind::UpstreamFailed,
@@ -238,9 +252,12 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
         Verdict::Wait(wait) => ClaimDecision::Wait(wait),
         Verdict::Refuse(refusal) => ClaimDecision::Refuse(refusal),
         Verdict::Settle(settlement) => ClaimDecision::Settle(match settlement {
-            Settlement::DeadlinePassed => {
-                settle(row, InvocationState::Failed, Some(FAILURE_DEADLINE), ctx.now_ms)
-            }
+            Settlement::DeadlinePassed => settle(
+                row,
+                InvocationState::Failed,
+                Some(FAILURE_DEADLINE),
+                ctx.now_ms,
+            ),
             Settlement::Skipped => settle(row, InvocationState::Skipped, None, ctx.now_ms),
             Settlement::UpstreamFailed => {
                 settle(row, InvocationState::UpstreamFailed, None, ctx.now_ms)
@@ -256,7 +273,11 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                     incarnation: ctx.deployment.incarnation.clone(),
                 },
                 invocation: row.id.clone(),
-                worker_incarnation: ctx.worker.as_ref().map(|w| w.incarnation.clone()).unwrap_or_default(),
+                worker_incarnation: ctx
+                    .worker
+                    .as_ref()
+                    .map(|w| w.incarnation.clone())
+                    .unwrap_or_default(),
                 attempt: attempt_id(&ctx.deployment.incarnation, &row.id, epoch),
                 epoch,
             };
@@ -390,7 +411,9 @@ pub fn receipt(attempt: &AttemptRow, namespace: &str) -> Result<Receipt, StoreEr
 pub enum Next {
     Succeeded,
     /// A classified failure with retry budget left: eligible again at this time.
-    RetryWait { not_before_ms: i64 },
+    RetryWait {
+        not_before_ms: i64,
+    },
     Failed,
 }
 
@@ -411,13 +434,15 @@ pub fn next_state(
         return corrupt("stored retry policy does not parse");
     };
     let ordinal = u32::try_from(row.retries_used + 1).unwrap_or(u32::MAX);
-    Ok(match policy.not_before_ms(now_ms, ordinal, class, attempt) {
-        // A retry that could only become eligible at or after the deadline never runs.
-        Some(at) if row.deadline_at_ms.is_none_or(|deadline| at < deadline) => {
-            Next::RetryWait { not_before_ms: at }
-        }
-        _ => Next::Failed,
-    })
+    Ok(
+        match policy.not_before_ms(now_ms, ordinal, class, attempt) {
+            // A retry that could only become eligible at or after the deadline never runs.
+            Some(at) if row.deadline_at_ms.is_none_or(|deadline| at < deadline) => {
+                Next::RetryWait { not_before_ms: at }
+            }
+            _ => Next::Failed,
+        },
+    )
 }
 
 /// Evaluate waiting dependants. `settled` overlays the state a task reaches
@@ -433,17 +458,22 @@ pub fn advance_dependents(
         if row.state != InvocationState::Waiting {
             continue;
         }
-        let states = dependent.predecessors.iter().map(|(task, state)| match settled {
-            Some((settled, state)) if settled == task => state,
-            _ => *state,
-        });
+        let states = dependent
+            .predecessors
+            .iter()
+            .map(|(task, state)| match settled {
+                Some((settled, state)) if settled == task => state,
+                _ => *state,
+            });
         match evaluate(row.trigger_rule, states) {
             Readiness::Pending => {}
             Readiness::Ready => mutations.push(update(row, |set| {
                 set.state = InvocationState::Ready;
                 set.not_before_ms = now_ms;
             })),
-            Readiness::Skip => mutations.extend(settle(row, InvocationState::Skipped, None, now_ms)),
+            Readiness::Skip => {
+                mutations.extend(settle(row, InvocationState::Skipped, None, now_ms))
+            }
             Readiness::UpstreamFailed => {
                 mutations.extend(settle(row, InvocationState::UpstreamFailed, None, now_ms));
             }
@@ -520,7 +550,13 @@ pub fn decide_complete(
                     bytes: output.bytes.clone(),
                 })
             }));
-            mutations.push(event(&row.id, row.epoch, EventKind::Succeeded, commit, now_ms));
+            mutations.push(event(
+                &row.id,
+                row.epoch,
+                EventKind::Succeeded,
+                commit,
+                now_ms,
+            ));
             Some(InvocationState::Succeeded)
         }
         Next::RetryWait { not_before_ms } => {
@@ -530,7 +566,13 @@ pub fn decide_complete(
                 set.not_before_ms = not_before_ms;
                 set.failure = class.clone();
             }));
-            mutations.push(event(&row.id, row.epoch, EventKind::RetryScheduled, commit, now_ms));
+            mutations.push(event(
+                &row.id,
+                row.epoch,
+                EventKind::RetryScheduled,
+                commit,
+                now_ms,
+            ));
             None
         }
         Next::Failed => {
@@ -568,7 +610,10 @@ pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), 
                 return Ok((Recovery::NotExpired, Vec::new()));
             }
             let cancelled = row.cancel_requested
-                || ctx.run.as_ref().is_some_and(|run| run.cancel_requested_at_ms.is_some());
+                || ctx
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.cancel_requested_at_ms.is_some());
             let now_ms = ctx.now_ms;
             Ok(if row.loss_policy == LossPolicy::RetrySafe && !cancelled {
                 let mutations = vec![
@@ -592,7 +637,12 @@ pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), 
     }
 }
 
-fn hold(row: &InvocationRow, running: Option<&AttemptRow>, cancel: bool, now_ms: i64) -> Vec<Mutation> {
+fn hold(
+    row: &InvocationRow,
+    running: Option<&AttemptRow>,
+    cancel: bool,
+    now_ms: i64,
+) -> Vec<Mutation> {
     let mut mutations = vec![update(row, |set| {
         set.state = InvocationState::Held;
         set.cancel_requested |= cancel;
@@ -635,9 +685,10 @@ pub fn decide_cancel(
             (Cancellation::CancelledBeforeDispatch, mutations)
         }
         S::Running => match attempt {
-            Some(attempt) if attempt.state == AttemptState::Running => {
-                (Cancellation::HeldForRecovery, hold(row, Some(attempt), true, now_ms))
-            }
+            Some(attempt) if attempt.state == AttemptState::Running => (
+                Cancellation::HeldForRecovery,
+                hold(row, Some(attempt), true, now_ms),
+            ),
             _ => return corrupt("running invocation without a running attempt"),
         },
         // Dispatched before: a lost attempt may still be executing, and a

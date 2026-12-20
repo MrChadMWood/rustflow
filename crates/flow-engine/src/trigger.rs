@@ -66,22 +66,43 @@ mod tests {
         let table: &[(&[InvocationState], [Readiness; 5])] = &[
             (&[], [Ready; 5]),
             (&[Succeeded, Succeeded], [Ready; 5]),
-            (&[Succeeded, Running], [Pending, Pending, Ready, Pending, Pending]),
-            (&[Succeeded, Held], [Pending, Pending, Ready, Pending, Pending]),
+            (
+                &[Succeeded, Running],
+                [Pending, Pending, Ready, Pending, Pending],
+            ),
+            (
+                &[Succeeded, Held],
+                [Pending, Pending, Ready, Pending, Pending],
+            ),
             (
                 &[Succeeded, Failed],
                 [UpstreamFailed, Ready, Ready, UpstreamFailed, UpstreamFailed],
             ),
             (
                 &[Running, Failed],
-                [UpstreamFailed, Pending, Pending, UpstreamFailed, UpstreamFailed],
+                [
+                    UpstreamFailed,
+                    Pending,
+                    Pending,
+                    UpstreamFailed,
+                    UpstreamFailed,
+                ],
             ),
             (&[Succeeded, Skipped], [Skip, Ready, Ready, Ready, Ready]),
             (&[Skipped, Skipped], [Skip, Ready, Skip, Ready, Skip]),
-            (&[Skipped, Running], [Skip, Pending, Pending, Pending, Pending]),
+            (
+                &[Skipped, Running],
+                [Skip, Pending, Pending, Pending, Pending],
+            ),
             (
                 &[Failed, Skipped],
-                [UpstreamFailed, Ready, UpstreamFailed, UpstreamFailed, UpstreamFailed],
+                [
+                    UpstreamFailed,
+                    Ready,
+                    UpstreamFailed,
+                    UpstreamFailed,
+                    UpstreamFailed,
+                ],
             ),
             (
                 &[Cancelled, Succeeded],
@@ -89,10 +110,22 @@ mod tests {
             ),
             (
                 &[InvocationState::UpstreamFailed],
-                [UpstreamFailed, Ready, UpstreamFailed, UpstreamFailed, UpstreamFailed],
+                [
+                    UpstreamFailed,
+                    Ready,
+                    UpstreamFailed,
+                    UpstreamFailed,
+                    UpstreamFailed,
+                ],
             ),
         ];
-        let rules = [AllSuccess, AllDone, OneSuccess, NoneFailed, NoneFailedMinOneSuccess];
+        let rules = [
+            AllSuccess,
+            AllDone,
+            OneSuccess,
+            NoneFailed,
+            NoneFailedMinOneSuccess,
+        ];
         for (states, expected) in table {
             for (rule, expected) in rules.iter().zip(expected) {
                 assert_eq!(

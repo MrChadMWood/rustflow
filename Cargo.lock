@@ -393,7 +393,9 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "flow-core",
+ "flow-engine",
  "flow-model",
+ "flow-store-api",
  "parquet",
  "rusqlite",
  "rustix",

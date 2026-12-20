@@ -205,27 +205,55 @@ fn diagnostic(code: &'static str, task: Option<&str>, message: impl Into<String>
 pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     if request.run.as_deref().is_some_and(|run| !valid_key(run)) {
-        found.push(diagnostic("INVALID_KEY", None, "run key is not a valid key"));
+        found.push(diagnostic(
+            "INVALID_KEY",
+            None,
+            "run key is not a valid key",
+        ));
     }
     if !valid_digest(&request.parameters) {
-        found.push(diagnostic("INVALID_DIGEST", None, "run parameters digest is malformed"));
+        found.push(diagnostic(
+            "INVALID_DIGEST",
+            None,
+            "run parameters digest is malformed",
+        ));
     }
     if request.deadline_at_ms.is_some_and(|at| at <= 0) || request.max_running == Some(0) {
-        found.push(diagnostic("INVALID_RUN_REQUEST", None, "deadline and max_running must be positive"));
+        found.push(diagnostic(
+            "INVALID_RUN_REQUEST",
+            None,
+            "deadline and max_running must be positive",
+        ));
     }
     if plan.tasks.is_empty() {
-        found.push(diagnostic("EMPTY_PLAN", None, "a plan needs at least one task"));
+        found.push(diagnostic(
+            "EMPTY_PLAN",
+            None,
+            "a plan needs at least one task",
+        ));
     }
     if plan.tasks.len() > limits.max_plan_tasks {
         found.push(diagnostic(
             "LIMIT_EXCEEDED",
             None,
-            format!("{} tasks exceed max_plan_tasks = {}", plan.tasks.len(), limits.max_plan_tasks),
+            format!(
+                "{} tasks exceed max_plan_tasks = {}",
+                plan.tasks.len(),
+                limits.max_plan_tasks
+            ),
         ));
         return found;
     }
-    if plan.tasks.windows(2).any(|pair| pair[0].task >= pair[1].task) {
-        found.push(diagnostic("TASK_ORDER", None, "tasks must be unique and ascending by key"));
+    if plan
+        .tasks
+        .windows(2)
+        .any(|pair| pair[0].task >= pair[1].task)
+    {
+        found.push(diagnostic(
+            "TASK_ORDER",
+            None,
+            "tasks must be unique and ascending by key",
+        ));
         return found;
     }
     let index: BTreeMap<&str, usize> = plan
@@ -237,19 +265,34 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
     for task in &plan.tasks {
         let name = Some(task.task.as_str());
         if !valid_key(&task.task) || !valid_key(&task.queue) {
-            found.push(diagnostic("INVALID_KEY", name, "task and queue must be valid keys"));
+            found.push(diagnostic(
+                "INVALID_KEY",
+                name,
+                "task and queue must be valid keys",
+            ));
         }
         if !valid_digest(&task.definition) || !valid_digest(&task.inputs) {
-            found.push(diagnostic("INVALID_DIGEST", name, "definition or inputs digest is malformed"));
+            found.push(diagnostic(
+                "INVALID_DIGEST",
+                name,
+                "definition or inputs digest is malformed",
+            ));
         }
         if task.outputs.len() > limits.max_output_slots {
             found.push(diagnostic(
                 "LIMIT_EXCEEDED",
                 name,
-                format!("{} output slots exceed max_output_slots = {}", task.outputs.len(), limits.max_output_slots),
+                format!(
+                    "{} output slots exceed max_output_slots = {}",
+                    task.outputs.len(),
+                    limits.max_output_slots
+                ),
             ));
         }
-        if task.outputs.windows(2).any(|pair| pair[0].slot >= pair[1].slot)
+        if task
+            .outputs
+            .windows(2)
+            .any(|pair| pair[0].slot >= pair[1].slot)
             || task
                 .outputs
                 .iter()
@@ -262,35 +305,65 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             ));
         }
         if task.retry.as_ref().is_some_and(|policy| !policy.is_valid()) {
-            found.push(diagnostic("INVALID_RETRY_POLICY", name, "retry policy is out of range"));
+            found.push(diagnostic(
+                "INVALID_RETRY_POLICY",
+                name,
+                "retry policy is out of range",
+            ));
         }
         if task.deadline_at_ms.is_some_and(|at| at <= 0)
             || task.attempt_timeout_ms.is_some_and(|ms| ms <= 0)
         {
-            found.push(diagnostic("INVALID_DEADLINE", name, "deadline and timeout must be positive"));
+            found.push(diagnostic(
+                "INVALID_DEADLINE",
+                name,
+                "deadline and timeout must be positive",
+            ));
         }
         if task.after.len() > limits.max_edges_per_task {
             found.push(diagnostic(
                 "LIMIT_EXCEEDED",
                 name,
-                format!("{} edges exceed max_edges_per_task = {}", task.after.len(), limits.max_edges_per_task),
+                format!(
+                    "{} edges exceed max_edges_per_task = {}",
+                    task.after.len(),
+                    limits.max_edges_per_task
+                ),
             ));
         }
-        if task.after.windows(2).any(|pair| pair[0].predecessor >= pair[1].predecessor) {
-            found.push(diagnostic("EDGE_ORDER", name, "edges must be unique and ascending by predecessor"));
+        if task
+            .after
+            .windows(2)
+            .any(|pair| pair[0].predecessor >= pair[1].predecessor)
+        {
+            found.push(diagnostic(
+                "EDGE_ORDER",
+                name,
+                "edges must be unique and ascending by predecessor",
+            ));
         }
         for edge in &task.after {
             let Some(producer) = index.get(edge.predecessor.as_str()) else {
                 found.push(diagnostic(
                     "UNKNOWN_PREDECESSOR",
                     name,
-                    format!("predecessor {} is not a task of this plan", edge.predecessor),
+                    format!(
+                        "predecessor {} is not a task of this plan",
+                        edge.predecessor
+                    ),
                 ));
                 continue;
             };
-            let slot_known = |slot: &String| plan.tasks[*producer].outputs.iter().any(|known| &known.slot == slot);
+            let slot_known = |slot: &String| {
+                plan.tasks[*producer]
+                    .outputs
+                    .iter()
+                    .any(|known| &known.slot == slot)
+            };
             let well_formed = match edge.kind {
-                EdgeKind::Control => edge.slot.is_none() && edge.parameter.is_none() && !edge.optional,
+                EdgeKind::Control => {
+                    edge.slot.is_none() && edge.parameter.is_none() && !edge.optional
+                }
                 EdgeKind::Data => {
                     edge.slot.as_ref().is_some_and(slot_known)
                         && edge.parameter.as_deref().is_some_and(valid_key)
@@ -300,13 +373,20 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 found.push(diagnostic(
                     "INVALID_EDGE",
                     name,
-                    format!("edge from {} does not bind a declared slot to a parameter", edge.predecessor),
+                    format!(
+                        "edge from {} does not bind a declared slot to a parameter",
+                        edge.predecessor
+                    ),
                 ));
             }
         }
     }
     if found.is_empty() && has_cycle(plan, &index) {
-        found.push(diagnostic("DEPENDENCY_CYCLE", None, "task dependencies form a cycle"));
+        found.push(diagnostic(
+            "DEPENDENCY_CYCLE",
+            None,
+            "task dependencies form a cycle",
+        ));
     }
     found
 }
@@ -319,7 +399,9 @@ fn has_cycle(plan: &PlanSpec, index: &BTreeMap<&str, usize>) -> bool {
             successors[index[edge.predecessor.as_str()]].push(position);
         }
     }
-    let mut free: Vec<usize> = (0..blocked.len()).filter(|task| blocked[*task] == 0).collect();
+    let mut free: Vec<usize> = (0..blocked.len())
+        .filter(|task| blocked[*task] == 0)
+        .collect();
     let mut ordered = 0;
     while let Some(task) = free.pop() {
         ordered += 1;

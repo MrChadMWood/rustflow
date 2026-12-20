@@ -67,7 +67,17 @@ impl MemoryStore {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// An independent copy of the whole deployment, for exploring alternative
+    /// continuations of one history.
+    pub fn fork(&self) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(self.lock().clone())),
+        }
     }
 
     /// Move the store clock forward.
@@ -171,7 +181,12 @@ impl State {
     fn dependent(&self, row: &InvocationRow) -> StoreResult<Dependent> {
         let predecessors = self
             .edges_of(&row.id.run, &row.id.task)
-            .map(|edge| Ok((edge.predecessor.clone(), self.state_of(&edge.run, &edge.predecessor)?)))
+            .map(|edge| {
+                Ok((
+                    edge.predecessor.clone(),
+                    self.state_of(&edge.run, &edge.predecessor)?,
+                ))
+            })
             .collect::<StoreResult<_>>()?;
         Ok(Dependent {
             invocation: row.clone(),
@@ -221,7 +236,10 @@ impl Tx for MemoryTx<'_> {
         })
     }
 
-    fn load_claim_context(&mut self, selector: &ClaimSelector) -> StoreResult<Option<ClaimContext>> {
+    fn load_claim_context(
+        &mut self,
+        selector: &ClaimSelector,
+    ) -> StoreResult<Option<ClaimContext>> {
         let state = &*self.state;
         let deployment = state.deployment()?;
         let invocation = match &selector.only {
@@ -242,7 +260,9 @@ impl Tx for MemoryTx<'_> {
                     };
                     (position, row)
                 })
-                .filter(|(position, _)| selector.after.as_ref().is_none_or(|after| position > after))
+                .filter(|(position, _)| {
+                    selector.after.as_ref().is_none_or(|after| position > after)
+                })
                 .min_by(|a, b| a.0.cmp(&b.0))
                 .map(|(_, row)| row),
         };
@@ -321,12 +341,19 @@ impl Tx for MemoryTx<'_> {
             now_ms: state.now_ms,
             deployment: state.deployment()?,
             run: state.runs.get(&id.run).cloned(),
-            attempt: invocation.as_ref().and_then(|row| state.current_attempt(row)),
+            attempt: invocation
+                .as_ref()
+                .and_then(|row| state.current_attempt(row)),
             invocation,
         })
     }
 
-    fn load_run_page(&mut self, run: &str, after: Option<&str>, limit: u32) -> StoreResult<RunPage> {
+    fn load_run_page(
+        &mut self,
+        run: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<RunPage> {
         let state = &*self.state;
         Ok(RunPage {
             now_ms: state.now_ms,
@@ -360,7 +387,11 @@ impl Tx for MemoryTx<'_> {
         }))
     }
 
-    fn load_waiting(&mut self, after: Option<&InvocationId>, limit: u32) -> StoreResult<WaitingPage> {
+    fn load_waiting(
+        &mut self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> StoreResult<WaitingPage> {
         let state = &*self.state;
         state.deployment()?;
         let start = after.map(key);
@@ -449,20 +480,22 @@ impl Tx for MemoryTx<'_> {
                     _ => return conflict("deployment incarnation changed"),
                 },
                 Mutation::InsertIncarnation { incarnation, at_ms } => {
-                    if state.incarnations.iter().any(|(known, _)| known == &incarnation) {
+                    if state
+                        .incarnations
+                        .iter()
+                        .any(|(known, _)| known == &incarnation)
+                    {
                         return conflict("incarnation exists");
                     }
                     state.incarnations.push((incarnation, at_ms));
                 }
-                Mutation::InsertPlan { revision, document } => {
-                    match state.plans.get(&revision) {
-                        Some(stored) if stored == &document => {}
-                        Some(_) => return conflict("plan revision holds another document"),
-                        None => {
-                            state.plans.insert(revision, document);
-                        }
+                Mutation::InsertPlan { revision, document } => match state.plans.get(&revision) {
+                    Some(stored) if stored == &document => {}
+                    Some(_) => return conflict("plan revision holds another document"),
+                    None => {
+                        state.plans.insert(revision, document);
                     }
-                }
+                },
                 Mutation::InsertRun(row) => {
                     if state.runs.contains_key(&row.run) {
                         return conflict("run exists");
@@ -502,7 +535,9 @@ impl Tx for MemoryTx<'_> {
                     set,
                 } => match state.invocations.get_mut(&key(&id)) {
                     Some(row)
-                        if row.id == id && row.state == expect_state && row.epoch == expect_epoch =>
+                        if row.id == id
+                            && row.state == expect_state
+                            && row.epoch == expect_epoch =>
                     {
                         row.state = set.state;
                         row.epoch = set.epoch;
@@ -514,7 +549,11 @@ impl Tx for MemoryTx<'_> {
                     _ => return conflict(format!("invocation {} changed", id.task)),
                 },
                 Mutation::InsertAttempt(row) => {
-                    let position = (row.invocation.run.clone(), row.invocation.task.clone(), row.epoch);
+                    let position = (
+                        row.invocation.run.clone(),
+                        row.invocation.task.clone(),
+                        row.epoch,
+                    );
                     if state.attempt_epochs.contains_key(&position)
                         || state.attempts.contains_key(&row.id)
                     {
@@ -529,7 +568,10 @@ impl Tx for MemoryTx<'_> {
                     set,
                 } => {
                     if let Some(commit) = &set.commit
-                        && state.commits.get(commit).is_some_and(|owner| owner != &attempt)
+                        && state
+                            .commits
+                            .get(commit)
+                            .is_some_and(|owner| owner != &attempt)
                     {
                         return conflict("commit id belongs to another attempt");
                     }
@@ -589,5 +631,76 @@ impl Tx for MemoryTx<'_> {
     fn commit(mut self) -> StoreResult<CommitOutcome> {
         self.backup = None;
         Ok(CommitOutcome::Committed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker(incarnation: &str) -> Mutation {
+        Mutation::InsertWorker(WorkerRow {
+            incarnation: incarnation.into(),
+            deployment_incarnation: "d".into(),
+            logical_id: "w".into(),
+            host: "h".into(),
+            registered_at_ms: 0,
+        })
+    }
+
+    fn workers(store: &MemoryStore) -> usize {
+        store.lock().workers.len()
+    }
+
+    #[test]
+    fn a_transaction_is_all_or_nothing_and_reads_its_own_writes() {
+        let mut store = MemoryStore::initialize("deployment");
+        let mut tx = store.begin(Intent::Write).unwrap();
+        tx.apply(vec![worker("a")]).unwrap();
+        let selector = ClaimSelector {
+            worker_incarnation: "a".into(),
+            queues: vec![],
+            only: None,
+            after: None,
+        };
+        assert!(tx.load_claim_context(&selector).unwrap().is_none());
+        // A failed mutation poisons the transaction; dropping it undoes all of it.
+        assert!(matches!(
+            tx.apply(vec![worker("b"), worker("a")]),
+            Err(StoreError::Conflict(_))
+        ));
+        drop(tx);
+        assert_eq!(workers(&store), 0);
+
+        let mut tx = store.begin(Intent::Write).unwrap();
+        tx.apply(vec![worker("a")]).unwrap();
+        assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
+        assert_eq!(workers(&store), 1);
+        let fork = store.fork();
+        let mut tx = store.begin(Intent::Read).unwrap();
+        assert!(matches!(
+            tx.apply(vec![worker("c")]),
+            Err(StoreError::Conflict(_))
+        ));
+        drop(tx);
+        assert_eq!((workers(&store), workers(&fork)), (1, 1));
+    }
+
+    #[test]
+    fn any_other_format_marker_is_refused_by_name() {
+        let mut store = MemoryStore::initialize("deployment");
+        store.set_format(106);
+        let error = store
+            .begin(Intent::Read)
+            .unwrap()
+            .load_deployment()
+            .unwrap_err();
+        assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
+        assert_eq!(
+            error.to_string(),
+            "unsupported store format: found execution format 106, this build reads only execution format 200"
+        );
+        store.set_format(FORMAT);
+        assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());
     }
 }
