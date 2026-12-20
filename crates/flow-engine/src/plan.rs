@@ -1,0 +1,416 @@
+//! What the lifecycle needs to know about a plan, and its validation.
+//!
+//! [`PlanSpec`] is the kernel's view of a plan revision: tasks, edges and the
+//! core facets. The authored plan document lowers to it. Its canonical JSON
+//! is stored once per revision and its digest is the revision.
+
+use crate::retry::RetryPolicy;
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{LossPolicy, valid_digest, valid_key};
+use flow_store_api::{EdgeKind, TriggerRule};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+macro_rules! text_serde {
+    ($module:ident, $ty:ty) => {
+        mod $module {
+            use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+            pub fn serialize<S: Serializer>(value: &$ty, to: S) -> Result<S::Ok, S::Error> {
+                to.serialize_str(value.as_str())
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<$ty, D::Error> {
+                let text = String::deserialize(from)?;
+                <$ty>::parse(&text).ok_or_else(|| D::Error::custom("unknown name"))
+            }
+        }
+    };
+}
+text_serde!(trigger_rule_text, flow_store_api::TriggerRule);
+text_serde!(edge_kind_text, flow_store_api::EdgeKind);
+
+fn default_queue() -> String {
+    DEFAULT_QUEUE.to_owned()
+}
+
+fn all_success() -> TriggerRule {
+    TriggerRule::AllSuccess
+}
+
+fn hold() -> LossPolicy {
+    LossPolicy::Hold
+}
+
+pub const DEFAULT_QUEUE: &str = "default";
+
+/// One declared output slot. `codec_contract` is an opaque digest here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotContract {
+    pub slot: String,
+    pub codec_contract: String,
+    pub required: bool,
+}
+
+/// Canonical text of a slot list and its digest, the invocation's `output_contract`.
+pub fn output_contract(slots: &[SlotContract]) -> (String, String) {
+    let text = serde_json::to_string(slots).expect("slot contracts serialize");
+    let digest = blob_digest(format!("rustflow/output-contract/v2\0{text}").as_bytes());
+    (text, digest)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeSpec {
+    pub predecessor: String,
+    #[serde(with = "edge_kind_text")]
+    pub kind: EdgeKind,
+    #[serde(default)]
+    pub slot: Option<String>,
+    #[serde(default)]
+    pub parameter: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+impl EdgeSpec {
+    pub fn control(predecessor: &str) -> Self {
+        Self {
+            predecessor: predecessor.to_owned(),
+            kind: EdgeKind::Control,
+            slot: None,
+            parameter: None,
+            optional: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSpec {
+    pub task: String,
+    pub definition: String,
+    pub inputs: String,
+    pub outputs: Vec<SlotContract>,
+    #[serde(default = "hold")]
+    pub loss_policy: LossPolicy,
+    #[serde(default = "default_queue")]
+    pub queue: String,
+    #[serde(default = "all_success", with = "trigger_rule_text")]
+    pub trigger_rule: TriggerRule,
+    #[serde(default)]
+    pub retry: Option<RetryPolicy>,
+    /// Absolute task deadline, Unix milliseconds.
+    #[serde(default)]
+    pub deadline_at_ms: Option<i64>,
+    /// Per-attempt timeout the worker enforces and reports as a failure.
+    #[serde(default)]
+    pub attempt_timeout_ms: Option<i64>,
+    /// Edges, strictly ascending by predecessor.
+    #[serde(default)]
+    pub after: Vec<EdgeSpec>,
+}
+
+/// Tasks strictly ascending by task key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSpec {
+    pub tasks: Vec<TaskSpec>,
+}
+
+impl PlanSpec {
+    /// The stored plan document.
+    pub fn document(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("plan spec serializes")
+    }
+
+    pub fn revision(&self) -> String {
+        let mut bytes = b"rustflow/plan-spec/v2\0".to_vec();
+        bytes.extend(self.document());
+        blob_digest(&bytes)
+    }
+}
+
+/// One admission of a plan revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRequest {
+    /// Idempotency key and run id. Generated at admission when absent.
+    pub run: Option<String>,
+    /// Digest of the run-scoped parameters.
+    pub parameters: String,
+    /// Absolute run deadline; bounds every task deadline.
+    pub deadline_at_ms: Option<i64>,
+    /// Most invocations of the run that may be running at once.
+    pub max_running: Option<u32>,
+}
+
+/// Finite limits. Named settings with placeholder defaults (D11), applied to
+/// every plan alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    pub max_plan_tasks: usize,
+    pub max_edges_per_task: usize,
+    pub max_output_slots: usize,
+    /// Largest inline output value.
+    pub inline_bytes: usize,
+    pub report_bytes: usize,
+    /// Invocations inserted per submit transaction.
+    pub submit_page: usize,
+    /// Candidates one claim examines before giving up.
+    pub claim_scan: u32,
+    /// Direct successors a completion evaluates itself; more become a propagation row.
+    pub fanout: u32,
+    /// Successors one propagation step or reconcile page examines.
+    pub propagation_batch: u32,
+    /// Invocations one run-cancellation transaction settles.
+    pub cancel_page: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_plan_tasks: 100_000,
+            max_edges_per_task: 10_000,
+            max_output_slots: 64,
+            inline_bytes: 16 * 1024,
+            report_bytes: 4096,
+            submit_page: 256,
+            claim_scan: 32,
+            fanout: 64,
+            propagation_batch: 256,
+            cancel_page: 256,
+        }
+    }
+}
+
+/// A structured refusal. `code` is stable; `message` is for people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub code: &'static str,
+    pub task: Option<String>,
+    pub message: String,
+}
+
+fn diagnostic(code: &'static str, task: Option<&str>, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        code,
+        task: task.map(str::to_owned),
+        message: message.into(),
+    }
+}
+
+/// Pure validation. `submit` runs it inside the store boundary, so no caller
+/// can skip it. Empty means admissible.
+pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    if request.run.as_deref().is_some_and(|run| !valid_key(run)) {
+        found.push(diagnostic(
+            "INVALID_KEY",
+            None,
+            "run key is not a valid key",
+        ));
+    }
+    if !valid_digest(&request.parameters) {
+        found.push(diagnostic(
+            "INVALID_DIGEST",
+            None,
+            "run parameters digest is malformed",
+        ));
+    }
+    if request.deadline_at_ms.is_some_and(|at| at <= 0) || request.max_running == Some(0) {
+        found.push(diagnostic(
+            "INVALID_RUN_REQUEST",
+            None,
+            "deadline and max_running must be positive",
+        ));
+    }
+    if plan.tasks.is_empty() {
+        found.push(diagnostic(
+            "EMPTY_PLAN",
+            None,
+            "a plan needs at least one task",
+        ));
+    }
+    if plan.tasks.len() > limits.max_plan_tasks {
+        found.push(diagnostic(
+            "LIMIT_EXCEEDED",
+            None,
+            format!(
+                "{} tasks exceed max_plan_tasks = {}",
+                plan.tasks.len(),
+                limits.max_plan_tasks
+            ),
+        ));
+        return found;
+    }
+    if plan
+        .tasks
+        .windows(2)
+        .any(|pair| pair[0].task >= pair[1].task)
+    {
+        found.push(diagnostic(
+            "TASK_ORDER",
+            None,
+            "tasks must be unique and ascending by key",
+        ));
+        return found;
+    }
+    let index: BTreeMap<&str, usize> = plan
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(position, task)| (task.task.as_str(), position))
+        .collect();
+    for task in &plan.tasks {
+        let name = Some(task.task.as_str());
+        if !valid_key(&task.task) || !valid_key(&task.queue) {
+            found.push(diagnostic(
+                "INVALID_KEY",
+                name,
+                "task and queue must be valid keys",
+            ));
+        }
+        if !valid_digest(&task.definition) || !valid_digest(&task.inputs) {
+            found.push(diagnostic(
+                "INVALID_DIGEST",
+                name,
+                "definition or inputs digest is malformed",
+            ));
+        }
+        if task.outputs.len() > limits.max_output_slots {
+            found.push(diagnostic(
+                "LIMIT_EXCEEDED",
+                name,
+                format!(
+                    "{} output slots exceed max_output_slots = {}",
+                    task.outputs.len(),
+                    limits.max_output_slots
+                ),
+            ));
+        }
+        if task
+            .outputs
+            .windows(2)
+            .any(|pair| pair[0].slot >= pair[1].slot)
+            || task
+                .outputs
+                .iter()
+                .any(|slot| !valid_key(&slot.slot) || !valid_digest(&slot.codec_contract))
+        {
+            found.push(diagnostic(
+                "INVALID_OUTPUT_SLOTS",
+                name,
+                "output slots must be valid, unique and ascending, each with a codec contract digest",
+            ));
+        }
+        if task.retry.as_ref().is_some_and(|policy| !policy.is_valid()) {
+            found.push(diagnostic(
+                "INVALID_RETRY_POLICY",
+                name,
+                "retry policy is out of range",
+            ));
+        }
+        if task.deadline_at_ms.is_some_and(|at| at <= 0)
+            || task.attempt_timeout_ms.is_some_and(|ms| ms <= 0)
+        {
+            found.push(diagnostic(
+                "INVALID_DEADLINE",
+                name,
+                "deadline and timeout must be positive",
+            ));
+        }
+        if task.after.len() > limits.max_edges_per_task {
+            found.push(diagnostic(
+                "LIMIT_EXCEEDED",
+                name,
+                format!(
+                    "{} edges exceed max_edges_per_task = {}",
+                    task.after.len(),
+                    limits.max_edges_per_task
+                ),
+            ));
+        }
+        if task
+            .after
+            .windows(2)
+            .any(|pair| pair[0].predecessor >= pair[1].predecessor)
+        {
+            found.push(diagnostic(
+                "EDGE_ORDER",
+                name,
+                "edges must be unique and ascending by predecessor",
+            ));
+        }
+        for edge in &task.after {
+            let Some(producer) = index.get(edge.predecessor.as_str()) else {
+                found.push(diagnostic(
+                    "UNKNOWN_PREDECESSOR",
+                    name,
+                    format!(
+                        "predecessor {} is not a task of this plan",
+                        edge.predecessor
+                    ),
+                ));
+                continue;
+            };
+            let slot_known = |slot: &String| {
+                plan.tasks[*producer]
+                    .outputs
+                    .iter()
+                    .any(|known| &known.slot == slot)
+            };
+            let well_formed = match edge.kind {
+                EdgeKind::Control => {
+                    edge.slot.is_none() && edge.parameter.is_none() && !edge.optional
+                }
+                EdgeKind::Data => {
+                    edge.slot.as_ref().is_some_and(slot_known)
+                        && edge.parameter.as_deref().is_some_and(valid_key)
+                }
+            };
+            if !well_formed {
+                found.push(diagnostic(
+                    "INVALID_EDGE",
+                    name,
+                    format!(
+                        "edge from {} does not bind a declared slot to a parameter",
+                        edge.predecessor
+                    ),
+                ));
+            }
+        }
+    }
+    if found.is_empty() && has_cycle(plan, &index) {
+        found.push(diagnostic(
+            "DEPENDENCY_CYCLE",
+            None,
+            "task dependencies form a cycle",
+        ));
+    }
+    found
+}
+
+fn has_cycle(plan: &PlanSpec, index: &BTreeMap<&str, usize>) -> bool {
+    let mut blocked: Vec<usize> = plan.tasks.iter().map(|task| task.after.len()).collect();
+    let mut successors = vec![Vec::new(); plan.tasks.len()];
+    for (position, task) in plan.tasks.iter().enumerate() {
+        for edge in &task.after {
+            successors[index[edge.predecessor.as_str()]].push(position);
+        }
+    }
+    let mut free: Vec<usize> = (0..blocked.len())
+        .filter(|task| blocked[*task] == 0)
+        .collect();
+    let mut ordered = 0;
+    while let Some(task) = free.pop() {
+        ordered += 1;
+        for successor in &successors[task] {
+            blocked[*successor] -= 1;
+            if blocked[*successor] == 0 {
+                free.push(*successor);
+            }
+        }
+    }
+    ordered != plan.tasks.len()
+}

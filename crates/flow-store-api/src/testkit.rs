@@ -1,0 +1,186 @@
+//! Backend-independent test controls over any [`Store`].
+//!
+//! [`Controlled`] wraps a store and, without help from the backend, lets a
+//! test move the clock every command sees, make a commit report
+//! [`CommitOutcome::Unknown`] with or without having taken effect, and lose
+//! propagation rows. The conformance suite in `flow-engine` uses only this
+//! wrapper and a way to open stores, so the same cases run on every backend.
+
+use crate::rows::*;
+use crate::tx::*;
+use flow_model::native_task::{Fence, InvocationId};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitFault {
+    /// The commit takes effect but the caller is told `Unknown`.
+    AcknowledgementLost,
+    /// The transaction rolls back and the caller is told `Unknown`.
+    CommitLost,
+}
+
+/// Shared by every handle of one test deployment.
+#[derive(Clone, Default)]
+pub struct Controls {
+    clock_offset_ms: Arc<AtomicI64>,
+    /// 0 none, 1 acknowledgement lost, 2 commit lost; consumed by the next write commit.
+    commit_fault: Arc<AtomicU8>,
+    lose_propagation: Arc<AtomicBool>,
+}
+
+impl Controls {
+    pub fn advance(&self, ms: i64) {
+        self.clock_offset_ms.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    pub fn fail_next_commit(&self, fault: CommitFault) {
+        let code = match fault {
+            CommitFault::AcknowledgementLost => 1,
+            CommitFault::CommitLost => 2,
+        };
+        self.commit_fault.store(code, Ordering::SeqCst);
+    }
+
+    /// While set, propagation rows are silently not written.
+    pub fn lose_propagation(&self, lose: bool) {
+        self.lose_propagation.store(lose, Ordering::SeqCst);
+    }
+}
+
+pub struct Controlled<S> {
+    pub inner: S,
+    pub controls: Controls,
+}
+
+impl<S: Store> Store for Controlled<S> {
+    type Tx<'a>
+        = ControlledTx<S::Tx<'a>>
+    where
+        S: 'a;
+
+    fn begin(&mut self, intent: Intent) -> StoreResult<Self::Tx<'_>> {
+        Ok(ControlledTx {
+            inner: self.inner.begin(intent)?,
+            controls: self.controls.clone(),
+            wrote: false,
+        })
+    }
+}
+
+pub struct ControlledTx<T> {
+    inner: T,
+    controls: Controls,
+    wrote: bool,
+}
+
+impl<T> ControlledTx<T> {
+    fn offset(&self) -> i64 {
+        self.controls.clock_offset_ms.load(Ordering::SeqCst)
+    }
+}
+
+impl<T: Tx> Tx for ControlledTx<T> {
+    fn load_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
+        let (row, now_ms) = self.inner.load_deployment()?;
+        Ok((row, now_ms + self.offset()))
+    }
+
+    fn fresh_id(&mut self) -> StoreResult<String> {
+        self.inner.fresh_id()
+    }
+
+    fn load_submit_context(&mut self, run: &str) -> StoreResult<SubmitContext> {
+        let mut context = self.inner.load_submit_context(run)?;
+        context.now_ms += self.offset();
+        Ok(context)
+    }
+
+    fn load_claim_context(
+        &mut self,
+        selector: &ClaimSelector,
+    ) -> StoreResult<Option<ClaimContext>> {
+        let mut context = self.inner.load_claim_context(selector)?;
+        if let Some(context) = &mut context {
+            context.now_ms += self.offset();
+        }
+        Ok(context)
+    }
+
+    fn load_completion_context(
+        &mut self,
+        fence: &Fence,
+        commit: Option<&str>,
+        fanout: u32,
+    ) -> StoreResult<CompletionContext> {
+        let mut context = self.inner.load_completion_context(fence, commit, fanout)?;
+        context.now_ms += self.offset();
+        Ok(context)
+    }
+
+    fn load_settle_context(&mut self, id: &InvocationId) -> StoreResult<SettleContext> {
+        let mut context = self.inner.load_settle_context(id)?;
+        context.now_ms += self.offset();
+        Ok(context)
+    }
+
+    fn load_run_page(
+        &mut self,
+        run: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<RunPage> {
+        let mut page = self.inner.load_run_page(run, after, limit)?;
+        page.now_ms += self.offset();
+        Ok(page)
+    }
+
+    fn load_propagation(&mut self, limit: u32) -> StoreResult<Option<PropagationPage>> {
+        self.inner.load_propagation(limit)
+    }
+
+    fn load_waiting(
+        &mut self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> StoreResult<WaitingPage> {
+        self.inner.load_waiting(after, limit)
+    }
+
+    fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>> {
+        self.inner.load_attempt_by_commit(commit)
+    }
+
+    fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
+        self.inner.load_outputs(commit)
+    }
+
+    fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
+        self.inner.load_expiring(limit)
+    }
+
+    fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
+        self.inner.load_events(limit)
+    }
+
+    fn apply(&mut self, mut mutations: Vec<Mutation>) -> StoreResult<()> {
+        if self.controls.lose_propagation.load(Ordering::SeqCst) {
+            mutations.retain(|mutation| !matches!(mutation, Mutation::PutPropagation(_)));
+        }
+        self.wrote = true;
+        self.inner.apply(mutations)
+    }
+
+    fn commit(self) -> StoreResult<CommitOutcome> {
+        let fault = if self.wrote {
+            self.controls.commit_fault.swap(0, Ordering::SeqCst)
+        } else {
+            0
+        };
+        match fault {
+            1 => self.inner.commit().map(|_| CommitOutcome::Unknown),
+            2 => Ok(CommitOutcome::Unknown), // dropping the inner transaction rolls back
+            _ => self.inner.commit(),
+        }
+    }
+}

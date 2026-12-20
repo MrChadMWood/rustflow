@@ -1,0 +1,15 @@
+//! The store contract of the single execution path: row types, the
+//! transactional row interface, and the schema both SQL backends render.
+//!
+//! `flow-engine` decides; implementations of [`Store`]/[`Tx`] only lock, load
+//! and write. `ARCHITECTURE.md` beside this crate states the contract a
+//! backend must meet, including the canonical lock order.
+
+pub mod memory;
+pub mod rows;
+pub mod schema;
+pub mod testkit;
+mod tx;
+
+pub use rows::*;
+pub use tx::*;

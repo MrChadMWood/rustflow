@@ -1,0 +1,706 @@
+//! In-memory [`Store`]: the reference implementation of the contract.
+//!
+//! One mutex stands in for SQLite's single writer, so every transaction is
+//! serial. The clock is a counter that only moves when a test moves it, and
+//! identifiers are sequential, so every decision test is deterministic.
+
+use crate::rows::*;
+use crate::schema::FORMAT;
+use crate::tx::*;
+use flow_model::native_task::{Fence, InvocationId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+type Key2 = (String, String);
+
+#[derive(Clone, Default)]
+struct State {
+    now_ms: i64,
+    next_id: u64,
+    deployment: Option<DeploymentRow>,
+    incarnations: Vec<(String, i64)>,
+    plans: BTreeMap<String, Vec<u8>>,
+    runs: BTreeMap<String, RunRow>,
+    invocations: BTreeMap<Key2, InvocationRow>,
+    /// `(run, task, predecessor)`.
+    edges: BTreeMap<(String, String, String), EdgeRow>,
+    attempts: BTreeMap<String, AttemptRow>,
+    /// `(run, task, epoch)` -> attempt id.
+    attempt_epochs: BTreeMap<(String, String, i64), String>,
+    /// commit id -> attempt id.
+    commits: BTreeMap<String, String>,
+    acceptances: BTreeMap<String, AcceptanceRow>,
+    /// `(run, task)` -> commit id.
+    accepted: BTreeMap<Key2, String>,
+    outputs: BTreeMap<Key2, OutputRow>,
+    workers: BTreeMap<String, WorkerRow>,
+    events: Vec<EventRow>,
+    event_keys: BTreeSet<(String, String, i64, EventKind)>,
+    propagation: BTreeMap<Key2, PropagationRow>,
+}
+
+/// Handles cloned from one store share its state, like connections to one database.
+#[derive(Clone)]
+pub struct MemoryStore {
+    state: Arc<Mutex<State>>,
+}
+
+impl MemoryStore {
+    /// A fresh active deployment with the v2 format marker.
+    pub fn initialize(namespace: &str) -> Self {
+        let incarnation = format!("{:032x}", 1);
+        let state = State {
+            now_ms: 1_000_000,
+            next_id: 1,
+            deployment: Some(DeploymentRow {
+                namespace: namespace.to_owned(),
+                incarnation: incarnation.clone(),
+                active: true,
+                format: FORMAT,
+            }),
+            incarnations: vec![(incarnation, 1_000_000)],
+            ..State::default()
+        };
+        Self {
+            state: Arc::new(Mutex::new(state)),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// An independent copy of the whole deployment, for exploring alternative
+    /// continuations of one history.
+    pub fn fork(&self) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(self.lock().clone())),
+        }
+    }
+
+    /// Move the store clock forward.
+    pub fn advance(&self, ms: i64) {
+        self.lock().now_ms += ms;
+    }
+
+    /// Overwrite the format marker, as a foreign or older database would have it.
+    pub fn set_format(&self, format: i64) {
+        if let Some(deployment) = &mut self.lock().deployment {
+            deployment.format = format;
+        }
+    }
+}
+
+impl Store for MemoryStore {
+    type Tx<'a> = MemoryTx<'a>;
+
+    fn begin(&mut self, intent: Intent) -> StoreResult<MemoryTx<'_>> {
+        Ok(MemoryTx {
+            state: self.lock(),
+            backup: None,
+            intent,
+        })
+    }
+}
+
+pub struct MemoryTx<'a> {
+    state: MutexGuard<'a, State>,
+    /// State before the first mutation; restored unless committed.
+    backup: Option<State>,
+    intent: Intent,
+}
+
+impl Drop for MemoryTx<'_> {
+    fn drop(&mut self) {
+        if let Some(backup) = self.backup.take() {
+            *self.state = backup;
+        }
+    }
+}
+
+fn key(id: &InvocationId) -> Key2 {
+    (id.run.clone(), id.task.clone())
+}
+
+fn conflict<T>(what: impl Into<String>) -> StoreResult<T> {
+    Err(StoreError::Conflict(what.into()))
+}
+
+impl State {
+    fn deployment(&self) -> StoreResult<DeploymentRow> {
+        match &self.deployment {
+            Some(row) if row.format == FORMAT => Ok(row.clone()),
+            Some(row) => Err(StoreError::Format {
+                found: format!("execution format {}", row.format),
+            }),
+            None => Err(StoreError::Format {
+                found: "no deployment".into(),
+            }),
+        }
+    }
+
+    fn invocation(&self, id: &InvocationId) -> Option<&InvocationRow> {
+        self.invocations
+            .get(&key(id))
+            .filter(|row| row.id.revision == id.revision)
+    }
+
+    fn run_of(&self, run: &str) -> StoreResult<RunRow> {
+        self.runs
+            .get(run)
+            .cloned()
+            .ok_or_else(|| StoreError::Corrupt(format!("invocation without run {run}")))
+    }
+
+    fn edges_of<'a>(&'a self, run: &'a str, task: &'a str) -> impl Iterator<Item = &'a EdgeRow> {
+        self.edges
+            .range((run.to_owned(), task.to_owned(), String::new())..)
+            .take_while(move |((r, t, _), _)| r == run && t == task)
+            .map(|(_, edge)| edge)
+    }
+
+    fn state_of(&self, run: &str, task: &str) -> StoreResult<InvocationState> {
+        self.invocations
+            .get(&(run.to_owned(), task.to_owned()))
+            .map(|row| row.state)
+            .ok_or_else(|| StoreError::Corrupt(format!("edge to missing task {task}")))
+    }
+
+    /// Successor tasks of `task`, ascending.
+    fn successors(&self, run: &str, task: &str) -> Vec<String> {
+        self.edges
+            .range((run.to_owned(), String::new(), String::new())..)
+            .take_while(|((r, _, _), _)| r == run)
+            .filter(|((_, _, predecessor), _)| predecessor == task)
+            .map(|((_, successor, _), _)| successor.clone())
+            .collect()
+    }
+
+    fn dependent(&self, row: &InvocationRow) -> StoreResult<Dependent> {
+        let predecessors = self
+            .edges_of(&row.id.run, &row.id.task)
+            .map(|edge| {
+                Ok((
+                    edge.predecessor.clone(),
+                    self.state_of(&edge.run, &edge.predecessor)?,
+                ))
+            })
+            .collect::<StoreResult<_>>()?;
+        Ok(Dependent {
+            invocation: row.clone(),
+            predecessors,
+        })
+    }
+
+    fn waiting_dependents(&self, run: &str, tasks: &[String]) -> StoreResult<Vec<Dependent>> {
+        tasks
+            .iter()
+            .filter_map(|task| self.invocations.get(&(run.to_owned(), task.clone())))
+            .filter(|row| row.state == InvocationState::Waiting)
+            .map(|row| self.dependent(row))
+            .collect()
+    }
+
+    fn current_attempt(&self, row: &InvocationRow) -> Option<AttemptRow> {
+        self.attempt_epochs
+            .get(&(row.id.run.clone(), row.id.task.clone(), row.epoch))
+            .and_then(|attempt| self.attempts.get(attempt))
+            .cloned()
+    }
+}
+
+impl Tx for MemoryTx<'_> {
+    fn load_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
+        Ok((self.state.deployment()?, self.state.now_ms))
+    }
+
+    fn fresh_id(&mut self) -> StoreResult<String> {
+        self.backup.get_or_insert_with(|| self.state.clone());
+        self.state.next_id += 1;
+        Ok(format!("{:032x}", self.state.next_id))
+    }
+
+    fn load_submit_context(&mut self, run: &str) -> StoreResult<SubmitContext> {
+        let state = &*self.state;
+        Ok(SubmitContext {
+            now_ms: state.now_ms,
+            deployment: state.deployment()?,
+            run: state.runs.get(run).cloned(),
+            submitted: state
+                .invocations
+                .range((run.to_owned(), String::new())..)
+                .take_while(|((r, _), _)| r == run)
+                .count() as i64,
+        })
+    }
+
+    fn load_claim_context(
+        &mut self,
+        selector: &ClaimSelector,
+    ) -> StoreResult<Option<ClaimContext>> {
+        let state = &*self.state;
+        let deployment = state.deployment()?;
+        let invocation = match &selector.only {
+            Some(id) => state.invocation(id),
+            None => state
+                .invocations
+                .values()
+                .filter(|row| {
+                    row.state.is_claimable()
+                        && (selector.queues.is_empty() || selector.queues.contains(&row.queue))
+                        && state.runs.get(&row.id.run).is_some_and(|run| run.sealed)
+                })
+                .map(|row| {
+                    let position = ClaimCursor {
+                        not_before_ms: row.not_before_ms,
+                        run: row.id.run.clone(),
+                        task: row.id.task.clone(),
+                    };
+                    (position, row)
+                })
+                .filter(|(position, _)| {
+                    selector.after.as_ref().is_none_or(|after| position > after)
+                })
+                .min_by(|a, b| a.0.cmp(&b.0))
+                .map(|(_, row)| row),
+        };
+        let Some(invocation) = invocation.cloned() else {
+            return Ok(None);
+        };
+        let id = &invocation.id;
+        let predecessors = state
+            .edges_of(&id.run, &id.task)
+            .map(|edge| {
+                let pair = (edge.run.clone(), edge.predecessor.clone());
+                Ok(Predecessor {
+                    state: state.state_of(&edge.run, &edge.predecessor)?,
+                    acceptance: state
+                        .accepted
+                        .get(&pair)
+                        .and_then(|commit| state.acceptances.get(commit))
+                        .cloned(),
+                    edge: edge.clone(),
+                })
+            })
+            .collect::<StoreResult<_>>()?;
+        Ok(Some(ClaimContext {
+            now_ms: state.now_ms,
+            deployment,
+            worker: state.workers.get(&selector.worker_incarnation).cloned(),
+            run: state.run_of(&id.run)?,
+            run_running: state
+                .invocations
+                .range((id.run.clone(), String::new())..)
+                .take_while(|((run, _), _)| run == &id.run)
+                .filter(|(_, row)| row.state == InvocationState::Running)
+                .count() as i64,
+            predecessors,
+            invocation,
+        }))
+    }
+
+    fn load_completion_context(
+        &mut self,
+        fence: &Fence,
+        commit: Option<&str>,
+        fanout: u32,
+    ) -> StoreResult<CompletionContext> {
+        let state = &*self.state;
+        let id = &fence.invocation;
+        let dependents = match commit {
+            None => Dependents::Loaded(Vec::new()),
+            Some(_) => {
+                let successors = state.successors(&id.run, &id.task);
+                if successors.len() > fanout as usize {
+                    Dependents::Deferred
+                } else {
+                    Dependents::Loaded(state.waiting_dependents(&id.run, &successors)?)
+                }
+            }
+        };
+        Ok(CompletionContext {
+            now_ms: state.now_ms,
+            deployment: state.deployment()?,
+            run: state.runs.get(&id.run).cloned(),
+            invocation: state.invocation(id).cloned(),
+            attempt: state.attempts.get(&fence.attempt).cloned(),
+            prior: commit
+                .and_then(|commit| state.commits.get(commit))
+                .and_then(|attempt| state.attempts.get(attempt))
+                .cloned(),
+            dependents,
+        })
+    }
+
+    fn load_settle_context(&mut self, id: &InvocationId) -> StoreResult<SettleContext> {
+        let state = &*self.state;
+        let invocation = state.invocation(id).cloned();
+        Ok(SettleContext {
+            now_ms: state.now_ms,
+            deployment: state.deployment()?,
+            run: state.runs.get(&id.run).cloned(),
+            attempt: invocation
+                .as_ref()
+                .and_then(|row| state.current_attempt(row)),
+            invocation,
+        })
+    }
+
+    fn load_run_page(
+        &mut self,
+        run: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<RunPage> {
+        let state = &*self.state;
+        Ok(RunPage {
+            now_ms: state.now_ms,
+            deployment: state.deployment()?,
+            run: state.runs.get(run).cloned(),
+            tasks: state
+                .invocations
+                .range((run.to_owned(), String::new())..)
+                .take_while(|((r, _), _)| r == run)
+                .filter(|((_, task), _)| after.is_none_or(|after| task.as_str() > after))
+                .take(limit as usize)
+                .map(|(_, row)| (row.clone(), state.current_attempt(row)))
+                .collect(),
+        })
+    }
+
+    fn load_propagation(&mut self, limit: u32) -> StoreResult<Option<PropagationPage>> {
+        let state = &*self.state;
+        state.deployment()?;
+        let Some(row) = state.propagation.values().next().cloned() else {
+            return Ok(None);
+        };
+        let mut remaining = state.successors(&row.run, &row.task);
+        remaining.retain(|task| row.after.as_ref().is_none_or(|after| task > after));
+        let more = remaining.len() > limit as usize;
+        remaining.truncate(limit as usize);
+        Ok(Some(PropagationPage {
+            dependents: state.waiting_dependents(&row.run, &remaining)?,
+            next: remaining.last().filter(|_| more).cloned(),
+            row,
+        }))
+    }
+
+    fn load_waiting(
+        &mut self,
+        after: Option<&InvocationId>,
+        limit: u32,
+    ) -> StoreResult<WaitingPage> {
+        let state = &*self.state;
+        state.deployment()?;
+        let start = after.map(key);
+        let mut rows: Vec<&InvocationRow> = state
+            .invocations
+            .iter()
+            .filter(|(position, _)| start.as_ref().is_none_or(|start| *position > start))
+            .map(|(_, row)| row)
+            .filter(|row| {
+                row.state == InvocationState::Waiting
+                    && state.runs.get(&row.id.run).is_some_and(|run| run.sealed)
+            })
+            .take(limit as usize + 1)
+            .collect();
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        Ok(WaitingPage {
+            next: rows.last().filter(|_| more).map(|row| row.id.clone()),
+            dependents: rows
+                .into_iter()
+                .map(|row| state.dependent(row))
+                .collect::<StoreResult<_>>()?,
+        })
+    }
+
+    fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state
+            .commits
+            .get(commit)
+            .and_then(|attempt| state.attempts.get(attempt))
+            .cloned())
+    }
+
+    fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
+        Ok(self
+            .state
+            .outputs
+            .range((commit.to_owned(), String::new())..)
+            .take_while(|((c, _), _)| c == commit)
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
+        let mut running: Vec<_> = self
+            .state
+            .attempts
+            .values()
+            .filter(|attempt| attempt.state == AttemptState::Running)
+            .map(|attempt| (attempt.lease_until_ms, attempt.invocation.clone()))
+            .collect();
+        running.sort();
+        running.truncate(limit as usize);
+        Ok(running.into_iter().map(|(lease, id)| (id, lease)).collect())
+    }
+
+    fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
+        Ok(self
+            .state
+            .events
+            .iter()
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
+        if self.intent != Intent::Write {
+            return conflict("apply in a read transaction");
+        }
+        self.backup.get_or_insert_with(|| self.state.clone());
+        let state = &mut *self.state;
+        for mutation in mutations {
+            match mutation {
+                Mutation::SetDeployment {
+                    expect_incarnation,
+                    incarnation,
+                    active,
+                } => match &mut state.deployment {
+                    Some(row) if row.incarnation == expect_incarnation => {
+                        row.incarnation = incarnation;
+                        row.active = active;
+                    }
+                    _ => return conflict("deployment incarnation changed"),
+                },
+                Mutation::InsertIncarnation { incarnation, at_ms } => {
+                    if state
+                        .incarnations
+                        .iter()
+                        .any(|(known, _)| known == &incarnation)
+                    {
+                        return conflict("incarnation exists");
+                    }
+                    state.incarnations.push((incarnation, at_ms));
+                }
+                Mutation::InsertPlan { revision, document } => match state.plans.get(&revision) {
+                    Some(stored) if stored == &document => {}
+                    Some(_) => return conflict("plan revision holds another document"),
+                    None => {
+                        state.plans.insert(revision, document);
+                    }
+                },
+                Mutation::InsertRun(row) => {
+                    if state.runs.contains_key(&row.run) {
+                        return conflict("run exists");
+                    }
+                    state.runs.insert(row.run.clone(), row);
+                }
+                Mutation::SealRun { run } => match state.runs.get_mut(&run) {
+                    Some(row) if !row.sealed => row.sealed = true,
+                    _ => return conflict("run missing or sealed"),
+                },
+                Mutation::RequestRunCancel { run, at_ms } => match state.runs.get_mut(&run) {
+                    Some(row) if row.cancel_requested_at_ms.is_none() => {
+                        row.cancel_requested_at_ms = Some(at_ms);
+                    }
+                    _ => return conflict("run missing or already cancelled"),
+                },
+                Mutation::InsertInvocation(row) => {
+                    if state.invocations.insert(key(&row.id), row).is_some() {
+                        return conflict("invocation exists");
+                    }
+                }
+                Mutation::InsertEdge(row) => {
+                    let position = (row.run.clone(), row.task.clone(), row.predecessor.clone());
+                    if state.edges.insert(position, row).is_some() {
+                        return conflict("edge exists");
+                    }
+                }
+                Mutation::InsertWorker(row) => {
+                    if state.workers.insert(row.incarnation.clone(), row).is_some() {
+                        return conflict("worker exists");
+                    }
+                }
+                Mutation::UpdateInvocation {
+                    id,
+                    expect_state,
+                    expect_epoch,
+                    set,
+                } => match state.invocations.get_mut(&key(&id)) {
+                    Some(row)
+                        if row.id == id
+                            && row.state == expect_state
+                            && row.epoch == expect_epoch =>
+                    {
+                        row.state = set.state;
+                        row.epoch = set.epoch;
+                        row.retries_used = set.retries_used;
+                        row.not_before_ms = set.not_before_ms;
+                        row.failure = set.failure;
+                        row.cancel_requested = set.cancel_requested;
+                    }
+                    _ => return conflict(format!("invocation {} changed", id.task)),
+                },
+                Mutation::InsertAttempt(row) => {
+                    let position = (
+                        row.invocation.run.clone(),
+                        row.invocation.task.clone(),
+                        row.epoch,
+                    );
+                    if state.attempt_epochs.contains_key(&position)
+                        || state.attempts.contains_key(&row.id)
+                    {
+                        return conflict("attempt exists");
+                    }
+                    state.attempt_epochs.insert(position, row.id.clone());
+                    state.attempts.insert(row.id.clone(), row);
+                }
+                Mutation::UpdateAttempt {
+                    attempt,
+                    expect_state,
+                    set,
+                } => {
+                    if let Some(commit) = &set.commit
+                        && state
+                            .commits
+                            .get(commit)
+                            .is_some_and(|owner| owner != &attempt)
+                    {
+                        return conflict("commit id belongs to another attempt");
+                    }
+                    match state.attempts.get_mut(&attempt) {
+                        Some(row) if row.state == expect_state => {
+                            if let Some(commit) = &set.commit {
+                                state.commits.insert(commit.clone(), attempt);
+                            }
+                            row.state = set.state;
+                            row.lease_until_ms = set.lease_until_ms;
+                            row.ended_at_ms = set.ended_at_ms;
+                            row.commit = set.commit;
+                            row.status = set.status;
+                            row.outcome = set.outcome;
+                            row.failure_class = set.failure_class;
+                            row.report = set.report;
+                        }
+                        _ => return conflict("attempt changed"),
+                    }
+                }
+                Mutation::InsertAcceptance(row) => {
+                    let invocation = key(&row.invocation);
+                    if state.accepted.contains_key(&invocation)
+                        || state.acceptances.contains_key(&row.commit)
+                    {
+                        return conflict("invocation already has an accepted outcome");
+                    }
+                    state.accepted.insert(invocation, row.commit.clone());
+                    state.acceptances.insert(row.commit.clone(), row);
+                }
+                Mutation::InsertOutput(row) => {
+                    let position = (row.commit.clone(), row.slot.clone());
+                    if state.outputs.insert(position, row).is_some() {
+                        return conflict("output exists");
+                    }
+                }
+                Mutation::InsertEvent(row) => {
+                    let position = (row.run.clone(), row.task.clone(), row.epoch, row.kind);
+                    if !state.event_keys.insert(position) {
+                        return conflict("event exists");
+                    }
+                    state.events.push(row);
+                }
+                Mutation::PutPropagation(row) => {
+                    state
+                        .propagation
+                        .insert((row.run.clone(), row.task.clone()), row);
+                }
+                Mutation::DeletePropagation { run, task } => {
+                    state.propagation.remove(&(run, task));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commit(mut self) -> StoreResult<CommitOutcome> {
+        self.backup = None;
+        Ok(CommitOutcome::Committed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker(incarnation: &str) -> Mutation {
+        Mutation::InsertWorker(WorkerRow {
+            incarnation: incarnation.into(),
+            deployment_incarnation: "d".into(),
+            logical_id: "w".into(),
+            host: "h".into(),
+            registered_at_ms: 0,
+        })
+    }
+
+    fn workers(store: &MemoryStore) -> usize {
+        store.lock().workers.len()
+    }
+
+    #[test]
+    fn a_transaction_is_all_or_nothing_and_reads_its_own_writes() {
+        let mut store = MemoryStore::initialize("deployment");
+        let mut tx = store.begin(Intent::Write).unwrap();
+        tx.apply(vec![worker("a")]).unwrap();
+        let selector = ClaimSelector {
+            worker_incarnation: "a".into(),
+            queues: vec![],
+            only: None,
+            after: None,
+        };
+        assert!(tx.load_claim_context(&selector).unwrap().is_none());
+        // A failed mutation poisons the transaction; dropping it undoes all of it.
+        assert!(matches!(
+            tx.apply(vec![worker("b"), worker("a")]),
+            Err(StoreError::Conflict(_))
+        ));
+        drop(tx);
+        assert_eq!(workers(&store), 0);
+
+        let mut tx = store.begin(Intent::Write).unwrap();
+        tx.apply(vec![worker("a")]).unwrap();
+        assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
+        assert_eq!(workers(&store), 1);
+        let fork = store.fork();
+        let mut tx = store.begin(Intent::Read).unwrap();
+        assert!(matches!(
+            tx.apply(vec![worker("c")]),
+            Err(StoreError::Conflict(_))
+        ));
+        drop(tx);
+        assert_eq!((workers(&store), workers(&fork)), (1, 1));
+    }
+
+    #[test]
+    fn any_other_format_marker_is_refused_by_name() {
+        let mut store = MemoryStore::initialize("deployment");
+        store.set_format(106);
+        let error = store
+            .begin(Intent::Read)
+            .unwrap()
+            .load_deployment()
+            .unwrap_err();
+        assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
+        assert_eq!(
+            error.to_string(),
+            "unsupported store format: found execution format 106, this build reads only execution format 200"
+        );
+        store.set_format(FORMAT);
+        assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());
+    }
+}

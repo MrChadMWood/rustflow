@@ -1,0 +1,701 @@
+//! The lifecycle decisions: pure functions from loaded rows to a verdict and
+//! the mutations that carry it out. No SQL, no backend names, no clock other
+//! than the `now_ms` a context carries.
+
+use crate::envelope::{Envelope, Status};
+use crate::plan::SlotContract;
+use crate::retry::RetryPolicy;
+use crate::trigger::{Readiness, evaluate};
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{
+    Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
+    OutcomeStatus, PredecessorEvidence, Receipt, Recovery, Rejection,
+};
+use flow_store_api::*;
+
+/// Why a claimable-looking invocation is not admitted now. Nothing is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wait {
+    RunNotSealed,
+    RunCancelled,
+    CancelRequested,
+    State(InvocationState),
+    NotBefore(i64),
+    Predecessors,
+    RunBudget { running: i64, limit: i64 },
+}
+
+/// Why this worker may not claim at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    DeploymentInactive,
+    WorkerNotRegistered,
+    WorkerOfOtherIncarnation,
+}
+
+/// A terminal transition decided at claim time; user code does not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settlement {
+    DeadlinePassed,
+    Skipped,
+    UpstreamFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Admit,
+    Wait(Wait),
+    Refuse(Refusal),
+    Settle(Settlement),
+}
+
+pub type Guard = fn(&ClaimContext) -> Verdict;
+
+/// The fixed guard order. Guards are numbered as in the design; 5, 6 and
+/// 8 to 12 belong to facets that have not moved to this engine yet.
+pub const GUARDS: &[(&str, Guard)] = &[
+    ("1 deployment and worker", guard_deployment),
+    ("2 run and invocation state", guard_state),
+    ("3 deadline", guard_deadline),
+    ("4 dependencies", guard_dependencies),
+    ("7 budgets", guard_budget),
+];
+
+fn guard_deployment(ctx: &ClaimContext) -> Verdict {
+    match &ctx.worker {
+        _ if !ctx.deployment.active => Verdict::Refuse(Refusal::DeploymentInactive),
+        None => Verdict::Refuse(Refusal::WorkerNotRegistered),
+        Some(worker) if worker.deployment_incarnation != ctx.deployment.incarnation => {
+            Verdict::Refuse(Refusal::WorkerOfOtherIncarnation)
+        }
+        Some(_) => Verdict::Admit,
+    }
+}
+
+fn guard_state(ctx: &ClaimContext) -> Verdict {
+    let row = &ctx.invocation;
+    Verdict::Wait(if !ctx.run.sealed {
+        Wait::RunNotSealed
+    } else if ctx.run.cancel_requested_at_ms.is_some() {
+        Wait::RunCancelled
+    } else if row.cancel_requested {
+        Wait::CancelRequested
+    } else if !row.state.is_claimable() {
+        Wait::State(row.state)
+    } else if row.not_before_ms > ctx.now_ms {
+        Wait::NotBefore(row.not_before_ms)
+    } else {
+        return Verdict::Admit;
+    })
+}
+
+fn guard_deadline(ctx: &ClaimContext) -> Verdict {
+    match ctx.invocation.deadline_at_ms {
+        Some(deadline) if deadline <= ctx.now_ms => Verdict::Settle(Settlement::DeadlinePassed),
+        _ => Verdict::Admit,
+    }
+}
+
+fn guard_dependencies(ctx: &ClaimContext) -> Verdict {
+    let states = ctx.predecessors.iter().map(|predecessor| predecessor.state);
+    match evaluate(ctx.invocation.trigger_rule, states) {
+        Readiness::Ready => Verdict::Admit,
+        Readiness::Pending => Verdict::Wait(Wait::Predecessors),
+        Readiness::Skip => Verdict::Settle(Settlement::Skipped),
+        Readiness::UpstreamFailed => Verdict::Settle(Settlement::UpstreamFailed),
+    }
+}
+
+fn guard_budget(ctx: &ClaimContext) -> Verdict {
+    match ctx.run.max_running {
+        Some(limit) if ctx.run_running >= limit => Verdict::Wait(Wait::RunBudget {
+            running: ctx.run_running,
+            limit,
+        }),
+        _ => Verdict::Admit,
+    }
+}
+
+/// Every guard's answer, in order. `claim` acts on the first that is not
+/// `Admit`; `explain` shows them all.
+pub fn verdicts(ctx: &ClaimContext) -> Vec<(&'static str, Verdict)> {
+    GUARDS
+        .iter()
+        .map(|(name, guard)| (*name, guard(ctx)))
+        .collect()
+}
+
+/// One input edge as pinned at admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    pub edge: EdgeRow,
+    pub state: InvocationState,
+    /// The accepted success of the predecessor, when it has one.
+    pub evidence: Option<PredecessorEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    pub fence: Fence,
+    pub invocation: Invocation,
+    pub lease_until_ms: i64,
+    pub deadline_at_ms: Option<i64>,
+    pub attempt_timeout_ms: Option<i64>,
+    pub retries_used: i64,
+    /// Every edge, ordered by predecessor task.
+    pub inputs: Vec<Input>,
+}
+
+pub enum ClaimDecision {
+    Admit(Box<Admission>, Vec<Mutation>),
+    Settle(Vec<Mutation>),
+    Wait(Wait),
+    Refuse(Refusal),
+}
+
+fn corrupt<T>(what: impl Into<String>) -> Result<T, StoreError> {
+    Err(StoreError::Corrupt(what.into()))
+}
+
+/// Stable per `(incarnation, invocation, epoch)`, so admission needs no
+/// randomness and a repeated decision names the same attempt.
+pub fn attempt_id(incarnation: &str, id: &InvocationId, epoch: i64) -> String {
+    let digest = blob_digest(
+        format!(
+            "rustflow/attempt/v2\0{incarnation}\0{}\0{}\0{}\0{epoch}",
+            id.run, id.revision, id.task
+        )
+        .as_bytes(),
+    );
+    digest.trim_start_matches("sha256:")[..32].to_owned()
+}
+
+fn update(row: &InvocationRow, change: impl FnOnce(&mut InvocationUpdate)) -> Mutation {
+    let mut set = InvocationUpdate::of(row);
+    change(&mut set);
+    Mutation::UpdateInvocation {
+        id: row.id.clone(),
+        expect_state: row.state,
+        expect_epoch: row.epoch,
+        set,
+    }
+}
+
+fn update_attempt(row: &AttemptRow, change: impl FnOnce(&mut AttemptUpdate)) -> Mutation {
+    let mut set = AttemptUpdate::of(row);
+    change(&mut set);
+    Mutation::UpdateAttempt {
+        attempt: row.id.clone(),
+        expect_state: row.state,
+        set,
+    }
+}
+
+fn event(
+    id: &InvocationId,
+    epoch: i64,
+    kind: EventKind,
+    commit: Option<&str>,
+    at_ms: i64,
+) -> Mutation {
+    Mutation::InsertEvent(EventRow {
+        run: id.run.clone(),
+        task: id.task.clone(),
+        epoch,
+        kind,
+        commit: commit.map(str::to_owned),
+        at_ms,
+    })
+}
+
+/// A task reached a terminal state outside a completion: its dependants are
+/// evaluated by the next propagation step.
+fn propagate(id: &InvocationId) -> Mutation {
+    Mutation::PutPropagation(PropagationRow {
+        run: id.run.clone(),
+        task: id.task.clone(),
+        after: None,
+    })
+}
+
+/// Settle an undispatchable invocation without running user code.
+fn settle(
+    row: &InvocationRow,
+    state: InvocationState,
+    failure: Option<&str>,
+    now_ms: i64,
+) -> Vec<Mutation> {
+    let kind = match state {
+        InvocationState::Skipped => EventKind::Skipped,
+        InvocationState::UpstreamFailed => EventKind::UpstreamFailed,
+        InvocationState::Cancelled => EventKind::Cancelled,
+        _ => EventKind::Failed,
+    };
+    vec![
+        update(row, |set| {
+            set.state = state;
+            set.failure = failure.map(str::to_owned);
+        }),
+        event(&row.id, row.epoch, kind, None, now_ms),
+        propagate(&row.id),
+    ]
+}
+
+pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, StoreError> {
+    let row = &ctx.invocation;
+    let verdict = GUARDS
+        .iter()
+        .map(|(_, guard)| guard(ctx))
+        .find(|verdict| *verdict != Verdict::Admit)
+        .unwrap_or(Verdict::Admit);
+    Ok(match verdict {
+        Verdict::Wait(wait) => ClaimDecision::Wait(wait),
+        Verdict::Refuse(refusal) => ClaimDecision::Refuse(refusal),
+        Verdict::Settle(settlement) => ClaimDecision::Settle(match settlement {
+            Settlement::DeadlinePassed => settle(
+                row,
+                InvocationState::Failed,
+                Some(FAILURE_DEADLINE),
+                ctx.now_ms,
+            ),
+            Settlement::Skipped => settle(row, InvocationState::Skipped, None, ctx.now_ms),
+            Settlement::UpstreamFailed => {
+                settle(row, InvocationState::UpstreamFailed, None, ctx.now_ms)
+            }
+        }),
+        Verdict::Admit => {
+            let Some(epoch) = row.epoch.checked_add(1) else {
+                return corrupt("epoch overflow");
+            };
+            let fence = Fence {
+                deployment: Deployment {
+                    namespace: ctx.deployment.namespace.clone(),
+                    incarnation: ctx.deployment.incarnation.clone(),
+                },
+                invocation: row.id.clone(),
+                worker_incarnation: ctx
+                    .worker
+                    .as_ref()
+                    .map(|w| w.incarnation.clone())
+                    .unwrap_or_default(),
+                attempt: attempt_id(&ctx.deployment.incarnation, &row.id, epoch),
+                epoch,
+            };
+            // An absolute deadline is never extended by a lease.
+            let lease_until_ms = cap(ctx.now_ms + i64::from(lease_ms), row.deadline_at_ms);
+            let mut inputs = Vec::with_capacity(ctx.predecessors.len());
+            for predecessor in &ctx.predecessors {
+                let evidence = match (&predecessor.acceptance, predecessor.state) {
+                    (Some(accepted), InvocationState::Succeeded)
+                        if accepted.status == OutcomeStatus::Succeeded =>
+                    {
+                        Some(PredecessorEvidence {
+                            task: predecessor.edge.predecessor.clone(),
+                            commit: accepted.commit.clone(),
+                            outcome: accepted.outcome.clone(),
+                        })
+                    }
+                    (_, InvocationState::Succeeded) => {
+                        return corrupt("succeeded predecessor without an accepted success");
+                    }
+                    _ => None,
+                };
+                inputs.push(Input {
+                    edge: predecessor.edge.clone(),
+                    state: predecessor.state,
+                    evidence,
+                });
+            }
+            let mutations = vec![
+                update(row, |set| {
+                    set.state = InvocationState::Running;
+                    set.epoch = epoch;
+                }),
+                Mutation::InsertAttempt(AttemptRow {
+                    id: fence.attempt.clone(),
+                    invocation: row.id.clone(),
+                    epoch,
+                    worker_incarnation: fence.worker_incarnation.clone(),
+                    deployment_incarnation: ctx.deployment.incarnation.clone(),
+                    state: AttemptState::Running,
+                    lease_until_ms,
+                    started_at_ms: ctx.now_ms,
+                    ended_at_ms: None,
+                    commit: None,
+                    status: None,
+                    outcome: None,
+                    failure_class: None,
+                    report: Vec::new(),
+                }),
+            ];
+            let admission = Admission {
+                fence,
+                invocation: Invocation {
+                    id: row.id.clone(),
+                    definition: row.definition.clone(),
+                    inputs: row.inputs.clone(),
+                    output_contract: row.output_contract.clone(),
+                    loss_policy: row.loss_policy,
+                },
+                lease_until_ms,
+                deadline_at_ms: row.deadline_at_ms,
+                attempt_timeout_ms: row.attempt_timeout_ms,
+                retries_used: row.retries_used,
+                inputs,
+            };
+            ClaimDecision::Admit(Box::new(admission), mutations)
+        }
+    })
+}
+
+/// `failure` of an invocation that failed because its absolute deadline passed.
+pub const FAILURE_DEADLINE: &str = "deadline";
+
+fn cap(lease_until_ms: i64, deadline_at_ms: Option<i64>) -> i64 {
+    deadline_at_ms.map_or(lease_until_ms, |deadline| lease_until_ms.min(deadline))
+}
+
+/// Invariant 1: only the current fence, with a live lease, renews or completes.
+fn live<'a>(
+    ctx: &'a CompletionContext,
+    pinned: &Deployment,
+    fence: &Fence,
+) -> Result<(&'a InvocationRow, &'a AttemptRow), Rejection> {
+    match (&ctx.invocation, &ctx.attempt) {
+        (Some(row), Some(attempt))
+            if &fence.deployment == pinned
+                && attempt.invocation == fence.invocation
+                && attempt.epoch == fence.epoch
+                && attempt.worker_incarnation == fence.worker_incarnation
+                && attempt.deployment_incarnation == pinned.incarnation
+                && attempt.state == AttemptState::Running
+                && row.state == InvocationState::Running
+                && row.epoch == fence.epoch
+                && attempt.lease_until_ms > ctx.now_ms =>
+        {
+            Ok((row, attempt))
+        }
+        _ => Err(Rejection::Stale),
+    }
+}
+
+pub fn decide_renew(
+    ctx: &CompletionContext,
+    pinned: &Deployment,
+    fence: &Fence,
+    lease_ms: u32,
+) -> Result<(i64, Vec<Mutation>), Rejection> {
+    let (row, attempt) = live(ctx, pinned, fence)?;
+    let extended = attempt.lease_until_ms.max(ctx.now_ms + i64::from(lease_ms));
+    let lease_until_ms = cap(extended, row.deadline_at_ms);
+    let renew = update_attempt(attempt, |set| set.lease_until_ms = lease_until_ms);
+    Ok((lease_until_ms, vec![renew]))
+}
+
+pub fn receipt(attempt: &AttemptRow, namespace: &str) -> Result<Receipt, StoreError> {
+    match (&attempt.commit, attempt.status, &attempt.outcome) {
+        (Some(commit), Some(status), Some(outcome)) => Ok(Receipt {
+            completion: Completion {
+                fence: attempt.fence(namespace),
+                commit: commit.clone(),
+                status,
+                outcome: outcome.clone(),
+            },
+        }),
+        _ => corrupt("ended attempt without a complete outcome"),
+    }
+}
+
+/// What an accepted completion makes of its invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    Succeeded,
+    /// A classified failure with retry budget left: eligible again at this time.
+    RetryWait {
+        not_before_ms: i64,
+    },
+    Failed,
+}
+
+/// The one function that decides the state after a completion.
+pub fn next_state(
+    status: &Status,
+    row: &InvocationRow,
+    attempt: &str,
+    now_ms: i64,
+) -> Result<Next, StoreError> {
+    let Status::Failed { class, .. } = status else {
+        return Ok(Next::Succeeded);
+    };
+    let Some(policy) = &row.retry else {
+        return Ok(Next::Failed);
+    };
+    let Ok(policy) = serde_json::from_str::<RetryPolicy>(policy) else {
+        return corrupt("stored retry policy does not parse");
+    };
+    let ordinal = u32::try_from(row.retries_used + 1).unwrap_or(u32::MAX);
+    Ok(
+        match policy.not_before_ms(now_ms, ordinal, class, attempt) {
+            // A retry that could only become eligible at or after the deadline never runs.
+            Some(at) if row.deadline_at_ms.is_none_or(|deadline| at < deadline) => {
+                Next::RetryWait { not_before_ms: at }
+            }
+            _ => Next::Failed,
+        },
+    )
+}
+
+/// Evaluate waiting dependants. `settled` overlays the state a task reaches
+/// in this same transaction over the loaded predecessor states.
+pub fn advance_dependents(
+    dependents: &[Dependent],
+    settled: Option<(&str, InvocationState)>,
+    now_ms: i64,
+) -> Vec<Mutation> {
+    let mut mutations = Vec::new();
+    for dependent in dependents {
+        let row = &dependent.invocation;
+        if row.state != InvocationState::Waiting {
+            continue;
+        }
+        let states = dependent
+            .predecessors
+            .iter()
+            .map(|(task, state)| match settled {
+                Some((settled, state)) if settled == task => state,
+                _ => *state,
+            });
+        match evaluate(row.trigger_rule, states) {
+            Readiness::Pending => {}
+            Readiness::Ready => mutations.push(update(row, |set| {
+                set.state = InvocationState::Ready;
+                set.not_before_ms = now_ms;
+            })),
+            Readiness::Skip => {
+                mutations.extend(settle(row, InvocationState::Skipped, None, now_ms))
+            }
+            Readiness::UpstreamFailed => {
+                mutations.extend(settle(row, InvocationState::UpstreamFailed, None, now_ms));
+            }
+        }
+    }
+    mutations
+}
+
+pub enum CompleteDecision {
+    /// The commit was already accepted with identical content. Nothing is written.
+    Replay(Receipt),
+    Accept(Receipt, Vec<Mutation>),
+}
+
+pub fn decide_complete(
+    ctx: &CompletionContext,
+    pinned: &Deployment,
+    envelope: &Envelope,
+) -> Result<CompleteDecision, crate::Error> {
+    let completion = envelope.completion();
+    if let Some(prior) = &ctx.prior {
+        let stored = receipt(prior, &pinned.namespace)?;
+        return if stored.completion == completion {
+            Ok(CompleteDecision::Replay(stored))
+        } else {
+            Err(Rejection::Conflict.into())
+        };
+    }
+    let (row, attempt) = live(ctx, pinned, &envelope.fence)?;
+    let Ok(declared) = serde_json::from_str::<Vec<SlotContract>>(&row.output_slots) else {
+        return Err(StoreError::Corrupt("stored output slots do not parse".into()).into());
+    };
+    if !envelope.satisfies(&declared) {
+        return Err(Rejection::Conflict.into());
+    }
+    let now_ms = ctx.now_ms;
+    let next = next_state(&envelope.status, row, &attempt.id, now_ms)?;
+    let class = envelope.failure_class().map(str::to_owned);
+    let mut mutations = vec![update_attempt(attempt, |set| {
+        set.state = match completion.status {
+            OutcomeStatus::Succeeded => AttemptState::Succeeded,
+            OutcomeStatus::Failed => AttemptState::Failed,
+        };
+        set.ended_at_ms = Some(now_ms);
+        set.commit = Some(completion.commit.clone());
+        set.status = Some(completion.status);
+        set.outcome = Some(completion.outcome.clone());
+        set.failure_class = class.clone();
+        set.report = envelope.report.clone();
+    })];
+    let accept = || {
+        Mutation::InsertAcceptance(AcceptanceRow {
+            commit: completion.commit.clone(),
+            invocation: row.id.clone(),
+            epoch: row.epoch,
+            attempt: attempt.id.clone(),
+            status: completion.status,
+            outcome: completion.outcome.clone(),
+            accepted_at_ms: now_ms,
+        })
+    };
+    let commit = Some(completion.commit.as_str());
+    let settled = match next {
+        Next::Succeeded => {
+            mutations.push(update(row, |set| set.state = InvocationState::Succeeded));
+            mutations.push(accept());
+            mutations.extend(envelope.outputs.iter().map(|output| {
+                Mutation::InsertOutput(OutputRow {
+                    commit: completion.commit.clone(),
+                    slot: output.slot.clone(),
+                    codec_contract: output.codec_contract.clone(),
+                    size: output.bytes.len() as i64,
+                    digest: output.digest(),
+                    bytes: output.bytes.clone(),
+                })
+            }));
+            mutations.push(event(
+                &row.id,
+                row.epoch,
+                EventKind::Succeeded,
+                commit,
+                now_ms,
+            ));
+            Some(InvocationState::Succeeded)
+        }
+        Next::RetryWait { not_before_ms } => {
+            mutations.push(update(row, |set| {
+                set.state = InvocationState::RetryWait;
+                set.retries_used += 1;
+                set.not_before_ms = not_before_ms;
+                set.failure = class.clone();
+            }));
+            mutations.push(event(
+                &row.id,
+                row.epoch,
+                EventKind::RetryScheduled,
+                commit,
+                now_ms,
+            ));
+            None
+        }
+        Next::Failed => {
+            mutations.push(update(row, |set| {
+                set.state = InvocationState::Failed;
+                set.failure = class.clone();
+            }));
+            mutations.push(accept());
+            mutations.push(event(&row.id, row.epoch, EventKind::Failed, commit, now_ms));
+            Some(InvocationState::Failed)
+        }
+    };
+    if let Some(state) = settled {
+        match &ctx.dependents {
+            Dependents::Loaded(dependents) => mutations.extend(advance_dependents(
+                dependents,
+                Some((row.id.task.as_str(), state)),
+                now_ms,
+            )),
+            Dependents::Deferred => mutations.push(propagate(&row.id)),
+        }
+    }
+    Ok(CompleteDecision::Accept(Receipt { completion }, mutations))
+}
+
+/// Lease expiry never proves that work stopped: the loss policy decides.
+pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), StoreError> {
+    let Some(row) = &ctx.invocation else {
+        return Ok((Recovery::NotExpired, Vec::new()));
+    };
+    match (row.state, &ctx.attempt) {
+        (InvocationState::Held, _) => Ok((Recovery::Held, Vec::new())),
+        (InvocationState::Running, Some(attempt)) if attempt.state == AttemptState::Running => {
+            if attempt.lease_until_ms > ctx.now_ms {
+                return Ok((Recovery::NotExpired, Vec::new()));
+            }
+            let cancelled = row.cancel_requested
+                || ctx
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.cancel_requested_at_ms.is_some());
+            let now_ms = ctx.now_ms;
+            Ok(if row.loss_policy == LossPolicy::RetrySafe && !cancelled {
+                let mutations = vec![
+                    update(row, |set| {
+                        set.state = InvocationState::Ready;
+                        set.not_before_ms = now_ms;
+                    }),
+                    update_attempt(attempt, |set| {
+                        set.state = AttemptState::Expired;
+                        set.ended_at_ms = Some(now_ms);
+                    }),
+                    event(&row.id, row.epoch, EventKind::Recovered, None, now_ms),
+                ];
+                (Recovery::Ready, mutations)
+            } else {
+                (Recovery::Held, hold(row, Some(attempt), cancelled, now_ms))
+            })
+        }
+        (InvocationState::Running, _) => corrupt("running invocation without a running attempt"),
+        _ => Ok((Recovery::NotExpired, Vec::new())),
+    }
+}
+
+fn hold(
+    row: &InvocationRow,
+    running: Option<&AttemptRow>,
+    cancel: bool,
+    now_ms: i64,
+) -> Vec<Mutation> {
+    let mut mutations = vec![update(row, |set| {
+        set.state = InvocationState::Held;
+        set.cancel_requested |= cancel;
+    })];
+    mutations.extend(running.map(|attempt| {
+        update_attempt(attempt, |set| {
+            set.state = AttemptState::Held;
+            set.ended_at_ms = Some(now_ms);
+        })
+    }));
+    mutations.push(event(&row.id, row.epoch, EventKind::Held, None, now_ms));
+    mutations
+}
+
+/// A cancellation intent for one invocation and its truthful result. It
+/// never relabels a dispatch as never started and never undoes an outcome.
+pub fn decide_cancel(
+    row: &InvocationRow,
+    attempt: Option<&AttemptRow>,
+    now_ms: i64,
+) -> Result<(Cancellation, Vec<Mutation>), StoreError> {
+    use InvocationState as S;
+    Ok(match row.state {
+        S::Succeeded => (Cancellation::AlreadyAccepted, Vec::new()),
+        S::Failed if row.epoch > 0 => (Cancellation::AlreadyAccepted, Vec::new()),
+        // Settled without ever being dispatched: there is nothing to cancel.
+        S::Cancelled | S::Skipped | S::UpstreamFailed | S::Failed => {
+            (Cancellation::CancelledBeforeDispatch, Vec::new())
+        }
+        S::Held if row.cancel_requested => (Cancellation::HeldForRecovery, Vec::new()),
+        S::Held => (
+            Cancellation::HeldForRecovery,
+            vec![update(row, |set| set.cancel_requested = true)],
+        ),
+        S::Waiting | S::Ready | S::Deferred if row.epoch == 0 => {
+            let mut mutations = settle(row, S::Cancelled, None, now_ms);
+            if let Some(Mutation::UpdateInvocation { set, .. }) = mutations.first_mut() {
+                set.cancel_requested = true;
+            }
+            (Cancellation::CancelledBeforeDispatch, mutations)
+        }
+        S::Running => match attempt {
+            Some(attempt) if attempt.state == AttemptState::Running => (
+                Cancellation::HeldForRecovery,
+                hold(row, Some(attempt), true, now_ms),
+            ),
+            _ => return corrupt("running invocation without a running attempt"),
+        },
+        // Dispatched before: a lost attempt may still be executing, and a
+        // failed one ran. Neither is "never started", so the intent holds
+        // the invocation and a scheduled retry is never armed.
+        S::Waiting | S::Ready | S::Deferred | S::RetryWait => {
+            (Cancellation::HeldForRecovery, hold(row, None, true, now_ms))
+        }
+    })
+}

@@ -1,0 +1,24 @@
+[package]
+name = "flow-engine"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# The backend conformance suite, for the test targets of store crates.
+conformance = []
+
+[dependencies]
+flow-model = { path = "../flow-model" }
+flow-store-api = { path = "../flow-store-api" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[[test]]
+name = "memory_conformance"
+required-features = ["conformance"]
+
+[lints]
+workspace = true

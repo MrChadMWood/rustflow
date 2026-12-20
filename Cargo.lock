@@ -337,6 +337,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow-engine"
+version = "0.0.0"
+dependencies = [
+ "flow-model",
+ "flow-store-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flow-frontends"
 version = "0.0.0"
 dependencies = [
@@ -383,12 +393,21 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "flow-core",
+ "flow-engine",
  "flow-model",
+ "flow-store-api",
  "parquet",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "flow-store-api"
+version = "0.0.0"
+dependencies = [
+ "flow-model",
 ]
 
 [[package]]

@@ -1,0 +1,1638 @@
+//! The backend conformance suite: the definition of parity.
+//!
+//! Every case drives the public engine commands against a fresh deployment
+//! and asserts only on what they return, so the same cases run unchanged on
+//! the memory, SQLite and PostgreSQL stores. A backend supplies nothing but
+//! [`Backend::connect`]; clock movement, commit faults and lost hints come
+//! from `flow_store_api::testkit`.
+//!
+//! The cases are seeded from the native claim, stale-completion, replay,
+//! retry-timing and cancellation protocol tests of the route-based stores
+//! (`flow-store/src/native_task/tests*`, `preview_retry/tests.rs`). Real
+//! races between connections are backend-specific and live with each backend.
+
+use crate::*;
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{
+    Cancellation as C, LossPolicy, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, Recovery,
+    RunCancellationOutcome,
+};
+use flow_store_api::testkit::{CommitFault, Controlled, Controls};
+
+pub trait Backend {
+    type Store: Store;
+
+    /// Another handle on this case's deployment, like a new connection or a
+    /// restarted process. The deployment's namespace is `"deployment"`.
+    fn connect(&mut self) -> Self::Store;
+}
+
+pub struct Harness<B: Backend> {
+    backend: B,
+    pub controls: Controls,
+}
+
+type E<B> = Engine<Controlled<<B as Backend>::Store>>;
+
+impl<B: Backend> Harness<B> {
+    pub fn new(backend: B) -> Self {
+        Self {
+            backend,
+            controls: Controls::default(),
+        }
+    }
+
+    pub fn engine(&mut self) -> E<B> {
+        self.engine_with(Limits::default())
+    }
+
+    pub fn engine_with(&mut self, limits: Limits) -> E<B> {
+        let store = Controlled {
+            inner: self.backend.connect(),
+            controls: self.controls.clone(),
+        };
+        Engine::open_with(store, limits).expect("open a v2 deployment")
+    }
+}
+
+pub type Case<B> = (&'static str, fn(&mut Harness<B>));
+
+pub fn cases<B: Backend>() -> Vec<Case<B>> {
+    vec![
+        (
+            "submit_is_idempotent_by_run_key_and_content",
+            submit_is_idempotent,
+        ),
+        (
+            "paged_submission_is_claimable_only_once_sealed",
+            paged_submission,
+        ),
+        (
+            "predecessor_success_is_pinned_as_input_evidence",
+            pinned_inputs,
+        ),
+        (
+            "completion_is_atomic_and_replays_its_exact_receipt",
+            atomic_replay,
+        ),
+        (
+            "lost_acknowledgement_is_resolved_by_lookup",
+            lost_acknowledgement,
+        ),
+        ("one_claim_wins_and_the_loser_refreshes", one_claim_wins),
+        (
+            "expired_claims_follow_the_loss_policy_and_fence_old_fences",
+            expiry,
+        ),
+        (
+            "cancellation_never_relabels_a_dispatch_as_never_started",
+            cancel_states,
+        ),
+        (
+            "cancellation_and_completion_have_one_winner_per_task",
+            cancel_race,
+        ),
+        (
+            "run_cancellation_reports_each_task_truthfully",
+            run_cancellation,
+        ),
+        ("handles_pin_their_deployment_incarnation", incarnations),
+        ("retry_schedule_and_budget_survive_restart", retry_timing),
+        ("deadlines_bound_claims_leases_and_retries", deadlines),
+        ("trigger_rules_decide_from_durable_outcomes", trigger_rules),
+        (
+            "lost_readiness_update_is_rebuilt_by_reconcile",
+            reconcile_repairs,
+        ),
+        (
+            "wide_fanout_is_deferred_to_bounded_propagation",
+            wide_fanout,
+        ),
+        ("run_budget_and_queues_select_work", budget_and_queues),
+        ("inline_outputs_follow_the_pinned_contract", output_contract),
+    ]
+}
+
+/// Run every case, each on its own fresh deployment.
+pub fn run_all<B: Backend>(mut fresh: impl FnMut(&'static str) -> B) {
+    for (name, case) in cases::<B>() {
+        let mut harness = Harness::new(fresh(name));
+        case(&mut harness);
+    }
+}
+
+const LEASE: u32 = 60_000;
+/// Base retry delay of the timing cases, and the margin they keep from every
+/// time boundary. Real backends run on a real clock that the suite can only
+/// push forward, so no case depends on less than `SLACK` of elapsed time.
+const DELAY: i64 = 100_000;
+const SLACK: i64 = 50_000;
+
+fn codec() -> String {
+    blob_digest(b"codec")
+}
+
+fn task(name: &str) -> TaskSpec {
+    TaskSpec {
+        task: name.into(),
+        definition: blob_digest(name.as_bytes()),
+        inputs: blob_digest(b"pinned-input"),
+        outputs: vec![SlotContract {
+            slot: "return".into(),
+            codec_contract: codec(),
+            required: true,
+        }],
+        loss_policy: LossPolicy::Hold,
+        queue: plan::DEFAULT_QUEUE.into(),
+        trigger_rule: TriggerRule::AllSuccess,
+        retry: None,
+        deadline_at_ms: None,
+        attempt_timeout_ms: None,
+        after: Vec::new(),
+    }
+}
+
+fn after(name: &str, rule: TriggerRule, predecessors: &[&str]) -> TaskSpec {
+    let mut spec = task(name);
+    spec.trigger_rule = rule;
+    spec.after = predecessors.iter().map(|p| EdgeSpec::control(p)).collect();
+    spec.after.sort_by(|a, b| a.predecessor.cmp(&b.predecessor));
+    spec
+}
+
+fn plan_of(mut tasks: Vec<TaskSpec>) -> PlanSpec {
+    tasks.sort_by(|a, b| a.task.cmp(&b.task));
+    PlanSpec { tasks }
+}
+
+fn request(run: &str) -> RunRequest {
+    RunRequest {
+        run: Some(run.into()),
+        parameters: blob_digest(b"parameters"),
+        deadline_at_ms: None,
+        max_running: None,
+    }
+}
+
+fn id(run: &Submitted, task: &str) -> InvocationId {
+    InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: task.into(),
+    }
+}
+
+fn succeed(admission: &Admission, commit: &str) -> Envelope {
+    Envelope {
+        fence: admission.fence.clone(),
+        commit: commit.into(),
+        status: Status::Succeeded,
+        outputs: vec![Output {
+            slot: "return".into(),
+            codec_contract: codec(),
+            bytes: b"null".to_vec(),
+        }],
+        report: Vec::new(),
+    }
+}
+
+fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
+    Envelope {
+        fence: admission.fence.clone(),
+        commit: commit.into(),
+        status: Status::Failed {
+            class: class.into(),
+            body_started: BodyStarted::Yes,
+        },
+        outputs: Vec::new(),
+        report: Vec::new(),
+    }
+}
+
+fn claim<S: Store>(engine: &mut Engine<S>, worker: &str, id: &InvocationId) -> Option<Admission> {
+    engine.claim(worker, &Selector::only(id), LEASE).unwrap()
+}
+
+fn admit<S: Store>(engine: &mut Engine<S>, worker: &str, id: &InvocationId) -> Admission {
+    claim(engine, worker, id).unwrap_or_else(|| panic!("{} must be admitted", id.task))
+}
+
+fn row<S: Store>(engine: &mut Engine<S>, id: &InvocationId) -> InvocationRow {
+    engine.explain(id, "observer").unwrap().unwrap().invocation
+}
+
+fn state<S: Store>(engine: &mut Engine<S>, id: &InvocationId) -> InvocationState {
+    row(engine, id).state
+}
+
+fn verdict<S: Store>(engine: &mut Engine<S>, id: &InvocationId, worker: &str) -> Verdict {
+    engine
+        .explain(id, worker)
+        .unwrap()
+        .unwrap()
+        .verdict()
+        .clone()
+}
+
+fn drain<S: Store>(engine: &mut Engine<S>) {
+    while engine.propagate(16).unwrap() {}
+}
+
+fn rejected<T: std::fmt::Debug>(result: Result<T>, reason: Rejection) {
+    match result {
+        Err(Error::Rejected(actual)) if actual == reason => {}
+        other => panic!("expected {reason:?}, got {other:?}"),
+    }
+}
+
+fn submit_is_idempotent<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let plan = plan_of(vec![task("a"), task("b")]);
+    let first = e.submit(&plan, &request("one-run")).unwrap();
+    assert_eq!(first.revision, plan.revision());
+    assert!(!first.replayed);
+    let again = e.submit(&plan, &request("one-run")).unwrap();
+    assert_eq!((again.run.as_str(), again.replayed), ("one-run", true));
+
+    let mut changed = plan.clone();
+    changed.tasks[0].inputs = blob_digest(b"different");
+    rejected(e.submit(&changed, &request("one-run")), Rejection::Conflict);
+    let mut other_parameters = request("one-run");
+    other_parameters.parameters = blob_digest(b"other");
+    rejected(e.submit(&plan, &other_parameters), Rejection::Conflict);
+
+    // Without a key every admission is a new run; many runs share a deployment.
+    let mut unkeyed = request("unused");
+    unkeyed.run = None;
+    let generated = e.submit(&plan, &unkeyed).unwrap();
+    let second = e.submit(&plan, &unkeyed).unwrap();
+    assert_ne!(generated.run, second.run);
+    assert!(!generated.replayed && !second.replayed);
+    assert_eq!(generated.revision, first.revision);
+
+    for (refused, code) in [
+        (
+            plan_of(vec![
+                after("a", TriggerRule::AllSuccess, &["b"]),
+                after("b", TriggerRule::AllSuccess, &["a"]),
+            ]),
+            "DEPENDENCY_CYCLE",
+        ),
+        (
+            plan_of(vec![after("a", TriggerRule::AllSuccess, &["missing"])]),
+            "UNKNOWN_PREDECESSOR",
+        ),
+        (
+            PlanSpec {
+                tasks: vec![task("b"), task("a")],
+            },
+            "TASK_ORDER",
+        ),
+        (PlanSpec { tasks: vec![] }, "EMPTY_PLAN"),
+    ] {
+        match e.submit(&refused, &request("refused")) {
+            Err(Error::Invalid(found)) => assert_eq!(found[0].code, code),
+            other => panic!("expected {code}, got {other:?}"),
+        }
+    }
+    assert!(
+        e.explain(&id(&first, "missing"), "observer")
+            .unwrap()
+            .is_none()
+    );
+
+    let old_worker = e.register_worker("same-name", "host").unwrap();
+    let new_worker = e.register_worker("same-name", "host").unwrap();
+    assert_ne!(old_worker, new_worker);
+    let a = id(&first, "a");
+    rejected(
+        e.claim("unregistered", &Selector::only(&a), 10),
+        Rejection::Stale,
+    );
+    assert_eq!(
+        verdict(&mut e, &a, "unregistered"),
+        Verdict::Refuse(Refusal::WorkerNotRegistered)
+    );
+    let admitted = admit(&mut e, &new_worker, &a);
+    assert_eq!(admitted.invocation.id, a);
+    assert_eq!(admitted.invocation.definition, plan.tasks[0].definition);
+    assert_eq!(admitted.invocation.inputs, plan.tasks[0].inputs);
+    assert_eq!(
+        admitted.invocation.output_contract,
+        plan::output_contract(&plan.tasks[0].outputs).1
+    );
+    assert_eq!(admitted.fence.worker_incarnation, new_worker);
+    assert_eq!(admitted.fence.deployment, *e.deployment());
+    assert_eq!(admitted.fence.epoch, 1);
+    // The same task of another run is unaffected.
+    assert_eq!(state(&mut e, &id(&generated, "a")), InvocationState::Ready);
+}
+
+fn paged_submission<B: Backend>(h: &mut Harness<B>) {
+    let limits = Limits {
+        submit_page: 2,
+        ..Limits::default()
+    };
+    let mut e = h.engine_with(limits.clone());
+    let worker = e.register_worker("worker", "host").unwrap();
+    let plan = plan_of(vec![
+        task("a"),
+        task("b"),
+        task("c"),
+        task("d"),
+        after("e", TriggerRule::AllSuccess, &["a"]),
+    ]);
+    // The first page commits, then the submitter loses contact.
+    h.controls
+        .fail_next_commit(CommitFault::AcknowledgementLost);
+    assert!(matches!(
+        e.submit(&plan, &request("paged")),
+        Err(Error::CommitUnknown)
+    ));
+    let partial = Submitted {
+        run: "paged".into(),
+        revision: plan.revision(),
+        replayed: false,
+    };
+    let a = id(&partial, "a");
+    assert_eq!(
+        verdict(&mut e, &a, &worker),
+        Verdict::Wait(Wait::RunNotSealed)
+    );
+    assert!(claim(&mut e, &worker, &a).is_none());
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(e.explain(&id(&partial, "c"), &worker).unwrap().is_none());
+
+    let mut changed = plan.clone();
+    changed.tasks[4].inputs = blob_digest(b"different");
+    rejected(e.submit(&changed, &request("paged")), Rejection::Conflict);
+    // Another handle continues the interrupted submission to its seal.
+    let mut resumed = h.engine_with(limits);
+    let done = resumed.submit(&plan, &request("paged")).unwrap();
+    assert!(!done.replayed);
+    assert!(resumed.submit(&plan, &request("paged")).unwrap().replayed);
+    for name in ["a", "b", "c", "d"] {
+        assert_eq!(state(&mut e, &id(&done, name)), InvocationState::Ready);
+    }
+    assert_eq!(state(&mut e, &id(&done, "e")), InvocationState::Waiting);
+    let admitted = admit(&mut e, &worker, &a);
+    e.complete(&succeed(&admitted, "a")).unwrap();
+    assert_eq!(state(&mut e, &id(&done, "e")), InvocationState::Ready);
+}
+
+fn pinned_inputs<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut child = task("child");
+    child.after = vec![EdgeSpec {
+        predecessor: "parent".into(),
+        kind: EdgeKind::Data,
+        slot: Some("return".into()),
+        parameter: Some("x".into()),
+        optional: false,
+    }];
+    let plan = plan_of(vec![task("parent"), child]);
+    let run = e.submit(&plan, &request("one-run")).unwrap();
+    let other = e.submit(&plan, &request("other-run")).unwrap();
+    let worker = e.register_worker("producer", "host").unwrap();
+    // The same task succeeding in another run does not satisfy this one.
+    let different = admit(&mut e, &worker, &id(&other, "parent"));
+    e.complete(&succeed(&different, "other")).unwrap();
+    let mut observer = h.engine();
+    let reader = observer.register_worker("consumer", "host").unwrap();
+    let child = id(&run, "child");
+    assert!(claim(&mut observer, &reader, &child).is_none());
+    assert_eq!(
+        verdict(&mut observer, &child, &reader),
+        Verdict::Wait(Wait::State(InvocationState::Waiting))
+    );
+    let first = observer
+        .claim(&reader, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first.invocation.id,
+        id(&run, "parent"),
+        "claim order is eligibility order"
+    );
+    let exact = succeed(&first, "right");
+    let receipt = observer.complete(&exact).unwrap();
+    drop(e);
+    drop(observer);
+
+    let mut observer = h.engine();
+    let admitted = admit(&mut observer, &reader, &child);
+    assert_eq!(admitted.fence.epoch, 1);
+    assert_eq!(admitted.inputs.len(), 1);
+    assert_eq!(admitted.inputs[0].state, InvocationState::Succeeded);
+    assert_eq!(admitted.inputs[0].edge.parameter.as_deref(), Some("x"));
+    assert_eq!(
+        admitted.inputs[0].evidence,
+        Some(PredecessorEvidence {
+            task: "parent".into(),
+            commit: "right".into(),
+            outcome: receipt.completion.outcome,
+        })
+    );
+    let outputs = observer.outputs("right").unwrap();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(
+        (outputs[0].slot.as_str(), outputs[0].bytes.as_slice()),
+        ("return", &b"null"[..])
+    );
+    assert_eq!(outputs[0].digest, blob_digest(b"null"));
+}
+
+fn atomic_replay<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let run = e
+        .submit(&plan_of(vec![task("a")]), &request("one-run"))
+        .unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let admitted = admit(&mut e, &worker, &id(&run, "a"));
+    let envelope = succeed(&admitted, "commit-a");
+    // The whole completion transaction is lost: nothing of it may remain.
+    h.controls.fail_next_commit(CommitFault::CommitLost);
+    assert!(matches!(e.complete(&envelope), Err(Error::CommitUnknown)));
+    assert_eq!(e.lookup("commit-a").unwrap(), None);
+    assert!(e.events(10).unwrap().is_empty());
+    assert!(e.outputs("commit-a").unwrap().is_empty());
+    assert_eq!(state(&mut e, &id(&run, "a")), InvocationState::Running);
+    e.renew(&envelope.fence, LEASE).unwrap();
+    let receipt = e.complete(&envelope).unwrap();
+    assert_eq!(receipt.completion, envelope.completion());
+    drop(e);
+
+    let mut reader = h.engine();
+    assert_eq!(reader.lookup("commit-a").unwrap(), Some(receipt.clone()));
+    let events = reader.events(10).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].kind, events[0].commit.as_deref()),
+        (EventKind::Succeeded, Some("commit-a"))
+    );
+    assert_eq!(reader.complete(&envelope).unwrap(), receipt);
+    assert_eq!(
+        reader.events(10).unwrap(),
+        events,
+        "a replay records nothing"
+    );
+    // Same commit id, different content: a conflict, never a second outcome.
+    let mut changed = envelope.clone();
+    changed.outputs[0].bytes = b"false".to_vec();
+    rejected(reader.complete(&changed), Rejection::Conflict);
+    let mut failed = fail(&admitted, "commit-a", "error");
+    rejected(reader.complete(&failed), Rejection::Conflict);
+    // A different commit id under the consumed fence is stale.
+    changed.commit = "new-commit".into();
+    rejected(reader.complete(&changed), Rejection::Stale);
+    failed.commit = "other-commit".into();
+    rejected(reader.complete(&failed), Rejection::Stale);
+    rejected(reader.renew(&envelope.fence, LEASE), Rejection::Stale);
+    assert_eq!(reader.lookup("commit-a").unwrap(), Some(receipt));
+    assert_eq!(reader.lookup("new-commit").unwrap(), None);
+    assert_eq!(reader.outputs("commit-a").unwrap()[0].bytes, b"null");
+}
+
+fn lost_acknowledgement<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let run = e
+        .submit(
+            &plan_of(vec![task("a"), after("b", TriggerRule::AllSuccess, &["a"])]),
+            &request("one-run"),
+        )
+        .unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let a = id(&run, "a");
+    let admitted = admit(&mut e, &worker, &a);
+    let envelope = succeed(&admitted, "commit-a");
+    h.controls
+        .fail_next_commit(CommitFault::AcknowledgementLost);
+    assert!(matches!(e.complete(&envelope), Err(Error::CommitUnknown)));
+    // The worker resolves by identity instead of inferring failure.
+    let receipt = e
+        .lookup("commit-a")
+        .unwrap()
+        .expect("the commit took effect");
+    assert_eq!(receipt.completion, envelope.completion());
+    assert_eq!(e.complete(&envelope).unwrap(), receipt);
+    // No new attempt is inferred from the missing acknowledgement.
+    assert!(claim(&mut e, &worker, &a).is_none());
+    let after_loss = row(&mut e, &a);
+    assert_eq!(
+        (after_loss.state, after_loss.epoch),
+        (InvocationState::Succeeded, 1)
+    );
+    assert!(e.expired(10).unwrap().is_empty());
+    assert_eq!(e.recover_expired(&a).unwrap(), Recovery::NotExpired);
+    assert_eq!(e.events(10).unwrap().len(), 1);
+    // The successor was advanced by that same transaction.
+    assert_eq!(state(&mut e, &id(&run, "b")), InvocationState::Ready);
+
+    // A failure that schedules a retry is acknowledged the same way.
+    let mut retried = task("r");
+    retried.retry = Some(RetryPolicy::fixed(1, 1_000));
+    let run = e
+        .submit(&plan_of(vec![retried]), &request("retry-run"))
+        .unwrap();
+    let r = id(&run, "r");
+    let admitted = admit(&mut e, &worker, &r);
+    let failure = fail(&admitted, "commit-r1", "error");
+    h.controls
+        .fail_next_commit(CommitFault::AcknowledgementLost);
+    assert!(matches!(e.complete(&failure), Err(Error::CommitUnknown)));
+    let receipt = e.lookup("commit-r1").unwrap().unwrap();
+    assert_eq!(receipt.completion.status, OutcomeStatus::Failed);
+    assert_eq!(e.complete(&failure).unwrap(), receipt);
+    let waiting = row(&mut e, &r);
+    assert_eq!(
+        (waiting.state, waiting.retries_used),
+        (InvocationState::RetryWait, 1)
+    );
+}
+
+fn one_claim_wins<B: Backend>(h: &mut Harness<B>) {
+    let mut setup = h.engine();
+    let run = setup
+        .submit(
+            &plan_of(vec![task("contended"), task("independent")]),
+            &request("one-run"),
+        )
+        .unwrap();
+    drop(setup);
+    let (mut first, mut second) = (h.engine(), h.engine());
+    let first_worker = first.register_worker("first", "host").unwrap();
+    let second_worker = second.register_worker("second", "host").unwrap();
+    assert_ne!(first_worker, second_worker);
+    let contended = id(&run, "contended");
+    // Both workers conclude from their own reads that the task is claimable.
+    assert_eq!(
+        verdict(&mut first, &contended, &first_worker),
+        Verdict::Admit
+    );
+    assert_eq!(
+        verdict(&mut second, &contended, &second_worker),
+        Verdict::Admit
+    );
+    let won = admit(&mut first, &first_worker, &contended);
+    assert_eq!(
+        (won.fence.epoch, won.fence.worker_incarnation.as_str()),
+        (1, first_worker.as_str())
+    );
+    assert!(claim(&mut second, &second_worker, &contended).is_none());
+    assert_eq!(
+        verdict(&mut second, &contended, &second_worker),
+        Verdict::Wait(Wait::State(InvocationState::Running))
+    );
+    // The loser refreshes and continues with other work.
+    let other = second
+        .claim(&second_worker, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.invocation.id, id(&run, "independent"));
+    assert!(
+        second
+            .claim(&second_worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    second.complete(&succeed(&other, "independent")).unwrap();
+    // A fence is not transferable to the other worker.
+    let mut forged = succeed(&won, "forged");
+    forged.fence.worker_incarnation = second_worker.clone();
+    rejected(second.complete(&forged), Rejection::Stale);
+    let accepted = succeed(&won, "contended");
+    assert_eq!(
+        first.complete(&accepted).unwrap().completion,
+        accepted.completion()
+    );
+    assert_eq!(
+        second.lookup("contended").unwrap().unwrap().completion,
+        accepted.completion()
+    );
+    assert_eq!(row(&mut second, &contended).epoch, 1);
+}
+
+fn expiry<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut retry = task("retry");
+    retry.loss_policy = LossPolicy::RetrySafe;
+    let run = e
+        .submit(
+            &plan_of(vec![retry, task("held"), task("other")]),
+            &request("one-run"),
+        )
+        .unwrap();
+    let (retry, held, other) = (id(&run, "retry"), id(&run, "held"), id(&run, "other"));
+    let worker = e.register_worker("lost", "host").unwrap();
+    let old = admit(&mut e, &worker, &retry);
+    e.claim(&worker, &Selector::only(&held), 30_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(e.recover_expired(&retry).unwrap(), Recovery::NotExpired);
+    assert!(e.expired(10).unwrap().is_empty());
+    // Time passes; nothing about the worker is known or assumed.
+    h.controls.advance(i64::from(LEASE) + 1);
+    let stale = succeed(&old, "old");
+    rejected(e.complete(&stale), Rejection::Stale);
+    rejected(e.renew(&old.fence, LEASE), Rejection::Stale);
+    drop(e);
+
+    let mut second = h.engine();
+    assert_eq!(second.expired(1).unwrap(), std::slice::from_ref(&held));
+    assert_eq!(second.recover_expired(&held).unwrap(), Recovery::Held);
+    assert_eq!(second.expired(1).unwrap(), std::slice::from_ref(&retry));
+    assert_eq!(second.recover_expired(&retry).unwrap(), Recovery::Ready);
+    assert!(second.expired(1).unwrap().is_empty());
+    let worker = second.register_worker("replacement", "host").unwrap();
+    assert_eq!(second.recover_expired(&held).unwrap(), Recovery::Held);
+    assert!(claim(&mut second, &worker, &held).is_none());
+    assert_eq!(state(&mut second, &held), InvocationState::Held);
+    let replacement = admit(&mut second, &worker, &retry);
+    assert_eq!(replacement.fence.epoch, old.fence.epoch + 1);
+    assert_ne!(replacement.fence.attempt, old.fence.attempt);
+    rejected(second.renew(&stale.fence, LEASE), Rejection::Stale);
+    rejected(second.complete(&stale), Rejection::Stale);
+    // Held work does not block unrelated work.
+    let other = admit(&mut second, &worker, &other);
+    second.complete(&succeed(&other, "other")).unwrap();
+    let accepted = succeed(&replacement, "replacement");
+    second.complete(&accepted).unwrap();
+    rejected(second.complete(&stale), Rejection::Stale);
+    assert_eq!(
+        second.lookup("replacement").unwrap().unwrap().completion,
+        accepted.completion()
+    );
+    assert_eq!(second.lookup("old").unwrap(), None);
+    let kinds: Vec<_> = second
+        .events(10)
+        .unwrap()
+        .into_iter()
+        .map(|event| (event.task, event.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("held".to_owned(), EventKind::Held),
+            ("retry".to_owned(), EventKind::Recovered),
+            ("other".to_owned(), EventKind::Succeeded),
+            ("retry".to_owned(), EventKind::Succeeded),
+        ]
+    );
+}
+
+fn cancel_states<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut active = task("active");
+    active.loss_policy = LossPolicy::RetrySafe;
+    let mut retry = task("retry");
+    retry.loss_policy = LossPolicy::RetrySafe;
+    let plan = plan_of(vec![
+        task("queued"),
+        active,
+        retry,
+        task("accepted"),
+        after("dependent", TriggerRule::AllSuccess, &["queued"]),
+    ]);
+    let run = e.submit(&plan, &request("one-run")).unwrap();
+    let task_id = |name: &str| id(&run, name);
+    assert_eq!(e.cancel(&task_id("missing")).unwrap(), C::NotFound);
+    assert_eq!(
+        e.cancel(&task_id("queued")).unwrap(),
+        C::CancelledBeforeDispatch
+    );
+    assert!(e.submit(&plan, &request("one-run")).unwrap().replayed);
+    let worker = e.register_worker("worker", "host").unwrap();
+    assert!(claim(&mut e, &worker, &task_id("queued")).is_none());
+
+    // Lost under RetrySafe and ready again: still a prior dispatch.
+    admit(&mut e, &worker, &task_id("retry"));
+    h.controls.advance(i64::from(LEASE) + 1);
+    assert_eq!(
+        e.recover_expired(&task_id("retry")).unwrap(),
+        Recovery::Ready
+    );
+    assert_eq!(e.cancel(&task_id("retry")).unwrap(), C::HeldForRecovery);
+    assert_eq!(
+        e.recover_expired(&task_id("retry")).unwrap(),
+        Recovery::Held
+    );
+    assert!(claim(&mut e, &worker, &task_id("retry")).is_none());
+
+    let active_attempt = admit(&mut e, &worker, &task_id("active"));
+    assert_eq!(e.cancel(&task_id("active")).unwrap(), C::HeldForRecovery);
+    rejected(
+        e.complete(&succeed(&active_attempt, "too-late")),
+        Rejection::Stale,
+    );
+    rejected(e.renew(&active_attempt.fence, LEASE), Rejection::Stale);
+
+    let accepted = admit(&mut e, &worker, &task_id("accepted"));
+    let failure = fail(&accepted, "accepted-failure", "error");
+    let receipt = e.complete(&failure).unwrap();
+    assert_eq!(e.cancel(&task_id("accepted")).unwrap(), C::AlreadyAccepted);
+    assert_eq!(e.complete(&failure).unwrap(), receipt);
+    drop(e);
+
+    let mut reopened = h.engine();
+    assert_eq!(
+        reopened.cancel(&task_id("queued")).unwrap(),
+        C::CancelledBeforeDispatch
+    );
+    assert_eq!(
+        reopened.cancel(&task_id("active")).unwrap(),
+        C::HeldForRecovery
+    );
+    assert_eq!(
+        reopened.cancel(&task_id("retry")).unwrap(),
+        C::HeldForRecovery
+    );
+    assert!(
+        reopened
+            .claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    // The dependant of the cancelled task is settled without running.
+    drain(&mut reopened);
+    assert_eq!(
+        state(&mut reopened, &task_id("dependent")),
+        InvocationState::UpstreamFailed
+    );
+    assert!(claim(&mut reopened, &worker, &task_id("dependent")).is_none());
+    assert_eq!(
+        reopened.cancel(&task_id("dependent")).unwrap(),
+        C::CancelledBeforeDispatch
+    );
+    assert_eq!(reopened.lookup("accepted-failure").unwrap(), Some(receipt));
+    assert_eq!(reopened.lookup("too-late").unwrap(), None);
+}
+
+fn cancel_race<B: Backend>(h: &mut Harness<B>) {
+    let mut owner = h.engine();
+    let run = owner
+        .submit(
+            &plan_of(vec![
+                task("cancel-first"),
+                task("complete-first"),
+                task("unrelated"),
+            ]),
+            &request("one-run"),
+        )
+        .unwrap();
+    let worker = owner.register_worker("worker", "host").unwrap();
+    let mut control = h.engine();
+
+    // The intent commits first: the completion loses and nothing is accepted.
+    let racing = id(&run, "cancel-first");
+    let envelope = succeed(&admit(&mut owner, &worker, &racing), "cancel-first");
+    assert_eq!(control.cancel(&racing).unwrap(), C::HeldForRecovery);
+    rejected(owner.complete(&envelope), Rejection::Stale);
+    assert_eq!(control.lookup("cancel-first").unwrap(), None);
+    assert_eq!(control.recover_expired(&racing).unwrap(), Recovery::Held);
+    rejected(owner.renew(&envelope.fence, LEASE), Rejection::Stale);
+    assert_eq!(control.cancel(&racing).unwrap(), C::HeldForRecovery);
+    assert!(claim(&mut owner, &worker, &racing).is_none());
+
+    // The completion commits first: it stands and the intent reports so.
+    let racing = id(&run, "complete-first");
+    let envelope = succeed(&admit(&mut owner, &worker, &racing), "complete-first");
+    let receipt = owner.complete(&envelope).unwrap();
+    assert_eq!(control.cancel(&racing).unwrap(), C::AlreadyAccepted);
+    assert_eq!(
+        control.lookup("complete-first").unwrap(),
+        Some(receipt.clone())
+    );
+    assert_eq!(control.complete(&envelope).unwrap(), receipt);
+    assert_eq!(control.cancel(&racing).unwrap(), C::AlreadyAccepted);
+    assert!(claim(&mut owner, &worker, &racing).is_none());
+
+    assert!(claim(&mut control, &worker, &id(&run, "unrelated")).is_some());
+    let accepted: Vec<_> = control
+        .events(10)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == EventKind::Succeeded)
+        .map(|event| event.task)
+        .collect();
+    assert_eq!(accepted, ["complete-first"]);
+}
+
+fn run_cancellation<B: Backend>(h: &mut Harness<B>) {
+    let limits = Limits {
+        cancel_page: 2,
+        ..Limits::default()
+    };
+    let mut e = h.engine_with(limits);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let mut retrying = task("retrying");
+    retrying.retry = Some(RetryPolicy::fixed(1, 1_000));
+    let plan = plan_of(vec![
+        task("done"),
+        task("running"),
+        task("queued"),
+        retrying,
+        after("waiting", TriggerRule::AllSuccess, &["queued"]),
+    ]);
+    let mixed = e.submit(&plan, &request("mixed")).unwrap();
+    let done = admit(&mut e, &worker, &id(&mixed, "done"));
+    e.complete(&succeed(&done, "done")).unwrap();
+    let running = admit(&mut e, &worker, &id(&mixed, "running"));
+    let failed = admit(&mut e, &worker, &id(&mixed, "retrying"));
+    e.complete(&fail(&failed, "retrying-1", "error")).unwrap();
+
+    let cancelled = e.cancel_run("mixed").unwrap();
+    let expected = [
+        ("done", C::AlreadyAccepted),
+        ("queued", C::CancelledBeforeDispatch),
+        ("retrying", C::HeldForRecovery),
+        ("running", C::HeldForRecovery),
+        ("waiting", C::CancelledBeforeDispatch),
+    ];
+    let expected: std::collections::BTreeMap<String, C> = expected
+        .into_iter()
+        .map(|(task, outcome)| (task.to_owned(), outcome))
+        .collect();
+    assert_eq!(cancelled.tasks, expected);
+    // A dispatched task without an outcome keeps the run from "cancelled".
+    assert_eq!(cancelled.outcome(), RunCancellationOutcome::Unresolved);
+    assert_eq!(e.cancel_run("mixed").unwrap().tasks, expected);
+    rejected(e.complete(&succeed(&running, "late")), Rejection::Stale);
+    // The scheduled retry is never armed.
+    h.controls.advance(5_000);
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        state(&mut e, &id(&mixed, "retrying")),
+        InvocationState::Held
+    );
+    assert_eq!(
+        e.lookup("retrying-1").unwrap().unwrap().completion.status,
+        OutcomeStatus::Failed
+    );
+    rejected(e.submit(&plan, &request("mixed")), Rejection::Conflict);
+
+    let simple = plan_of(vec![
+        task("a"),
+        after("b", TriggerRule::AllSuccess, &["a"]),
+        task("c"),
+    ]);
+    let untouched = e.submit(&simple, &request("untouched")).unwrap();
+    assert_eq!(
+        e.cancel_run("untouched").unwrap().outcome(),
+        RunCancellationOutcome::Cancelled
+    );
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        state(&mut e, &id(&untouched, "b")),
+        InvocationState::Cancelled
+    );
+
+    let partial = e.submit(&simple, &request("partial")).unwrap();
+    let a = admit(&mut e, &worker, &id(&partial, "a"));
+    e.complete(&succeed(&a, "partial-a")).unwrap();
+    assert_eq!(
+        e.cancel_run("partial").unwrap().outcome(),
+        RunCancellationOutcome::PartiallyCompleted
+    );
+    assert!(claim(&mut e, &worker, &id(&partial, "b")).is_none());
+
+    let finished = e
+        .submit(&plan_of(vec![task("a")]), &request("finished"))
+        .unwrap();
+    let a = admit(&mut e, &worker, &id(&finished, "a"));
+    e.complete(&succeed(&a, "finished-a")).unwrap();
+    assert_eq!(
+        e.cancel_run("finished").unwrap().outcome(),
+        RunCancellationOutcome::AlreadyCompleted
+    );
+
+    // An intent for a run that does not exist cancels nothing.
+    let absent = e.cancel_run("absent").unwrap();
+    assert!(absent.tasks.is_empty());
+    assert_eq!(absent.outcome(), RunCancellationOutcome::Unresolved);
+}
+
+fn incarnations<B: Backend>(h: &mut Harness<B>) {
+    let mut original = h.engine();
+    let plan = plan_of(vec![task("a"), task("b"), task("c")]);
+    let run = original.submit(&plan, &request("one-run")).unwrap();
+    let worker = original.register_worker("worker", "host").unwrap();
+    let a = admit(&mut original, &worker, &id(&run, "a"));
+    let receipt = original.complete(&succeed(&a, "commit-a")).unwrap();
+    let in_flight = admit(&mut original, &worker, &id(&run, "b"));
+    let mut other = h.engine();
+    original.deactivate().unwrap();
+    rejected(other.register_worker("next", "host"), Rejection::Inactive);
+    rejected(
+        other.claim(&worker, &Selector::default(), LEASE),
+        Rejection::Inactive,
+    );
+    rejected(
+        other.complete(&succeed(&in_flight, "commit-b")),
+        Rejection::Inactive,
+    );
+    // Reads keep working on an inactive deployment.
+    assert_eq!(other.lookup("commit-a").unwrap(), Some(receipt.clone()));
+    assert_eq!(state(&mut other, &id(&run, "c")), InvocationState::Ready);
+
+    original.activate().unwrap();
+    rejected(
+        other.submit(&plan, &request("one-run")),
+        Rejection::Inactive,
+    );
+    rejected(other.cancel(&id(&run, "c")), Rejection::Inactive);
+    let mut fresh = h.engine();
+    assert_ne!(fresh.deployment(), other.deployment());
+    assert_eq!(fresh.deployment(), original.deployment());
+    // Registrations and fences of the earlier incarnation cannot be presented again.
+    rejected(
+        fresh.claim(&worker, &Selector::only(&id(&run, "c")), LEASE),
+        Rejection::Stale,
+    );
+    rejected(
+        fresh.complete(&succeed(&in_flight, "commit-b")),
+        Rejection::Stale,
+    );
+    rejected(fresh.renew(&in_flight.fence, LEASE), Rejection::Stale);
+    assert_eq!(fresh.lookup("commit-a").unwrap(), Some(receipt));
+    let worker = fresh.register_worker("worker", "host").unwrap();
+    let c = admit(&mut fresh, &worker, &id(&run, "c"));
+    assert_eq!(c.fence.deployment, *fresh.deployment());
+    fresh.complete(&succeed(&c, "commit-c")).unwrap();
+}
+
+fn retry_timing<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let policy = |change: fn(&mut RetryPolicy)| {
+        let mut policy = RetryPolicy::fixed(2, DELAY as u64);
+        change(&mut policy);
+        Some(policy)
+    };
+    let mut backoff = task("a-backoff");
+    backoff.retry = policy(|p| p.backoff = Backoff::Exponential);
+    let mut unclassified = task("b-unclassified");
+    unclassified.retry = policy(|p| p.retry_on = RetryOn::Only(vec!["timeout".into()]));
+    let mut classified = task("c-classified");
+    classified.retry = unclassified.retry.clone();
+    let mut jitter = task("d-jitter");
+    jitter.retry = policy(|p| {
+        p.delay_ms = 10 * DELAY as u64;
+        p.jitter_permille = 500;
+    });
+    let plan = plan_of(vec![
+        backoff,
+        unclassified,
+        classified,
+        jitter,
+        task("e-none"),
+        after("z-child", TriggerRule::AllSuccess, &["a-backoff"]),
+    ]);
+    let run = e.submit(&plan, &request("one-run")).unwrap();
+    let task_id = |name: &str| id(&run, name);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let start = e.now_ms().unwrap();
+
+    let a = task_id("a-backoff");
+    let first = admit(&mut e, &worker, &a);
+    assert_eq!(first.retries_used, 0);
+    let failure = fail(&first, "a-1", "error");
+    let receipt = e.complete(&failure).unwrap();
+    assert_eq!(receipt.completion.status, OutcomeStatus::Failed);
+    let scheduled = row(&mut e, &a);
+    assert_eq!(scheduled.state, InvocationState::RetryWait);
+    assert_eq!(scheduled.retries_used, 1);
+    assert_eq!(scheduled.failure.as_deref(), Some("error"));
+    assert!(scheduled.not_before_ms >= start + DELAY);
+    let eligible = scheduled.not_before_ms;
+    assert!(claim(&mut e, &worker, &a).is_none());
+    assert_eq!(
+        verdict(&mut e, &a, &worker),
+        Verdict::Wait(Wait::NotBefore(eligible))
+    );
+    assert_eq!(state(&mut e, &task_id("z-child")), InvocationState::Waiting);
+    // The failed attempt keeps its receipt but can accept nothing further.
+    assert_eq!(e.lookup("a-1").unwrap(), Some(receipt.clone()));
+    assert_eq!(e.complete(&failure).unwrap(), receipt);
+    rejected(e.complete(&succeed(&first, "a-1-late")), Rejection::Stale);
+    drop(e);
+
+    // The delay spans a worker shutdown: a new process sees the same
+    // eligibility time and the same consumed budget.
+    let now = h.engine().now_ms().unwrap();
+    h.controls.advance(eligible - now - SLACK);
+    let mut e = h.engine();
+    assert_eq!(row(&mut e, &a), scheduled);
+    assert!(claim(&mut e, &worker, &a).is_none());
+    assert!(
+        e.claim(
+            &worker,
+            &Selector {
+                queues: vec!["absent".into()],
+                only: None
+            },
+            LEASE
+        )
+        .unwrap()
+        .is_none()
+    );
+    h.controls.advance(SLACK);
+    let second = admit(&mut e, &worker, &a);
+    assert_eq!((second.fence.epoch, second.retries_used), (2, 1));
+    assert_ne!(second.fence.attempt, first.fence.attempt);
+    rejected(
+        e.complete(&fail(&first, "a-1-again", "error")),
+        Rejection::Stale,
+    );
+    let before = e.now_ms().unwrap();
+    e.complete(&fail(&second, "a-2", "error")).unwrap();
+    let scheduled = row(&mut e, &a);
+    assert_eq!(
+        (scheduled.state, scheduled.retries_used),
+        (InvocationState::RetryWait, 2)
+    );
+    // Exponential backoff: the second retry waits twice the base delay.
+    assert!(
+        scheduled.not_before_ms >= before + 2 * DELAY,
+        "{scheduled:?}"
+    );
+    h.controls
+        .advance(2 * DELAY - SLACK + before - e.now_ms().unwrap());
+    assert!(claim(&mut e, &worker, &a).is_none());
+    h.controls
+        .advance(scheduled.not_before_ms - e.now_ms().unwrap());
+    let third = admit(&mut e, &worker, &a);
+    assert_eq!((third.fence.epoch, third.retries_used), (3, 2));
+    // The budget is spent: this failure is the invocation's outcome.
+    e.complete(&fail(&third, "a-3", "error")).unwrap();
+    let spent = row(&mut e, &a);
+    assert_eq!(
+        (spent.state, spent.retries_used, spent.epoch),
+        (InvocationState::Failed, 2, 3)
+    );
+    assert_eq!(
+        state(&mut e, &task_id("z-child")),
+        InvocationState::UpstreamFailed
+    );
+    for commit in ["a-1", "a-2", "a-3"] {
+        assert_eq!(
+            e.lookup(commit).unwrap().unwrap().completion.status,
+            OutcomeStatus::Failed
+        );
+    }
+
+    // Classification: only the named class is retried.
+    let b = admit(&mut e, &worker, &task_id("b-unclassified"));
+    e.complete(&fail(&b, "b-1", "error")).unwrap();
+    let unretried = row(&mut e, &task_id("b-unclassified"));
+    assert_eq!(
+        (unretried.state, unretried.retries_used),
+        (InvocationState::Failed, 0)
+    );
+    let c = admit(&mut e, &worker, &task_id("c-classified"));
+    e.complete(&fail(&c, "c-1", "timeout")).unwrap();
+    assert_eq!(
+        state(&mut e, &task_id("c-classified")),
+        InvocationState::RetryWait
+    );
+    // No policy, no retry.
+    let none = admit(&mut e, &worker, &task_id("e-none"));
+    e.complete(&fail(&none, "e-1", "error")).unwrap();
+    assert_eq!(state(&mut e, &task_id("e-none")), InvocationState::Failed);
+
+    // Jitter is chosen once, within its bound, and stored.
+    let d = task_id("d-jitter");
+    let attempt = admit(&mut e, &worker, &d);
+    let before = e.now_ms().unwrap();
+    e.complete(&fail(&attempt, "d-1", "error")).unwrap();
+    let jittered = row(&mut e, &d).not_before_ms;
+    let after_commit = e.now_ms().unwrap();
+    assert!(
+        (before + 5 * DELAY..=after_commit + 10 * DELAY).contains(&jittered),
+        "{jittered}"
+    );
+    assert_eq!(row(&mut h.engine(), &d).not_before_ms, jittered);
+    assert!(claim(&mut e, &worker, &d).is_none());
+    // An untargeted claim takes due work and leaves what is not due.
+    h.controls.advance(DELAY);
+    let due = e
+        .claim(&worker, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(due.invocation.id, task_id("c-classified"));
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    h.controls.advance(9 * DELAY);
+    let due = e
+        .claim(&worker, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!((due.invocation.id, due.fence.epoch), (d, 2));
+}
+
+fn deadlines<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let start = e.now_ms().unwrap();
+    let mut expired = task("a-expired");
+    expired.deadline_at_ms = Some(start + 100);
+    let deadline = start + 10 * DELAY;
+    let mut capped = task("b-capped");
+    capped.deadline_at_ms = Some(deadline);
+    let mut retrying = task("c-retrying");
+    retrying.deadline_at_ms = Some(deadline);
+    retrying.retry = Some(RetryPolicy::fixed(3, 20 * DELAY as u64));
+    let mut timeout = task("d-timeout");
+    timeout.attempt_timeout_ms = Some(250);
+    let plan = plan_of(vec![
+        expired,
+        capped,
+        retrying,
+        timeout,
+        after("y-tolerant", TriggerRule::AllDone, &["a-expired"]),
+        after("z-strict", TriggerRule::AllSuccess, &["a-expired"]),
+    ]);
+    let run = e.submit(&plan, &request("one-run")).unwrap();
+    let task_id = |name: &str| id(&run, name);
+    h.controls.advance(100);
+    assert_eq!(
+        verdict(&mut e, &task_id("a-expired"), &worker),
+        Verdict::Settle(Settlement::DeadlinePassed)
+    );
+    // The claim settles the expired task without running it and takes the next.
+    let admitted = e
+        .claim(&worker, &Selector::default(), MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admitted.invocation.id, task_id("b-capped"));
+    let late = row(&mut e, &task_id("a-expired"));
+    assert_eq!((late.state, late.epoch), (InvocationState::Failed, 0));
+    assert_eq!(late.failure.as_deref(), Some(decide::FAILURE_DEADLINE));
+    assert_eq!(
+        e.cancel(&task_id("a-expired")).unwrap(),
+        C::CancelledBeforeDispatch
+    );
+    drain(&mut e);
+    assert_eq!(
+        state(&mut e, &task_id("y-tolerant")),
+        InvocationState::Ready
+    );
+    assert_eq!(
+        state(&mut e, &task_id("z-strict")),
+        InvocationState::UpstreamFailed
+    );
+
+    // A lease never outlives the absolute deadline, at claim or renewal.
+    assert!(i64::from(MAX_LEASE_MS) > 10 * DELAY);
+    assert_eq!(admitted.deadline_at_ms, Some(deadline));
+    assert_eq!(admitted.lease_until_ms, deadline);
+    assert_eq!(e.renew(&admitted.fence, MAX_LEASE_MS).unwrap(), deadline);
+    // A retry that could only start after the deadline is not scheduled.
+    let retrying = admit(&mut e, &worker, &task_id("c-retrying"));
+    e.complete(&fail(&retrying, "c-1", "error")).unwrap();
+    let unscheduled = row(&mut e, &task_id("c-retrying"));
+    assert_eq!(
+        (unscheduled.state, unscheduled.retries_used),
+        (InvocationState::Failed, 0)
+    );
+    let before = e.now_ms().unwrap();
+    let timed = admit(&mut e, &worker, &task_id("d-timeout"));
+    assert_eq!(
+        (timed.attempt_timeout_ms, timed.deadline_at_ms),
+        (Some(250), None)
+    );
+    let lease = i64::from(LEASE);
+    assert!((before + lease..=e.now_ms().unwrap() + lease).contains(&timed.lease_until_ms));
+    assert!(e.renew(&timed.fence, 2 * LEASE).unwrap() >= before + 2 * lease);
+    e.complete(&succeed(&timed, "d")).unwrap();
+
+    // Past the deadline the work cannot be accepted, and expiry still proves nothing.
+    h.controls.advance(deadline - e.now_ms().unwrap());
+    rejected(e.complete(&succeed(&admitted, "b-late")), Rejection::Stale);
+    rejected(e.renew(&admitted.fence, LEASE), Rejection::Stale);
+    assert_eq!(e.expired(10).unwrap(), [task_id("b-capped")]);
+    assert_eq!(
+        e.recover_expired(&task_id("b-capped")).unwrap(),
+        Recovery::Held
+    );
+
+    // A run deadline bounds every task of the run.
+    let mut bounded = request("bounded");
+    let now = e.now_ms().unwrap();
+    bounded.deadline_at_ms = Some(now + SLACK);
+    let mut looser = task("b");
+    looser.deadline_at_ms = Some(now + 2 * SLACK);
+    let mut tighter = task("c");
+    tighter.deadline_at_ms = Some(now + 10);
+    let run = e
+        .submit(&plan_of(vec![task("a"), looser, tighter]), &bounded)
+        .unwrap();
+    assert_eq!(
+        row(&mut e, &id(&run, "a")).deadline_at_ms,
+        Some(now + SLACK)
+    );
+    assert_eq!(
+        row(&mut e, &id(&run, "b")).deadline_at_ms,
+        Some(now + SLACK)
+    );
+    assert_eq!(row(&mut e, &id(&run, "c")).deadline_at_ms, Some(now + 10));
+    assert!(
+        claim(&mut e, &worker, &id(&run, "b")).is_some(),
+        "within the run deadline"
+    );
+    h.controls.advance(SLACK);
+    assert!(
+        e.claim(
+            &worker,
+            &Selector {
+                queues: vec![],
+                only: Some(id(&run, "a"))
+            },
+            LEASE
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(state(&mut e, &id(&run, "a")), InvocationState::Failed);
+}
+
+fn trigger_rules<B: Backend>(h: &mut Harness<B>) {
+    use TriggerRule::*;
+    let mut e = h.engine();
+    let plan = plan_of(vec![
+        task("bad"),
+        task("held"),
+        task("ok"),
+        task("slow"),
+        after("j-all-success", AllSuccess, &["bad", "ok", "slow"]),
+        after("j-all-done", AllDone, &["bad", "ok"]),
+        after("j-one-success", OneSuccess, &["bad", "ok", "slow"]),
+        after("j-none-failed", NoneFailed, &["bad", "ok"]),
+        after("j-min-one", NoneFailedMinOneSuccess, &["ok"]),
+        after("j-one-of-failed", OneSuccess, &["bad"]),
+        after("j-waits-on-held", AllDone, &["held", "ok"]),
+        after("k-strict", AllSuccess, &["j-all-success"]),
+        after("k-tolerant", AllDone, &["j-all-success"]),
+        after("l-deep", NoneFailed, &["k-strict"]),
+    ]);
+    let run = e.submit(&plan, &request("one-run")).unwrap();
+    let task_id = |name: &str| id(&run, name);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let states = |e: &mut E<B>, names: &[&str]| -> Vec<InvocationState> {
+        names.iter().map(|name| state(e, &task_id(name))).collect()
+    };
+    let joins = [
+        "j-all-success",
+        "j-all-done",
+        "j-one-success",
+        "j-none-failed",
+        "j-min-one",
+        "j-one-of-failed",
+        "j-waits-on-held",
+    ];
+    use InvocationState as S;
+    assert_eq!(states(&mut e, &joins), [S::Waiting; 7]);
+
+    admit(&mut e, &worker, &task_id("slow"));
+    let held = admit(&mut e, &worker, &task_id("held"));
+    assert_eq!(e.cancel(&held.invocation.id).unwrap(), C::HeldForRecovery);
+    let ok = admit(&mut e, &worker, &task_id("ok"));
+    e.complete(&succeed(&ok, "ok")).unwrap();
+    // One success decides the rules that need no more; the rest still wait.
+    assert_eq!(
+        states(&mut e, &joins),
+        [
+            S::Waiting,
+            S::Waiting,
+            S::Ready,
+            S::Waiting,
+            S::Ready,
+            S::Waiting,
+            S::Waiting
+        ]
+    );
+    let bad = admit(&mut e, &worker, &task_id("bad"));
+    e.complete(&fail(&bad, "bad", "error")).unwrap();
+    assert_eq!(
+        states(&mut e, &joins),
+        [
+            S::UpstreamFailed,
+            S::Ready,
+            S::Ready,
+            S::UpstreamFailed,
+            S::Ready,
+            S::UpstreamFailed,
+            S::Waiting
+        ]
+    );
+    // Settlements cascade through bounded propagation, not through the completion.
+    assert_eq!(
+        states(&mut e, &["k-strict", "k-tolerant", "l-deep"]),
+        [S::Waiting; 3]
+    );
+    drain(&mut e);
+    assert_eq!(
+        states(&mut e, &["k-strict", "k-tolerant", "l-deep"]),
+        [S::UpstreamFailed, S::Ready, S::UpstreamFailed]
+    );
+    // A held predecessor is not a decided one.
+    assert_eq!(state(&mut e, &task_id("j-waits-on-held")), S::Waiting);
+    assert!(claim(&mut e, &worker, &task_id("j-waits-on-held")).is_none());
+    assert!(claim(&mut e, &worker, &task_id("j-all-success")).is_none());
+
+    // A tolerant join is admitted with each predecessor's actual outcome.
+    let join = admit(&mut e, &worker, &task_id("j-all-done"));
+    let seen: Vec<_> = join
+        .inputs
+        .iter()
+        .map(|input| {
+            (
+                input.edge.predecessor.as_str(),
+                input.state,
+                input.evidence.as_ref().map(|e| e.commit.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [("bad", S::Failed, None), ("ok", S::Succeeded, Some("ok"))]
+    );
+    let early = admit(&mut e, &worker, &task_id("j-one-success"));
+    assert_eq!(early.inputs[2].state, S::Running);
+    let kinds: Vec<_> = e
+        .events(64)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == EventKind::UpstreamFailed)
+        .map(|event| event.task)
+        .collect();
+    assert_eq!(kinds.len(), 5, "{kinds:?}");
+}
+
+fn reconcile_repairs<B: Backend>(h: &mut Harness<B>) {
+    // Every successor update of this engine goes through a propagation row.
+    let limits = Limits {
+        fanout: 0,
+        propagation_batch: 1,
+        ..Limits::default()
+    };
+    let mut e = h.engine_with(limits);
+    let plan = plan_of(vec![
+        task("a-parent"),
+        after("b-child", TriggerRule::AllSuccess, &["a-parent"]),
+        task("c-cancelled"),
+        after("d-child", TriggerRule::AllSuccess, &["c-cancelled"]),
+        after("e-grandchild", TriggerRule::AllDone, &["d-child"]),
+    ]);
+    let run = e.submit(&plan, &request("one-run")).unwrap();
+    let task_id = |name: &str| id(&run, name);
+    let worker = e.register_worker("worker", "host").unwrap();
+    h.controls.lose_propagation(true);
+    let parent = admit(&mut e, &worker, &task_id("a-parent"));
+    e.complete(&succeed(&parent, "parent")).unwrap();
+    assert_eq!(
+        e.cancel(&task_id("c-cancelled")).unwrap(),
+        C::CancelledBeforeDispatch
+    );
+    // The hints are gone: nothing discovers the work.
+    assert!(!e.propagate(8).unwrap());
+    assert_eq!(state(&mut e, &task_id("b-child")), InvocationState::Waiting);
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+
+    // Reconcile rebuilds readiness from the authoritative states, in pages.
+    let sweep = |e: &mut E<B>| {
+        let (mut position, mut pages) = (None, 0);
+        loop {
+            position = e.reconcile(position.as_ref()).unwrap();
+            pages += 1;
+            if position.is_none() {
+                return pages;
+            }
+        }
+    };
+    assert!(sweep(&mut e) >= 3, "one waiting invocation per page");
+    assert_eq!(state(&mut e, &task_id("b-child")), InvocationState::Ready);
+    assert_eq!(
+        state(&mut e, &task_id("d-child")),
+        InvocationState::UpstreamFailed
+    );
+    // The cascade's own hint was lost too; the next sweep finds it.
+    sweep(&mut e);
+    assert_eq!(
+        state(&mut e, &task_id("e-grandchild")),
+        InvocationState::Ready
+    );
+    h.controls.lose_propagation(false);
+    assert_eq!(sweep(&mut e), 1);
+    let child = e
+        .claim(&worker, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.invocation.id, task_id("b-child"));
+    assert_eq!(child.inputs[0].evidence.as_ref().unwrap().commit, "parent");
+}
+
+fn wide_fanout<B: Backend>(h: &mut Harness<B>) {
+    let limits = Limits {
+        fanout: 2,
+        propagation_batch: 2,
+        ..Limits::default()
+    };
+    let mut e = h.engine_with(limits);
+    let children = ["c1", "c2", "c3", "c4", "c5"];
+    let mut tasks = vec![
+        task("narrow"),
+        task("wide"),
+        after("n1", TriggerRule::AllSuccess, &["narrow"]),
+    ];
+    tasks.extend(
+        children
+            .iter()
+            .map(|name| after(name, TriggerRule::AllSuccess, &["wide"])),
+    );
+    let run = e.submit(&plan_of(tasks), &request("one-run")).unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let ready = |e: &mut E<B>| {
+        children
+            .iter()
+            .filter(|name| state(e, &id(&run, name)) == InvocationState::Ready)
+            .count()
+    };
+    // Within the bound the completion advances its successors itself.
+    let narrow = admit(&mut e, &worker, &id(&run, "narrow"));
+    e.complete(&succeed(&narrow, "narrow")).unwrap();
+    assert_eq!(state(&mut e, &id(&run, "n1")), InvocationState::Ready);
+    // Above it the completion stays bounded and leaves one durable row.
+    let wide = admit(&mut e, &worker, &id(&run, "wide"));
+    e.complete(&succeed(&wide, "wide")).unwrap();
+    assert_eq!(ready(&mut e), 0);
+    assert!(e.propagate(1).unwrap());
+    assert_eq!(ready(&mut e), 2);
+    // Any other handle's control step continues from the stored position.
+    let mut helper = h.engine_with(Limits {
+        propagation_batch: 2,
+        ..Limits::default()
+    });
+    assert!(helper.propagate(1).unwrap());
+    assert_eq!(ready(&mut e), 4);
+    drain(&mut helper);
+    assert_eq!(ready(&mut e), 5);
+    assert!(!e.propagate(1).unwrap());
+}
+
+fn budget_and_queues<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let mut limited = request("limited");
+    limited.max_running = Some(1);
+    let run = e
+        .submit(&plan_of(vec![task("a"), task("b"), task("c")]), &limited)
+        .unwrap();
+    let free = e
+        .submit(&plan_of(vec![task("x")]), &request("unlimited"))
+        .unwrap();
+    let any = Selector::default();
+    let first = e.claim(&worker, &any, LEASE).unwrap().unwrap();
+    assert_eq!(first.invocation.id, id(&run, "a"));
+    assert_eq!(
+        verdict(&mut e, &id(&run, "b"), &worker),
+        Verdict::Wait(Wait::RunBudget {
+            running: 1,
+            limit: 1
+        })
+    );
+    assert!(claim(&mut e, &worker, &id(&run, "b")).is_none());
+    // The exhausted run does not starve another run's work.
+    let other = e.claim(&worker, &any, LEASE).unwrap().unwrap();
+    assert_eq!(other.invocation.id, id(&free, "x"));
+    assert!(e.claim(&worker, &any, LEASE).unwrap().is_none());
+    e.complete(&succeed(&first, "a")).unwrap();
+    let second = e.claim(&worker, &any, LEASE).unwrap().unwrap();
+    assert_eq!(second.invocation.id, id(&run, "b"));
+    assert!(e.claim(&worker, &any, LEASE).unwrap().is_none());
+    e.complete(&succeed(&second, "b")).unwrap();
+    e.complete(&succeed(&other, "x")).unwrap();
+
+    let mut gpu = task("g");
+    gpu.queue = "gpu".into();
+    let run = e
+        .submit(&plan_of(vec![task("d"), gpu]), &request("queues"))
+        .unwrap();
+    let only_gpu = Selector {
+        queues: vec!["gpu".into()],
+        only: None,
+    };
+    let admitted = e.claim(&worker, &only_gpu, LEASE).unwrap().unwrap();
+    assert_eq!(admitted.invocation.id, id(&run, "g"));
+    assert!(e.claim(&worker, &only_gpu, LEASE).unwrap().is_none());
+    let rest: Vec<_> = std::iter::from_fn(|| e.claim(&worker, &any, LEASE).unwrap())
+        .map(|admission| admission.invocation.id.task)
+        .collect();
+    assert_eq!(rest, ["c", "d"]);
+}
+
+fn output_contract<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut producer = task("a");
+    producer.outputs = vec![
+        SlotContract {
+            slot: "extra".into(),
+            codec_contract: codec(),
+            required: false,
+        },
+        SlotContract {
+            slot: "return".into(),
+            codec_contract: codec(),
+            required: true,
+        },
+    ];
+    let mut silent = task("b");
+    silent.outputs = Vec::new();
+    let run = e
+        .submit(&plan_of(vec![producer, silent]), &request("one-run"))
+        .unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let admitted = admit(&mut e, &worker, &id(&run, "a"));
+    let good = succeed(&admitted, "a");
+    let output = |slot: &str, bytes: &[u8]| Output {
+        slot: slot.into(),
+        codec_contract: codec(),
+        bytes: bytes.to_vec(),
+    };
+
+    let mut missing = good.clone();
+    missing.outputs = vec![output("extra", b"1")];
+    let mut undeclared = good.clone();
+    undeclared.outputs.push(output("other", b"1"));
+    let mut wrong_codec = good.clone();
+    wrong_codec.outputs[0].codec_contract = blob_digest(b"another codec");
+    let mut failed_with_output = fail(&admitted, "a", "error");
+    failed_with_output.outputs = vec![output("return", b"null")];
+    // Required outputs never partially publish: each envelope is refused whole.
+    for refused in [&missing, &undeclared, &wrong_codec, &failed_with_output] {
+        rejected(e.complete(refused), Rejection::Conflict);
+    }
+    let mut oversize = good.clone();
+    oversize.outputs[0].bytes = vec![0; e.limits().inline_bytes + 1];
+    let mut duplicate = good.clone();
+    duplicate.outputs.push(output("return", b"null"));
+    let mut long_report = good.clone();
+    long_report.report = vec![b'x'; e.limits().report_bytes + 1];
+    for malformed in [&oversize, &duplicate, &long_report] {
+        rejected(e.complete(malformed), Rejection::Invalid);
+    }
+    assert_eq!(e.lookup("a").unwrap(), None);
+    assert!(e.outputs("a").unwrap().is_empty());
+    // The claim is still live after every refusal.
+    e.renew(&admitted.fence, LEASE).unwrap();
+
+    let mut both = good.clone();
+    both.outputs.push(output("extra", &[0, 159, 255]));
+    both.report = b"diagnostics".to_vec();
+    let receipt = e.complete(&both).unwrap();
+    let stored = e.outputs("a").unwrap();
+    let seen: Vec<_> = stored
+        .iter()
+        .map(|row| (row.slot.as_str(), row.bytes.as_slice(), row.size))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("extra", &[0u8, 159, 255][..], 3),
+            ("return", &b"null"[..], 4)
+        ]
+    );
+    assert_eq!(stored[0].digest, blob_digest(&[0, 159, 255]));
+    assert_eq!(stored[0].codec_contract, codec());
+    // Replay compares the whole envelope, outputs and report included.
+    assert_eq!(e.complete(&both).unwrap(), receipt);
+    rejected(e.complete(&good), Rejection::Conflict);
+    let mut other_report = both.clone();
+    other_report.report = b"different".to_vec();
+    rejected(e.complete(&other_report), Rejection::Conflict);
+
+    // A task that declares no outputs accepts none.
+    let admitted = admit(&mut e, &worker, &id(&run, "b"));
+    rejected(e.complete(&succeed(&admitted, "b")), Rejection::Conflict);
+    let mut empty = succeed(&admitted, "b");
+    empty.outputs.clear();
+    e.complete(&empty).unwrap();
+    assert!(e.outputs("b").unwrap().is_empty());
+}
