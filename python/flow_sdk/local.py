@@ -371,8 +371,17 @@ def task(
     once=None,
     record_assets=False,
     checks=None,
+    requires=None,
+    groups=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
+
+    ``requires`` lists capability facts every eligible worker must declare
+    (``flow worker --capability gpu``; ``os:linux``, ``arch:x86_64`` and
+    ``python:3.14`` are measured). ``groups`` adds the task to task groups
+    that workers allow or exclude (``flow worker --allow-group etl``) and the
+    deployment policy routes. Both are literal lists of names, honoured by
+    ``flow deploy submit`` to a shared deployment.
 
     Use task names or bare names of declared functions in ``inputs`` and
     ``after``. ``infer_inputs`` overrides the module's literal
@@ -487,6 +496,9 @@ def task(
     """
     if infer_inputs is not None and type(infer_inputs) is not bool:
         raise ValueError("infer_inputs must be Boolean")
+    for declared in (requires, groups):
+        if declared is not None:
+            _eligibility_names(declared)
     if once is not None:
         _once_scopes(once)
         if loss_policy is not None or deadline_at_ms is not _DEADLINE_OMITTED:
@@ -532,6 +544,33 @@ def task(
 
 def _identifier(value):
     return type(value) is str and _IDENTIFIER.fullmatch(value) is not None
+
+
+_ELIGIBILITY_LIMIT = 256
+_ELIGIBILITY_ERROR = (
+    f"requires and groups must be lists of at most {_ELIGIBILITY_LIMIT} names "
+    "(letters, digits, '_', '.', ':' or '-')"
+)
+
+
+def _eligibility_names(value):
+    """Sorted distinct requirement or group names, or ValueError."""
+    if type(value) not in (list, tuple) or len(value) > _ELIGIBILITY_LIMIT or not all(
+        type(name) is str and _NATIVE_KEY.fullmatch(name) for name in value
+    ):
+        raise ValueError(_ELIGIBILITY_ERROR)
+    return sorted(set(value))
+
+
+def _task_eligibility(node):
+    if not isinstance(node, (ast.List, ast.Tuple)) or not all(
+        isinstance(item, ast.Constant) for item in node.elts
+    ):
+        raise _declaration_error(node, _ELIGIBILITY_ERROR)
+    try:
+        return _eligibility_names([item.value for item in node.elts])
+    except ValueError as exc:
+        raise _declaration_error(node, str(exc)) from None
 
 
 def _once_scopes(value):
@@ -595,7 +634,10 @@ def _declaration_error(node, message):
     return ValueError(f"line {node.lineno}: {message}")
 
 
-def _task_options(node, direct_references, *, allow_deferral=False, allow_semantic_yield=False):
+def _task_options(
+    node, direct_references, *, allow_deferral=False, allow_semantic_yield=False,
+    allow_eligibility=False,
+):
     options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
         return options
@@ -618,6 +660,19 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
                 raise _declaration_error(value, 'semantic_yield must be literal "bytes_v1"')
             seen.add(option)
             options[option] = value.value
+            continue
+        if option in ("requires", "groups"):
+            if not allow_eligibility:
+                raise _declaration_error(
+                    value,
+                    f"{option} is honoured only by `flow deploy submit` to a shared deployment",
+                )
+            if option in seen:
+                raise _declaration_error(value, f"{option} may be declared at most once")
+            seen.add(option)
+            names = _task_eligibility(value)
+            if names:
+                options[option] = names
             continue
         if option == "deferral":
             if not allow_deferral:
@@ -1191,11 +1246,13 @@ def _parse_source(source):
 
 def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
-    allow_semantic_yield=False, declared_tasks=None, budgets_out=None,
+    allow_semantic_yield=False, declared_tasks=None, budgets_out=None, eligibility_out=None,
 ):
     """Validate the entire module and DAG without running any source code.
 
     A module-level literal ``budgets`` dict is appended to ``budgets_out``.
+    With ``eligibility_out`` (a dict), ``@task(requires=..., groups=...)``
+    is accepted and collected there by task name instead of entering the plan.
     """
     tree, code = _parse_source(source)
     task_limit = _plan_task_limit()
@@ -1269,7 +1326,13 @@ def _plan(
                 options = _task_options(
                     node.decorator_list[0], direct_references, allow_deferral=allow_deferral,
                     allow_semantic_yield=allow_semantic_yield,
+                    allow_eligibility=eligibility_out is not None,
                 )
+                declared = {
+                    key: options.pop(key) for key in ("requires", "groups") if key in options
+                }
+                if declared:
+                    eligibility_out[node.name] = declared
                 if "task" not in bindings:
                     raise _declaration_error(
                         node, "import task from flow_sdk.local before using it"
@@ -2367,9 +2430,13 @@ def _backend_args(db, postgres):
 
 def _execution_plan(
     source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False,
-    allow_semantic_yield=False, config=None, locations_out=None,
+    allow_semantic_yield=False, config=None, locations_out=None, eligibility=False,
 ):
+    """The ordinary plan document. With ``eligibility``, task requirements
+    and groups are accepted and sent as a top-level ``eligibility`` map."""
     if yaml is not None:
+        if eligibility:
+            raise ValueError("requires and groups are not supported with --yaml")
         return _yaml_execution_plan(
             source, yaml, allow_deferral=allow_deferral, locations_out=locations_out,
         )
@@ -2380,14 +2447,17 @@ def _execution_plan(
 
         source = _lower(config, source)
     budgets = []
+    declared = {} if eligibility else None
     _, tasks = _plan(
         source, subset_parameter=subset_parameter, allow_assets=allow_assets,
         allow_deferral=allow_deferral, allow_semantic_yield=allow_semantic_yield,
-        budgets_out=budgets,
+        budgets_out=budgets, eligibility_out=declared,
     )
     plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
     if budgets:
         plan["budgets"] = budgets[0]
+    if declared:
+        plan["eligibility"] = declared
     return plan
 
 
