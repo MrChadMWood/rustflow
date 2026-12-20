@@ -46,6 +46,7 @@ fn task(name: &str, loss_policy: LossPolicy) -> TaskSpec {
         after: Vec::new(),
         writes: Vec::new(),
         once: false,
+        checkpoint: None,
     }
 }
 

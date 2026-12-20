@@ -3,7 +3,7 @@
 //! than the `now_ms` a context carries.
 
 use crate::eligibility::{self, Ineligibility};
-use crate::envelope::{BodyStarted, Envelope, Status};
+use crate::envelope::{BodyStarted, Deferral, Deferred, Envelope, Status};
 use crate::plan::SlotContract;
 use crate::protect;
 use crate::retry::RetryPolicy;
@@ -288,6 +288,18 @@ fn guard_inputs(ctx: &ClaimContext) -> Verdict {
             unreachable |= !reachable.contains(store);
         }
     }
+    // The committed checkpoint is an input of the re-entry: an external one
+    // must be in a store this worker reads.
+    if let Some(store) = ctx.checkpoint.as_ref().and_then(|row| row.store.as_ref()) {
+        let reachable = reachable.get_or_insert_with(|| {
+            ctx.placement
+                .capability
+                .as_deref()
+                .map(reachable_stores)
+                .unwrap_or_default()
+        });
+        unreachable |= !reachable.contains(store);
+    }
     if unreachable {
         Verdict::Refuse(Refusal::InputUnreachable)
     } else {
@@ -364,6 +376,11 @@ pub struct Admission {
     pub inputs: Vec<Input>,
     /// The declared output slots the completion is checked against.
     pub outputs: Vec<SlotContract>,
+    /// Codec contract of the checkpoint this task may defer with.
+    pub checkpoint_contract: Option<String>,
+    /// The committed checkpoint this dispatch re-enters with: the one of the
+    /// latest deferral. `None` on a dispatch before any deferral.
+    pub checkpoint: Option<CheckpointRow>,
 }
 
 pub enum ClaimDecision {
@@ -472,12 +489,20 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
         Verdict::Wait(wait) => ClaimDecision::Wait(wait),
         Verdict::Refuse(refusal) => ClaimDecision::Refuse(refusal),
         Verdict::Settle(settlement) => ClaimDecision::Settle(match settlement {
-            Settlement::DeadlinePassed => settle(
-                row,
-                InvocationState::Failed,
-                Some(FAILURE_DEADLINE),
-                ctx.now_ms,
-            ),
+            Settlement::DeadlinePassed => {
+                let mut mutations = settle(
+                    row,
+                    InvocationState::Failed,
+                    Some(FAILURE_DEADLINE),
+                    ctx.now_ms,
+                );
+                if row.state == InvocationState::Deferred {
+                    // A waiting deferral kept its scopes for the re-entry
+                    // that will now never run.
+                    mutations.extend(protect::release_lost(row));
+                }
+                mutations
+            }
             Settlement::Skipped => settle(row, InvocationState::Skipped, None, ctx.now_ms),
             Settlement::UpstreamFailed => {
                 settle(row, InvocationState::UpstreamFailed, None, ctx.now_ms)
@@ -487,6 +512,20 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
             let Some(epoch) = row.epoch.checked_add(1) else {
                 return corrupt("epoch overflow");
             };
+            // Missing or damaged evidence never falls back to a cold start.
+            match &ctx.checkpoint {
+                None if row.state == InvocationState::Deferred => {
+                    return corrupt("deferred invocation without its checkpoint");
+                }
+                Some(checkpoint)
+                    if checkpoint.representation == Representation::Inline
+                        && (checkpoint.bytes.len() as i64 != checkpoint.size
+                            || blob_digest(&checkpoint.bytes) != checkpoint.digest) =>
+                {
+                    return corrupt("stored checkpoint does not match its digest");
+                }
+                _ => {}
+            }
             let fence = Fence {
                 deployment: Deployment {
                     namespace: ctx.deployment.namespace.clone(),
@@ -575,6 +614,8 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                 retries_used: row.retries_used,
                 inputs,
                 outputs,
+                checkpoint_contract: row.checkpoint.clone(),
+                checkpoint: ctx.checkpoint.clone(),
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }
@@ -745,6 +786,10 @@ pub fn decide_complete(
 ) -> Result<CompleteDecision, crate::Error> {
     let completion = envelope.completion();
     if let Some(prior) = &ctx.prior {
+        if prior.state == AttemptState::Deferred {
+            // The commit id is a deferral's replay key.
+            return Err(Rejection::Conflict.into());
+        }
         let stored = receipt(prior, &pinned.namespace)?;
         return if stored.completion == completion {
             Ok(CompleteDecision::Replay(stored))
@@ -865,6 +910,88 @@ pub fn decide_complete(
     Ok(CompleteDecision::Accept(Receipt { completion }, mutations))
 }
 
+pub enum DeferDecision {
+    /// The deferral was already accepted with identical content. Nothing is written.
+    Replay(Deferred),
+    Accept(Deferred, Vec<Mutation>),
+}
+
+/// A fenced worker ends its dispatch cooperatively. The attempt ends as
+/// `deferred` with the commit id, the checkpoint is stored once and the
+/// invocation waits in `deferred` until the wake time, where a claim
+/// re-enters it. Nothing is accepted, no retry budget is used and no
+/// dependant moves. `committed` is the checkpoint row of the attempt the
+/// commit id already ended, when there is one.
+pub fn decide_defer(
+    ctx: &CompletionContext,
+    pinned: &Deployment,
+    deferral: &Deferral,
+    committed: Option<&CheckpointRow>,
+) -> Result<DeferDecision, crate::Error> {
+    if let Some(prior) = &ctx.prior {
+        // Replay is by commit id and whole content, under the same fence.
+        if prior.state != AttemptState::Deferred
+            || prior.fence(&pinned.namespace) != deferral.fence
+            || prior.outcome.as_deref() != Some(deferral.digest().as_str())
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let Some(committed) = committed.filter(|row| row.commit == deferral.commit) else {
+            return Err(
+                StoreError::Corrupt("deferred attempt without its checkpoint".into()).into(),
+            );
+        };
+        return Ok(DeferDecision::Replay(Deferred {
+            writer: deferral.fence.clone(),
+            commit: deferral.commit.clone(),
+            wake_at_ms: committed.wake_at_ms,
+        }));
+    }
+    let (row, attempt) = live(ctx, pinned, &deferral.fence)?;
+    // The contract check: only a task that declared a checkpoint defers,
+    // and only with a checkpoint of the declared codec contract.
+    if row.checkpoint.as_deref() != Some(deferral.codec_contract.as_str()) {
+        return Err(Rejection::Conflict.into());
+    }
+    let now_ms = ctx.now_ms;
+    let checkpoint = deferral.row(now_ms);
+    // The absolute deadline bounds every segment: a wake at or after it
+    // could never be claimed, so it is refused and the dispatch stays live.
+    if row
+        .deadline_at_ms
+        .is_some_and(|deadline| checkpoint.wake_at_ms >= deadline)
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    let deferred = Deferred {
+        writer: deferral.fence.clone(),
+        commit: deferral.commit.clone(),
+        wake_at_ms: checkpoint.wake_at_ms,
+    };
+    let mutations = vec![
+        update_attempt(attempt, |set| {
+            set.state = AttemptState::Deferred;
+            set.ended_at_ms = Some(now_ms);
+            set.commit = Some(deferral.commit.clone());
+            set.outcome = Some(deferral.digest());
+            set.report = deferral.report.clone();
+        }),
+        update(row, |set| {
+            set.state = InvocationState::Deferred;
+            set.not_before_ms = checkpoint.wake_at_ms;
+        }),
+        Mutation::InsertCheckpoint(checkpoint),
+        event(
+            &row.id,
+            row.epoch,
+            EventKind::Deferred,
+            Some(&deferral.commit),
+            now_ms,
+        ),
+    ];
+    Ok(DeferDecision::Accept(deferred, mutations))
+}
+
 /// `failure_class` of an attempt its worker returned before the body
 /// started because it could not read a committed input.
 pub const FAILURE_INPUT_UNAVAILABLE: &str = "input_unavailable";
@@ -973,8 +1100,12 @@ pub fn decide_return(
 }
 
 /// Lease expiry never proves that work stopped: the loss policy decides.
-pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), StoreError> {
-    recover(ctx, false)
+/// `checkpointed` says whether the invocation has a committed checkpoint.
+pub fn decide_recover(
+    ctx: &SettleContext,
+    checkpointed: bool,
+) -> Result<(Recovery, Vec<Mutation>), StoreError> {
+    recover(ctx, false, checkpointed)
 }
 
 /// Recovery of a running attempt admitted under an earlier deployment
@@ -983,11 +1114,16 @@ pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), 
 /// The loss policy decides as for any lost lease.
 pub fn decide_restore_recover(
     ctx: &SettleContext,
+    checkpointed: bool,
 ) -> Result<(Recovery, Vec<Mutation>), StoreError> {
-    recover(ctx, true)
+    recover(ctx, true, checkpointed)
 }
 
-fn recover(ctx: &SettleContext, fenced: bool) -> Result<(Recovery, Vec<Mutation>), StoreError> {
+fn recover(
+    ctx: &SettleContext,
+    fenced: bool,
+    checkpointed: bool,
+) -> Result<(Recovery, Vec<Mutation>), StoreError> {
     let Some(row) = &ctx.invocation else {
         return Ok((Recovery::NotExpired, Vec::new()));
     };
@@ -1003,7 +1139,13 @@ fn recover(ctx: &SettleContext, fenced: bool) -> Result<(Recovery, Vec<Mutation>
                     .as_ref()
                     .is_some_and(|run| run.cancel_requested_at_ms.is_some());
             let now_ms = ctx.now_ms;
-            Ok(if row.loss_policy == LossPolicy::RetrySafe && !cancelled {
+            // On a task that declared a checkpoint, `retry_safe` permits
+            // re-entry with the committed checkpoint and nothing else: a
+            // segment lost before any checkpoint was committed has nothing
+            // to re-enter and is never started cold.
+            let repeatable = row.loss_policy == LossPolicy::RetrySafe
+                && (row.checkpoint.is_none() || checkpointed);
+            Ok(if repeatable && !cancelled {
                 let mut mutations = vec![
                     update(row, |set| {
                         set.state = InvocationState::Ready;
@@ -1083,6 +1225,18 @@ pub fn decide_cancel(
             }
             (Cancellation::CancelledBeforeDispatch, mutations)
         }
+        // The last dispatch ended cooperatively under its own fence and
+        // committed its checkpoint: nothing of it is unresolved. Only the
+        // re-entry is cancelled, before its dispatch; the ended attempt and
+        // its checkpoint are not rewritten.
+        S::Deferred => {
+            let mut mutations = settle(row, S::Cancelled, None, now_ms);
+            if let Some(Mutation::UpdateInvocation { set, .. }) = mutations.first_mut() {
+                set.cancel_requested = true;
+            }
+            mutations.extend(protect::release_lost(row));
+            (Cancellation::CancelledBeforeDispatch, mutations)
+        }
         S::Running => match attempt {
             Some(attempt) if attempt.state == AttemptState::Running => (
                 Cancellation::HeldForRecovery,
@@ -1099,7 +1253,7 @@ pub fn decide_cancel(
         // Dispatched before: a lost attempt may still be executing, and a
         // failed one ran. Neither is "never started", so the intent holds
         // the invocation and a scheduled retry is never armed.
-        S::Waiting | S::Ready | S::Deferred | S::RetryWait => (
+        S::Waiting | S::Ready | S::RetryWait => (
             Cancellation::HeldForRecovery,
             hold(row, None, true, HoldReason::CancelledAfterAdmission, now_ms),
         ),

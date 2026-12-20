@@ -6,6 +6,14 @@
 //! `"retryable"` out, followed by an optional report line. The task key is
 //! the function name. Values are the scalar JSON the child already speaks;
 //! wider values arrive with the codec stage.
+//!
+//! A plan with a task that declares a checkpoint runs through
+//! `flow_sdk._engine_checkpoint_worker` instead. Its request may carry
+//! `"checkpoint_hex"`, the committed checkpoint of a re-entry, which the
+//! body receives as its `checkpoint` keyword; its reply may be
+//! `{"version":1,"status":"deferred","delay_ms":...,"checkpoint_hex":...}`,
+//! what the body's `defer(delay_ms=, checkpoint=)` returned. That child
+//! writes no report line.
 
 use super::child::{ChildCommand, Exchange, exchange};
 use super::program::{Attempt, Outcome, Program, Programs, Stop, class, worker_note};
@@ -21,6 +29,11 @@ use std::sync::Arc;
 /// `PlanSpec::code` kind this loader accepts.
 pub const SOURCE_KIND: &str = "python-source/1";
 const WORKER_MODULE: &str = "flow_sdk._local_worker";
+const CHECKPOINT_MODULE: &str = "flow_sdk._engine_checkpoint_worker";
+/// Largest checkpoint the checkpoint child exchanges, as in the module.
+pub const CHECKPOINT_BYTES: usize = 1 << 20;
+/// A deferred reply: the checkpoint as hex, and its envelope.
+const CHECKPOINT_REPLY_LIMIT: usize = 2 * CHECKPOINT_BYTES + 1024;
 const REPORT_ENV: &str = "FLOW_LOCAL_WORKER_REPORT";
 /// The child's own reply bound (reply plus report line).
 const REPLY_LIMIT: usize = 6144;
@@ -53,14 +66,21 @@ impl Programs for PythonPrograms {
         if code.kind != SOURCE_KIND {
             return Err(format!("unsupported program kind {}", code.kind));
         }
+        let resumable = plan.tasks.iter().any(|task| task.checkpoint.is_some());
+        let module = if resumable {
+            CHECKPOINT_MODULE
+        } else {
+            WORKER_MODULE
+        };
         Ok(Arc::new(PythonSource {
             command: ChildCommand {
                 program: self.python.clone(),
                 // Isolated mode: no user site, no PYTHON* variables, no cwd on the path.
-                args: ["-I", "-m", WORKER_MODULE].map(OsString::from).to_vec(),
+                args: ["-I", "-m", module].map(OsString::from).to_vec(),
                 env: vec![(REPORT_ENV.into(), "1".into())],
             },
             source: code.source,
+            resumable,
         }))
     }
 }
@@ -69,6 +89,8 @@ impl Programs for PythonPrograms {
 pub struct PythonSource {
     command: ChildCommand,
     source: String,
+    /// The plan has a checkpoint task and runs through the checkpoint child.
+    resumable: bool,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +100,20 @@ struct Reply {
     status: String,
     #[serde(default, deserialize_with = "present")]
     value: Option<Value>,
+    #[serde(default)]
+    delay_ms: Option<u32>,
+    #[serde(default)]
+    checkpoint_hex: Option<String>,
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
 }
 
 /// Distinguishes an absent `value` from a present `null`.
@@ -157,11 +193,25 @@ impl Program for PythonSource {
             };
             inputs.insert(parameter.clone(), value);
         }
-        let request = json!({
+        let mut request = json!({
             "version": 1, "source": self.source, "task": attempt.task(), "inputs": inputs,
-        })
-        .to_string();
-        let reply = match exchange(&self.command, request.as_bytes(), REPLY_LIMIT, stop) {
+        });
+        if let (true, Some(checkpoint)) = (attempt.resumable, &attempt.checkpoint) {
+            if checkpoint.len() > CHECKPOINT_BYTES {
+                return Outcome::not_started(
+                    class::CHECKPOINT_UNAVAILABLE,
+                    "the committed checkpoint is larger than this program reads",
+                );
+            }
+            request["checkpoint_hex"] = Value::String(flow_model::identity::hex(checkpoint));
+        }
+        let request = request.to_string();
+        let limit = if self.resumable {
+            CHECKPOINT_REPLY_LIMIT
+        } else {
+            REPLY_LIMIT
+        };
+        let reply = match exchange(&self.command, request.as_bytes(), limit, stop) {
             Exchange::Reply(reply) => reply,
             Exchange::Stopped(reason) => return Outcome::Stopped(reason),
             Exchange::NotStarted(why) => return Outcome::not_started(class::LAUNCH, &why),
@@ -181,7 +231,23 @@ impl Program for PythonSource {
             Ok(Reply {
                 version: 1,
                 status,
+                value: None,
+                delay_ms: Some(delay_ms),
+                checkpoint_hex: Some(checkpoint),
+            }) if status == "deferred" && attempt.resumable => match from_hex(&checkpoint) {
+                Some(checkpoint) => Outcome::Deferred {
+                    delay_ms,
+                    checkpoint,
+                    report: report(line, false),
+                },
+                None => broken("the child replied with a malformed checkpoint"),
+            },
+            Ok(Reply {
+                version: 1,
+                status,
                 value,
+                delay_ms: None,
+                checkpoint_hex: None,
             }) => match (status.as_str(), value) {
                 ("succeeded", Some(value)) if scalar(&value) => Outcome::Succeeded {
                     outputs: vec![(

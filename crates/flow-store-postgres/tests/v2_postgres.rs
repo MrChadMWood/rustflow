@@ -90,13 +90,23 @@ impl Backend for Pg {
             ))
             .unwrap();
     }
+
+    fn lose_checkpoints(&mut self, run: &str, task: &str) {
+        session()
+            .batch_execute(&format!(
+                "DROP TRIGGER IF EXISTS checkpoint_no_delete ON \"{schema}\".checkpoint;
+                 DELETE FROM \"{schema}\".checkpoint WHERE run = '{run}' AND task = '{task}'",
+                schema = self.schema
+            ))
+            .unwrap();
+    }
 }
 
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 55);
+    assert_eq!(all.len(), 63);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -183,6 +193,7 @@ fn task(name: &str) -> TaskSpec {
         after: Vec::new(),
         writes: Vec::new(),
         once: false,
+        checkpoint: None,
     }
 }
 
@@ -342,7 +353,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 204"),
+                error.to_string().contains("execution format 205"),
                 "{error}"
             );
         }

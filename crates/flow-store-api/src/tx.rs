@@ -131,6 +131,10 @@ pub struct ClaimContext {
     /// it from [`Tx::load_capability`], [`Tx::load_policy`] and
     /// [`Tx::load_domains`] once per claim transaction.
     pub placement: PlacementContext,
+    /// The checkpoint a re-entry receives: the one of the greatest epoch. A
+    /// backend returns `None`; the engine fills it from
+    /// [`Tx::load_checkpoint`] for an invocation that declares a checkpoint.
+    pub checkpoint: Option<CheckpointRow>,
 }
 
 /// The output rows, without their values, and the unavailability records of
@@ -410,6 +414,8 @@ pub enum Mutation {
     },
     InsertAcceptance(AcceptanceRow),
     InsertOutput(OutputRow),
+    /// The checkpoint of a deferral. Never replaced.
+    InsertCheckpoint(CheckpointRow),
     /// Insert, or replace every mutable column of, the unavailability
     /// record of an output.
     PutInputUnavailable(InputUnavailableRow),
@@ -541,6 +547,16 @@ pub trait Tx {
     fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>>;
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>>;
+
+    /// The checkpoint an invocation committed at `epoch`, or with `None`
+    /// the one of its greatest epoch. Takes no lock of its own: rows are
+    /// immutable, and a decision reads it after the invocation is locked.
+    fn load_checkpoint(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: Option<i64>,
+    ) -> StoreResult<Option<CheckpointRow>>;
 
     /// The output rows of `commits`, without their values, and the
     /// unavailability records of those outputs. Takes no lock: output rows

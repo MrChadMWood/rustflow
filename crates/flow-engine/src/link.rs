@@ -291,7 +291,8 @@ pub fn decide(
         parent_specs.get(spec.task.as_str()),
     ) {
         (Some(before), Some(declared)) => {
-            before.row.definition != spec.definition
+            before.row.checkpoint != spec.checkpoint
+                || before.row.definition != spec.definition
                 || before.row.inputs != spec.inputs
                 || before.row.output_contract != plan::output_contract(&spec.outputs).1
                 || declared.after != spec.after

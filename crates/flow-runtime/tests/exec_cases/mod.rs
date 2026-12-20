@@ -75,6 +75,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             "a_drained_worker_finishes_what_it_holds_and_a_replacement_continues",
             drained,
         ),
+        (
+            "a_deferred_body_re_enters_with_its_checkpoint_small_or_in_the_artifact_store",
+            deferral,
+        ),
     ]
 }
 
@@ -108,6 +112,7 @@ pub fn task(name: &str) -> TaskSpec {
         after: Vec::new(),
         writes: Vec::new(),
         once: false,
+        checkpoint: None,
     }
 }
 
@@ -1061,6 +1066,170 @@ fn artifacts<D: Deployment>(h: &Harness<D>) {
         row(&mut engine, &run, "big").failure.as_deref(),
         Some(class::ARTIFACT_STORE)
     );
+}
+
+fn resumable(name: &str) -> TaskSpec {
+    TaskSpec {
+        checkpoint: Some(blob_digest(b"checkpoint-codec")),
+        ..task(name)
+    }
+}
+
+fn deferral<D: Deployment>(h: &Harness<D>) {
+    use flow_artifacts::{MemoryArtifacts, Stores};
+    use flow_store_api::Representation;
+    const WAIT: u32 = 300;
+    let mut engine = h.engine();
+    let mut then = task("then");
+    then.after = vec![data("poll", "x", false)];
+    let run = submit(
+        &mut engine,
+        &plan(vec![resumable("poll"), then]),
+        "deferral",
+    );
+    let big: Vec<u8> = (0..200_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+    let store = MemoryArtifacts::new("store-a");
+    let ledger = Ledger::default();
+    let (large, starts, controls) = (big.clone(), ledger.clone(), h.controls.clone());
+    let defer = |delay_ms: u32, checkpoint: &[u8]| Outcome::Deferred {
+        delay_ms,
+        checkpoint: checkpoint.to_vec(),
+        report: Default::default(),
+    };
+    let programs = program(move |attempt, _| {
+        starts.note(attempt);
+        match (attempt.task(), attempt.checkpoint.as_deref()) {
+            ("poll", None) => {
+                assert!(attempt.resumable);
+                // Committed, but the worker never hears so.
+                controls.fail_next_commit(CommitFault::AcknowledgementLost);
+                defer(WAIT, b"first")
+            }
+            ("poll", Some(b"first")) => {
+                // Never committed, and the worker cannot tell the difference.
+                controls.fail_next_commit(CommitFault::CommitLost);
+                defer(WAIT, &large)
+            }
+            ("poll", Some(found)) if found == large.as_slice() => Outcome::value("3"),
+            ("then", None) => {
+                assert!(!attempt.resumable);
+                Outcome::value(attempt.inputs[0].value.clone().unwrap())
+            }
+            // A task without the declaration, a wake beyond the task's
+            // deadline, and a checkpoint that will be lost.
+            ("plain", None) => defer(WAIT, b"x"),
+            ("late", None) => defer(120_000, b"x"),
+            ("gone", None) => defer(50, &large),
+            other => panic!("unexpected dispatch {other:?}"),
+        }
+    });
+    let with_store = |extra: ExecOptions| ExecOptions {
+        artifacts: Stores::one(Arc::new(store.clone())),
+        ..extra
+    };
+    // One worker defers twice and finishes: the wait needs nothing but the
+    // deployment's clock, and each deferral's unknown commit is decided by
+    // sending the same command again.
+    let report = execute(&mut engine, &programs, &run.run, &with_store(options(1))).unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded, "{report:?}");
+    assert_eq!(
+        (
+            report.worker.claimed,
+            report.worker.deferred,
+            report.worker.succeeded,
+            report.worker.unknown_commits,
+            report.worker.lost,
+        ),
+        (4, 2, 2, 2, 0),
+        "{report:?}"
+    );
+    let starts = ledger.starts("deferral/poll");
+    assert_eq!(starts.len(), 3);
+    for pair in starts.windows(2) {
+        // A deferral is not a failure: no retry was used, and the re-entry
+        // did not start before its wake.
+        assert_eq!((pair[0].0, pair[1].0), (0, 0));
+        let waited = pair[1].1 - pair[0].1;
+        assert!(
+            waited >= Duration::from_millis(u64::from(WAIT) - 20),
+            "{waited:?}"
+        );
+    }
+    let poll = row(&mut engine, &run, "poll");
+    assert_eq!(
+        (poll.state, poll.epoch, poll.retries_used),
+        (InvocationState::Succeeded, 3, 0)
+    );
+    // The small checkpoint is in its row; the large one was written once to
+    // the artifact store and its row is a reference.
+    let id = InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: "poll".into(),
+    };
+    let first = engine.checkpoint(&id, Some(1)).unwrap().unwrap();
+    assert_eq!(
+        (first.representation, first.bytes.as_slice()),
+        (Representation::Inline, b"first".as_slice())
+    );
+    let second = engine.checkpoint(&id, Some(2)).unwrap().unwrap();
+    assert_eq!(
+        (
+            second.representation,
+            second.bytes.len(),
+            second.digest.clone()
+        ),
+        (Representation::External, 0, blob_digest(&big))
+    );
+    assert_eq!(store.digests(), [blob_digest(&big)]);
+    assert_eq!(store.puts(), 1);
+
+    // What cannot be deferred is a recorded failure of the attempt, never
+    // an attempt left to expire.
+    let mut late = resumable("late");
+    late.deadline_at_ms = Some(engine.now_ms().unwrap() + 60_000);
+    let run = submit(&mut engine, &plan(vec![task("plain"), late]), "refused");
+    let report = execute(&mut engine, &programs, &run.run, &with_store(options(2))).unwrap();
+    assert_eq!(report.status.state, RunState::Failed, "{report:?}");
+    assert_eq!((report.worker.deferred, report.worker.failed), (0, 2));
+    for name in ["plain", "late"] {
+        let failed = row(&mut engine, &run, name);
+        assert_eq!(
+            (failed.failure.as_deref(), failed.epoch),
+            (Some(class::DEFERRAL_REFUSED), 1),
+            "{name}"
+        );
+    }
+
+    // A worker that cannot read the checkpoint's store is not dispatched
+    // the re-entry, and a re-entry never starts without its checkpoint.
+    let run = submit(&mut engine, &plan(vec![resumable("gone")]), "gone");
+    let first = execute(
+        &mut engine,
+        &programs,
+        &run.run,
+        &with_store(ExecOptions {
+            max_attempts: Some(1),
+            ..options(1)
+        }),
+    )
+    .unwrap();
+    assert_eq!((first.exit, first.worker.deferred), (Exit::AttemptLimit, 1));
+    assert_eq!(first.status.counts.deferred, 1);
+    let brief = || ExecOptions {
+        deadline: Some(Duration::from_millis(700)),
+        ..options(1)
+    };
+    let blind = execute(&mut engine, &programs, &run.run, &brief()).unwrap();
+    assert_eq!((blind.exit, blind.worker.claimed), (Exit::Deadline, 0));
+    assert!(store.remove(&blob_digest(&big)));
+    let lost = execute(&mut engine, &programs, &run.run, &with_store(options(1))).unwrap();
+    assert_eq!(lost.status.state, RunState::Failed, "{lost:?}");
+    assert_eq!(
+        row(&mut engine, &run, "gone").failure.as_deref(),
+        Some(class::CHECKPOINT_UNAVAILABLE)
+    );
+    assert_eq!(ledger.count("gone/gone"), 1, "the re-entry never started");
 }
 
 // ---- a worker process killed in the middle of its tasks -------------------

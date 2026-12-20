@@ -12,6 +12,7 @@
 //! races between connections are backend-specific and live with each backend.
 
 mod artifacts;
+mod checkpoints;
 mod eligibility;
 pub mod faults;
 mod linked;
@@ -51,6 +52,13 @@ pub trait Backend {
         let _ = commit;
         unimplemented!("this backend does not run the restore cases")
     }
+
+    /// Fault injection: lose every stored checkpoint of an invocation,
+    /// bypassing every guard of the schema.
+    fn lose_checkpoints(&mut self, run: &str, task: &str) {
+        let _ = (run, task);
+        unimplemented!("this backend does not run the restore cases")
+    }
 }
 
 pub struct Harness<B: Backend> {
@@ -75,6 +83,10 @@ impl<B: Backend> Harness<B> {
 
     pub fn lose_outputs(&mut self, commit: &str) {
         self.backend.lose_outputs(commit);
+    }
+
+    pub fn lose_checkpoints(&mut self, run: &str, task: &str) {
+        self.backend.lose_checkpoints(run, task);
     }
 
     /// Another plain handle on this case's deployment.
@@ -103,6 +115,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(artifacts::cases::<B>());
     cases.extend(eligibility::cases::<B>());
     cases.extend(linked::cases::<B>());
+    cases.extend(checkpoints::cases::<B>());
     cases
 }
 
@@ -209,6 +222,7 @@ fn task(name: &str) -> TaskSpec {
         after: Vec::new(),
         writes: Vec::new(),
         once: false,
+        checkpoint: None,
     }
 }
 

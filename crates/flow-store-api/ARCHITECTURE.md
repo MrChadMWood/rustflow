@@ -56,7 +56,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (204). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (205). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -119,7 +119,7 @@ Rules that make this order safe:
 The method documentation in `src/tx.rs` is normative. Points that are easy to get wrong:
 
 - `load_claim_context` without `only` returns the first invocation in
-  `(not_before_ms, run, task)` order after the cursor that is `ready` or `retry_wait`, in
+  `(not_before_ms, run, task)` order after the cursor that is `ready`, `retry_wait` or `deferred`, in
   a served queue (empty list: every queue) and in a sealed run. It does **not** test
   `not_before_ms` against the clock. With `only` it returns that invocation in any state;
   `explain` uses this under `Intent::Read`.
@@ -140,6 +140,12 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   admission overlapping any given key, each row once, and the generation of each
   `(kind, name)` (0 when none is stored). Under `Intent::Read` it locks nothing.
   `load_claim_context` leaves `ClaimContext.scopes` empty.
+
+- `load_checkpoint(run, task, epoch)` returns one `checkpoint` row with its bytes: the
+  row of that epoch, or with `None` the row of the greatest epoch. It takes no locks; the
+  engine calls it after the invocation row of its transaction is locked.
+  `load_claim_context` leaves `ClaimContext.checkpoint` empty. `InsertCheckpoint` is
+  applied with the attempt and invocation updates of the same deferral.
 
 - `load_inputs(commits)` returns the `output` rows of those commits without their value
   bytes, ordered by `(commit, slot)`, and every `input_unavailable` row of those commits,
@@ -172,11 +178,12 @@ guards reject updates of immutable columns and deletes from every table except
 | `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker; incarnation history |
 | `plan` | `revision` | plan document bytes, stored once |
 | `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent |
-| `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, loss policy, queue, trigger rule, retry policy, failure, cancel flag |
+| `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag |
 | `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
 | `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |
 | `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes |
+| `checkpoint` | `(run, task, epoch)`; unique `commit_id` | the checkpoint a deferred attempt committed: codec contract, size, digest, `representation` as for `output`, delay, wake time and commit time. Immutable, never deleted |
 | `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt: state `open` or `cleared`, fault, the reporting run, task and epoch, report count and times |
 | `worker` | `incarnation` | append-only registrations |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
@@ -191,7 +198,7 @@ The invocation row also carries its declared `writes` (canonical JSON, `[]` when
 `once`, both immutable.
 
 Indexes that carry the hot paths: `invocation_claimable (not_before_ms, run, task) WHERE
-state IN ('ready','retry_wait')`, `invocation_waiting`, `invocation_running`,
+state IN ('ready','retry_wait','deferred')`, `invocation_waiting`, `invocation_running`,
 `attempt_lease`, `edge_successor`. Write queries so the planner can use them (the SQLite
 test asserts this with `EXPLAIN QUERY PLAN`).
 

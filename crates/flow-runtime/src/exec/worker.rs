@@ -7,15 +7,15 @@ use super::program::{Attempt, InputValue, Outcome, Program, Programs, Stop, Stop
 use super::{ExecError, ExecOptions, Exit, RunState, RunStatus, WorkerReport, worker_note};
 use flow_artifacts::{ArtifactError, Stores, input_report, place};
 use flow_engine::{
-    Admission, BodyStarted, Engine, Envelope, Error, InputReport, Limits, Output, PlanSpec,
-    Selector, SlotContract, Status,
+    Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits, Output,
+    PlanSpec, Selector, SlotContract, Status, Value,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{
     Fence, InvocationId, MAX_LEASE_MS, OutcomeStatus, Recovery, Rejection, valid_key,
 };
-use flow_store_api::{EdgeKind, OutputRow, Representation, Store, StoreError};
+use flow_store_api::{CheckpointRow, EdgeKind, OutputRow, Representation, Store, StoreError};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
@@ -53,6 +53,11 @@ struct Job {
     /// External inputs, by position in `attempt.inputs`: read and verified
     /// on the slot thread before the body starts.
     fetch: Vec<(usize, OutputRow)>,
+    /// The committed checkpoint of a re-entry, read and verified on the
+    /// slot thread before the body starts.
+    checkpoint: Option<CheckpointRow>,
+    /// The codec contract of the task's checkpoint, when it declares one.
+    checkpoint_contract: Option<String>,
     artifacts: Stores,
     limits: Limits,
 }
@@ -62,6 +67,8 @@ struct Job {
 /// coordinator only builds and retains the envelope.
 enum Placed {
     Outputs(Vec<Output>),
+    /// The checkpoint of a deferral, inline or durable in the artifact store.
+    Checkpoint(Value),
     Undeclared,
     TooLarge,
     StoreFailed,
@@ -118,6 +125,26 @@ fn place_outputs(
     Placed::Outputs(placed)
 }
 
+/// A checkpoint is placed like an output value: once, before the command.
+fn place_checkpoint(artifacts: &Stores, limits: &Limits, contract: &str, bytes: Vec<u8>) -> Placed {
+    let declared = [SlotContract {
+        slot: CHECKPOINT_SLOT.into(),
+        codec_contract: contract.to_owned(),
+        required: true,
+    }];
+    let outputs = vec![(CHECKPOINT_SLOT.to_owned(), bytes)];
+    match place_outputs(artifacts, limits, &declared, outputs) {
+        Placed::Outputs(mut placed) => match placed.pop() {
+            Some(output) => Placed::Checkpoint(output.value),
+            None => Placed::Undeclared,
+        },
+        other => other,
+    }
+}
+
+/// Only a name for the placement of a checkpoint; it is not an output slot.
+const CHECKPOINT_SLOT: &str = "checkpoint";
+
 fn run_job(mut job: Job) -> Done {
     let attempt = job.attempt.fence.attempt.clone();
     let mut unavailable = Vec::new();
@@ -129,6 +156,28 @@ fn run_job(mut job: Job) -> Done {
                 Some(report) => unavailable.push(report),
                 None => unreadable = true,
             },
+        }
+    }
+    if unavailable.is_empty()
+        && !unreadable
+        && let Some(row) = &job.checkpoint
+    {
+        match job.artifacts.checkpoint(row) {
+            Ok(bytes) => job.attempt.checkpoint = Some(bytes),
+            // A re-entry never starts without its checkpoint. Its bytes
+            // are not an input of the plan, so nothing is recorded against
+            // an output: the attempt fails before its body.
+            Err(_) => {
+                return Done {
+                    attempt,
+                    outcome: Outcome::not_started(
+                        class::CHECKPOINT_UNAVAILABLE,
+                        "the committed checkpoint could not be read from its artifact store",
+                    ),
+                    placed: None,
+                    unavailable,
+                };
+            }
         }
     }
     if !unavailable.is_empty() || unreadable {
@@ -168,6 +217,22 @@ fn run_job(mut job: Job) -> Done {
             },
             unavailable,
         },
+        Outcome::Deferred {
+            delay_ms,
+            checkpoint,
+            report,
+        } => Done {
+            attempt,
+            placed: job.checkpoint_contract.as_deref().map(|contract| {
+                place_checkpoint(&job.artifacts, &job.limits, contract, checkpoint)
+            }),
+            outcome: Outcome::Deferred {
+                delay_ms,
+                checkpoint: Vec::new(),
+                report,
+            },
+            unavailable,
+        },
         outcome => Done {
             attempt,
             outcome,
@@ -180,6 +245,7 @@ fn run_job(mut job: Job) -> Done {
 struct Running {
     fence: Fence,
     outputs: Vec<SlotContract>,
+    checkpoint_contract: Option<String>,
     stop: Stop,
     renew_at: Instant,
     /// The lease is live at least until this instant on the local clock.
@@ -205,6 +271,9 @@ struct Worker<'a, S: Store> {
     running: HashMap<String, Running>,
     /// Envelopes whose commit is not decided yet.
     pending: Vec<Envelope>,
+    /// Deferrals whose commit is not decided yet. The command replays its
+    /// acknowledgement by identity, so each is simply sent again.
+    pending_deferrals: Vec<Deferral>,
     programs_by_revision: HashMap<String, Result<Arc<dyn Program>, String>>,
     values: HashMap<String, Arc<Vec<OutputRow>>>,
     reconcile_after: Option<InvocationId>,
@@ -321,6 +390,7 @@ pub(super) fn run<S: Store>(
         done,
         running: HashMap::new(),
         pending: Vec::new(),
+        pending_deferrals: Vec::new(),
         programs_by_revision: HashMap::new(),
         values: HashMap::new(),
         reconcile_after: None,
@@ -398,12 +468,12 @@ impl<S: Store> Worker<'_, S> {
             }
             if let Some(status) = &settled
                 && self.running.is_empty()
-                && self.pending.is_empty()
+                && !self.undecided()
             {
                 return Ok((Exit::Settled, Some(status.clone())));
             }
 
-            if self.draining && self.running.is_empty() && self.pending.is_empty() {
+            if self.draining && self.running.is_empty() && !self.undecided() {
                 let status = self.status()?;
                 return Ok((Exit::Drained, status));
             }
@@ -412,7 +482,7 @@ impl<S: Store> Worker<'_, S> {
                     .options
                     .max_attempts
                     .is_some_and(|limit| self.report.claimed >= limit);
-            if spent && self.running.is_empty() && self.pending.is_empty() {
+            if spent && self.running.is_empty() && !self.undecided() {
                 let status = self.status()?;
                 return Ok((Exit::AttemptLimit, status));
             }
@@ -475,7 +545,7 @@ impl<S: Store> Worker<'_, S> {
                 idle_wait = MIN_IDLE;
                 continue;
             }
-            if self.running.is_empty() && self.pending.is_empty() {
+            if self.running.is_empty() && !self.undecided() {
                 let since = *idle_since.get_or_insert_with(Instant::now);
                 if self.follow.is_none()
                     && self
@@ -494,7 +564,7 @@ impl<S: Store> Worker<'_, S> {
             if let Some(next) = self.running.values().map(|running| running.renew_at).min() {
                 wait = wait.min(next.saturating_duration_since(Instant::now()));
             }
-            if !self.pending.is_empty() {
+            if self.undecided() {
                 wait = wait.min(Duration::from_millis(10));
             }
             if let Ok(done) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
@@ -502,6 +572,11 @@ impl<S: Store> Worker<'_, S> {
                 idle_wait = MIN_IDLE;
             }
         }
+    }
+
+    /// Whether a command of this worker is still without a known result.
+    fn undecided(&self) -> bool {
+        !self.pending.is_empty() || !self.pending_deferrals.is_empty()
     }
 
     fn status(&mut self) -> Result<Option<RunStatus>, ExecError> {
@@ -677,6 +752,8 @@ impl<S: Store> Worker<'_, S> {
             fence,
             retries_used,
             outputs,
+            checkpoint_contract,
+            checkpoint,
             ..
         } = admission;
         let attempt = fence.attempt.clone();
@@ -685,6 +762,7 @@ impl<S: Store> Worker<'_, S> {
             Running {
                 fence: fence.clone(),
                 outputs: outputs.clone(),
+                checkpoint_contract: checkpoint_contract.clone(),
                 stop: stop.clone(),
                 renew_at: before + self.renew_every,
                 lease_until: before + self.lease(),
@@ -711,10 +789,14 @@ impl<S: Store> Worker<'_, S> {
                 retries_used,
                 inputs,
                 outputs,
+                resumable: checkpoint_contract.is_some(),
+                checkpoint: None,
             },
             program,
             stop,
             fetch,
+            checkpoint,
+            checkpoint_contract,
             artifacts: self.options.artifacts.clone(),
             limits: self.engine.limits().clone(),
         };
@@ -879,6 +961,9 @@ impl<S: Store> Worker<'_, S> {
         };
         let limits = self.engine.limits().clone();
         let (status, outputs, report) = match outcome {
+            Outcome::Deferred {
+                delay_ms, report, ..
+            } => return self.deferral(running, delay_ms, placed, report),
             Outcome::Stopped(StopReason::LeaseLost) => {
                 self.report.lost += 1;
                 return Ok(());
@@ -913,6 +998,12 @@ impl<S: Store> Worker<'_, S> {
                 });
                 match placed {
                     Placed::Outputs(outputs) => (Status::Succeeded, outputs, report),
+                    // Never built for a success.
+                    Placed::Checkpoint(_) => failed(
+                        "output_contract",
+                        BodyStarted::Yes,
+                        worker_note("the body returned no output"),
+                    ),
                     Placed::TooLarge => failed(
                         "output_too_large",
                         BodyStarted::Yes,
@@ -965,6 +1056,107 @@ impl<S: Store> Worker<'_, S> {
         Ok(())
     }
 
+    /// A body asked to defer: commit its checkpoint and wake time. A
+    /// deferral that cannot be committed leaves the dispatch live under its
+    /// fence, so it is recorded as a failure of the attempt instead.
+    fn deferral(
+        &mut self,
+        running: Running,
+        delay_ms: u32,
+        placed: Option<Placed>,
+        report: AttemptReport,
+    ) -> Result<(), ExecError> {
+        let limits = self.engine.limits().clone();
+        let Some(codec_contract) = running.checkpoint_contract else {
+            let why = "the task declares no checkpoint and cannot defer";
+            return self.refuse(running.fence, class::DEFERRAL_REFUSED, why);
+        };
+        let checkpoint = match placed {
+            Some(Placed::Checkpoint(value)) => value,
+            // Nothing was committed: bytes that may have been written are
+            // an orphan, never a checkpoint.
+            Some(Placed::StoreFailed) => {
+                let why = "the checkpoint could not be made durable in the artifact store";
+                return self.refuse(running.fence, class::ARTIFACT_STORE, why);
+            }
+            _ => {
+                let why = if self.options.artifacts.is_empty() {
+                    "the checkpoint exceeds the inline value limit and no artifact store is configured"
+                } else {
+                    "the checkpoint exceeds the largest storable value"
+                };
+                return self.refuse(running.fence, class::DEFERRAL_REFUSED, why);
+            }
+        };
+        let deferral = Deferral {
+            // Not the completion's commit id: a refused deferral is
+            // followed by a completion of the same attempt.
+            commit: blob_digest(
+                format!("rustflow/commit/v2\0{}\0deferral", running.fence.attempt).as_bytes(),
+            ),
+            fence: running.fence,
+            delay_ms,
+            codec_contract,
+            checkpoint,
+            report: encode_report(&report, limits.report_bytes),
+        };
+        if !deferral.is_well_formed(&limits) {
+            let why = "the deferral's delay is outside the deployment's limits";
+            return self.refuse(deferral.fence, class::DEFERRAL_REFUSED, why);
+        }
+        self.defer(deferral, false)
+    }
+
+    /// Send a deferral. `again` says this is a repeat after an unknown commit.
+    fn defer(&mut self, deferral: Deferral, again: bool) -> Result<(), ExecError> {
+        match self.engine.defer(&deferral) {
+            Ok(_) => {
+                self.report.deferred += 1;
+                if again {
+                    self.report.unknown_commits += 1;
+                }
+                Ok(())
+            }
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                self.pending_deferrals.push(deferral);
+                Ok(())
+            }
+            Err(Error::Rejected(Rejection::Inactive)) => Err(ExecError::Inactive),
+            // The wake would not come before the task's deadline. The
+            // dispatch is still live: the attempt fails instead.
+            Err(Error::Rejected(Rejection::Conflict | Rejection::Invalid)) => {
+                let why = "the deployment refused the deferral: its wake is not before the task's deadline";
+                self.refuse(deferral.fence, class::DEFERRAL_REFUSED, why)
+            }
+            // The fence is no longer current: the loss policy decides.
+            Err(Error::Rejected(_)) => {
+                self.report.lost += 1;
+                self.report.rejected += 1;
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Record a failure of a started body in place of what it returned.
+    fn refuse(&mut self, fence: Fence, class: &str, why: &str) -> Result<(), ExecError> {
+        let limits = self.engine.limits().clone();
+        let envelope = Envelope {
+            commit: blob_digest(format!("rustflow/commit/v2\0{}", fence.attempt).as_bytes()),
+            fence,
+            status: Status::Failed {
+                class: class.to_owned(),
+                body_started: BodyStarted::Yes,
+            },
+            outputs: Vec::new(),
+            report: encode_report(&worker_note(why), limits.report_bytes),
+        };
+        if let Completed::Unknown = self.complete(&envelope)? {
+            self.pending.push(envelope);
+        }
+        Ok(())
+    }
+
     fn complete(&mut self, envelope: &Envelope) -> Result<Completed, ExecError> {
         match self.engine.complete(envelope) {
             Ok(receipt) => {
@@ -993,6 +1185,13 @@ impl<S: Store> Worker<'_, S> {
     /// without one the identical envelope is completed again.
     fn resolve_pending(&mut self) -> Result<bool, ExecError> {
         let mut decided = false;
+        let undecided = std::mem::take(&mut self.pending_deferrals);
+        let before = undecided.len();
+        for deferral in undecided {
+            // The same command reads its own acknowledgement back.
+            self.defer(deferral, true)?;
+        }
+        decided |= self.pending_deferrals.len() < before;
         for envelope in std::mem::take(&mut self.pending) {
             let stored = match busy(self.engine.lookup(&envelope.commit)) {
                 Ok(found) => found,
@@ -1047,8 +1246,9 @@ impl<S: Store> Worker<'_, S> {
         }
         self.report.abandoned += self.running.len() as u64;
         self.running.clear();
-        self.report.abandoned += self.pending.len() as u64;
+        self.report.abandoned += (self.pending.len() + self.pending_deferrals.len()) as u64;
         self.pending.clear();
+        self.pending_deferrals.clear();
     }
 }
 

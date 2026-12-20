@@ -12,6 +12,11 @@
 //! The list is data ([`scenarios`]) and the runner uses only engine
 //! commands, so the same list runs on every backend. All scenarios share
 //! one deployment; each has its own target and runs.
+//!
+//! A second list ([`checkpoint_scenarios`]) does the same for a checkpoint
+//! task: every crash point around the deferral commit and the re-entry
+//! claim, under both loss policies. There the failure to prevent is a
+//! segment started cold, or from any checkpoint but the latest committed.
 
 use super::protected::{asset, repeat, resolution, scoped};
 use super::*;
@@ -188,8 +193,10 @@ pub fn scenarios() -> Vec<Scenario> {
     all
 }
 
-/// Size of [`scenarios`]; every backend runs exactly this many.
-pub const EXPECTED_SCENARIOS: usize = 327;
+/// Size of [`scenarios`].
+pub const EXPECTED_PROTECTED_SCENARIOS: usize = 327;
+/// Both corpora; every backend runs exactly this many.
+pub const EXPECTED_SCENARIOS: usize = EXPECTED_PROTECTED_SCENARIOS + EXPECTED_CHECKPOINT_SCENARIOS;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
@@ -647,7 +654,7 @@ pub fn run<B: Backend>(
     );
 }
 
-/// Run the whole corpus on one deployment.
+/// Run both corpora on one deployment.
 pub fn run_all<B: Backend>(h: &mut Harness<B>) -> Report {
     let mut e = h.engine();
     let worker = e.register_worker("worker", "host").unwrap();
@@ -656,5 +663,484 @@ pub fn run_all<B: Backend>(h: &mut Harness<B>) -> Report {
     for (ordinal, scenario) in scenarios().iter().enumerate() {
         run(h, &mut e, (&worker, &other), ordinal, scenario, &mut report);
     }
+    for (ordinal, scenario) in checkpoint_scenarios().iter().enumerate() {
+        run_checkpoint(h, &mut e, (&worker, &other), ordinal, scenario, &mut report);
+    }
     report
+}
+
+/// Where a checkpoint task's worker, or the commit of a command, is lost
+/// around the deferral commit and the re-entry claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferCrash {
+    /// The deferral's commit is lost and the worker repeats it in time.
+    DeferCommitLostThenRetried,
+    /// The deferral's commit is lost and the lease ends before a retry.
+    DeferCommitLostThenExpired,
+    /// The deferral committed; the worker repeats it and reads it back.
+    DeferAcknowledgementLostThenRetried,
+    /// The deferral committed; the worker dies and never asks again.
+    DeferAcknowledgementLostThenSilent,
+    /// The cancellation of a waiting deferral loses its commit once.
+    WaitingCancelCommitLost,
+    /// The cancellation of a waiting deferral loses its acknowledgement.
+    WaitingCancelAcknowledgementLost,
+    /// The re-entry claim's commit is lost: nothing was admitted.
+    ReentryClaimCommitLost,
+    /// The re-entry claim committed but the worker never learned it.
+    ReentryClaimAcknowledgementLost,
+    /// Re-entered; the worker dies before the body.
+    ReentryLostBeforeBody,
+    /// Re-entered; the worker dies in the body.
+    ReentryLostDuringBody,
+    /// The recovery of a lost re-entry loses its commit once.
+    ReentryRecoveryCommitLost,
+    /// The re-entry's own deferral loses its commit and the lease ends.
+    SecondDeferCommitLostThenExpired,
+    /// The re-entry's own deferral committed; its acknowledgement is lost.
+    SecondDeferAcknowledgementLost,
+}
+
+pub const DEFER_CRASHES: &[DeferCrash] = &[
+    DeferCrash::DeferCommitLostThenRetried,
+    DeferCrash::DeferCommitLostThenExpired,
+    DeferCrash::DeferAcknowledgementLostThenRetried,
+    DeferCrash::DeferAcknowledgementLostThenSilent,
+    DeferCrash::WaitingCancelCommitLost,
+    DeferCrash::WaitingCancelAcknowledgementLost,
+    DeferCrash::ReentryClaimCommitLost,
+    DeferCrash::ReentryClaimAcknowledgementLost,
+    DeferCrash::ReentryLostBeforeBody,
+    DeferCrash::ReentryLostDuringBody,
+    DeferCrash::ReentryRecoveryCommitLost,
+    DeferCrash::SecondDeferCommitLostThenExpired,
+    DeferCrash::SecondDeferAcknowledgementLost,
+];
+
+/// What the segment that finally runs does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Continuation {
+    Completes,
+    /// It defers once more, wakes and completes.
+    DefersAgain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointScenario {
+    pub crash: DeferCrash,
+    /// The task's loss policy is `retry_safe` rather than the default hold.
+    pub retry_safe: bool,
+    pub tail: Continuation,
+}
+
+/// The checkpoint corpus, in a fixed order.
+pub fn checkpoint_scenarios() -> Vec<CheckpointScenario> {
+    let mut all = Vec::new();
+    for &crash in DEFER_CRASHES {
+        let cancelled = matches!(
+            crash,
+            DeferCrash::WaitingCancelCommitLost | DeferCrash::WaitingCancelAcknowledgementLost
+        );
+        for retry_safe in [false, true] {
+            for tail in [Continuation::Completes, Continuation::DefersAgain] {
+                // A cancelled deferral has no continuation to vary.
+                if cancelled && tail == Continuation::DefersAgain {
+                    continue;
+                }
+                all.push(CheckpointScenario {
+                    crash,
+                    retry_safe,
+                    tail,
+                });
+            }
+        }
+    }
+    all
+}
+
+/// Size of [`checkpoint_scenarios`].
+pub const EXPECTED_CHECKPOINT_SCENARIOS: usize = 48;
+
+fn checkpoint_contract() -> String {
+    blob_digest(b"checkpoint-codec")
+}
+
+/// The truth of one checkpoint task: which checkpoint is committed last.
+/// The failures this corpus exists to prevent are a segment started cold
+/// after a checkpoint was committed, a segment started from any checkpoint
+/// but the latest, and two live segments.
+struct Segments<'a, B: Backend> {
+    h: &'a Harness<B>,
+    e: &'a mut E<B>,
+    worker: String,
+    other_worker: String,
+    target: InvocationId,
+    rival: InvocationId,
+    label: String,
+    ordinal: usize,
+    /// The bytes of the latest committed checkpoint.
+    committed: Option<Vec<u8>>,
+    /// The first committed checkpoint row, which nothing may ever change.
+    first: Option<flow_store_api::CheckpointRow>,
+    deferrals: u32,
+    barred: bool,
+    report: &'a mut Report,
+}
+
+impl<B: Backend> Segments<'_, B> {
+    fn state(&mut self) -> InvocationState {
+        state(self.e, &self.target)
+    }
+
+    fn fault(&mut self, fault: CommitFault) {
+        self.h.controls.fail_next_commit(fault);
+        self.report.faults += 1;
+    }
+
+    fn lose_lease(&mut self) {
+        self.h.controls.advance(i64::from(LEASE) + SLACK);
+    }
+
+    fn wake(&mut self) {
+        self.h.controls.advance(DELAY + SLACK);
+    }
+
+    /// The only way a segment starts: with exactly the latest committed
+    /// checkpoint, and with none only when none was ever committed.
+    fn dispatch(&mut self) -> Admission {
+        let admission = admit(self.e, &self.worker, &self.target);
+        assert!(!self.barred, "{}: dispatched while barred", self.label);
+        let received = admission.checkpoint.as_ref().map(|row| row.bytes.clone());
+        assert_eq!(received, self.committed, "{}: wrong checkpoint", self.label);
+        self.report.dispatches += 1;
+        self.report.effects += 1;
+        admission
+    }
+
+    fn request(&mut self, admission: &Admission, bytes: &[u8]) -> Deferral {
+        self.deferrals += 1;
+        Deferral {
+            fence: admission.fence.clone(),
+            commit: format!("d{}-{}", self.ordinal, self.deferrals),
+            delay_ms: DELAY as u32,
+            codec_contract: checkpoint_contract(),
+            checkpoint: Value::Inline(bytes.to_vec()),
+            report: Vec::new(),
+        }
+    }
+
+    /// The deferral is committed: the model follows, and the stored row is
+    /// what the command was given.
+    fn committed(&mut self, request: &Deferral) {
+        let Value::Inline(bytes) = &request.checkpoint else {
+            unreachable!()
+        };
+        self.committed = Some(bytes.clone());
+        let stored = self.e.checkpoint(&self.target, None).unwrap().unwrap();
+        assert_eq!(
+            (stored.commit.as_str(), &stored.bytes),
+            (request.commit.as_str(), bytes),
+            "{}",
+            self.label
+        );
+        assert_eq!(self.state(), InvocationState::Deferred, "{}", self.label);
+        assert_eq!(
+            row(self.e, &self.target).not_before_ms,
+            stored.wake_at_ms,
+            "{}",
+            self.label
+        );
+        if self.first.is_none() {
+            self.first = Some(stored);
+        }
+    }
+
+    /// No worker is given the target, and the rival run cannot pass it.
+    fn nothing_dispatches(&mut self) {
+        for worker in [self.worker.clone(), self.other_worker.clone()] {
+            let dispatched = claim(self.e, &worker, &self.target).is_some();
+            assert!(!dispatched, "{}: dispatched while barred", self.label);
+        }
+        let blocked = verdict(self.e, &self.rival, &self.other_worker);
+        assert_ne!(blocked, Verdict::Admit, "{}: rival not blocked", self.label);
+        assert!(claim(self.e, &self.other_worker, &self.rival).is_none());
+    }
+
+    /// A lost dispatch is settled by the loss policy. `checkpointed` says
+    /// whether a committed checkpoint exists to re-enter.
+    fn recover(&mut self, retry_safe: bool, epoch: i64) {
+        let re_enters = retry_safe && self.committed.is_some();
+        let recovered = self.e.recover_expired(&self.target).unwrap();
+        if re_enters {
+            assert_eq!(recovered, Recovery::Ready, "{}", self.label);
+            return;
+        }
+        assert_eq!(recovered, Recovery::Held, "{}", self.label);
+        self.barred = true;
+        self.report.held += 1;
+        let view = self.e.hold(&self.target, None).unwrap().unwrap();
+        assert_eq!(
+            (view.detail.hold.epoch, view.detail.hold.reason),
+            (epoch, HoldReason::PriorDispatchUnresolved),
+            "{}",
+            self.label
+        );
+        self.nothing_dispatches();
+        // The operator authorises another dispatch; it is a re-entry when
+        // a checkpoint is committed and a first segment only when none is.
+        let recorded = self
+            .e
+            .resolve(&resolution(&self.target, epoch, repeat()))
+            .unwrap();
+        assert!(!recorded.replayed, "{}", self.label);
+        self.report.resolutions += 1;
+        assert_eq!(self.state(), InvocationState::Ready, "{}", self.label);
+        self.barred = false;
+    }
+}
+
+/// Run one checkpoint scenario on its own target.
+pub fn run_checkpoint<B: Backend>(
+    h: &Harness<B>,
+    e: &mut E<B>,
+    workers: (&str, &str),
+    ordinal: usize,
+    scenario: &CheckpointScenario,
+    report: &mut Report,
+) {
+    let label = format!("checkpoint scenario {ordinal} {scenario:?}");
+    let mut target = scoped(
+        "target",
+        vec![asset(&format!("defer:{ordinal}"), Some("d1"))],
+        false,
+    );
+    target.checkpoint = Some(checkpoint_contract());
+    if scenario.retry_safe {
+        target.loss_policy = LossPolicy::RetrySafe;
+    }
+    let plan = plan_of(vec![
+        after("child", TriggerRule::AllSuccess, &["target"]),
+        target,
+    ]);
+    let run = e.submit(&plan, &request(&format!("d{ordinal}"))).unwrap();
+    let rival = e
+        .submit(&plan, &request(&format!("d{ordinal}-rival")))
+        .unwrap();
+    let child = id(&run, "child");
+    let mut w = Segments {
+        h,
+        e,
+        worker: workers.0.to_owned(),
+        other_worker: workers.1.to_owned(),
+        target: id(&run, "target"),
+        rival: id(&rival, "target"),
+        label,
+        ordinal,
+        committed: None,
+        first: None,
+        deferrals: 0,
+        barred: false,
+        report,
+    };
+    w.report.scenarios += 1;
+    let unknown = |result: Result<Deferred>, label: &str| {
+        assert!(matches!(result, Err(Error::CommitUnknown)), "{label}");
+    };
+
+    use DeferCrash::*;
+    let mut cancelled = false;
+    let first = w.dispatch();
+    let request = w.request(&first, b"one");
+    match scenario.crash {
+        DeferCommitLostThenRetried => {
+            w.fault(CommitFault::CommitLost);
+            unknown(w.e.defer(&request), &w.label);
+            // Nothing was written: the dispatch is live under its fence.
+            assert_eq!(w.state(), InvocationState::Running, "{}", w.label);
+            assert_eq!(w.e.checkpoint(&w.target, None).unwrap(), None);
+            w.e.defer(&request).unwrap();
+            w.committed(&request);
+        }
+        DeferCommitLostThenExpired => {
+            w.fault(CommitFault::CommitLost);
+            unknown(w.e.defer(&request), &w.label);
+            w.lose_lease();
+            rejected(w.e.defer(&request), Rejection::Stale);
+            assert_eq!(w.e.checkpoint(&w.target, None).unwrap(), None);
+            // A lost first segment is held whatever the policy: there is
+            // no committed checkpoint to re-enter.
+            w.recover(scenario.retry_safe, 1);
+        }
+        DeferAcknowledgementLostThenRetried | DeferAcknowledgementLostThenSilent => {
+            w.fault(CommitFault::AcknowledgementLost);
+            unknown(w.e.defer(&request), &w.label);
+            w.committed(&request);
+            if scenario.crash == DeferAcknowledgementLostThenRetried {
+                // Resolved by identity: the same call reads it back.
+                let replayed = w.e.defer(&request).unwrap();
+                assert_eq!(
+                    Some(replayed.wake_at_ms),
+                    w.first.as_ref().map(|row| row.wake_at_ms)
+                );
+            } else {
+                // The lease the dead worker held means nothing any more.
+                w.lose_lease();
+                assert_eq!(
+                    w.e.recover_expired(&w.target).unwrap(),
+                    Recovery::NotExpired
+                );
+            }
+        }
+        WaitingCancelCommitLost | WaitingCancelAcknowledgementLost => {
+            w.e.defer(&request).unwrap();
+            w.committed(&request);
+            let took_effect = scenario.crash == WaitingCancelAcknowledgementLost;
+            w.fault(if took_effect {
+                CommitFault::AcknowledgementLost
+            } else {
+                CommitFault::CommitLost
+            });
+            let lost = w.e.cancel(&w.target);
+            assert!(matches!(lost, Err(Error::CommitUnknown)), "{}", w.label);
+            let expected = if took_effect {
+                InvocationState::Cancelled
+            } else {
+                InvocationState::Deferred
+            };
+            assert_eq!(w.state(), expected, "{}", w.label);
+            assert_eq!(
+                w.e.cancel(&w.target).unwrap(),
+                C::CancelledBeforeDispatch,
+                "{}",
+                w.label
+            );
+            cancelled = true;
+            w.barred = true;
+        }
+        ReentryClaimCommitLost
+        | ReentryClaimAcknowledgementLost
+        | ReentryLostBeforeBody
+        | ReentryLostDuringBody
+        | ReentryRecoveryCommitLost
+        | SecondDeferCommitLostThenExpired
+        | SecondDeferAcknowledgementLost => {
+            w.e.defer(&request).unwrap();
+            w.committed(&request);
+            // Before the wake nothing is dispatched to anyone.
+            w.nothing_dispatches();
+            w.wake();
+            match scenario.crash {
+                ReentryClaimCommitLost => {
+                    w.fault(CommitFault::CommitLost);
+                    let lost = w.e.claim(&w.worker, &Selector::only(&w.target), LEASE);
+                    assert!(matches!(lost, Err(Error::CommitUnknown)), "{}", w.label);
+                    assert_eq!(w.state(), InvocationState::Deferred, "{}", w.label);
+                }
+                ReentryClaimAcknowledgementLost => {
+                    w.fault(CommitFault::AcknowledgementLost);
+                    let lost = w.e.claim(&w.worker, &Selector::only(&w.target), LEASE);
+                    assert!(matches!(lost, Err(Error::CommitUnknown)), "{}", w.label);
+                    w.report.dispatches += 1;
+                    // Re-entered in the store; the worker never runs it,
+                    // and nobody else is given a second live segment.
+                    assert_eq!(w.state(), InvocationState::Running, "{}", w.label);
+                    w.nothing_dispatches();
+                    w.lose_lease();
+                    w.recover(scenario.retry_safe, 2);
+                }
+                ReentryLostBeforeBody | ReentryLostDuringBody | ReentryRecoveryCommitLost => {
+                    let lost = w.dispatch();
+                    w.lose_lease();
+                    rejected(
+                        w.e.complete(&succeed(&lost, &format!("d{ordinal}-stale"))),
+                        Rejection::Stale,
+                    );
+                    if scenario.crash == ReentryRecoveryCommitLost {
+                        w.fault(CommitFault::CommitLost);
+                        let unknown = w.e.recover_expired(&w.target);
+                        assert!(matches!(unknown, Err(Error::CommitUnknown)), "{}", w.label);
+                        assert_eq!(w.state(), InvocationState::Running, "{}", w.label);
+                        w.nothing_dispatches();
+                    }
+                    w.recover(scenario.retry_safe, 2);
+                }
+                SecondDeferCommitLostThenExpired => {
+                    let second = w.dispatch();
+                    let again = w.request(&second, b"two");
+                    w.fault(CommitFault::CommitLost);
+                    unknown(w.e.defer(&again), &w.label);
+                    w.lose_lease();
+                    rejected(w.e.defer(&again), Rejection::Stale);
+                    // The uncommitted checkpoint does not exist: recovery
+                    // re-enters the first one.
+                    w.recover(scenario.retry_safe, 2);
+                }
+                SecondDeferAcknowledgementLost => {
+                    let second = w.dispatch();
+                    let again = w.request(&second, b"two");
+                    w.fault(CommitFault::AcknowledgementLost);
+                    unknown(w.e.defer(&again), &w.label);
+                    w.committed(&again);
+                    assert_eq!(
+                        w.e.defer(&again).unwrap().wake_at_ms,
+                        row(w.e, &w.target).not_before_ms
+                    );
+                    w.nothing_dispatches();
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    // The continuation: whatever is eligible runs from the latest checkpoint.
+    if !cancelled {
+        w.wake();
+        let mut segment = w.dispatch();
+        if scenario.tail == Continuation::DefersAgain {
+            let again = w.request(&segment, b"tail");
+            w.e.defer(&again).unwrap();
+            w.committed(&again);
+            w.nothing_dispatches();
+            w.wake();
+            segment = w.dispatch();
+        }
+        w.e.complete(&succeed(&segment, &format!("d{ordinal}-ok")))
+            .unwrap();
+        w.barred = true;
+    }
+
+    // The end state, against the truth.
+    w.wake();
+    let end = w.state();
+    for worker in [w.worker.clone(), w.other_worker.clone()] {
+        assert!(claim(w.e, &worker, &w.target).is_none(), "{}", w.label);
+    }
+    let open =
+        w.e.holds(None, MAX_DISCOVERY_PAGE)
+            .unwrap()
+            .iter()
+            .any(|hold| hold.run == w.target.run);
+    assert!(!open, "{}: a hold stayed open", w.label);
+    // No committed checkpoint was ever rewritten.
+    assert_eq!(
+        w.e.checkpoint(&w.target, w.first.as_ref().map(|row| row.epoch))
+            .unwrap(),
+        w.first,
+        "{}",
+        w.label
+    );
+    drain(w.e);
+    let child = state(w.e, &child);
+    if cancelled {
+        assert_eq!(end, InvocationState::Cancelled, "{}", w.label);
+        assert!(child.is_terminal(), "{}", w.label);
+    } else {
+        assert_eq!(end, InvocationState::Succeeded, "{}", w.label);
+        assert_eq!(child, InvocationState::Ready, "{}", w.label);
+    }
+    // Settled, the target's scope is free for the rival run.
+    let rival = admit(w.e, &w.other_worker, &w.rival);
+    assert_eq!(rival.checkpoint, None, "{}", w.label);
+    w.e.complete(&succeed(&rival, &format!("d{ordinal}-rival")))
+        .unwrap();
 }

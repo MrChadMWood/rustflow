@@ -255,6 +255,8 @@ pub struct WorkerReport {
     /// Attempts returned before their body started because committed input
     /// bytes were missing or corrupt in their artifact store.
     pub inputs_unavailable: u64,
+    /// Attempts that ended with a committed checkpoint and a wake time.
+    pub deferred: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -38,6 +38,7 @@ with `Rejection::Inactive`.
 | `claim(worker, selector, lease)` | `Option<Admission>` | Walks candidates in `(not_before_ms, run, task)` order, at most `Limits::claim_scan`, and stops at the first one not yet due. |
 | `renew(fence, lease)` | new lease end | Never beyond the absolute deadline. |
 | `complete(envelope)` | `Receipt` | Fence check, contract check, attempt outcome, acceptance, outputs, event, dependants: one transaction. |
+| `defer(deferral)`, `checkpoint(id, epoch)` | `Deferred { writer, commit, wake_at_ms }`; a stored checkpoint row | A fenced dispatch ends cooperatively with a committed checkpoint and a wake time. See "Checkpoints and deferral". Replays by commit id and whole content. |
 | `return_unavailable(fence, reports)` | | A worker hands back an admitted attempt whose body did not start because committed input bytes were missing or corrupt. See "Outputs and input availability". Idempotent per fence. |
 | `restore_input(commit, slot)` | whether an open record was cleared | Records that the caller verified the bytes present again. |
 | `unavailable_inputs(after, limit)`, `output_heads(commit)` | open unavailability records in key order; output rows without values | Read-only. |
@@ -53,7 +54,8 @@ with `Rejection::Inactive`.
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
 `Error::CommitUnknown` means the backend could not tell whether the commit took effect.
-For a completion, call `lookup(commit)`; for the idempotent commands, call them again.
+For a completion, call `lookup(commit)`; for the idempotent commands (`defer` among
+them), call them again.
 
 ## Claim guards
 
@@ -122,16 +124,62 @@ A store that merely does not answer is not a fault and is never recorded.
 
 `waiting, ready, running, deferred, retry_wait, succeeded, failed, skipped,
 upstream_failed, cancelled, held`. Terminal for dependants: `succeeded, failed, skipped,
-upstream_failed, cancelled`. `held` is not terminal. `deferred` is in the vocabulary and
-not produced yet.
+upstream_failed, cancelled`. `held` is not terminal.
 
 - `ready` is a durable projection. It is written when the run seals (tasks without
   predecessors), by the completion that decides it, by `propagate`, or by `reconcile`.
-- `retry_wait` with `not_before_ms` reached is claimable as it is; there is no separate
-  transition back to `ready`.
+- `retry_wait` and `deferred` with `not_before_ms` reached are claimable as they are;
+  there is no separate transition back to `ready`.
 - A failure with retry budget left ends the attempt with its commit id and moves the
   invocation to `retry_wait`. Only a final outcome writes `acceptance`.
 - `failed` with `failure = "deadline"` and epoch 0 never ran.
+
+## Checkpoints and deferral
+
+A task that declares `TaskSpec::checkpoint` (the codec contract digest of its checkpoint,
+stored in `invocation.checkpoint`) may end a dispatch with `Engine::defer` instead of
+`complete`. A `Deferral` carries the fence, a commit id, `delay_ms`, the codec contract
+and the checkpoint as a `Value`: inline up to `Limits::inline_bytes`, or a reference to
+bytes the worker already made durable in an artifact store, exactly like an output. In
+one transaction the engine checks the fence and lease as a completion does, ends the
+attempt as `deferred` with the commit id and the deferral digest, inserts one immutable
+`checkpoint` row keyed `(run, task, epoch)`, moves the invocation to `deferred` with
+`not_before_ms = now + delay_ms` on the backend clock, and writes one `deferred` event.
+Nothing is accepted, `retries_used` does not change and no dependant moves.
+
+- **Refusals leave the dispatch live.** `Invalid`: a delay of 0 or above
+  `Limits::defer_ms` (30 days by default), or a malformed checkpoint. `Conflict`: the task
+  declared no checkpoint, the codec contract is not the declared one, or the wake would
+  be at or after the absolute deadline. `Stale`: the fence is not the live one.
+- **Replay is by commit id and whole content**, as for a completion, and at any later
+  time: the identical deferral returns the stored wake time and writes nothing, any
+  difference is `Conflict`. A deferral's commit id never names an outcome (`lookup`
+  returns `None`, a completion with it is `Conflict`).
+- **Re-entry is a claim.** A due `deferred` invocation is a claim candidate like a due
+  `retry_wait` one and passes the same guards. The admission of an invocation that ever
+  deferred carries its latest committed checkpoint (`Admission::checkpoint`, the row with
+  the greatest epoch) and `Admission::checkpoint_contract`; this also holds for a retry
+  after a failed re-entry and after a hold was resolved. A `deferred` invocation without
+  its checkpoint row is `Corrupt`, never a cold start. A body may defer again; each
+  deferral is a new row and earlier rows are never rewritten.
+- **Guard 8 covers the checkpoint.** An external checkpoint in a store the asking worker
+  did not register is `Refusal::InputUnreachable` for that worker only.
+- **Deadlines are absolute.** A deferral cannot move the deadline; a deferral still
+  waiting when it passes is settled `failed`/`deadline` by guard 3 at the next claim,
+  without another dispatch.
+- **Lost dispatches.** `LossPolicy::Hold` holds a lost re-entry like any dispatch.
+  `RetrySafe` on a checkpoint task permits re-entry only: a lost dispatch returns to
+  `ready` when a committed checkpoint exists and is `held` when none does (a lost first
+  segment is never started again on its own). A task without a checkpoint declaration
+  keeps the plain `RetrySafe` rule.
+- **Cancellation.** Cancelling a waiting deferral settles it `cancelled`
+  (`CancelledBeforeDispatch`: the last dispatch ended under its own fence, the re-entry
+  was never dispatched) and releases its reservations. The ended attempt and its
+  checkpoint are not rewritten. Cancelling during a re-entry is the dispatched rule.
+- **Scopes.** Write-scope reservations stay `reserved` across the wait and are carried
+  into the re-entry; they are released when the invocation settles. `once` together with
+  `checkpoint` is refused at validation (`CHECKPOINT_WITH_ONCE`): a once admission
+  permits one dispatch.
 
 ## Scopes and once admission
 
@@ -229,14 +277,21 @@ inactive incarnation, so every write is `Inactive` until activation.
 accepted success (its own attempt's, or the bound one, whose `binding` row must agree with
 the link decision) with complete outputs that are intact by the same check as binding
 (inline rows by their bytes, external ones in their store); each running invocation has its running
-attempt; each linked run's parent exists. It reports unsettled invocations with an
+attempt; each `deferred` invocation has its deferred attempt and the checkpoint that
+attempt committed, with the same wake time, and the latest checkpoint of every unsettled
+checkpoint task is intact (inline by its bytes, external in its store); each linked
+run's parent exists. It reports unsettled invocations with an
 absolute deadline as cutoffs. `activate_restored` repeats the scan in its write
 transaction and refuses on any problem (`RESTORE_REFERENCE`) or cutoff
 (`RESTORE_ABSOLUTE_CUTOFF`: a restore never renews a deadline on another clock), then
 records a fresh incarnation and settles every attempt that was running in the copy with
 `decide::decide_restore_recover`, the ordinary recovery rule with the lease treated as
 over (its fence belongs to an earlier incarnation and can never be presented again):
-`RetrySafe` work returns to `ready`, everything else is `held` with a hold row. Holds, once
+`RetrySafe` work returns to `ready` (a checkpoint task only when it has a committed
+checkpoint), everything else is `held` with a hold row. A waiting deferral is not
+touched: it keeps its state, its checkpoint and its absolute wake time, and is claimed
+under the new incarnation when due. A waiting deferral with an absolute deadline is a
+cutoff like any other unsettled invocation with one. Holds, once
 admissions, reservations, retry budgets and deadlines carry over unchanged. Both commands
 need the handle's pinned incarnation (`Stale` otherwise) and an inactive deployment
 (`RESTORE_ACTIVE`). On `CommitUnknown`, reopen: an active, different incarnation means the
@@ -275,7 +330,8 @@ activation committed.
 
 - `tests/memory_conformance.rs`: the conformance cases on the memory store. The linked-run
   and restore cases (`conformance/linked.rs`) need `Backend::restore_copy` and
-  `Backend::lose_outputs`.
+  `Backend::lose_outputs`; the checkpoint cases (`conformance/checkpoints.rs`) also need
+  `Backend::lose_checkpoints`.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a
   controller on a two-task run, with the protocol invariants checked after each step.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
@@ -283,8 +339,11 @@ activation committed.
   between admission, dispatch, completion and resolution, every truthful order of
   operator actions after it, and a lost commit or lost acknowledgement of each action. The
   runner keeps the truth the engine cannot see (did the body run) and fails on a dispatch
-  that no recorded authorisation covers. The same list runs on SQLite and PostgreSQL from
-  their own test files.
+  that no recorded authorisation covers. `conformance::faults::checkpoint_scenarios()`
+  does the same for a checkpoint task around the deferral commit, the cancellation of a
+  waiting deferral and the re-entry claim, under both loss policies; its runner fails on
+  a segment started cold or from any checkpoint but the latest committed. Both lists run
+  on SQLite and PostgreSQL from their own test files.
 
 Add a conformance case for every rule a backend could get wrong, and a decision test for
 every rule it could not.

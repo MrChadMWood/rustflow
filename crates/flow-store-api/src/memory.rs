@@ -33,6 +33,8 @@ struct State {
     /// `(run, task)` -> commit id.
     accepted: BTreeMap<Key2, String>,
     outputs: BTreeMap<Key2, OutputRow>,
+    /// `(run, task, epoch)` of the dispatch that deferred.
+    checkpoints: BTreeMap<(String, String, i64), CheckpointRow>,
     /// `(commit, slot)` of the output.
     unavailable: BTreeMap<Key2, InputUnavailableRow>,
     workers: BTreeMap<String, WorkerRow>,
@@ -103,6 +105,13 @@ impl MemoryStore {
     /// or partially restored store would. Nothing else changes.
     pub fn lose_outputs(&self, commit: &str) {
         self.lock().outputs.retain(|(owner, _), _| owner != commit);
+    }
+
+    /// Fault injection: lose every stored checkpoint of an invocation.
+    pub fn lose_checkpoints(&self, run: &str, task: &str) {
+        self.lock()
+            .checkpoints
+            .retain(|(r, t, _), _| !(r == run && t == task));
     }
 
     /// Move the store clock forward.
@@ -334,6 +343,7 @@ impl Tx for MemoryTx<'_> {
             invocation,
             scopes: ScopeContext::default(),
             inputs: InputContext::default(),
+            checkpoint: None,
             placement: PlacementContext::default(),
         }))
     }
@@ -535,6 +545,25 @@ impl Tx for MemoryTx<'_> {
             .get(commit)
             .and_then(|attempt| state.attempts.get(attempt))
             .cloned())
+    }
+
+    fn load_checkpoint(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: Option<i64>,
+    ) -> StoreResult<Option<CheckpointRow>> {
+        let key = |epoch| (run.to_owned(), task.to_owned(), epoch);
+        Ok(match epoch {
+            Some(epoch) => self.state.checkpoints.get(&key(epoch)),
+            None => self
+                .state
+                .checkpoints
+                .range(key(0)..=key(i64::MAX))
+                .next_back()
+                .map(|(_, row)| row),
+        }
+        .cloned())
     }
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
@@ -914,6 +943,29 @@ impl Tx for MemoryTx<'_> {
                         return conflict("output exists");
                     }
                 }
+                Mutation::InsertCheckpoint(row) => {
+                    // The schema's own checks.
+                    let external = row.representation == Representation::External;
+                    if row.epoch <= 0
+                        || row.size < 0
+                        || row.delay_ms <= 0
+                        || external != row.store.is_some()
+                        || (external && !row.bytes.is_empty())
+                    {
+                        return conflict("checkpoint representation");
+                    }
+                    if state
+                        .checkpoints
+                        .values()
+                        .any(|known| known.commit == row.commit)
+                    {
+                        return conflict("checkpoint commit exists");
+                    }
+                    let position = (row.run.clone(), row.task.clone(), row.epoch);
+                    if state.checkpoints.insert(position, row).is_some() {
+                        return conflict("checkpoint exists");
+                    }
+                }
                 Mutation::PutInputUnavailable(row) => {
                     if row.epoch <= 0 || row.reports <= 0 {
                         return conflict("unavailability record");
@@ -1082,7 +1134,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 204"
+            "unsupported store format: found execution format 106, this build reads only execution format 205"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

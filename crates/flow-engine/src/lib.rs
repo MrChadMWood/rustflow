@@ -23,7 +23,7 @@ pub use decide::{
     Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
     Settlement, Verdict, Wait, reachable_stores,
 };
-pub use envelope::{BodyStarted, Envelope, Output, Status, Value};
+pub use envelope::{BodyStarted, Deferral, Deferred, Envelope, Output, Status, Value};
 pub use link::{Rerun, RerunDecision};
 pub use plan::{
     Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
@@ -33,7 +33,7 @@ pub use restore::RestoreReport;
 pub use retry::{Backoff, RetryOn, RetryPolicy};
 pub use workers::{Published, TaskExplanation, TaskView, WorkerInspection, WorkerVerdict};
 
-use decide::{ClaimDecision, CompleteDecision};
+use decide::{ClaimDecision, CompleteDecision, DeferDecision};
 use flow_model::native_task::{
     Cancellation, Deployment, Fence, InvocationId, MAX_DISCOVERY_PAGE, MAX_LEASE_MS, Receipt,
     Recovery, Rejection, RunCancellation, valid_key,
@@ -204,6 +204,21 @@ pub(crate) fn output_intact(output: &OutputRow, check: Option<&ArtifactCheck>) -
         }
         Representation::External => match (output.artifact(), check) {
             (Some(artifact), Some(check)) => output.bytes.is_empty() && check(&artifact),
+            _ => false,
+        },
+    }
+}
+
+/// The same check for a committed checkpoint.
+pub(crate) fn checkpoint_intact(row: &CheckpointRow, check: Option<&ArtifactCheck>) -> bool {
+    match row.representation {
+        Representation::Inline => {
+            row.store.is_none()
+                && row.size == row.bytes.len() as i64
+                && row.digest == flow_model::identity::blob_digest(&row.bytes)
+        }
+        Representation::External => match (row.artifact(), check) {
+            (Some(artifact), Some(check)) => row.bytes.is_empty() && check(&artifact),
             _ => false,
         },
     }
@@ -556,6 +571,7 @@ impl<S: Store> Engine<S> {
                     writes: plan::writes_text(&task.writes),
                     once: task.once,
                     placement: plan.placement_text(&task.task),
+                    checkpoint: task.checkpoint.clone(),
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {
@@ -690,6 +706,12 @@ impl<S: Store> Engine<S> {
         if !commits.is_empty() {
             ctx.inputs = tx.load_inputs(&commits)?;
         }
+        // The committed checkpoint is an input of every dispatch after a
+        // deferral: the re-entry, and any retry or recovery after it.
+        let row = &ctx.invocation;
+        if row.checkpoint.is_some() && row.epoch > 0 {
+            ctx.checkpoint = tx.load_checkpoint(&row.id.run, &row.id.task, None)?;
+        }
         Ok(())
     }
 
@@ -751,12 +773,57 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// End the dispatch of `deferral.fence` cooperatively: store its
+    /// checkpoint and make the invocation wait until the backend clock
+    /// reaches the wake time, in one transaction, or replay the
+    /// acknowledgement of the identical deferral. Refused as `Conflict` for
+    /// a task that declared no checkpoint or another codec contract, and
+    /// for a wake at or after the absolute deadline; the dispatch then stays
+    /// live. On [`Error::CommitUnknown`] call it again.
+    pub fn defer(&mut self, deferral: &Deferral) -> Result<Deferred> {
+        require(deferral.is_well_formed(&self.limits))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let ctx = tx.load_completion_context(&deferral.fence, Some(&deferral.commit), 0)?;
+        Self::active(&self.deployment, &ctx.deployment)?;
+        let stored = match &ctx.prior {
+            Some(prior) => tx.load_checkpoint(
+                &prior.invocation.run,
+                &prior.invocation.task,
+                Some(prior.epoch),
+            )?,
+            None => None,
+        };
+        match decide::decide_defer(&ctx, &self.deployment, deferral, stored.as_ref())? {
+            DeferDecision::Replay(deferred) => Ok(deferred),
+            DeferDecision::Accept(deferred, mutations) => {
+                tx.apply(mutations)?;
+                committed(tx)?;
+                Ok(deferred)
+            }
+        }
+    }
+
+    /// The checkpoint an invocation committed at `epoch`, or its latest.
+    pub fn checkpoint(
+        &mut self,
+        id: &InvocationId,
+        epoch: Option<i64>,
+    ) -> Result<Option<CheckpointRow>> {
+        require(id.is_valid() && epoch.is_none_or(|epoch| epoch > 0))?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_checkpoint(&id.run, &id.task, epoch)?)
+    }
+
     /// The receipt of a commit id, if that completion was accepted.
     pub fn lookup(&mut self, commit: &str) -> Result<Option<Receipt>> {
         require(valid_key(commit))?;
         let mut tx = self.store.begin(Intent::Read)?;
         let attempt = tx.load_attempt_by_commit(commit)?;
         Ok(attempt
+            // A deferral's commit id names no accepted outcome.
+            .filter(|attempt| attempt.state != AttemptState::Deferred)
             .map(|attempt| decide::receipt(&attempt, &self.deployment.namespace))
             .transpose()?)
     }
@@ -872,12 +939,24 @@ impl<S: Store> Engine<S> {
         let mut tx = self.store.begin(Intent::Write)?;
         let ctx = tx.load_settle_context(id)?;
         Self::active(&self.deployment, &ctx.deployment)?;
-        let (recovery, mutations) = decide::decide_recover(&ctx)?;
+        let checkpointed = Self::checkpointed(&mut tx, &ctx)?;
+        let (recovery, mutations) = decide::decide_recover(&ctx, checkpointed)?;
         if !mutations.is_empty() {
             tx.apply(mutations)?;
             committed(tx)?;
         }
         Ok(recovery)
+    }
+
+    /// Whether the invocation of a settle context has a committed
+    /// checkpoint. Read only for a task that declared one.
+    fn checkpointed<T: Tx + ?Sized>(tx: &mut T, ctx: &SettleContext) -> Result<bool> {
+        Ok(match &ctx.invocation {
+            Some(row) if row.checkpoint.is_some() && row.epoch > 1 => tx
+                .load_checkpoint(&row.id.run, &row.id.task, None)?
+                .is_some(),
+            _ => false,
+        })
     }
 
     /// Up to `limit` open holds after `after`, in `(run, task, epoch)` order.

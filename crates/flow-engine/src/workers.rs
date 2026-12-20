@@ -515,5 +515,6 @@ fn probe_invocation(task: &str) -> InvocationRow {
         writes: "[]".to_owned(),
         once: false,
         placement: "{}".to_owned(),
+        checkpoint: None,
     }
 }

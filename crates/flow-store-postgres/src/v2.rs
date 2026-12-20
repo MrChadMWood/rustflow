@@ -112,7 +112,7 @@ queries! {
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
         FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
         /*lock*/ FOR UPDATE";
     // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
@@ -120,18 +120,18 @@ queries! {
     DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
         FROM @invocation i
-        WHERE i.state IN ('ready', 'retry_wait')
+        WHERE i.state IN ('ready', 'retry_wait', 'deferred')
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
           AND EXISTS (SELECT 1 FROM @run r WHERE r.run = i.run AND r.sealed)
         ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
     DISCOVER_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
         FROM @invocation i
-        WHERE i.state IN ('ready', 'retry_wait')
+        WHERE i.state IN ('ready', 'retry_wait', 'deferred')
           AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
           AND EXISTS (SELECT 1 FROM @run r WHERE r.run = i.run AND r.sealed)
@@ -179,7 +179,7 @@ queries! {
     WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
         FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
@@ -192,12 +192,12 @@ queries! {
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
         FROM @invocation i WHERE i.run = $1 ORDER BY i.task LIMIT $2 /*lock*/ FOR UPDATE";
     RUN_PAGE_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
         FROM @invocation i WHERE i.run = $1 AND i.task > $3 ORDER BY i.task LIMIT $2
         /*lock*/ FOR UPDATE";
     RUN_PAGE_ATTEMPTS = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
@@ -219,6 +219,10 @@ queries! {
         ORDER BY i.run, i.task LIMIT $1";
     OUTPUTS = "SELECT commit_id, slot, codec_contract, representation, store, bytes, size,
         digest FROM @output WHERE commit_id = $1 ORDER BY slot";
+    CHECKPOINT = "SELECT run, task, epoch, commit_id, codec_contract, representation, store,
+        bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms FROM @checkpoint
+        WHERE run = $1 AND task = $2 AND ($3::bigint IS NULL OR epoch = $3)
+        ORDER BY epoch DESC LIMIT 1";
     // Guard 8, one exchange each: the output rows without their values and
     // the unavailability records of a set of commits.
     OUTPUT_HEADS = "SELECT commit_id, slot, codec_contract, representation, store, size, digest
@@ -270,11 +274,11 @@ queries! {
     INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
         retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
         output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
-        cancel_requested, writes, once, placement)
+        cancel_requested, writes, once, placement, checkpoint)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
         $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
         $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
-        $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[])";
+        $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[], $23::text[])";
     INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::boolean[])";
@@ -326,6 +330,9 @@ queries! {
         status, outcome, accepted_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
     INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, representation,
         store, bytes, size, digest) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    INSERT_CHECKPOINT = "INSERT INTO @checkpoint (run, task, epoch, commit_id, codec_contract,
+        representation, store, bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
     INSERT_EVENT = "INSERT INTO @event_outbox (run, task, epoch, kind, commit_id, at_ms,
         exported) VALUES ($1, $2, $3, $4, $5, $6, false)";
     PUT_PROPAGATION = "INSERT INTO @propagation (run, task, after_task) VALUES ($1, $2, $3)
@@ -841,6 +848,7 @@ fn invocation(row: &Row) -> StoreResult<InvocationRow> {
         writes: get(row, 19)?,
         once: get(row, 20)?,
         placement: get(row, 21)?,
+        checkpoint: get(row, 22)?,
     })
 }
 
@@ -1215,6 +1223,7 @@ impl Tx for PostgresTx<'_> {
             scopes: ScopeContext::default(),
             inputs: InputContext::default(),
             placement: PlacementContext::default(),
+            checkpoint: None,
         }))
     }
 
@@ -1533,6 +1542,33 @@ impl Tx for PostgresTx<'_> {
     fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>> {
         self.deployment()?;
         self.attempt(Q::ATTEMPT_BY_COMMIT, &[&commit])
+    }
+
+    fn load_checkpoint(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: Option<i64>,
+    ) -> StoreResult<Option<CheckpointRow>> {
+        self.query_opt(Q::CHECKPOINT, &[&run, &task, &epoch])?
+            .map(|r| {
+                Ok(CheckpointRow {
+                    run: get(&r, 0)?,
+                    task: get(&r, 1)?,
+                    epoch: get(&r, 2)?,
+                    commit: get(&r, 3)?,
+                    codec_contract: get(&r, 4)?,
+                    representation: word(&r, 5, Representation::parse)?,
+                    store: get(&r, 6)?,
+                    bytes: get(&r, 7)?,
+                    size: get(&r, 8)?,
+                    digest: get(&r, 9)?,
+                    delay_ms: get(&r, 10)?,
+                    wake_at_ms: get(&r, 11)?,
+                    committed_at_ms: get(&r, 12)?,
+                })
+            })
+            .transpose()
     }
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
@@ -1872,6 +1908,7 @@ impl PostgresTx<'_> {
                 &text(|r| &r.writes),
                 &rows.iter().map(|r| r.once).collect::<Vec<_>>(),
                 &text(|r| &r.placement),
+                &optional(|r| r.checkpoint.as_deref()),
             ],
         )
     }
@@ -2126,6 +2163,25 @@ impl PostgresTx<'_> {
                     &row.bytes,
                     &row.size,
                     &row.digest,
+                ],
+            ),
+            Mutation::InsertCheckpoint(row) => self.one(
+                "checkpoint",
+                Q::INSERT_CHECKPOINT,
+                &[
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.commit,
+                    &row.codec_contract,
+                    &row.representation.as_str(),
+                    &row.store,
+                    &row.bytes,
+                    &row.size,
+                    &row.digest,
+                    &row.delay_ms,
+                    &row.wake_at_ms,
+                    &row.committed_at_ms,
                 ],
             ),
             Mutation::PutInputUnavailable(row) => self.one(

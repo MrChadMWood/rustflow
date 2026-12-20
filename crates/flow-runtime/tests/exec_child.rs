@@ -187,6 +187,89 @@ def join(x, lost):
     return lost is None and x == 41
 "#;
 
+const CHECKPOINT_SOURCE: &str = r#"
+from flow_sdk.local import defer, task
+
+@task(deferral="checkpoint_v1", retry={"delay_ms": 10})
+def poll(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=150, checkpoint=b'{"seen":1}')
+    if checkpoint == b'{"seen":1}':
+        return defer(delay_ms=150, checkpoint=b"x" * 100000)
+    if checkpoint == b"x" * 100000:
+        return 3
+    raise ValueError("unexpected checkpoint")
+"#;
+
+#[test]
+fn a_python_body_defers_and_re_enters_with_its_checkpoint() {
+    use flow_artifacts::{MemoryArtifacts, Stores};
+    let dir = std::env::temp_dir().join(format!("flow-exec-defer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let python = PythonPrograms {
+        python: python(&dir),
+    };
+    let mut poll = task("poll");
+    poll.checkpoint = Some(flow_model::identity::blob_digest(b"checkpoint_v1"));
+    poll.retry = Some(RetryPolicy::fixed(1, 10));
+    let plan = PlanSpec {
+        code: Some(source_code(CHECKPOINT_SOURCE)),
+        ..plan(vec![poll])
+    };
+    let memory = TickingMemory::initialize();
+    let mut engine = Engine::open(memory.store.clone()).unwrap();
+    let run = submit(&mut engine, &plan, "python-defer");
+    // The checkpoint each dispatch received, and what it returned.
+    type Seen = (Option<Vec<u8>>, Outcome);
+    let outcomes: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let seen = outcomes.clone();
+    let programs = move |plan: &PlanSpec| -> Result<Arc<dyn Program>, String> {
+        let (inner, seen) = (python.load(plan)?, seen.clone());
+        Ok(Arc::new(move |attempt: &Attempt, stop: &Stop| {
+            let outcome = inner.run(attempt, stop);
+            seen.lock()
+                .unwrap()
+                .push((attempt.checkpoint.clone(), outcome.clone()));
+            outcome
+        }))
+    };
+    let store = MemoryArtifacts::new("store-a");
+    let options = ExecOptions {
+        artifacts: Stores::one(Arc::new(store.clone())),
+        ..ExecOptions::default()
+    };
+    let report = execute(&mut engine, &programs, &run.run, &options).unwrap();
+    let outcomes = outcomes.lock().unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded, "{outcomes:?}");
+    assert_eq!(
+        (
+            report.worker.claimed,
+            report.worker.deferred,
+            report.worker.failed
+        ),
+        (3, 2, 0)
+    );
+    // The keyword is None first, then exactly the committed bytes; the
+    // second checkpoint is above the inline limit and came back from the
+    // artifact store.
+    let received: Vec<Option<usize>> = outcomes
+        .iter()
+        .map(|(checkpoint, _)| checkpoint.as_ref().map(Vec::len))
+        .collect();
+    assert_eq!(received, [None, Some(10), Some(100_000)]);
+    assert!(matches!(
+        &outcomes[0].1,
+        Outcome::Deferred { delay_ms: 150, checkpoint, .. } if checkpoint == br#"{"seen":1}"#
+    ));
+    assert!(matches!(
+        &outcomes[2].1,
+        Outcome::Succeeded { outputs, .. } if outputs[0].1 == b"3"
+    ));
+    assert_eq!(store.puts(), 1);
+    drop(outcomes);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn python_tasks_run_through_the_same_child_path() {
     let dir = std::env::temp_dir().join(format!("flow-exec-python-{}", std::process::id()));

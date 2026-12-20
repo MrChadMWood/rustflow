@@ -324,6 +324,21 @@ impl Stores {
             }
         }
     }
+
+    /// The bytes of a committed checkpoint: its inline bytes, or the
+    /// verified bytes of its artifact.
+    pub fn checkpoint(&self, row: &flow_store_api::CheckpointRow) -> Result<Vec<u8>> {
+        match (row.representation, row.artifact()) {
+            (Representation::Inline, _) => Ok(row.bytes.clone()),
+            (Representation::External, Some(artifact)) => self
+                .by_identity(&artifact.store)
+                .ok_or(ArtifactError::WrongStore)?
+                .get(&artifact),
+            (Representation::External, None) => {
+                Err(ArtifactError::Invalid("an external row names no store"))
+            }
+        }
+    }
 }
 
 /// What a worker reports for a data edge whose bytes it could not use, when

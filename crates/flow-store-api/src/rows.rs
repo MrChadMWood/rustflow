@@ -53,21 +53,26 @@ impl InvocationState {
         )
     }
 
-    /// Selected by claim discovery once `not_before_ms` is reached.
+    /// Selected by claim discovery once `not_before_ms` is reached. A
+    /// `deferred` invocation is claimable from its wake time: the claim is
+    /// the re-entry.
     pub const fn is_claimable(self) -> bool {
-        matches!(self, Self::Ready | Self::RetryWait)
+        matches!(self, Self::Ready | Self::RetryWait | Self::Deferred)
     }
 }
 
 vocabulary! {
     /// `Expired` is a lost attempt whose invocation was allowed to repeat;
-    /// `Held` is a lost or cancelled attempt whose effects are unknown.
+    /// `Held` is a lost or cancelled attempt whose effects are unknown;
+    /// `Deferred` is a segment its own fenced worker ended cooperatively
+    /// with a committed checkpoint.
     AttemptState {
         Running => "running",
         Succeeded => "succeeded",
         Failed => "failed",
         Expired => "expired",
         Held => "held",
+        Deferred => "deferred",
     }
 }
 
@@ -102,6 +107,9 @@ vocabulary! {
         // A dispatch was returned before its body started because the
         // bytes of a committed input were not available to its worker.
         InputUnavailable => "input_unavailable",
+        // A dispatch ended cooperatively with a committed checkpoint; the
+        // invocation waits for its wake time.
+        Deferred => "deferred",
     }
 }
 
@@ -299,6 +307,9 @@ pub struct InvocationRow {
     /// required capability facts and plan-declared task groups. Fixed at
     /// submission; guards 5 and 6 read it with the current policy.
     pub placement: String,
+    /// Codec contract of the checkpoint this task may defer with. `None`:
+    /// the task cannot defer. Fixed at submission.
+    pub checkpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,6 +435,46 @@ pub struct OutputHead {
 }
 
 impl OutputHead {
+    pub fn artifact(&self) -> Option<ArtifactRef> {
+        match (self.representation, &self.store) {
+            (Representation::External, Some(store)) => Some(ArtifactRef {
+                store: store.clone(),
+                digest: self.digest.clone(),
+                size: self.size,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The checkpoint one dispatch committed when it deferred. Immutable: a
+/// later deferral of the same invocation is a new row at its own epoch, and
+/// every re-entry receives the row of the greatest epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointRow {
+    pub run: String,
+    pub task: String,
+    /// The dispatch that committed it.
+    pub epoch: i64,
+    /// Replay key of the deferral.
+    pub commit: String,
+    pub codec_contract: String,
+    pub representation: Representation,
+    /// The artifact store holding an external checkpoint; absent when inline.
+    pub store: Option<String>,
+    /// The encoded checkpoint when inline; empty when external.
+    pub bytes: Vec<u8>,
+    pub size: i64,
+    pub digest: String,
+    /// The delay the body asked for and the wake time the backend clock
+    /// made of it at commit.
+    pub delay_ms: i64,
+    pub wake_at_ms: i64,
+    pub committed_at_ms: i64,
+}
+
+impl CheckpointRow {
+    /// The reference of an external checkpoint.
     pub fn artifact(&self) -> Option<ArtifactRef> {
         match (self.representation, &self.store) {
             (Representation::External, Some(store)) => Some(ArtifactRef {
