@@ -4,13 +4,11 @@ The same declaration on both SDK surfaces: ``flow_sdk.local`` (static
 planning for ``flow run``) and ``flow_sdk.task``/``DAG`` (authoring). It
 lowers exactly as ``inputs={...}``. With ``RUSTFLOW_LOCAL_ENGINE`` naming a
 built ``flow-local``, a marker-wired DAG runs on SQLite through ``flow run``
-(the old ordinary route) and through the engine (``--slots``), including a
+(the old ordinary object route) and through the engine (``--slots``), including a
 tolerant join whose optional marker input receives None (D6).
 """
 
-import contextlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -21,7 +19,7 @@ import typing
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, _local_worker, local
+from flow_sdk import _local_worker, local
 from flow_sdk._dependency import DependencyMarker, DependencyMarkerError
 from flow_sdk.authoring import DAG, AuthoringError, Output, Task, task
 
@@ -320,14 +318,12 @@ def count_orders(rows: list[dict] = captured.output) -> int:
     assert rows[1]["order"] == "A-2"
     return sum(row["quantity"] for row in rows)
 """)
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            artifacts = Path(self.tmp) / "cas"
-            artifacts.mkdir(mode=0o700)
-            status = _local_cli.main(["run", str(source), "--db", str(Path(self.tmp) / "run.db"),
-                                      "--artifact-root", str(artifacts)])
-        report = json.loads(stdout.getvalue())
-        self.assertEqual(status, 0, report)
+        artifacts = Path(self.tmp) / "cas"
+        artifacts.mkdir(mode=0o700)
+        # The SDK form of `flow run dag.py --db run.db --artifact-root cas`
+        # (the CLI streams the native report to the process's stdout).
+        report = local.run(source, Path(self.tmp) / "run.db", artifact_root=artifacts)
+        self.assertEqual(report["tasks"]["captured"]["status"], "succeeded", report)
         self.assertEqual(report["tasks"]["count_orders"]["value"], 5, report)
 
     def test_engine_run_and_tolerant_join_receive_value_and_none(self):
