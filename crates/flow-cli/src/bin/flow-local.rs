@@ -125,8 +125,14 @@ fn main() -> std::process::ExitCode {
     {
         return asset_yaml_validation::materialization_preflight(args);
     }
+    // `recovery list|inspect|resolve` with `--db` or `--postgres` names an
+    // execution-engine deployment and falls through to the runner.
     #[cfg(not(test))]
-    if kind.as_deref().is_some_and(|verb| verb == "recovery") {
+    if kind.as_deref().is_some_and(|verb| verb == "recovery")
+        && !std::env::args_os()
+            .skip(2)
+            .any(|arg| arg == "--db" || arg == "--postgres")
+    {
         return protected_resolution::installed(args, installed_inbox_recovery::execute);
     }
     let limit = if kind

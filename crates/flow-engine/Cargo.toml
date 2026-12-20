@@ -20,5 +20,9 @@ serde_json.workspace = true
 name = "memory_conformance"
 required-features = ["conformance"]
 
+[[test]]
+name = "fault_corpus"
+required-features = ["conformance"]
+
 [lints]
 workspace = true

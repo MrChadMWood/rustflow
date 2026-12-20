@@ -435,7 +435,11 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             ));
         }
         if task.once {
-            if !task.writes.iter().any(|scope| scope.kind == ScopeKind::Asset) {
+            if !task
+                .writes
+                .iter()
+                .any(|scope| scope.kind == ScopeKind::Asset)
+            {
                 found.push(diagnostic(
                     "ONCE_WITHOUT_TARGET",
                     name,
@@ -451,10 +455,9 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             }
             for scope in task.writes.iter().filter(|s| s.kind == ScopeKind::Asset) {
                 let claimed = once_targets.entry(scope.name.as_str()).or_default();
-                if claimed
-                    .iter()
-                    .any(|slice: &&str| slice.is_empty() || scope.slice.is_empty() || *slice == scope.slice)
-                {
+                if claimed.iter().any(|slice: &&str| {
+                    slice.is_empty() || scope.slice.is_empty() || *slice == scope.slice
+                }) {
                     found.push(diagnostic(
                         "ONCE_TARGET_OVERLAP",
                         name,

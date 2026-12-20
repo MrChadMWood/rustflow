@@ -54,10 +54,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "cancellation_and_retry_safe_loss_decide_scopes_truthfully",
             cancel_and_retry_safe,
         ),
-        (
-            "plan_validation_refuses_conflicting_protection",
-            validation,
-        ),
+        ("plan_validation_refuses_conflicting_protection", validation),
         (
             "resolution_survives_unknown_commits_and_a_new_incarnation",
             resolution_durability,
@@ -215,7 +212,10 @@ fn scopes_arbitrate<B: Backend>(h: &mut Harness<B>) {
     ));
     // Discovery passes over the blocked candidate instead of stopping at it.
     let next = e.claim(&worker, &Selector::default(), LEASE).unwrap();
-    assert_ne!(next.as_ref().map(|a| a.fence.invocation.task.as_str()), Some("resource"));
+    assert_ne!(
+        next.as_ref().map(|a| a.fence.invocation.task.as_str()),
+        Some("resource")
+    );
     e.complete(&succeed(&resource, "resource-1")).unwrap();
     let second = admit(&mut e, &worker, &id(&two, "resource"));
     e.complete(&succeed(&second, "resource-2")).unwrap();
@@ -250,7 +250,11 @@ fn lease_loss_holds<B: Backend>(h: &mut Harness<B>) {
     let holds = e.holds(None, 10).unwrap();
     assert_eq!(holds.len(), 1);
     assert_eq!(
-        (holds[0].run.as_str(), holds[0].task.as_str(), holds[0].epoch),
+        (
+            holds[0].run.as_str(),
+            holds[0].task.as_str(),
+            holds[0].epoch
+        ),
         ("first", "export", 1)
     );
     assert_eq!(holds[0].reason, HoldReason::PriorDispatchUnresolved);
@@ -271,7 +275,11 @@ fn lease_loss_holds<B: Backend>(h: &mut Harness<B>) {
     // No worker, old or new, is dispatched the held operation again.
     for worker in [&worker, &replacement] {
         assert!(claim(&mut e, worker, &export).is_none());
-        assert!(e.claim(worker, &Selector::default(), LEASE).unwrap().is_none());
+        assert!(
+            e.claim(worker, &Selector::default(), LEASE)
+                .unwrap()
+                .is_none()
+        );
     }
     assert_eq!(
         verdict(&mut e, &export, &replacement),
@@ -284,7 +292,11 @@ fn lease_loss_holds<B: Backend>(h: &mut Harness<B>) {
     // A new run, a backfill of the whole asset and an edited non-once
     // writer of the partition all stay blocked by the held scope.
     let second = e.submit(&export_plan("d1"), &request("second")).unwrap();
-    let whole = plan_of(vec![scoped("backfill", vec![asset("wh:orders", None)], false)]);
+    let whole = plan_of(vec![scoped(
+        "backfill",
+        vec![asset("wh:orders", None)],
+        false,
+    )]);
     let backfill = e.submit(&whole, &request("backfill")).unwrap();
     let edited = plan_of(vec![scoped(
         "export",
@@ -329,7 +341,11 @@ fn completed_once<B: Backend>(h: &mut Harness<B>) {
         false,
     )]);
     let plain = e.submit(&plain, &request("plain")).unwrap();
-    let whole = plan_of(vec![scoped("backfill", vec![asset("wh:orders", None)], true)]);
+    let whole = plan_of(vec![scoped(
+        "backfill",
+        vec![asset("wh:orders", None)],
+        true,
+    )]);
     let whole = e.submit(&whole, &request("whole")).unwrap();
     for blocked in [
         id(&again, "export"),
@@ -347,7 +363,11 @@ fn completed_once<B: Backend>(h: &mut Harness<B>) {
         assert!(once_admitted(verdict, &export), "{verdict:?}");
     }
     h.controls.advance(i64::from(LEASE) + SLACK);
-    assert!(e.claim(&worker, &Selector::default(), LEASE).unwrap().is_none());
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
 
     // The other order: an ordinary writer first leaves no admission, so a
     // later once-only operation runs, and then forbids the ordinary one.
@@ -431,7 +451,11 @@ fn release_then_repeat<B: Backend>(h: &mut Harness<B>) {
     e.complete(&succeed(&admitted, "load-1")).unwrap();
     assert_eq!(state(&mut e, &export), InvocationState::Held);
     assert!(claim(&mut e, &worker, &export).is_none());
-    assert!(e.claim(&worker, &Selector::default(), LEASE).unwrap().is_none());
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(open_holds(&mut e), [("export".to_owned(), 1)]);
     assert!(once_admitted(&verdict(&mut e, &queued, &worker), &export));
 
@@ -439,7 +463,10 @@ fn release_then_repeat<B: Backend>(h: &mut Harness<B>) {
     let wrong = Resolve::AuthoriseRepeat {
         risk: "fine".into(),
     };
-    rejected(e.resolve(&resolution(&export, 1, wrong)), Rejection::Invalid);
+    rejected(
+        e.resolve(&resolution(&export, 1, wrong)),
+        Rejection::Invalid,
+    );
     assert_eq!(state(&mut e, &export), InvocationState::Held);
     let authorised = e.resolve(&resolution(&export, 1, repeat())).unwrap();
     assert_eq!(authorised.record.action, ResolutionAction::AuthoriseRepeat);
@@ -492,11 +519,17 @@ fn non_start<B: Backend>(h: &mut Harness<B>) {
     assert_eq!((now.state, now.epoch), (InvocationState::Ready, 2));
     let view = e.hold(&export, Some(1)).unwrap().unwrap();
     assert_eq!(view.detail.hold.state, HoldState::Closed);
-    assert_eq!(view.detail.reservations[0].state, ReservationState::Released);
+    assert_eq!(
+        view.detail.reservations[0].state,
+        ReservationState::Released
+    );
     assert_eq!(view.scopes.once[0].state, OnceState::Void);
     assert!(e.holds(None, 10).unwrap().is_empty());
     // Other actions on the closed hold are stale; it decides nothing now.
-    rejected(e.resolve(&resolution(&export, 1, repeat())), Rejection::Stale);
+    rejected(
+        e.resolve(&resolution(&export, 1, repeat())),
+        Rejection::Stale,
+    );
     rejected(
         e.resolve(&resolution(&export, 1, Resolve::Abandon)),
         Rejection::Stale,
@@ -539,7 +572,11 @@ fn repeat_once<B: Backend>(h: &mut Harness<B>) {
     let worker = e.register_worker("worker", "host").unwrap();
     let first = e.submit(&export_plan("d1"), &request("first")).unwrap();
     let export = id(&first, "export");
-    let backfill = plan_of(vec![scoped("backfill", vec![asset("wh:orders", None)], false)]);
+    let backfill = plan_of(vec![scoped(
+        "backfill",
+        vec![asset("wh:orders", None)],
+        false,
+    )]);
     let backfill = e.submit(&backfill, &request("backfill")).unwrap();
     let backfill = id(&backfill, "backfill");
     lose(h, &mut e, &worker, &export);
@@ -547,20 +584,36 @@ fn repeat_once<B: Backend>(h: &mut Harness<B>) {
     e.resolve(&resolution(&export, 1, repeat())).unwrap();
     // The exclusion moved with the authorisation: only the repeat takes it.
     assert_eq!(row(&mut e, &export).epoch, 2);
-    assert!(reserved(&verdict(&mut e, &backfill, &worker), "export", true));
+    assert!(reserved(
+        &verdict(&mut e, &backfill, &worker),
+        "export",
+        true
+    ));
     assert!(claim(&mut e, &worker, &backfill).is_none());
     // A replayed authorisation grants nothing more.
-    assert!(e.resolve(&resolution(&export, 1, repeat())).unwrap().replayed);
+    assert!(
+        e.resolve(&resolution(&export, 1, repeat()))
+            .unwrap()
+            .replayed
+    );
     let second = admit(&mut e, &worker, &export);
     assert_eq!(second.fence.epoch, 3);
-    assert!(reserved(&verdict(&mut e, &backfill, &worker), "export", false));
+    assert!(reserved(
+        &verdict(&mut e, &backfill, &worker),
+        "export",
+        false
+    ));
 
     // The permission was for one dispatch. Losing that one holds again.
     h.controls.advance(i64::from(LEASE) + SLACK);
     assert_eq!(e.recover_expired(&export).unwrap(), Recovery::Held);
     assert_eq!(open_holds(&mut e), [("export".to_owned(), 3)]);
     assert!(claim(&mut e, &worker, &export).is_none());
-    assert!(e.resolve(&resolution(&export, 1, repeat())).unwrap().replayed);
+    assert!(
+        e.resolve(&resolution(&export, 1, repeat()))
+            .unwrap()
+            .replayed
+    );
     assert_eq!(state(&mut e, &export), InvocationState::Held);
     assert!(claim(&mut e, &worker, &export).is_none());
     let view = e.hold(&export, None).unwrap().unwrap();
@@ -630,23 +683,35 @@ fn reconcile_completion<B: Backend>(h: &mut Harness<B>) {
     // Accepted exactly as a live completion would have been, without a
     // second dispatch.
     let accepted = row(&mut e, &export);
-    assert_eq!((accepted.state, accepted.epoch), (InvocationState::Succeeded, 1));
+    assert_eq!(
+        (accepted.state, accepted.epoch),
+        (InvocationState::Succeeded, 1)
+    );
     assert_eq!(
         e.lookup("export-1").unwrap().unwrap().completion,
         retained.completion()
     );
     assert_eq!(e.outputs("export-1").unwrap().len(), 1);
-    assert_eq!(e.complete(&retained).unwrap().completion, retained.completion());
+    assert_eq!(
+        e.complete(&retained).unwrap().completion,
+        retained.completion()
+    );
     drain(&mut e);
     let dependant = admit(&mut e, &worker, &child);
     assert_eq!(
-        dependant.inputs[0].evidence.as_ref().map(|e| e.commit.as_str()),
+        dependant.inputs[0]
+            .evidence
+            .as_ref()
+            .map(|e| e.commit.as_str()),
         Some("export-1")
     );
     assert!(e.holds(None, 10).unwrap().is_empty());
     let view = e.hold(&export, None).unwrap().unwrap();
     assert_eq!(view.scopes.once[0].state, OnceState::Completed);
-    assert_eq!(view.detail.reservations[0].state, ReservationState::Released);
+    assert_eq!(
+        view.detail.reservations[0].state,
+        ReservationState::Released
+    );
     let again = e.submit(&export_plan("d1"), &request("again")).unwrap();
     assert!(once_admitted(
         &verdict(&mut e, &id(&again, "export"), &worker),
@@ -700,7 +765,9 @@ fn abandon<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(state(&mut e, &plain), InvocationState::Cancelled);
     assert_eq!(open_holds(&mut e), [("export".to_owned(), 1)]);
 
-    let abandoned = e.resolve(&resolution(&export, 1, Resolve::Abandon)).unwrap();
+    let abandoned = e
+        .resolve(&resolution(&export, 1, Resolve::Abandon))
+        .unwrap();
     assert!(!abandoned.replayed);
     assert_eq!(state(&mut e, &export), InvocationState::Cancelled);
     drain(&mut e);
@@ -714,10 +781,17 @@ fn abandon<B: Backend>(h: &mut Harness<B>) {
         repeat(),
         Resolve::ReconcileCompletion(Box::new(succeed(&lost, "export-1"))),
     ] {
-        rejected(e.resolve(&resolution(&export, 1, vetoed)), Rejection::Conflict);
+        rejected(
+            e.resolve(&resolution(&export, 1, vetoed)),
+            Rejection::Conflict,
+        );
     }
     assert_eq!(state(&mut e, &export), InvocationState::Cancelled);
-    assert!(e.resolve(&resolution(&export, 1, Resolve::Abandon)).unwrap().replayed);
+    assert!(
+        e.resolve(&resolution(&export, 1, Resolve::Abandon))
+            .unwrap()
+            .replayed
+    );
 
     // An assessed release is still possible and ends the hold.
     e.resolve(&resolution(&export, 1, Resolve::ReleaseExclusion))
@@ -780,7 +854,11 @@ fn once_failure<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(holds[0].commit.as_deref(), Some("f-2"));
     h.controls.advance(10 * DELAY);
     assert!(claim(&mut e, &worker, &export).is_none());
-    assert!(e.claim(&worker, &Selector::default(), LEASE).unwrap().is_none());
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
     drain(&mut e);
     assert_eq!(state(&mut e, &child), InvocationState::Waiting);
     let view = e.hold(&export, None).unwrap().unwrap();
@@ -792,8 +870,12 @@ fn once_failure<B: Backend>(h: &mut Harness<B>) {
         Rejection::Conflict,
     );
     let claimed = Resolve::ReconcileCompletion(Box::new(succeed(&second, "s-2")));
-    rejected(e.resolve(&resolution(&export, 2, claimed)), Rejection::Conflict);
-    e.resolve(&resolution(&export, 2, Resolve::Abandon)).unwrap();
+    rejected(
+        e.resolve(&resolution(&export, 2, claimed)),
+        Rejection::Conflict,
+    );
+    e.resolve(&resolution(&export, 2, Resolve::Abandon))
+        .unwrap();
     drain(&mut e);
     assert_eq!(state(&mut e, &child), InvocationState::Ready);
 }
@@ -832,7 +914,10 @@ fn cancel_and_retry_safe<B: Backend>(h: &mut Harness<B>) {
     ));
     // A cancelled dispatch is never repeated; established as not started,
     // it is simply cancelled.
-    rejected(e.resolve(&resolution(&cancelled, 1, repeat())), Rejection::Conflict);
+    rejected(
+        e.resolve(&resolution(&cancelled, 1, repeat())),
+        Rejection::Conflict,
+    );
     e.resolve(&resolution(&cancelled, 1, Resolve::EstablishedNonStart))
         .unwrap();
     assert_eq!(state(&mut e, &cancelled), InvocationState::Cancelled);
@@ -882,7 +967,10 @@ fn validation<B: Backend>(h: &mut Harness<B>) {
     };
     let mut retry_safe = scoped("a", vec![asset("wh:orders", None)], true);
     retry_safe.loss_policy = LossPolicy::RetrySafe;
-    assert_eq!(codes(&mut e, vec![retry_safe]), ["LOSS_RETRY_SAFE_WITH_ONCE"]);
+    assert_eq!(
+        codes(&mut e, vec![retry_safe]),
+        ["LOSS_RETRY_SAFE_WITH_ONCE"]
+    );
     assert_eq!(
         codes(
             &mut e,
@@ -974,7 +1062,8 @@ fn resolution_durability<B: Backend>(h: &mut Harness<B>) {
     // The acknowledgement of a recorded action is lost: repeating the
     // identical request finds the record.
     let release = resolution(&export, 1, Resolve::ReleaseExclusion);
-    h.controls.fail_next_commit(CommitFault::AcknowledgementLost);
+    h.controls
+        .fail_next_commit(CommitFault::AcknowledgementLost);
     assert!(matches!(e.resolve(&release), Err(Error::CommitUnknown)));
     assert!(e.resolve(&release).unwrap().replayed);
     // The commit itself is lost: nothing happened, and repeating records it.
@@ -995,7 +1084,15 @@ fn resolution_durability<B: Backend>(h: &mut Harness<B>) {
         Rejection::Inactive,
     );
     assert_eq!(open_holds(&mut e), [("keep".to_owned(), 1)]);
-    assert_eq!(e.hold(&export, Some(1)).unwrap().unwrap().detail.resolutions.len(), 2);
+    assert_eq!(
+        e.hold(&export, Some(1))
+            .unwrap()
+            .unwrap()
+            .detail
+            .resolutions
+            .len(),
+        2
+    );
 
     // A fresh incarnation inherits every hold, admission and authorisation.
     e.activate().unwrap();

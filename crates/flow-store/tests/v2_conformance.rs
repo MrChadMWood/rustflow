@@ -2,8 +2,11 @@
 //! store: the format marker, the rendered schema's own guards, index use and
 //! a real two-connection claim race on the writer lock.
 
-use flow_engine::conformance::{Backend, Harness, cases};
-use flow_engine::{Engine, Error, PlanSpec, RunRequest, Selector, SlotContract, TaskSpec};
+use flow_engine::conformance::{Backend, Harness, cases, faults};
+use flow_engine::{
+    Engine, Error, PlanSpec, RunRequest, Selector, SlotContract, TaskSpec, Verdict, Wait,
+    WriteScope,
+};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{InvocationId, LossPolicy};
 use flow_store::v2::SqliteStore;
@@ -58,6 +61,16 @@ fn sqlite_store_passes_every_conformance_case() {
         drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
         case(&mut Harness::new(Sqlite(scratch)));
     }
+}
+
+/// The protected-path fault corpus: the same list as the in-memory run.
+#[test]
+fn sqlite_store_never_duplicates_an_effect_across_the_fault_corpus() {
+    let scratch = Scratch::new("faults");
+    drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
+    let report = faults::run_all(&mut Harness::new(Sqlite(scratch)));
+    eprintln!("fault corpus on sqlite: {report:?}");
+    assert_eq!(report.scenarios, faults::EXPECTED_SCENARIOS);
 }
 
 fn plan(tasks: &[&str]) -> PlanSpec {
@@ -375,4 +388,86 @@ fn measure_submit_claim_and_complete_on_a_large_ready_queue() {
         completing / cycles
     );
     assert_eq!(run.run, "wide");
+}
+
+/// Two connections claim different invocations that write one asset. The
+/// first is paused inside its COMMIT; the second really waits on the writer
+/// lock, then finds the reservation and admits nothing.
+#[test]
+fn two_connections_claiming_overlapping_scopes_have_one_winner() {
+    let scratch = Scratch::new("scope-race");
+    let path = scratch.database();
+    let mut setup = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    let mut spec = plan(&["writer"]);
+    spec.tasks[0].writes = vec![WriteScope::asset("wh:orders", Some("d1"))];
+    spec.tasks[0].once = true;
+    let mut whole = plan(&["writer"]);
+    whole.tasks[0].writes = vec![WriteScope::asset("wh:orders", None)];
+    let first = setup.submit(&spec, &request("first")).unwrap();
+    let second = setup.submit(&whole, &request("second")).unwrap();
+    let target = |run: &flow_engine::Submitted| InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: "writer".into(),
+    };
+    let (first, second) = (target(&first), target(&second));
+    let mut winner = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    let mut loser = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    let winner_worker = winner.register_worker("first", "host").unwrap();
+    let loser_worker = loser.register_worker("second", "host").unwrap();
+
+    let wait = Duration::from_secs(10);
+    let (in_commit, winner_in_commit) = mpsc::channel();
+    let (blocked, loser_is_blocked) = mpsc::channel::<()>();
+    winner
+        .store_mut()
+        .connection()
+        .commit_hook(Some(move || {
+            in_commit.send(()).is_err() || loser_is_blocked.recv_timeout(wait).is_err()
+        }))
+        .unwrap();
+    let (won, lost, mut winner) = std::thread::scope(|scope| {
+        let target = first.clone();
+        let claim = scope.spawn(move || {
+            let admitted = winner.claim(&winner_worker, &Selector::only(&target), 60_000);
+            (admitted, winner)
+        });
+        winner_in_commit.recv_timeout(wait).unwrap();
+        BLOCKED.with(|slot| slot.replace(Some(blocked)));
+        loser
+            .store_mut()
+            .connection()
+            .busy_handler(Some(report_blocked))
+            .unwrap();
+        let lost = loser
+            .claim(&loser_worker, &Selector::only(&second), 60_000)
+            .unwrap();
+        let (won, winner) = claim.join().unwrap();
+        (won.unwrap(), lost, winner)
+    });
+    assert!(won.is_some(), "the paused claim commits its admission");
+    assert!(lost.is_none(), "an overlapping scope admits one writer");
+    assert!(
+        BLOCKED.with(|slot| slot.borrow().is_none()),
+        "the loser really waited on the lock"
+    );
+    let explained = loser.explain(&second, &loser_worker).unwrap().unwrap();
+    assert!(explained.guards.iter().any(|(guard, verdict)| {
+        *guard == "10 write scopes"
+            && matches!(verdict, Verdict::Wait(Wait::ScopeReserved { run, held: false, .. })
+                if *run == first.run)
+    }));
+    let mut count = |sql: &str| -> i64 {
+        winner
+            .store_mut()
+            .connection()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count("SELECT count(*) FROM attempt"), 1);
+    assert_eq!(
+        count("SELECT count(*) FROM reservation WHERE state = 'reserved'"),
+        1
+    );
+    assert_eq!(count("SELECT count(*) FROM once_admission"), 1);
 }

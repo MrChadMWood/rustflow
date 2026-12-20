@@ -8,10 +8,11 @@
 //! COMMIT test reaches it through a fixture-only TCP relay, so the store is
 //! also exercised over a network connection.
 
-use flow_engine::conformance::{Backend, Harness, cases};
+use flow_engine::conformance::{Backend, Harness, cases, faults};
 use flow_engine::{
-    Admission, EdgeSpec, Engine, Envelope, Error, Limits, Output, PlanSpec, RunRequest, Selector,
-    SlotContract, Status, Submitted, TaskSpec,
+    Admission, EdgeSpec, Engine, Envelope, Error, Limits, Output, PlanSpec, REPEAT_RISK, Resolve,
+    ResolveRequest, RunRequest, Selector, SlotContract, Status, Submitted, TaskSpec, Verdict, Wait,
+    WriteScope,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Cancellation, InvocationId, LossPolicy, Recovery, Rejection};
@@ -86,6 +87,17 @@ fn postgres_store_passes_every_conformance_case() {
         initialize(&schema);
         case(&mut Harness::new(Pg { schema }));
     }
+}
+
+/// The protected-path fault corpus: the same list as the in-memory run.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn postgres_store_never_duplicates_an_effect_across_the_fault_corpus() {
+    let schema = fresh_schema("faults");
+    initialize(&schema);
+    let report = faults::run_all(&mut Harness::new(Pg { schema }));
+    eprintln!("fault corpus on postgres: {report:?}");
+    assert_eq!(report.scenarios, faults::EXPECTED_SCENARIOS);
 }
 
 fn task(name: &str) -> TaskSpec {
@@ -964,4 +976,193 @@ fn exchanges_and_latency_per_command_stay_within_the_claim_budget() {
     println!("wire check: claim+renew+complete counted {counted}, relay saw {seen}");
     assert_eq!(counted, seen);
     assert_eq!(run.run, "measure");
+}
+
+fn writer(name: &str, writes: Vec<WriteScope>, once: bool) -> TaskSpec {
+    TaskSpec {
+        writes,
+        once,
+        ..task(name)
+    }
+}
+
+fn resolution(id: &InvocationId, action: Resolve) -> ResolveRequest {
+    ResolveRequest {
+        id: id.clone(),
+        epoch: 1,
+        actor: "operator".into(),
+        explanation: "assessed".into(),
+        evidence: Some(blob_digest(b"assessment")),
+        action,
+    }
+}
+
+fn waits(engine: &mut E, id: &InvocationId, worker: &str) -> Option<Wait> {
+    let explained = engine.explain(id, worker).unwrap().unwrap();
+    explained
+        .guards
+        .into_iter()
+        .find_map(|(_, verdict)| match verdict {
+            Verdict::Wait(wait) => Some(wait),
+            _ => None,
+        })
+}
+
+fn active_reservations(schema: &str) -> i64 {
+    session()
+        .query_one(
+            &format!("SELECT count(*) FROM \"{schema}\".reservation WHERE state <> 'released'"),
+            &[],
+        )
+        .unwrap()
+        .get(0)
+}
+
+/// Two invocations that write one asset are claimed together. The first is
+/// paused in its commit holding the scope lock; the second never waits on a
+/// scope (it would hold its invocation lock meanwhile), admits nothing, and
+/// after the commit finds the reservation.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope() {
+    let schema = fresh_schema("scopes");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let slice = plan(vec![writer(
+        "writer",
+        vec![WriteScope::asset("wh:orders", Some("d1"))],
+        true,
+    )]);
+    let whole = plan(vec![
+        task("free"),
+        writer("writer", vec![WriteScope::asset("wh:orders", None)], false),
+    ]);
+    let first = a.submit(&slice, &request("first")).unwrap();
+    let second = a.submit(&whole, &request("second")).unwrap();
+    let (first, second, free) = (
+        id(&first, "writer"),
+        id(&second, "writer"),
+        id(&second, "free"),
+    );
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+
+    let (won, lost) = race(
+        &mut a,
+        |e| e.claim(&wa, &Selector::only(&first), LEASE),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&second), LEASE),
+        Meets::Passes,
+    );
+    let won = won.unwrap().unwrap();
+    assert!(lost.unwrap().is_none(), "one asset, one writer");
+    assert_eq!(active_reservations(&schema), 1);
+    assert!(matches!(
+        waits(&mut b, &second, &wb),
+        Some(Wait::ScopeReserved { run, held: false, .. }) if run == first.run
+    ));
+
+    // Discovery passes the blocked writer and takes unrelated work, also
+    // while the scope lock is held by a completion in its commit.
+    let (done, other) = race(
+        &mut a,
+        |e| e.complete(&succeed(&won, "first-1")),
+        &mut b,
+        |e| e.claim(&wb, &Selector::default(), LEASE),
+        Meets::Passes,
+    );
+    done.unwrap();
+    assert_eq!(other.unwrap().unwrap().invocation.id, free);
+    // Released, and the once admission of the slice now forbids the whole asset.
+    assert_eq!(active_reservations(&schema), 0);
+    assert!(
+        b.claim(&wb, &Selector::only(&second), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        waits(&mut b, &second, &wb),
+        Some(Wait::OnceAdmitted { run, .. }) if run == first.run
+    ));
+}
+
+/// A resolution in its commit holds the scope lock: a rival claim admits
+/// nothing early, and of two contradictory resolutions the second waits and
+/// then finds the hold already decided.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn resolutions_serialize_with_claims_and_with_each_other() {
+    let schema = fresh_schema("resolve");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let spec = plan(vec![
+        writer("load", vec![WriteScope::resource("warehouse")], false),
+        writer(
+            "once",
+            vec![WriteScope::asset("wh:orders", Some("d1"))],
+            true,
+        ),
+    ]);
+    let held = a.submit(&spec, &request("held")).unwrap();
+    let rival = a.submit(&spec, &request("rival")).unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let (load, once) = (id(&held, "load"), id(&held, "once"));
+    admit(&mut a, &wa, &load);
+    admit(&mut a, &wa, &once);
+    clock.advance(i64::from(LEASE) + 50_000);
+    assert_eq!(a.recover_expired(&load).unwrap(), Recovery::Held);
+    assert_eq!(a.recover_expired(&once).unwrap(), Recovery::Held);
+
+    // Release against a rival claim of the same resource.
+    let rival_load = id(&rival, "load");
+    let (released, early) = race(
+        &mut a,
+        |e| e.resolve(&resolution(&load, Resolve::ReleaseExclusion)),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&rival_load), LEASE),
+        Meets::Passes,
+    );
+    assert!(!released.unwrap().replayed);
+    assert!(
+        early.unwrap().is_none(),
+        "not admitted before the release commits"
+    );
+    let admitted = admit(&mut b, &wb, &rival_load);
+    assert_eq!(active_reservations(&schema), 2);
+    b.complete(&succeed(&admitted, "rival-load")).unwrap();
+
+    // Authorise a repeat against an abandonment of the same hold.
+    let repeat = Resolve::AuthoriseRepeat {
+        risk: REPEAT_RISK.into(),
+    };
+    let (authorised, abandoned) = race(
+        &mut a,
+        |e| e.resolve(&resolution(&once, repeat)),
+        &mut b,
+        |e| e.resolve(&resolution(&once, Resolve::Abandon)),
+        Meets::Waits,
+    );
+    assert!(!authorised.unwrap().replayed);
+    assert!(matches!(abandoned, Err(Error::Rejected(Rejection::Stale))));
+    assert_eq!(state(&mut b, &once), InvocationState::Ready);
+    // Either handle replays the one record; a replay writes nothing.
+    let again = || Resolve::AuthoriseRepeat {
+        risk: REPEAT_RISK.into(),
+    };
+    assert!(a.resolve(&resolution(&once, again())).unwrap().replayed);
+    assert!(b.resolve(&resolution(&once, again())).unwrap().replayed);
+    let repeated = admit(&mut b, &wb, &once);
+    assert_eq!(repeated.fence.epoch, 3);
+    assert!(
+        a.claim(&wa, &Selector::only(&id(&rival, "once")), LEASE)
+            .unwrap()
+            .is_none()
+    );
 }

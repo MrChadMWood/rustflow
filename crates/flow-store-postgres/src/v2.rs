@@ -259,12 +259,10 @@ queries! {
     DELETE_PROPAGATION = "DELETE FROM @propagation WHERE run = $1 AND task = $2";
     // Lock 8: the anchor row of one asset or resource. A claim never waits
     // for it; a resolution does.
-    SCOPE_LOCK = "SELECT generation FROM @scope_generation WHERE kind = $1 AND name = $2
-        /*lock*/ FOR UPDATE";
-    SCOPE_TRY_LOCK = "SELECT generation FROM @scope_generation WHERE kind = $1 AND name = $2
-        /*lock*/ FOR UPDATE SKIP LOCKED";
-    SCOPE_ANCHOR = "INSERT INTO @scope_generation (kind, name, generation) VALUES ($1, $2, 0)
-        ON CONFLICT (kind, name) DO NOTHING";
+    SCOPE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('@' || $1 || '/' || $2, 0)) IS NULL";
+    SCOPE_TRY_LOCK =
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('@' || $1 || '/' || $2, 0))";
+    SCOPE_GENERATION = "SELECT generation FROM @scope_generation WHERE kind = $1 AND name = $2";
     SCOPE_RESERVATIONS = "SELECT run, task, epoch, kind, name, slice, generation, state
         FROM @reservation
         WHERE kind = $1 AND name = $2 AND state IN ('reserved', 'held')
@@ -1040,21 +1038,24 @@ impl Tx for PostgresTx<'_> {
                 .last()
                 .is_none_or(|(known, name, _)| (*known, name) != (key.kind, &key.name))
             {
-                let mut row = self.query_opt(lock, &[&kind, &key.name])?;
-                // No row is an anchor that does not exist yet or, for a claim,
-                // one another transaction holds. Creating it tells which.
-                if row.is_none()
-                    && write
-                    && self.execute(Q::SCOPE_ANCHOR, &[&kind, &key.name])? == 0
-                {
-                    row = self.query_opt(lock, &[&kind, &key.name])?;
-                    if row.is_none() {
+                // The anchor is a transaction-level advisory lock on the
+                // deployment's (kind, name): it exists before the first row
+                // does, and a claim can try it without ever waiting. Two
+                // names that hash alike only share a lock.
+                if write {
+                    let taken = self
+                        .query_opt(lock, &[&kind, &key.name])?
+                        .map(|row| get::<Option<bool>>(&row, 0))
+                        .transpose()?
+                        .flatten();
+                    if taken != Some(true) && !wait {
                         return Ok(ScopeContext {
                             contended: true,
                             ..ScopeContext::default()
                         });
                     }
                 }
+                let row = self.query_opt(Q::SCOPE_GENERATION, &[&kind, &key.name])?;
                 let generation = row.map(|row| get(&row, 0)).transpose()?.unwrap_or(0);
                 context
                     .generations
@@ -1133,9 +1134,7 @@ impl Tx for PostgresTx<'_> {
         self.deployment()?;
         let limit = i64::from(limit);
         let rows = match after {
-            Some((run, task, epoch)) => {
-                self.query(Q::HOLDS_AFTER, &[&limit, run, task, epoch])?
-            }
+            Some((run, task, epoch)) => self.query(Q::HOLDS_AFTER, &[&limit, run, task, epoch])?,
             None => self.query(Q::HOLDS, &[&limit])?,
         };
         rows.iter().map(hold).collect()

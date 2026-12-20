@@ -3,8 +3,8 @@
 //! than the `now_ms` a context carries.
 
 use crate::envelope::{BodyStarted, Envelope, Status};
-use crate::protect;
 use crate::plan::SlotContract;
+use crate::protect;
 use crate::retry::RetryPolicy;
 use crate::trigger::{Readiness, evaluate};
 use flow_model::identity::blob_digest;
@@ -23,7 +23,10 @@ pub enum Wait {
     State(InvocationState),
     NotBefore(i64),
     Predecessors,
-    RunBudget { running: i64, limit: i64 },
+    RunBudget {
+        running: i64,
+        limit: i64,
+    },
     /// Another transaction is deciding one of the declared scopes right now.
     ScopeBusy,
     /// A declared write scope is reserved by a running dispatch of another

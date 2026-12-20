@@ -408,11 +408,7 @@ pub fn decide_resolve(
                 generations.next(&reservation.scope)?,
             ));
         }
-        mutations.push(set_reservations(
-            id,
-            hold.epoch,
-            ReservationState::Released,
-        ));
+        mutations.push(set_reservations(id, hold.epoch, ReservationState::Released));
         Ok(())
     };
     let end_attempt = |attempt: &AttemptRow| Mutation::UpdateAttempt {

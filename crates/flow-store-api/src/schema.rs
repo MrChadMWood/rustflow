@@ -351,10 +351,8 @@ pub const TABLES: &[Table] = &[
         ],
         primary_key: &["run", "task", "epoch", "kind", "name", "slice"],
         // Guard 10: who excludes writers of this asset or resource now.
-        indexes: &[
-            index("reservation_active", &["kind", "name", "slice"])
-                .where_in("state", &["reserved", "held"]),
-        ],
+        indexes: &[index("reservation_active", &["kind", "name", "slice"])
+            .where_in("state", &["reserved", "held"])],
         checks: &["epoch > 0", "generation > 0"],
         deletable: false,
     },
