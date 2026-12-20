@@ -9,10 +9,28 @@ assignments and the current integration outcome.
 
 ## Current integration: remaining beta cases
 
+Acceptance uses strict PASS, defined in the
+[contract overview](../../contracts/work-items-and-acceptance.md#meaning-of-pass-and-of-a-subset-result).
+21 of the 118 cases are PASS. 96 are `NOT_RUN` with a separately recorded installed
+subset result, and R32-A is `NOT_RUN` without one. No project journey from A to K
+passes in full.
+
 R32-J (the [incremental extract/load journey](../architecture/r3.2/WORKFLOW-CASE-STUDY.md))
-passes on the installed product. The remaining work is the open adjustments of
-R32-A, the restore routes of R32-I, and the static web application on the
-`rustflow.read/2` export. The [task](../../contracts/work-items.json) and
+has an installed subset. The full case still depends on:
+
+- the `orders_merge_operator` sidecar;
+- native fixtures;
+- separate routes for each clause.
+
+The remaining work, in order:
+
+1. Turn subset results into whole-case installed bindings. Remove the native-only
+   and non-wheel steps, and cover the clauses each `subset_result` lists as unmet.
+2. Deliver the open adjustments of R32-A.
+3. Deliver independent-host and shared PostgreSQL operation.
+4. Pass the maintained gate at the integrated cut.
+
+The [task](../../contracts/work-items.json) and
 [acceptance](../../contracts/acceptance.json) catalogs define the full exits.
 
 Inspect a task before work, for example:

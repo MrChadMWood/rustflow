@@ -45,6 +45,32 @@ The schema version is `2`. Existing `STATIC_WORK_ITEM_CONTRACTS` and `STATIC_ACC
 
 A case's `current_binding: null` means that this catalog does not advertise a verified executable command for the whole new oracle. It does not mean related code or tests are absent. A routine implementation change may add a binding object with nonempty `command`, `covers` and `limitations` strings, plus an optional nonempty `inputs` string. Lookup/validation displays this metadata and never executes the command or infers a pass. Adding a binding needs no new schema or approval task. Historical compatibility/reader campaigns are not current bindings; invented commands, renamed old passes and test enumeration cannot close a case.
 
+## Meaning of PASS and of a subset result
+
+`verification_status: PASS` means the whole case passed. All three conditions hold:
+
+1. The installed-product binding covers the whole `expected_result` and every adopted adjustment. No `limitations` sentence leaves a required clause unmet.
+2. No binding step is native-only, and nothing outside the wheel is required. Native-only steps include `cargo test`, source-built binaries or test executables, and `tools.tests` harnesses that stand in for the installed product. Components outside the wheel include the separately built `orders_merge_operator` sidecar.
+3. The binding passed at a commit where the maintained gate also passed.
+
+Otherwise the case is `NOT_RUN`. If an installed subset of the case passed, the case may record that result in a separate `subset_result` object with these fields:
+
+- `status`: always `PASS`.
+- `cut`: the commit at which the subset passed.
+- `evidence`: where the result is recorded.
+- `unmet`: a nonempty list. Each entry names the criterion it fails, as `(a)`, `(b)` or `(c)`, and quotes the unmet clause or names the native-only part.
+
+A subset result is not a case pass. Report it separately, and never add subset results to the PASS count. `tools/project.py check-contracts` enforces the following:
+
+- A PASS case has a binding and no subset result.
+- A PASS binding names no `cargo`, `tools.tests`, `tools/test-*.sh` or `orders_merge_operator` step.
+- A subset result appears only on a `NOT_RUN` case that has a binding.
+- The command reports `status_counts`, which counts PASS separately from `NOT_RUN_WITH_SUBSET_PASS`.
+
+The validator does not check clause coverage, cargo steps run indirectly by scripts, or gate results. Those remain review obligations.
+
+`adjustments` holds only text adopted by the user. Binding descriptions, fixture notes and scope caveats belong in `current_binding`, never in `adjustments`.
+
 ## Practical verification
 
 Implementers should use the relevant existing safety tests and add behavior checks at changed boundaries. Short transaction/ownership changes require meaningful races and failure tests; actual PostgreSQL isolation and durability need PostgreSQL tests. SQLite conformance is useful but does not prove PostgreSQL behavior. Artifact upload/native acceptance and unrelated destination commit/reconciliation need their own boundary checks.
