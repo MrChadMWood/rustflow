@@ -750,7 +750,9 @@ producers:
             hidden.rename(worker)
 
     def test_waiting_cut_with_cutoff_restores_passively(self):
-        self.author(delay=900)
+        # The cut must still be waiting when run returns: a 900 ms wake could
+        # elapse under load, re-enter the checkpoint and report retry_waiting.
+        self.author(delay=6000)
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
         before = self.authority()
