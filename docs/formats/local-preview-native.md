@@ -283,6 +283,25 @@ that stages 0-2 removed still guard the old routes (`flow-local plan rules
 | `recovery list [--after RUN/TASK/EPOCH] [--limit N]` | `{version, route, holds:[{run, task, epoch, reason, commit, opened_at_ms, state}], next}`: open holds in key order |
 | `recovery inspect --run NAME --task T [--epoch N]` | `{version, route, found, hold, invocation:{state, epoch, once, cancel_requested}, decides_invocation, reservations, overlapping_reservations, once_admissions, resolutions}`; the latest hold without `--epoch`; exit 1 when there is none |
 | `recovery resolve --run NAME --task T --epoch N --action A --actor WHO --explanation KEY [--evidence DIGEST] [--risk TEXT] [--result PATH]` | `{version, route, replayed, resolution, after}`; `after` is the `inspect` reply once the action is recorded |
+| `rerun --parent RUN (--run NAME \| --dry-run) --from T [--from T ...] [--downstream] [--upstream] --python ABS [--slots N] < plan frame` | `{version, route, dry_run, decision:{parent, parent_revision, tasks:[{task, action, reason, source_run?, commit?}], counts:{run, bind, skip}}, replayed?, report?}`; `report` is the new run's report; exit 1 when executed and a re-executed task did not succeed; a refusal is `ENGINE_RERUN_REFUSED` with the diagnostic codes |
+| `restore status` | `{version, route, namespace, incarnation, active}` |
+| `restore deactivate --expect-incarnation ID` | the status after deactivation |
+| `restore copy --db SOURCE --target-db NEW --expect-incarnation ID` | the status of the inactive copy (SQLite only) |
+| `restore validate --expect-incarnation ID` | `{version, route, namespace, incarnation, active, runs, invocations, bindings, open_holds, cutoffs:[{run, task}], problems, recovered:[]}`; exit 1 when a problem or cutoff would refuse activation |
+| `restore activate --expect-incarnation ID` | the validation reply under the new incarnation with `recovered:[{run, task, recovery}]`; a refusal is `ENGINE_RESTORE_REFUSED`, a wrong expectation `ENGINE_RESTORE_INCARNATION` |
+
+`rerun --parent` is a linked run (`flow rerun SOURCE --parent RUN --run-id NEW --from T`):
+the seeds and their closures re-execute, every other task whose declaration is unchanged
+and whose parent outcome is a retained, intact success is bound to that exact receipt
+(`action: bind`, no attempt; the report shows its value), and the rest is `skipped` with
+failure `not_selected`. A task whose declaration changed re-executes with all its
+dependants. The decision rules and refusal codes are `flow-engine/ARCHITECTURE.md`
+("Linked runs"). `restore` operates the restore of an inactive copy (`flow restore ...`):
+deactivate the source, copy it, validate the copy and activate it under a new incarnation,
+which settles work that was in flight in the copy by the ordinary recovery rule ("Restore"
+there). A PostgreSQL restore is a dump restored into a fresh database that
+`RUSTFLOW_POSTGRES_DSN` then names. The route-based `rerun --from-db` and `recovery-*`
+commands are unchanged.
 
 `recovery` with `--db` or `--postgres` addresses an engine deployment. Every engine task
 whose dispatch was lost, cancelled after admission, or (for a once-only operation) failed

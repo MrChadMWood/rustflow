@@ -11,6 +11,14 @@ impl Backend for Memory {
     fn connect(&mut self) -> MemoryStore {
         self.0.clone()
     }
+
+    fn restore_copy(&mut self) -> Self {
+        Self(self.0.fork())
+    }
+
+    fn lose_outputs(&mut self, commit: &str) {
+        self.0.lose_outputs(commit);
+    }
 }
 
 #[test]

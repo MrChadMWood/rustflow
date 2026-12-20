@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 202;
+pub const FORMAT: i64 = 203;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -509,6 +509,36 @@ pub const TABLES: &[Table] = &[
         primary_key: &["name", "generation"],
         indexes: &[],
         checks: &["generation > 0"],
+        deletable: false,
+    },
+    // The link of a linked rerun to its parent run, with the decision its
+    // submission took. Immutable.
+    Table {
+        name: "run_link",
+        columns: &[
+            col("run", Text),
+            col("parent", Text),
+            col("request", Text),
+            col("decision", Bytes),
+        ],
+        primary_key: &["run"],
+        indexes: &[index("run_link_parent", &["parent", "run"])],
+        checks: &[],
+        deletable: false,
+    },
+    // An invocation of a linked run bound to an accepted outcome of another
+    // run instead of running. Immutable.
+    Table {
+        name: "binding",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("source_run", Text),
+            col("commit_id", Text),
+        ],
+        primary_key: &["run", "task"],
+        indexes: &[],
+        checks: &[],
         deletable: false,
     },
 ];

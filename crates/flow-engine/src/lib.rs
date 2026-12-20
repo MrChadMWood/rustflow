@@ -11,18 +11,22 @@ pub mod conformance;
 pub mod decide;
 pub mod eligibility;
 pub mod envelope;
+pub mod link;
 pub mod plan;
 pub mod protect;
+mod restore;
 pub mod retry;
 pub mod trigger;
 mod workers;
 
 pub use decide::{Admission, Input, Refusal, Settlement, Verdict, Wait};
 pub use envelope::{BodyStarted, Envelope, Output, Status};
+pub use link::{Rerun, RerunDecision};
 pub use plan::{
     Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
 };
 pub use protect::{REPEAT_RISK, Resolve, ResolveRequest, Resolved};
+pub use restore::RestoreReport;
 pub use retry::{Backoff, RetryOn, RetryPolicy};
 pub use workers::{Published, TaskExplanation, TaskView, WorkerInspection, WorkerVerdict};
 
@@ -98,6 +102,14 @@ fn require(ok: bool) -> Result<()> {
     } else {
         Err(Rejection::Invalid.into())
     }
+}
+
+fn unknown_parent(rerun: &Rerun) -> Error {
+    Error::Invalid(vec![Diagnostic {
+        code: "RERUN_UNKNOWN_PARENT",
+        task: None,
+        message: format!("parent run {} is not in this deployment", rerun.parent),
+    }])
 }
 
 fn committed<T: Tx>(tx: T) -> Result<()> {
@@ -305,10 +317,76 @@ impl<S: Store> Engine<S> {
     /// claimable only once its last page has committed, and a repeated call
     /// continues an interrupted submission.
     pub fn submit(&mut self, plan: &PlanSpec, request: &RunRequest) -> Result<Submitted> {
+        self.submit_linked(plan, request, None)
+            .map(|(submitted, _)| submitted)
+    }
+
+    /// Admit a linked run of `plan` that re-executes the selection of
+    /// `rerun` and binds the parent's retained successes for the rest (see
+    /// [`link`]). Idempotent like [`Engine::submit`], by run key, plan and
+    /// the canonical rerun request; the decision taken by the first page is
+    /// stored with the run and every continuation and replay returns it.
+    /// The run key is required. The parent run is never changed.
+    pub fn rerun(
+        &mut self,
+        plan: &PlanSpec,
+        request: &RunRequest,
+        rerun: &Rerun,
+    ) -> Result<(Submitted, RerunDecision)> {
+        require(request.run.as_ref().is_some_and(|run| *run != rerun.parent))?;
+        self.submit_linked(plan, request, Some(rerun))
+            .map(|(submitted, decision)| (submitted, decision.expect("linked runs decide")))
+    }
+
+    /// The decision [`Engine::rerun`] would take now, without writing.
+    pub fn preview_rerun(&mut self, plan: &PlanSpec, rerun: &Rerun) -> Result<RerunDecision> {
+        let request = RunRequest {
+            run: None,
+            parameters: flow_model::identity::blob_digest(b"preview"),
+            deadline_at_ms: None,
+            max_running: None,
+        };
+        let diagnostics = plan::validate(plan, &request, &self.limits);
+        if !diagnostics.is_empty() {
+            return Err(Error::Invalid(diagnostics));
+        }
+        require(valid_key(&rerun.parent))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let parent = link::load(&mut tx, &rerun.parent)?.ok_or_else(|| unknown_parent(rerun))?;
+        link::decide(plan, rerun, &parent).map_err(Error::Invalid)
+    }
+
+    /// The binding of a linked run's invocation to an earlier acceptance,
+    /// if it is bound. Its outputs are read with [`Engine::outputs`].
+    pub fn binding(&mut self, run: &str, task: &str) -> Result<Option<BindingRow>> {
+        require(valid_key(run) && valid_key(task))?;
+        Ok(self.store.begin(Intent::Read)?.load_binding(run, task)?)
+    }
+
+    /// The link of a linked run and its stored decision.
+    pub fn run_link(&mut self, run: &str) -> Result<Option<(RunLinkRow, RerunDecision)>> {
+        require(valid_key(run))?;
+        let Some(row) = self.store.begin(Intent::Read)?.load_run_link(run)? else {
+            return Ok(None);
+        };
+        let decision = RerunDecision::parse(&row.decision)
+            .ok_or_else(|| StoreError::Corrupt(format!("link decision of run {run}")))?;
+        Ok(Some((row, decision)))
+    }
+
+    fn submit_linked(
+        &mut self,
+        plan: &PlanSpec,
+        request: &RunRequest,
+        rerun: Option<&Rerun>,
+    ) -> Result<(Submitted, Option<RerunDecision>)> {
         let diagnostics = plan::validate(plan, request, &self.limits);
         if !diagnostics.is_empty() {
             return Err(Error::Invalid(diagnostics));
         }
+        require(rerun.is_none_or(|rerun| valid_key(&rerun.parent)))?;
+        let link_request = rerun.map(Rerun::request);
+        let mut decision: Option<RerunDecision> = None;
         let revision = plan.revision();
         let mut run = request.run.clone();
         let mut wrote = false;
@@ -332,15 +410,36 @@ impl<S: Store> Engine<S> {
                     {
                         return Err(Rejection::Conflict.into());
                     }
+                    let stored = tx.load_run_link(&name)?;
+                    if stored.as_ref().map(|link| &link.request) != link_request.as_ref() {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    if let Some(stored) = stored {
+                        decision =
+                            Some(RerunDecision::parse(&stored.decision).ok_or_else(|| {
+                                StoreError::Corrupt(format!("link decision of run {name}"))
+                            })?);
+                    }
                     if row.sealed {
-                        return Ok(Submitted {
-                            run: name,
-                            revision,
-                            replayed: !wrote,
-                        });
+                        return Ok((
+                            Submitted {
+                                run: name,
+                                revision,
+                                replayed: !wrote,
+                            },
+                            decision,
+                        ));
                     }
                 }
                 None => {
+                    let linked = match rerun {
+                        Some(rerun) => {
+                            let parent = link::load(&mut tx, &rerun.parent)?
+                                .ok_or_else(|| unknown_parent(rerun))?;
+                            Some(link::decide(plan, rerun, &parent).map_err(Error::Invalid)?)
+                        }
+                        None => None,
+                    };
                     mutations.push(Mutation::InsertPlan {
                         revision: revision.clone(),
                         document: plan.document(),
@@ -356,6 +455,15 @@ impl<S: Store> Engine<S> {
                         sealed: false,
                         cancel_requested_at_ms: None,
                     }));
+                    if let (Some(rerun), Some(linked)) = (rerun, &linked) {
+                        mutations.push(Mutation::InsertRunLink(RunLinkRow {
+                            run: name.clone(),
+                            parent: rerun.parent.clone(),
+                            request: rerun.request(),
+                            decision: linked.document(),
+                        }));
+                    }
+                    decision = linked;
                 }
             }
             let start = usize::try_from(ctx.submitted).unwrap_or(usize::MAX);
@@ -382,11 +490,12 @@ impl<S: Store> Engine<S> {
                         task: task.task.clone(),
                     },
                     // Nothing can complete before the run seals, so only a
-                    // task without predecessors starts out ready.
-                    state: if task.after.is_empty() {
-                        InvocationState::Ready
-                    } else {
-                        InvocationState::Waiting
+                    // task without predecessors starts out ready; in a
+                    // linked run, also one whose predecessors are all bound.
+                    state: match &decision {
+                        Some(decision) => link::initial_state(decision, task),
+                        None if task.after.is_empty() => InvocationState::Ready,
+                        None => InvocationState::Waiting,
                     },
                     epoch: 0,
                     retries_used: 0,
@@ -401,7 +510,11 @@ impl<S: Store> Engine<S> {
                     queue: task.queue.clone(),
                     trigger_rule: task.trigger_rule,
                     retry,
-                    failure: None,
+                    failure: decision
+                        .as_ref()
+                        .and_then(|decision| decision.task(&task.task))
+                        .filter(|decided| decided.action == link::Action::Skip)
+                        .map(|_| link::NOT_SELECTED.to_owned()),
                     cancel_requested: false,
                     writes: plan::writes_text(&task.writes),
                     once: task.once,
@@ -418,6 +531,18 @@ impl<S: Store> Engine<S> {
                         optional: edge.optional,
                     })
                 }));
+                if let Some(bound) = decision
+                    .as_ref()
+                    .and_then(|decision| decision.task(&task.task))
+                    .filter(|decided| decided.action == link::Action::Bind)
+                {
+                    mutations.push(Mutation::InsertBinding(BindingRow {
+                        run: name.clone(),
+                        task: task.task.clone(),
+                        source_run: bound.source_run.clone().unwrap_or_default(),
+                        commit: bound.commit.clone().unwrap_or_default(),
+                    }));
+                }
             }
             if end == plan.tasks.len() {
                 mutations.push(Mutation::SealRun { run: name.clone() });

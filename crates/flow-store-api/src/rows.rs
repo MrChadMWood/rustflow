@@ -485,3 +485,31 @@ pub struct DomainRow {
     pub owner: Option<String>,
     pub changed_at_ms: i64,
 }
+
+/// The link of a run to the run it re-executes (a linked rerun). Written in
+/// the first page of the linked run's submission and never changed: the
+/// decision stored here is the one every later page of that submission uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLinkRow {
+    pub run: String,
+    /// The parent run, in the same deployment.
+    pub parent: String,
+    /// Canonical JSON of the request: seeds and closure flags.
+    pub request: String,
+    /// Canonical JSON of the per-task decision the engine took.
+    pub decision: Vec<u8>,
+}
+
+/// An invocation of a linked run that binds the accepted outcome of its
+/// parent's invocation instead of running: `commit` names that acceptance.
+/// Readers of the run's predecessors see the bound acceptance as the
+/// invocation's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingRow {
+    pub run: String,
+    pub task: String,
+    /// The run whose acceptance is bound (the parent, or an earlier ancestor
+    /// when the parent itself bound it).
+    pub source_run: String,
+    pub commit: String,
+}

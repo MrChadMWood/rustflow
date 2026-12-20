@@ -117,6 +117,47 @@ impl SqliteStore {
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+
+    /// Copy this inactive deployment, as a restore source, into a new file
+    /// at `target` from one read snapshot. The copy keeps every row and the
+    /// inactive incarnation; it is validated and activated on its own under
+    /// a new incarnation. An active source is refused: a copy of a live
+    /// deployment would carry fences that are still being presented.
+    pub fn restore_copy(&self, target: &Path) -> StoreResult<()> {
+        if target.exists() {
+            return Err(StoreError::Conflict(
+                "restore target exists; an existing file is never adopted".into(),
+            ));
+        }
+        let text = target
+            .to_str()
+            .ok_or_else(|| corrupt("target path is not text"))?;
+        // VACUUM INTO reads one snapshot; the copy's own row decides.
+        self.conn.execute("VACUUM INTO ?1", [text]).map_err(db)?;
+        let copy = connect(target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mode: String = copy
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .map_err(db)?;
+        let active: bool = copy
+            .query_row(
+                "SELECT active FROM deployment WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        drop(copy);
+        if active || mode != "wal" {
+            let _ = std::fs::remove_file(target);
+            return Err(if active {
+                StoreError::Conflict("restore source is active; deactivate it first".into())
+            } else {
+                StoreError::Format {
+                    found: format!("SQLite journal mode {mode}"),
+                }
+            });
+        }
+        Self::open(target).map(drop)
+    }
 }
 
 fn connect(path: &Path, access: OpenFlags) -> StoreResult<Connection> {
@@ -538,7 +579,10 @@ impl Tx for SqliteTx<'_> {
                 "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional, p.state,
                         a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms
                  FROM edge e JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
-                 LEFT JOIN acceptance a ON (a.run, a.task) = (e.run, e.predecessor)
+                 LEFT JOIN binding b ON (b.run, b.task) = (e.run, e.predecessor)
+                 LEFT JOIN acceptance a ON a.commit_id = coalesce(b.commit_id,
+                     (SELECT own.commit_id FROM acceptance own
+                      WHERE (own.run, own.task) = (e.run, e.predecessor)))
                  WHERE (e.run, e.task) = (?1, ?2) ORDER BY e.predecessor",
             )
             .and_then(|mut query| {
@@ -1070,6 +1114,42 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        self.tx
+            .query_row(
+                "SELECT run, task, source_run, commit_id FROM binding WHERE run = ?1 AND task = ?2",
+                [run, task],
+                |r| {
+                    Ok(BindingRow {
+                        run: r.get(0)?,
+                        task: r.get(1)?,
+                        source_run: r.get(2)?,
+                        commit: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        self.tx
+            .query_row(
+                "SELECT run, parent, request, decision FROM run_link WHERE run = ?1",
+                [run],
+                |r| {
+                    Ok(RunLinkRow {
+                        run: r.get(0)?,
+                        parent: r.get(1)?,
+                        request: r.get(2)?,
+                        decision: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db)
+    }
+
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
         self.tx
             .query_row(
@@ -1531,6 +1611,16 @@ impl SqliteTx<'_> {
                     row.digest,
                     row.at_ms
                 ],
+            ),
+            Mutation::InsertRunLink(row) => self.one(
+                "run_link",
+                "INSERT INTO run_link (run, parent, request, decision) VALUES (?1, ?2, ?3, ?4)",
+                params![row.run, row.parent, row.request, row.decision],
+            ),
+            Mutation::InsertBinding(row) => self.one(
+                "binding",
+                "INSERT INTO binding (run, task, source_run, commit_id) VALUES (?1, ?2, ?3, ?4)",
+                params![row.run, row.task, row.source_run, row.commit],
             ),
         }
     }
