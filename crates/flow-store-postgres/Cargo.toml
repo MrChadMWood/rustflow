@@ -20,11 +20,14 @@ remote-pg-startup = ["dep:tokio", "dep:tokio-postgres", "dep:rustls", "dep:tokio
 flow-core = { path = "../flow-core" }
 flow-model = { path = "../flow-model" }
 flow-store = { path = "../flow-store" }
+# The execution-kernel store (`v2`) uses only this contract, never `flow-store`.
+flow-store-api = { path = "../flow-store-api" }
 postgres = "=0.19.14"
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+flow-engine = { path = "../flow-engine", features = ["conformance"] }
 flow-inspect = { path = "../flow-inspect" }
 flow-runtime = { path = "../flow-runtime" }
 

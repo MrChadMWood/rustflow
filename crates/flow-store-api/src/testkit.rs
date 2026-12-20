@@ -86,6 +86,11 @@ impl<T: Tx> Tx for ControlledTx<T> {
         Ok((row, now_ms + self.offset()))
     }
 
+    fn lock_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
+        let (row, now_ms) = self.inner.lock_deployment()?;
+        Ok((row, now_ms + self.offset()))
+    }
+
     fn fresh_id(&mut self) -> StoreResult<String> {
         self.inner.fresh_id()
     }

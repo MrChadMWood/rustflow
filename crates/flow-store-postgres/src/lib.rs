@@ -31,6 +31,7 @@ macro_rules! physical_binding {
 mod bundle;
 #[cfg(target_os = "linux")]
 mod catalog_read;
+pub mod v2;
 #[cfg(target_os = "linux")]
 pub use catalog_read::{CatalogOrderedPoint, CatalogOrderedRead, CatalogOrderedSelection};
 #[cfg(target_os = "linux")]

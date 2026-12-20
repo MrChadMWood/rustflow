@@ -415,10 +415,12 @@ name = "flow-store-postgres"
 version = "0.0.0"
 dependencies = [
  "flow-core",
+ "flow-engine",
  "flow-inspect",
  "flow-model",
  "flow-runtime",
  "flow-store",
+ "flow-store-api",
  "postgres",
  "rustix",
  "rustls",

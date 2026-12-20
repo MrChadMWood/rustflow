@@ -375,7 +375,9 @@ fn render(dialect: Dialect, schema: Option<&str>) -> Vec<String> {
                 (Dialect::Sqlite, Type::Int | Type::Bool) => "INTEGER",
                 (Dialect::Sqlite, Type::Bytes) => "BLOB",
                 (Dialect::Sqlite, Type::Serial) => "INTEGER PRIMARY KEY AUTOINCREMENT",
-                (Dialect::Postgres, Type::Text) => "text",
+                // Byte order, as SQLite's BINARY and Rust's `str` order: claim
+                // order and lock order must not depend on the database locale.
+                (Dialect::Postgres, Type::Text) => "text COLLATE \"C\"",
                 (Dialect::Postgres, Type::Int) => "bigint",
                 (Dialect::Postgres, Type::Bool) => "boolean",
                 (Dialect::Postgres, Type::Bytes) => "bytea",
@@ -537,6 +539,8 @@ mod tests {
             assert!(postgres.contains(&format!("'{state}'")));
         }
         assert!(postgres.contains("\"bytes\" bytea NOT NULL"));
+        // Byte-order text on PostgreSQL, as SQLite and Rust compare.
+        assert!(postgres.contains("\"task\" text COLLATE \"C\" NOT NULL"));
         assert!(sqlite.contains("\"bytes\" BLOB NOT NULL"));
         assert!(render_postgres("Robert'); DROP").is_none());
         assert!(render_postgres("team_a").is_some());
