@@ -1,0 +1,271 @@
+//! `flow-local __engine_read`: the shared v2 reader over an execution-engine
+//! deployment, on SQLite (`--db PATH`, repeatable for a workspace) or the
+//! PostgreSQL deployment named by `RUSTFLOW_POSTGRES_DSN` (`--postgres`).
+//!
+//! ```text
+//! __engine_read export-workspace DEST  SOURCE...   static rustflow.read/2 catalog
+//! __engine_read history ARCHIVE [--limit N] SOURCE  Parquet batches from event_outbox
+//! __engine_read openlineage [--run RUN] SOURCE      OpenLineage 2-0-2 run events
+//! __engine_read inspect --run RUN SOURCE            one run with every attempt
+//! ```
+//!
+//! Every reader read is one snapshot; only `history` writes (its
+//! reservation and acknowledgement rows).
+use super::engine::SCHEMA;
+use super::store::SocketEndpoint;
+use crate::catalog_publication::catalog::{
+    engine_lineage, engine_source, publish_engine_workspace,
+};
+use flow_model::Error;
+use flow_store::native_history::{EngineOutbox, HistoryArchive};
+use flow_store::v2::SqliteStore;
+use flow_store_api::read::{self, Scope, Sessions, Snapshot};
+use flow_store_api::{Intent, StoreError};
+use flow_store_postgres::v2::PostgresStore;
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+const USAGE: Error = Error("INVALID_ARGUMENTS");
+const SOURCE: Error = Error("ENGINE_SOURCE_FAILED");
+const FORMAT: Error = Error("ENGINE_STORE_FORMAT");
+const TOO_LARGE: Error = Error("ENGINE_READ_TOO_LARGE");
+const NOT_FOUND: Error = Error("ENGINE_RUN_NOT_FOUND");
+/// Most batches one `history` command publishes.
+const MAX_BATCHES: usize = 1024;
+
+enum Source {
+    Sqlite(PathBuf),
+    Postgres,
+}
+
+enum Opened {
+    Sqlite(SqliteStore),
+    Postgres(Box<PostgresStore>),
+}
+
+impl Opened {
+    fn backend(&self) -> &'static str {
+        match self {
+            Self::Sqlite(_) => "sqlite",
+            Self::Postgres(_) => "postgres",
+        }
+    }
+
+    fn sessions(&mut self) -> &mut dyn Sessions {
+        match self {
+            Self::Sqlite(store) => store,
+            Self::Postgres(store) => store.as_mut(),
+        }
+    }
+}
+
+fn store_error(error: StoreError) -> Error {
+    match error {
+        StoreError::Format { .. } => FORMAT,
+        _ => SOURCE,
+    }
+}
+
+fn open(source: &Source, write: bool) -> Result<Opened, Error> {
+    match source {
+        Source::Sqlite(path) => {
+            if !path.is_file() {
+                return Err(SOURCE);
+            }
+            SqliteStore::open(path)
+                .map(Opened::Sqlite)
+                .map_err(store_error)
+        }
+        Source::Postgres => {
+            let endpoint = SocketEndpoint::from_env().map_err(|_| SOURCE)?;
+            let client = endpoint.connect(!write).map_err(|_| SOURCE)?;
+            PostgresStore::open(client, SCHEMA)
+                .map(|store| Opened::Postgres(Box::new(store)))
+                .map_err(store_error)
+        }
+    }
+}
+
+fn snapshot(opened: &mut Opened, scope: Scope<'_>) -> Result<Snapshot, Error> {
+    read::session(opened.sessions(), Intent::Read, |session| {
+        read::snapshot(session, scope, engine_source::MAX_ROWS)
+    })
+    .map_err(store_error)?
+    .ok_or(TOO_LARGE)
+}
+
+/// Positional operands, `--run`, `--limit` and the sources.
+#[derive(Default)]
+struct Args {
+    operands: Vec<OsString>,
+    run: Option<String>,
+    limit: Option<u32>,
+    sources: Vec<Source>,
+}
+
+fn parse(args: &[OsString]) -> Result<Args, Error> {
+    let mut out = Args::default();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let text = |value: Option<&OsString>| {
+            value
+                .and_then(|v| v.to_str())
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .ok_or(USAGE)
+        };
+        match arg.to_str() {
+            Some("--db") => out
+                .sources
+                .push(Source::Sqlite(PathBuf::from(rest.next().ok_or(USAGE)?))),
+            Some("--postgres") => {
+                if out.sources.iter().any(|s| matches!(s, Source::Postgres)) {
+                    return Err(USAGE);
+                }
+                out.sources.push(Source::Postgres);
+            }
+            Some("--run") if out.run.is_none() => out.run = Some(text(rest.next())?),
+            Some("--limit") if out.limit.is_none() => {
+                out.limit = Some(
+                    text(rest.next())?
+                        .parse()
+                        .ok()
+                        .filter(|n| (1..=flow_model::native_task::MAX_DISCOVERY_PAGE).contains(n))
+                        .ok_or(USAGE)?,
+                );
+            }
+            Some(flag) if flag.starts_with("--") => return Err(USAGE),
+            _ => out.operands.push(arg.clone()),
+        }
+    }
+    if out.sources.is_empty() {
+        return Err(USAGE);
+    }
+    Ok(out)
+}
+
+pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    let [verb, rest @ ..] = args else {
+        return Err(USAGE);
+    };
+    let args = parse(rest)?;
+    let single = || match args.sources.as_slice() {
+        [one] => Ok(one),
+        _ => Err(USAGE),
+    };
+    match (verb.to_str(), args.operands.as_slice()) {
+        (Some("export-workspace"), [destination]) => {
+            if args.run.is_some() || args.limit.is_some() || args.sources.len() > 8 {
+                return Err(USAGE);
+            }
+            let mut snapshots = Vec::with_capacity(args.sources.len());
+            for source in &args.sources {
+                let mut opened = open(source, false)?;
+                snapshots.push((snapshot(&mut opened, Scope::Deployment)?, opened.backend()));
+            }
+            publish_engine_workspace(Path::new(destination), &snapshots)
+        }
+        (Some("history"), [archive]) => {
+            if args.run.is_some() {
+                return Err(USAGE);
+            }
+            history(
+                single()?,
+                Path::new(archive),
+                args.limit
+                    .unwrap_or(flow_model::native_task::MAX_DISCOVERY_PAGE),
+            )
+        }
+        (Some("openlineage"), []) => {
+            if args.limit.is_some() {
+                return Err(USAGE);
+            }
+            let mut opened = open(single()?, false)?;
+            let scope = args.run.as_deref().map_or(Scope::Deployment, Scope::Run);
+            let snapshot = snapshot(&mut opened, scope)?;
+            if args.run.is_some() && snapshot.runs.is_empty() {
+                return Err(NOT_FOUND);
+            }
+            let events = engine_lineage::events(&snapshot, args.run.as_deref())?;
+            Ok(json!({"schema":"rustflow.openlineage-export/1",
+                "deployment":snapshot.deployment.incarnation,"events":events}))
+        }
+        (Some("inspect"), []) => {
+            let run = args.run.as_deref().ok_or(USAGE)?;
+            if args.limit.is_some() {
+                return Err(USAGE);
+            }
+            let mut opened = open(single()?, false)?;
+            let snapshot = snapshot(&mut opened, Scope::Run(run))?;
+            inspect(&snapshot, opened.backend())
+        }
+        _ => Err(USAGE),
+    }
+}
+
+fn history(source: &Source, archive: &Path, limit: u32) -> Result<Value, Error> {
+    let archive = HistoryArchive::open(archive).map_err(|_| Error("HISTORY_ARCHIVE_FAILED"))?;
+    let mut opened = open(source, true)?;
+    let mut outbox = EngineOutbox::new(opened.sessions());
+    let mut batches = Vec::new();
+    while batches.len() < MAX_BATCHES {
+        match archive.export_next(&mut outbox, limit) {
+            Ok(Some(pin)) => batches.push(json!({"manifest":pin.path,"sha256":pin.sha256,
+                "size":pin.size})),
+            Ok(None) => break,
+            Err(_) => return Err(Error("HISTORY_EXPORT_FAILED")),
+        }
+    }
+    let pending = read::session(opened.sessions(), Intent::Read, read::pending_history)
+        .map_err(store_error)?;
+    Ok(
+        json!({"schema":"rustflow.engine-history-export/1","backend":opened.backend(),
+        "batches":batches,"pending":pending}),
+    )
+}
+
+/// One run with its invocations, edges and every attempt.
+fn inspect(s: &Snapshot, backend: &str) -> Result<Value, Error> {
+    let [run] = s.runs.as_slice() else {
+        return Err(NOT_FOUND);
+    };
+    let invocations: Vec<Value> = s
+        .invocations
+        .iter()
+        .map(|i| {
+            let accepted = s.acceptance(&i.id.run, &i.id.task);
+            json!({"task":i.id.task,"state":i.state.as_str(),"epoch":i.epoch,
+                "retries_used":i.retries_used,"trigger_rule":i.trigger_rule.as_str(),
+                "queue":i.queue,"failure":i.failure,
+                "after":s.edges_into(&i.id.run, &i.id.task).iter().map(|e| json!({
+                    "task":e.predecessor,"kind":e.kind.as_str(),"slot":e.slot,
+                    "parameter":e.parameter,"optional":e.optional})).collect::<Vec<_>>(),
+                "accepted":accepted.map(|a| json!({"commit":a.commit,"attempt":a.attempt,
+                    "status":match a.status {
+                        flow_model::native_task::OutcomeStatus::Succeeded => "succeeded",
+                        flow_model::native_task::OutcomeStatus::Failed => "failed",
+                    },
+                    "outcome":a.outcome,"accepted_at_ms":a.accepted_at_ms,
+                    "outputs":s.outputs_of(&a.commit).iter().map(|o| json!({"slot":o.slot,
+                        "size":o.size,"digest":o.digest})).collect::<Vec<_>>()})),
+                "attempts":s.attempts_of(&i.id.run, &i.id.task).iter().map(|a| {
+                    let report: Value = serde_json::from_slice(&a.report).unwrap_or(Value::Null);
+                    json!({"id":a.id,"epoch":a.epoch,"state":a.state.as_str(),
+                        "worker":a.worker_incarnation,"started_at_ms":a.started_at_ms,
+                        "ended_at_ms":a.ended_at_ms,"commit":a.commit,
+                        "failure_class":a.failure_class,"report":report})
+                }).collect::<Vec<_>>()})
+        })
+        .collect();
+    Ok(
+        json!({"schema":"rustflow.engine-inspect/1","backend":backend,
+        "deployment":s.deployment.incarnation,"read_at_ms":s.read_at_ms,
+        "run":{"id":run.run,"revision":run.revision,"created_at_ms":run.created_at_ms,
+            "tasks":run.tasks,"sealed":run.sealed,
+            "cancel_requested_at_ms":run.cancel_requested_at_ms},
+        "invocations":invocations,
+        "workers":s.workers.iter().map(|w| json!({"incarnation":w.incarnation,
+            "logical_id":w.logical_id,"host":w.host})).collect::<Vec<_>>()}),
+    )
+}

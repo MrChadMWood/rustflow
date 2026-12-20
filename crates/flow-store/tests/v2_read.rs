@@ -140,7 +140,6 @@ fn engine_history_exports_parquet_batches_and_replays_a_lost_acknowledgement() {
     let reserved = outbox.reserve_history(2).unwrap().unwrap();
     assert_eq!(reserved.events.len(), 2);
     let durable = archive.publish(&reserved).unwrap();
-    drop(outbox);
     // A later completion commits meanwhile; it is not part of the replay.
     run_tasks(&mut engine, "second", &["d"]);
 
@@ -160,7 +159,6 @@ fn engine_history_exports_parquet_batches_and_replays_a_lost_acknowledgement() {
     let (manifest, _) = archive.read_pinned_batch(&next).unwrap();
     assert_eq!(manifest.member_ids, ["first-c", "second-d"]);
     assert!(archive.export_next(&mut outbox, 100).unwrap().is_none());
-    drop(outbox);
     let snapshot = read::session(&mut store, Intent::Read, |s| {
         read::snapshot(s, Scope::Deployment, 100)
     })

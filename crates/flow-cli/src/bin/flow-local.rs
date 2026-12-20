@@ -141,6 +141,10 @@ fn main() -> std::process::ExitCode {
     }) {
         // Destination, up to eight sources, and one operand to detect overflow.
         1 + 8 + 1
+    } else if kind.as_deref().is_some_and(|verb| verb == "__engine_read") {
+        // Subcommand, two operands, up to eight `--db PATH` sources, two
+        // options, and one operand to detect overflow.
+        1 + 2 + 16 + 4 + 1
     } else if kind.as_deref().is_some_and(|verb| verb == "mapped") {
         // inspect-window, profile, database, window/graph/incarnation/exact pins,
         // publication flag and pin, plus one operand to detect a trailing argument.
@@ -159,6 +163,8 @@ fn main() -> std::process::ExitCode {
         Some("__catalog_export_workspace_postgres") => {
             catalog_publication::postgres::export_workspace
         }
+        #[cfg(not(test))]
+        Some("__engine_read") => runner::engine_read::execute,
         #[cfg(not(test))]
         Some("__catalog_export_postgres") => catalog_publication::postgres::execute,
         #[cfg(not(test))]

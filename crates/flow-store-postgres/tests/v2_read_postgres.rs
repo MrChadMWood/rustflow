@@ -169,7 +169,6 @@ fn engine_history_on_postgres_replays_a_lost_acknowledgement() {
     let mut outbox = EngineOutbox::new(&mut store);
     let reserved = outbox.reserve_history(2).unwrap().unwrap();
     let durable = archive.publish(&reserved).unwrap();
-    drop(outbox);
     // The process that published is gone; a new connection replays.
     let mut store = open(&schema);
     let mut outbox = EngineOutbox::new(&mut store);

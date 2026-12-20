@@ -102,8 +102,7 @@ pub fn session<S: Sessions + ?Sized, T>(
 /// `@` or `?` otherwise.
 pub fn render(dialect: &Dialect, sql: &str) -> String {
     let mut out = String::with_capacity(sql.len() + 32);
-    let mut chars = sql.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in sql.chars() {
         match c {
             '@' => {
                 if let Dialect::Postgres(schema) = dialect {
