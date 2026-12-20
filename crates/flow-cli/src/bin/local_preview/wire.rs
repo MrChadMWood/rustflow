@@ -24,7 +24,7 @@ use std::{
 
 // One complete ordinary plan request: the source (and an optional repair
 // source) plus every task declaration up to the plan ceiling.
-const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
 /// Source bound of the specialized single-source routes (typed configuration,
 /// capture workspaces and YAML materialization).
 pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
@@ -127,6 +127,15 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub trigger_rule: Option<TriggerRule>,
+    /// Input parameters declared optional (`x: T | None = None`). A task
+    /// whose trigger rule tolerates a predecessor that did not succeed
+    /// receives `None` for them (D6); every other input must be required.
+    #[serde(
+        default,
+        deserialize_with = "unique_after",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub optional_inputs: Vec<String>,
     #[serde(
         default,
         deserialize_with = "present_retry",
@@ -265,7 +274,58 @@ fn present_codec<'de, D: Deserializer<'de>>(
     Ok(Some(codec))
 }
 
-use flow_model::preview_submission::TerminalRule as TriggerRule;
+use flow_model::preview_submission::TerminalRule;
+
+/// An authored trigger rule. `all_done` and the two hooks are the old
+/// scalar routes' terminal rules; the four others exist only on the
+/// execution engine (`legacy_facets` keeps a plan using them off the old
+/// routes, and the admission table refuses them on an old route).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerRule {
+    AllDone,
+    OnSuccess,
+    OnFailure,
+    AllSuccess,
+    OneSuccess,
+    NoneFailed,
+    NoneFailedMinOneSuccess,
+}
+
+impl TriggerRule {
+    /// The old routes' terminal rule, when this is one.
+    pub fn terminal(self) -> Option<TerminalRule> {
+        match self {
+            Self::AllDone => Some(TerminalRule::AllDone),
+            Self::OnSuccess => Some(TerminalRule::OnSuccess),
+            Self::OnFailure => Some(TerminalRule::OnFailure),
+            _ => None,
+        }
+    }
+
+    pub fn is_hook(self) -> bool {
+        matches!(self, Self::OnSuccess | Self::OnFailure)
+    }
+
+    /// The execution engine's rule; hooks have none.
+    pub fn engine(self) -> Option<flow_store_api::TriggerRule> {
+        use flow_store_api::TriggerRule as E;
+        match self {
+            Self::AllDone => Some(E::AllDone),
+            Self::AllSuccess => Some(E::AllSuccess),
+            Self::OneSuccess => Some(E::OneSuccess),
+            Self::NoneFailed => Some(E::NoneFailed),
+            Self::NoneFailedMinOneSuccess => Some(E::NoneFailedMinOneSuccess),
+            Self::OnSuccess | Self::OnFailure => None,
+        }
+    }
+
+    /// Whether the rule can run the task after a predecessor that did not
+    /// succeed, so a data input from it may be absent (D6).
+    pub fn tolerates_non_success(self) -> bool {
+        !matches!(self, Self::AllSuccess | Self::OnSuccess)
+    }
+}
 
 fn present_deadline<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<i64>, D::Error> {
     let deadline = i64::deserialize(d)?;
@@ -284,6 +344,12 @@ fn present_trigger_rule<'de, D: Deserializer<'de>>(
 }
 
 impl Task {
+    /// The old routes' terminal rule. The admission table refuses an
+    /// engine-only rule on an old route, so this is `None` only without one.
+    pub fn terminal_rule(&self) -> Option<TerminalRule> {
+        self.trigger_rule.and_then(TriggerRule::terminal)
+    }
+
     /// Required-success predecessors, independent of the worker's input bindings.
     pub fn predecessors(&self) -> Vec<String> {
         self.after
@@ -780,6 +846,28 @@ impl Plan {
         )
     }
 
+    /// Ordinary run and resume: decode the plan, let `engine` decide whether
+    /// the execution engine takes it, then apply that route's wire rows.
+    pub fn read_ordinary_routed(
+        stdin: impl Read,
+        postgres: bool,
+        engine: impl FnOnce(&Self) -> bool,
+    ) -> Result<(Self, bool)> {
+        let mut plan = Self::parse(stdin)?;
+        let mut read = Self::ordinary_read(postgres);
+        read.engine = engine(&plan);
+        refuse(plan.diagnose(read, None, None, rules::Phase::Wire))?;
+        plan.normalize();
+        Ok((plan, read.engine))
+    }
+
+    fn normalize(&mut self) {
+        for task in &mut self.tasks {
+            task.assets.sort_unstable();
+        }
+        self.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    }
+
     pub fn read_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
@@ -805,17 +893,15 @@ impl Plan {
             ordinary: ordinary_execution,
             allow_linked_named,
             scheduled_root,
+            engine: false,
         };
         refuse(plan.diagnose(read, None, None, rules::Phase::Wire))?;
-        for task in &mut plan.tasks {
-            task.assets.sort_unstable();
-        }
-        plan.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        plan.normalize();
         Ok(plan)
     }
 
     /// Decode one bounded plan frame without admitting it.
-    fn parse(stdin: impl Read) -> Result<Self> {
+    pub(super) fn parse(stdin: impl Read) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
             .take(MAX_RUN_BYTES as u64 + 1)
@@ -862,6 +948,7 @@ impl Plan {
             }),
             allow_linked_named: false,
             scheduled_root: false,
+            engine: false,
         }
     }
 
@@ -873,6 +960,7 @@ impl Plan {
             ordinary: None,
             allow_linked_named: true,
             scheduled_root: false,
+            engine: false,
         }
     }
 
@@ -882,14 +970,16 @@ impl Plan {
         stdin: impl Read,
         request: &rules::Request,
         window_sink: impl FnOnce(&Self) -> Option<bool>,
+        engine: impl FnOnce(&Self) -> bool,
     ) -> Vec<rules::Diagnostic> {
         let Ok(plan) = Self::parse(stdin) else {
             return vec![rules::malformed()];
         };
-        let read = match request.command {
+        let mut read = match request.command {
             rules::Command::Run | rules::Command::Resume => Self::ordinary_read(request.postgres),
             _ => Self::linked_read(),
         };
+        read.engine = engine(&plan);
         let sink = window_sink(&plan);
         let mut phases = vec![rules::Phase::Request, rules::Phase::Wire];
         if matches!(

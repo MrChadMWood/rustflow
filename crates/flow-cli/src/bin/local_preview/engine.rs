@@ -1,0 +1,1008 @@
+//! The execution-engine surface of `flow-local` (migration stage 2, part b).
+//!
+//! One dispatcher decides per plan whether the old routes or the execution
+//! engine take a `run`/`resume`: [`legacy_facets`] names every facet that
+//! has not moved to the engine yet, and an empty list sends the plan to the
+//! engine. Plans with facets keep their old route unchanged (D3).
+//!
+//! For engine plans this module owns plan lowering (`Plan` to
+//! `flow_engine::PlanSpec`, including D6), submission, and the run-level
+//! commands `runs list`, `inspect --run`, `explain --run`, `cancel --run` and
+//! `resume --run` over a v2 deployment on SQLite (`--db PATH`) or PostgreSQL
+//! (`--postgres`, schema [`SCHEMA`]).
+//!
+//! Executing a submitted run belongs to the worker loop (`flow_runtime`),
+//! reached through the one boundary [`executor`]. Until that is linked,
+//! `--slots 0` submits without executing and every other engine run is
+//! refused with `ENGINE_NOT_LINKED`; a plain `run` without engine flags keeps
+//! its old route.
+
+use super::wire::{self, Plan};
+use super::{Error, Result, store::SocketEndpoint, write_response};
+use flow_engine::{
+    Backoff, EdgeSpec, Engine, PlanSpec, RetryOn, RetryPolicy, RunRequest, SlotContract, TaskSpec,
+};
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{
+    Cancellation, InvocationId, MAX_DISCOVERY_PAGE, RunCancellationOutcome, valid_key,
+};
+use flow_model::ordinary_retry::RetryBackoff;
+use flow_store_api::{
+    AttemptRow, EdgeKind, InvocationRow, InvocationState, RunRow, Store, StoreError,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// PostgreSQL schema of the local execution deployment, beside the old schema (D1).
+pub const SCHEMA: &str = "flow_native_v2";
+/// Deployment namespace of a deployment `flow-local` initializes.
+pub const NAMESPACE: &str = "local";
+/// The one output slot of a scalar task.
+pub const RETURN_SLOT: &str = "return";
+/// Codec of an inline scalar: compact JSON of null, a boolean or an integer.
+pub const INLINE_SCALAR: &str = "rustflow/codec/inline-scalar-json/v1";
+
+/// The codec contract digest of [`INLINE_SCALAR`] that output slots declare.
+pub fn inline_scalar_contract() -> String {
+    blob_digest(INLINE_SCALAR.as_bytes())
+}
+/// Failure class of `RetryTask`; an authored retry retries only this class.
+pub const RETRY_CLASS: &str = "retryable";
+/// Most concurrent task bodies one `flow-local` process runs.
+pub const MAX_SLOTS: usize = 64;
+
+/// One facet that keeps a plan on an old route, and the migration stage
+/// that moves it to the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Facet {
+    pub name: &'static str,
+    pub stage: u8,
+}
+
+const fn facet(name: &'static str, stage: u8) -> Facet {
+    Facet { name, stage }
+}
+
+/// Run-level storage options of the command line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Storage {
+    pub artifact_root: bool,
+    pub object_store: bool,
+}
+
+/// The inverse of `Plan::specialized_route` and of every other old-route
+/// facet: what keeps this plan off the execution engine. Empty means the
+/// engine takes it. Both backends are engine backends, so the backend adds
+/// no facet; it is a parameter because later stages add backend facets.
+pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Facet> {
+    let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
+    let checks: [(bool, Facet); 22] = [
+        (storage.artifact_root, facet("artifact_root", 3)),
+        (storage.object_store, facet("object_store", 3)),
+        (plan.artifacts, facet("artifacts", 3)),
+        (
+            plan.has_objects() || !plan.codec_origins.is_empty(),
+            facet("managed_objects", 3),
+        ),
+        (plan.has_named(), facet("named_outputs", 3)),
+        (plan.budgets.is_some(), facet("budgets", 3)),
+        (
+            any(|task| {
+                let mut upstream: Vec<&String> = task.inputs.values().collect();
+                upstream.sort_unstable();
+                upstream.windows(2).any(|pair| pair[0] == pair[1])
+            }),
+            facet("repeated_input_binding", 3),
+        ),
+        (plan.placement.is_some(), facet("placement", 4)),
+        (plan.has_deferral(), facet("deferral", 5)),
+        (plan.has_once(), facet("once", 5)),
+        (
+            any(|task| task.loss_policy.is_some()),
+            facet("loss_policy", 5),
+        ),
+        (plan.repair_source.is_some(), facet("repair_source", 5)),
+        (plan.keyed_child.is_some(), facet("keyed_child", 6)),
+        (plan.monthly_window.is_some(), facet("monthly_window", 6)),
+        (plan.all_mapping.is_some(), facet("all_mapping", 6)),
+        (
+            any(|task| !task.assets.is_empty() || task.record_assets || !task.checks.is_empty()),
+            facet("assets", 6),
+        ),
+        (
+            any(|task| task.subsettable || task.semantic_yield.is_some()),
+            facet("asset_yield", 6),
+        ),
+        (
+            plan.requested_asset.is_some() || plan.requested_assets.is_some(),
+            facet("asset_selection", 6),
+        ),
+        (
+            plan.completed_empty || plan.empty_asset.is_some(),
+            facet("empty_asset", 6),
+        ),
+        (
+            any(|task| !task.resources.is_empty()),
+            facet("resources", 6),
+        ),
+        (
+            any(|task| task.trigger_rule.is_some_and(wire::TriggerRule::is_hook)),
+            facet("hook_trigger_rule", 9),
+        ),
+        (
+            plan.tasks.len() > flow_engine::Limits::default().max_plan_tasks,
+            facet("plan_size", 9),
+        ),
+    ];
+    checks
+        .into_iter()
+        .filter_map(|(present, facet)| present.then_some(facet))
+        .collect()
+}
+
+/// The engine's submission of one validated plan.
+pub struct Lowered {
+    pub plan: PlanSpec,
+    pub request: RunRequest,
+    /// The program description the worker loop runs (`PlanSpec.code` once
+    /// the worker branch adds it): `{"kind":"python-source/1","source":...}`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub code: String,
+}
+
+fn digest(domain: &str, value: &Value) -> String {
+    blob_digest(format!("{domain}\0{value}").as_bytes())
+}
+
+/// Lower a plan with no legacy facets. The wire rows already admitted it on
+/// the engine route, so D6 holds here: a tolerant rule's inputs are optional.
+pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
+    let source = blob_digest(plan.source.as_bytes());
+    let mut tasks = Vec::with_capacity(plan.tasks.len());
+    for task in &plan.tasks {
+        let trigger_rule = match task.trigger_rule {
+            None => flow_store_api::TriggerRule::AllSuccess,
+            Some(rule) => rule.engine().ok_or(Error::Contract)?,
+        };
+        let mut edges: BTreeMap<&str, EdgeSpec> = task
+            .after
+            .iter()
+            .map(|predecessor| (predecessor.as_str(), EdgeSpec::control(predecessor)))
+            .collect();
+        for (parameter, predecessor) in &task.inputs {
+            // `repeated_input_binding` keeps a second parameter of one
+            // predecessor on the old route; a data edge replaces `after`.
+            edges.insert(
+                predecessor,
+                EdgeSpec {
+                    predecessor: predecessor.clone(),
+                    kind: EdgeKind::Data,
+                    slot: Some(RETURN_SLOT.to_owned()),
+                    parameter: Some(parameter.clone()),
+                    optional: task.optional_inputs.binary_search(parameter).is_ok(),
+                },
+            );
+        }
+        tasks.push(TaskSpec {
+            task: task.name.clone(),
+            definition: digest(
+                "rustflow/python-task/v1",
+                &json!({"source": source, "task": task.name}),
+            ),
+            inputs: digest(
+                "rustflow/python-inputs/v1",
+                &json!({"inputs": task.inputs, "optional": task.optional_inputs}),
+            ),
+            outputs: vec![SlotContract {
+                slot: RETURN_SLOT.to_owned(),
+                codec_contract: inline_scalar_contract(),
+                required: true,
+            }],
+            loss_policy: flow_model::native_task::LossPolicy::Hold,
+            queue: flow_engine::plan::DEFAULT_QUEUE.to_owned(),
+            trigger_rule,
+            retry: task.retry.map(|retry| RetryPolicy {
+                max_retries: u32::from(retry.max_retries),
+                delay_ms: u64::from(retry.delay_ms),
+                backoff: match retry.backoff {
+                    RetryBackoff::Fixed => Backoff::Fixed,
+                    RetryBackoff::Exponential => Backoff::Exponential,
+                },
+                max_delay_ms: None,
+                jitter_permille: 0,
+                retry_on: RetryOn::Only(vec![RETRY_CLASS.to_owned()]),
+            }),
+            deadline_at_ms: task.deadline_at_ms,
+            attempt_timeout_ms: None,
+            after: edges.into_values().collect(),
+        });
+    }
+    tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
+    Ok(Lowered {
+        plan: PlanSpec { tasks },
+        request: RunRequest {
+            run: run.map(str::to_owned),
+            parameters: digest("rustflow/run-parameters/v1", &json!({})),
+            deadline_at_ms: None,
+            max_running: None,
+        },
+        code: json!({"kind": "python-source/1", "source": plan.source}).to_string(),
+    })
+}
+
+/// Where an engine deployment lives.
+pub enum Target {
+    Sqlite(PathBuf),
+    Postgres(Box<SocketEndpoint>),
+}
+
+impl Target {
+    fn from_backend(sqlite: Option<PathBuf>, postgres: bool) -> Result<Self> {
+        match (sqlite, postgres) {
+            (Some(path), false) => Ok(Self::Sqlite(path)),
+            (None, true) => Ok(Self::Postgres(Box::new(SocketEndpoint::from_env()?))),
+            _ => Err(Error::Usage),
+        }
+    }
+}
+
+fn store_error(error: StoreError) -> Error {
+    match error {
+        StoreError::Format { found } => Error::Engine(format!(
+            "ENGINE_STORE_FORMAT: this store holds {found}, not an execution-engine deployment; \
+             older stores are not migrated (D7): use a new --db path, or a database without \
+             schema {SCHEMA}; nothing was written"
+        )),
+        other => Error::Engine(format!("ENGINE_STORE: {other}")),
+    }
+}
+
+fn engine_error(error: flow_engine::Error) -> Error {
+    match error {
+        flow_engine::Error::Store(error) => store_error(error),
+        flow_engine::Error::Invalid(found) => Error::Engine(format!(
+            "ENGINE_PLAN_INVALID: {}; nothing was written",
+            found
+                .iter()
+                .map(|d| format!("[{}] {}", d.code, d.message))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )),
+        flow_engine::Error::Rejected(reason) => {
+            Error::Engine(format!("ENGINE_REJECTED: {reason:?}; nothing was written"))
+        }
+        flow_engine::Error::CommitUnknown => Error::Engine(
+            "ENGINE_COMMIT_UNKNOWN: the outcome is unknown; repeat the same command (it is idempotent) or inspect the run".to_owned(),
+        ),
+    }
+}
+
+/// Open (or, when `create`, initialize) the deployment and evaluate `$body`
+/// with `$engine: &mut Engine<_>` for whichever backend it is, as a `Result`.
+macro_rules! with_engine {
+    ($target:expr, $create:expr, |$engine:ident| $body:expr) => {
+        match $target {
+            Target::Sqlite(path) => (|| -> Result<_> {
+                let store = open_sqlite(path, $create)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                Ok($body)
+            })(),
+            Target::Postgres(endpoint) => (|| -> Result<_> {
+                let store = open_postgres(endpoint, $create)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                Ok($body)
+            })(),
+        }
+    };
+}
+
+pub fn open_sqlite(path: &Path, create: bool) -> Result<flow_store::v2::SqliteStore> {
+    if create && !path.exists() {
+        match flow_store::v2::SqliteStore::initialize(path, NAMESPACE) {
+            Ok(store) => return Ok(store),
+            // Another process created it first: open what it created.
+            Err(StoreError::Backend(_)) if path.exists() => {}
+            Err(error) => return Err(store_error(error)),
+        }
+    }
+    if !path.exists() {
+        return Err(Error::Engine(format!(
+            "ENGINE_STORE_MISSING: no execution deployment at {}",
+            path.display()
+        )));
+    }
+    flow_store::v2::SqliteStore::open(path).map_err(store_error)
+}
+
+pub fn open_postgres(
+    endpoint: &SocketEndpoint,
+    create: bool,
+) -> Result<flow_store_postgres::v2::PostgresStore> {
+    use flow_store_postgres::v2::PostgresStore;
+    match PostgresStore::open(endpoint.connect(false)?, SCHEMA) {
+        Err(StoreError::Format { found })
+            if create && found.starts_with("no execution deployment") =>
+        {
+            match PostgresStore::initialize(endpoint.connect(false)?, SCHEMA, NAMESPACE) {
+                Ok(store) => Ok(store),
+                // A concurrent first run created it: open what it created.
+                Err(StoreError::Conflict(_)) => {
+                    PostgresStore::open(endpoint.connect(false)?, SCHEMA).map_err(store_error)
+                }
+                Err(error) => Err(store_error(error)),
+            }
+        }
+        other => other.map_err(store_error),
+    }
+}
+
+/// How the worker loop is asked to drive a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobMode {
+    /// After a submission by this command.
+    Execute,
+    /// An existing run; never submits, never reruns a success.
+    Resume,
+}
+
+/// One request to the worker loop.
+// Read by the worker loop once `executor()` links it; tests read it today.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Job<'a> {
+    pub target: &'a Target,
+    pub run: &'a str,
+    pub python: &'a Path,
+    /// Concurrent task bodies, at least 1.
+    pub slots: usize,
+    /// Stop dispatching after this many attempts (`--max-attempts N`);
+    /// the run stays resumable.
+    pub stop_after_attempts: Option<u32>,
+    pub mode: JobMode,
+}
+
+/// The boundary to the stage-2 worker loop. An implementation opens its own
+/// engine on `job.target` (`with_engine!`), and calls
+/// `flow_runtime::exec::{execute, resume}` with `PythonPrograms { python }`
+/// and `ExecOptions { slots, .. }`. It returns when the run settled or
+/// stopped; this module reads the outcome from the store afterwards.
+pub trait Executor: Sync {
+    fn run(&self, job: &Job<'_>) -> std::result::Result<(), String>;
+}
+
+/// The linked worker loop. Integration replaces `None` with the
+/// `flow_runtime` implementation; nothing else changes.
+pub fn executor() -> Option<&'static dyn Executor> {
+    None
+}
+
+/// Whether an execution command line asks for the engine explicitly.
+pub fn requested(args: &[OsString]) -> bool {
+    args.iter().any(|arg| arg == "--slots" || arg == "--run")
+}
+
+/// Commands this module owns outright, before any old-route parsing.
+pub fn owns(args: &[OsString]) -> bool {
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("runs") => true,
+        Some("run" | "resume") => requested(&args[1..]) || executor().is_some(),
+        Some("inspect" | "explain" | "cancel") => args[1..].iter().any(|arg| arg == "--run"),
+        _ => false,
+    }
+}
+
+/// What an owned command decided.
+pub enum Outcome {
+    Exit(u8),
+    /// The JSON response and exit status, before it is written.
+    Reply(Value, u8),
+    /// The plan has legacy facets and no engine flag: the old route runs it
+    /// from these exact plan bytes and the unchanged command line.
+    Legacy(Vec<u8>),
+}
+
+struct Options {
+    sqlite: Option<PathBuf>,
+    postgres: bool,
+    python: Option<PathBuf>,
+    slots: Option<usize>,
+    stop_after_attempts: Option<u32>,
+    run: Option<String>,
+    task: Option<String>,
+    worker: Option<String>,
+    after: Option<String>,
+    limit: Option<u32>,
+    storage: Storage,
+}
+
+fn parse_options(
+    args: impl Iterator<Item = OsString>,
+    allowed: &[&str],
+    positional: Option<&mut Option<String>>,
+) -> Result<Options> {
+    let mut args = args.peekable();
+    let mut options = Options {
+        sqlite: None,
+        postgres: false,
+        python: None,
+        slots: None,
+        stop_after_attempts: None,
+        run: None,
+        task: None,
+        worker: None,
+        after: None,
+        limit: None,
+        storage: Storage::default(),
+    };
+    let mut positional = positional;
+    let key = |value: OsString| {
+        value
+            .into_string()
+            .ok()
+            .filter(|value| valid_key(value))
+            .ok_or(Error::Usage)
+    };
+    let number = |value: OsString| -> Result<u64> {
+        value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or(Error::Usage)
+    };
+    let mut seen = Vec::new();
+    while let Some(flag) = args.next() {
+        let Some(name) = flag.to_str().filter(|name| allowed.contains(name)) else {
+            // One positional task name, for `cancel --run RUN TASK`.
+            match positional.as_deref_mut() {
+                Some(slot @ None) => {
+                    *slot = Some(
+                        flag.into_string()
+                            .ok()
+                            .filter(|name| wire::identifier(name))
+                            .ok_or(Error::Usage)?,
+                    );
+                    continue;
+                }
+                _ => return Err(Error::Usage),
+            }
+        };
+        if seen.contains(&name.to_owned()) {
+            return Err(Error::Usage);
+        }
+        seen.push(name.to_owned());
+        if name == "--postgres" {
+            options.postgres = true;
+            continue;
+        }
+        let value = args
+            .next()
+            .filter(|value| !value.is_empty())
+            .ok_or(Error::Usage)?;
+        match name {
+            "--db" => options.sqlite = Some(PathBuf::from(value)),
+            "--python" => {
+                let path = PathBuf::from(value);
+                if !path.is_absolute() {
+                    return Err(Error::Usage);
+                }
+                options.python = Some(path);
+            }
+            // `--workers` is the old spelling of the slot count.
+            "--slots" | "--workers" => {
+                let slots = usize::try_from(number(value)?).map_err(|_| Error::Usage)?;
+                if slots > MAX_SLOTS || options.slots.is_some() {
+                    return Err(Error::Usage);
+                }
+                options.slots = Some(slots);
+            }
+            "--max-attempts" => {
+                options.stop_after_attempts = Some(
+                    u32::try_from(number(value)?)
+                        .ok()
+                        .filter(|n| *n >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--run" => options.run = Some(key(value)?),
+            "--task" => {
+                options.task = Some(
+                    value
+                        .into_string()
+                        .ok()
+                        .filter(|name| wire::identifier(name))
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--worker" => options.worker = Some(key(value)?),
+            "--after" => options.after = Some(key(value)?),
+            "--limit" => {
+                options.limit = Some(
+                    u32::try_from(number(value)?)
+                        .ok()
+                        .filter(|n| (1..=MAX_DISCOVERY_PAGE).contains(n))
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--artifact-root" => options.storage.artifact_root = true,
+            "--object-store" => options.storage.object_store = true,
+            // The environment report is old-route diagnostic metadata.
+            "--environment-json" => {}
+            _ => return Err(Error::Usage),
+        }
+    }
+    Ok(options)
+}
+
+const EXECUTE_FLAGS: &[&str] = &[
+    "--db",
+    "--postgres",
+    "--python",
+    "--slots",
+    "--workers",
+    "--max-attempts",
+    "--run",
+    "--artifact-root",
+    "--object-store",
+    "--environment-json",
+];
+
+/// `flow-local runs list | run | resume | inspect --run | explain --run |
+/// cancel --run`, for the commands [`owns`] selected.
+pub fn command(args: Vec<OsString>, stdin: impl Read) -> Result<Outcome> {
+    match dispatch(args, stdin, executor())? {
+        Outcome::Reply(response, code) => {
+            write_response(&response)?;
+            Ok(Outcome::Exit(code))
+        }
+        other => Ok(other),
+    }
+}
+
+/// [`command`] with an explicit executor, returning the response unwritten.
+pub fn dispatch(
+    args: Vec<OsString>,
+    stdin: impl Read,
+    linked: Option<&dyn Executor>,
+) -> Result<Outcome> {
+    let mut args = args.into_iter();
+    let verb = args.next().and_then(|verb| verb.into_string().ok());
+    match verb.as_deref() {
+        Some("run") => execute(args, stdin, JobMode::Execute, linked),
+        Some("resume") => execute(args, stdin, JobMode::Resume, linked),
+        Some("runs") => {
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("list")) {
+                return Err(Error::Usage);
+            }
+            let options = parse_options(args, &["--db", "--postgres", "--after", "--limit"], None)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
+            let rows = with_engine!(&target, false, |engine| engine
+                .runs(options.after.as_deref(), limit)
+                .map_err(engine_error)?)?;
+            let next = (rows.len() == limit as usize)
+                .then(|| rows.last().map(|row| row.run.clone()))
+                .flatten();
+            Ok(Outcome::Reply(
+                json!({
+                    "version": 1,
+                    "route": "engine",
+                    "runs": rows.iter().map(run_json).collect::<Vec<_>>(),
+                    "next": next,
+                }),
+                0,
+            ))
+        }
+        Some("inspect") => {
+            let options = parse_options(args, &["--db", "--postgres", "--run"], None)?;
+            let run = options.run.clone().ok_or(Error::Usage)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            Ok(Outcome::Reply(report(&target, &run)?.json, 0))
+        }
+        Some("explain") => {
+            let options = parse_options(
+                args,
+                &["--db", "--postgres", "--run", "--task", "--worker"],
+                None,
+            )?;
+            let (run, task) = (
+                options.run.clone().ok_or(Error::Usage)?,
+                options.task.clone().ok_or(Error::Usage)?,
+            );
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let response = with_engine!(&target, false, |engine| explain(
+                engine,
+                &run,
+                &task,
+                options.worker.as_deref()
+            )?)?;
+            Ok(Outcome::Reply(response, 0))
+        }
+        Some("cancel") => {
+            let mut task = None;
+            let options = parse_options(args, &["--db", "--postgres", "--run"], Some(&mut task))?;
+            let run = options.run.clone().ok_or(Error::Usage)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let response = with_engine!(&target, false, |engine| cancel(
+                engine,
+                &run,
+                task.as_deref()
+            )?)?;
+            let found = response["found"].as_bool().unwrap_or(false);
+            Ok(Outcome::Reply(response, if found { 0 } else { 1 }))
+        }
+        _ => Err(Error::Usage),
+    }
+}
+
+fn execute(
+    args: impl Iterator<Item = OsString>,
+    stdin: impl Read,
+    mode: JobMode,
+    linked: Option<&dyn Executor>,
+) -> Result<Outcome> {
+    let args: Vec<OsString> = args.collect();
+    let explicit = requested(&args);
+    let options = parse_options(args.into_iter(), EXECUTE_FLAGS, None)?;
+    let postgres = options.postgres;
+    let mut raw = Vec::new();
+    stdin
+        .take(wire::MAX_RUN_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| Error::Contract)?;
+    let mut facets = Vec::new();
+    let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
+        facets = legacy_facets(plan, postgres, options.storage);
+        facets.is_empty()
+    });
+    if !facets.is_empty() {
+        if !explicit {
+            return Ok(Outcome::Legacy(raw));
+        }
+        return Err(Error::Engine(format!(
+            "ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of {}; \
+             --slots and --run apply only to execution-engine plans",
+            facets
+                .iter()
+                .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    let (plan, _) = routed?;
+    let target = Target::from_backend(options.sqlite, postgres)?;
+    let python = options.python.as_deref().ok_or(Error::Usage)?;
+    let slots = options.slots.unwrap_or(1);
+    if slots > 0 && linked.is_none() {
+        return Err(Error::Engine(
+            "ENGINE_NOT_LINKED: this build does not include the execution engine's worker loop; \
+             submit with --slots 0, or run without --slots/--run on an old route"
+                .to_owned(),
+        ));
+    }
+    let run = match mode {
+        JobMode::Execute => {
+            let lowered = lower(&plan, options.run.as_deref())?;
+            with_engine!(&target, true, |engine| engine
+                .submit(&lowered.plan, &lowered.request)
+                .map_err(engine_error)?)?
+            .run
+        }
+        JobMode::Resume => {
+            let run = options.run.clone().ok_or(Error::Usage)?;
+            let lowered = lower(&plan, Some(&run))?;
+            let stored = with_engine!(&target, false, |engine| engine
+                .run_page(&run, None, 1)
+                .map_err(engine_error)?)?
+            .run;
+            match stored {
+                Some(row) if row.revision == lowered.plan.revision() => {}
+                Some(_) => {
+                    return Err(Error::Engine(format!(
+                        "ENGINE_RESUME_MISMATCH: run {run} retains another plan revision; \
+                         resume it with its exact plan, or submit a new run"
+                    )));
+                }
+                None => {
+                    return Err(Error::Engine(format!(
+                        "ENGINE_RUN_NOT_FOUND: no run {run} in this deployment; nothing was written"
+                    )));
+                }
+            }
+            run
+        }
+    };
+    if let (Some(executor), true) = (linked, slots > 0) {
+        executor
+            .run(&Job {
+                target: &target,
+                run: &run,
+                python,
+                slots,
+                stop_after_attempts: options.stop_after_attempts,
+                mode,
+            })
+            .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
+    }
+    let report = report(&target, &run)?;
+    let code = u8::from(slots > 0 && !report.all_succeeded);
+    Ok(Outcome::Reply(report.json, code))
+}
+
+fn run_json(row: &RunRow) -> Value {
+    json!({
+        "run": row.run,
+        "revision": row.revision,
+        "created_at_ms": row.created_at_ms,
+        "task_count": row.tasks,
+        "sealed": row.sealed,
+        "cancel_requested": row.cancel_requested_at_ms.is_some(),
+    })
+}
+
+pub struct Report {
+    pub json: Value,
+    pub all_succeeded: bool,
+}
+
+/// The run's whole state, page by page, with each success's inline value.
+pub fn report(target: &Target, run: &str) -> Result<Report> {
+    with_engine!(target, false, |engine| report_with(engine, run))?
+}
+
+pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report> {
+    let mut row = None;
+    let mut tasks = serde_json::Map::new();
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut after: Option<String> = None;
+    let mut all_succeeded = true;
+    loop {
+        let page = engine
+            .run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        let Some(found) = page.run else {
+            return Err(Error::Engine(format!(
+                "ENGINE_RUN_NOT_FOUND: no run {run} in this deployment"
+            )));
+        };
+        row = row.or(Some(found));
+        let full = page.tasks.len() == MAX_DISCOVERY_PAGE as usize;
+        for (invocation, attempt) in &page.tasks {
+            *counts.entry(invocation.state.as_str()).or_default() += 1;
+            all_succeeded &= invocation.state == InvocationState::Succeeded;
+            tasks.insert(
+                invocation.id.task.clone(),
+                task_json(engine, invocation, attempt.as_ref())?,
+            );
+        }
+        match page.tasks.last() {
+            Some((last, _)) if full => after = Some(last.id.task.clone()),
+            _ => break,
+        }
+    }
+    let row = row.expect("a found run");
+    let mut json = run_json(&row);
+    json["version"] = 1.into();
+    json["route"] = "engine".into();
+    json["state"] = run_state(&counts, row.cancel_requested_at_ms.is_some()).into();
+    json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
+    json["tasks"] = Value::Object(tasks);
+    Ok(Report {
+        json,
+        all_succeeded: all_succeeded && row.sealed,
+    })
+}
+
+fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'static str {
+    let active = ["waiting", "ready", "running", "deferred", "retry_wait"]
+        .iter()
+        .any(|state| counts.contains_key(state));
+    if active {
+        if cancel_requested {
+            "cancelling"
+        } else {
+            "active"
+        }
+    } else if counts.contains_key("held") {
+        "blocked"
+    } else if cancel_requested {
+        "cancelled"
+    } else if counts.contains_key("failed") || counts.contains_key("upstream_failed") {
+        "failed"
+    } else {
+        "succeeded"
+    }
+}
+
+fn task_json<S: Store>(
+    engine: &mut Engine<S>,
+    invocation: &InvocationRow,
+    attempt: Option<&AttemptRow>,
+) -> Result<Value> {
+    let mut task = json!({
+        "state": invocation.state.as_str(),
+        "attempts": invocation.epoch,
+        "retries_used": invocation.retries_used,
+        "trigger_rule": invocation.trigger_rule.as_str(),
+    });
+    if let Some(failure) = &invocation.failure {
+        task["failure"] = failure.clone().into();
+    }
+    if invocation.cancel_requested {
+        task["cancel_requested"] = true.into();
+    }
+    if let Some(attempt) = attempt {
+        if let Some(class) = &attempt.failure_class {
+            task["failure_class"] = class.clone().into();
+        }
+        if invocation.state == InvocationState::Succeeded
+            && let Some(commit) = &attempt.commit
+        {
+            let outputs = engine.outputs(commit).map_err(engine_error)?;
+            if let Some(output) = outputs.iter().find(|output| output.slot == RETURN_SLOT) {
+                task["value"] = serde_json::from_slice(&output.bytes).map_err(|_| {
+                    Error::Engine(format!(
+                        "ENGINE_VALUE: the stored value of {} is not inline scalar JSON",
+                        invocation.id.task
+                    ))
+                })?;
+            }
+        }
+    }
+    Ok(task)
+}
+
+fn invocation<S: Store>(engine: &mut Engine<S>, run: &str, task: &str) -> Result<InvocationId> {
+    let row = engine
+        .run_page(run, None, 1)
+        .map_err(engine_error)?
+        .run
+        .ok_or_else(|| {
+            Error::Engine(format!(
+                "ENGINE_RUN_NOT_FOUND: no run {run} in this deployment"
+            ))
+        })?;
+    Ok(InvocationId {
+        run: run.to_owned(),
+        revision: row.revision,
+        task: task.to_owned(),
+    })
+}
+
+/// `explain --run RUN --task TASK [--worker WORKER_INCARNATION]`: the claim
+/// guards' own verdicts. Without a worker, guard 1 is not evaluated.
+fn explain<S: Store>(
+    engine: &mut Engine<S>,
+    run: &str,
+    task: &str,
+    worker: Option<&str>,
+) -> Result<Value> {
+    let id = invocation(engine, run, task)?;
+    let Some(explanation) = engine
+        .explain(&id, worker.unwrap_or("-"))
+        .map_err(engine_error)?
+    else {
+        return Err(Error::Engine(format!(
+            "ENGINE_TASK_NOT_FOUND: run {run} has no task {task}"
+        )));
+    };
+    let guards: Vec<Value> = explanation
+        .guards
+        .iter()
+        .map(|(guard, verdict)| {
+            if worker.is_none() && guard.starts_with("1 ") {
+                json!({"guard": guard, "verdict": "not_evaluated", "detail": "no --worker given"})
+            } else {
+                json!({"guard": guard, "verdict": verdict_name(verdict), "detail": format!("{verdict:?}")})
+            }
+        })
+        .collect();
+    let decisive = guards
+        .iter()
+        .find(|guard| !matches!(guard["verdict"].as_str(), Some("admit" | "not_evaluated")))
+        .cloned();
+    Ok(json!({
+        "version": 1,
+        "route": "engine",
+        "run": run,
+        "revision": id.revision,
+        "task": task,
+        "state": explanation.invocation.state.as_str(),
+        "trigger_rule": explanation.invocation.trigger_rule.as_str(),
+        "predecessors": explanation
+            .predecessors
+            .iter()
+            .map(|(name, state)| json!({"task": name, "state": state.as_str()}))
+            .collect::<Vec<_>>(),
+        "guards": guards,
+        "decisive": decisive,
+    }))
+}
+
+fn verdict_name(verdict: &flow_engine::Verdict) -> &'static str {
+    match verdict {
+        flow_engine::Verdict::Admit => "admit",
+        flow_engine::Verdict::Wait(_) => "wait",
+        flow_engine::Verdict::Refuse(_) => "refuse",
+        flow_engine::Verdict::Settle(_) => "settle",
+    }
+}
+
+fn cancellation_name(outcome: &Cancellation) -> &'static str {
+    match outcome {
+        Cancellation::NotFound => "not_found",
+        Cancellation::AlreadyAccepted => "already_accepted",
+        Cancellation::CancelledBeforeDispatch => "cancelled_before_dispatch",
+        Cancellation::HeldForRecovery => "held_for_recovery",
+        Cancellation::ExclusionReleased => "exclusion_released",
+    }
+}
+
+/// `cancel --run RUN [TASK]`: the durable intent and each task's resolution.
+fn cancel<S: Store>(engine: &mut Engine<S>, run: &str, task: Option<&str>) -> Result<Value> {
+    let exists = engine
+        .run_page(run, None, 1)
+        .map_err(engine_error)?
+        .run
+        .is_some();
+    if !exists {
+        return Ok(json!({"version": 1, "route": "engine", "run": run, "found": false}));
+    }
+    if let Some(task) = task {
+        let id = invocation(engine, run, task)?;
+        let outcome = engine.cancel(&id).map_err(engine_error)?;
+        return Ok(json!({
+            "version": 1,
+            "route": "engine",
+            "run": run,
+            "task": task,
+            "found": outcome != Cancellation::NotFound,
+            "outcome": cancellation_name(&outcome),
+        }));
+    }
+    let cancellation = engine.cancel_run(run).map_err(engine_error)?;
+    let summary = match cancellation.outcome() {
+        RunCancellationOutcome::Cancelled => "cancelled",
+        RunCancellationOutcome::Unresolved => "unresolved",
+        RunCancellationOutcome::PartiallyCompleted => "partially_completed",
+        RunCancellationOutcome::AlreadyCompleted => "already_completed",
+    };
+    Ok(json!({
+        "version": 1,
+        "route": "engine",
+        "run": run,
+        "found": true,
+        "outcome": summary,
+        "tasks": cancellation
+            .tasks
+            .iter()
+            .map(|(task, outcome)| (task.clone(), Value::from(cancellation_name(outcome))))
+            .collect::<serde_json::Map<_, _>>(),
+    }))
+}
+
+/// `flow-local plan route --json [--postgres] [--artifact-root X] [--object-store X]`:
+/// where `run` would send this plan, and why.
+pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> Result<u8> {
+    let options = parse_options(
+        args,
+        &["--postgres", "--artifact-root", "--object-store"],
+        None,
+    )?;
+    let plan = Plan::parse(stdin)?;
+    let facets = legacy_facets(&plan, options.postgres, options.storage);
+    write_response(&json!({
+        "version": 1,
+        "route": if facets.is_empty() { "engine" } else { "legacy" },
+        "facets": facets,
+        "executor_linked": executor().is_some(),
+    }))?;
+    Ok(0)
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

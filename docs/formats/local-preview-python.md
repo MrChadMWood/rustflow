@@ -97,6 +97,26 @@ generated copy that a flow-cli test keeps equal to that table.
 phase, and the migration stage that removes it (or `semantic:` with the reason
 it stays).
 
+### The execution engine
+
+`run(..., slots=N)` or `run(..., run_id=NAME)` (CLI `--slots N`, `--run-id
+NAME`) sends a scalar DAG without legacy facets to the execution engine; see
+the [native dispatch rules](local-preview-native.md#execution-engine-dispatch-migration-stage-2).
+Many runs share one deployment. `slots` bounds concurrent task bodies
+(`workers` is its old spelling); `max_attempts` is any positive count. Every
+trigger rule combines with `inputs`, `retry` and `deadline_at_ms`; follow-up
+hooks keep their `after`-only shape. A data input of a join whose rule
+tolerates a failed predecessor must be declared `x: T | None = None` and then
+receives None (the only annotation the SDK admits). `submit(source, db,
+run_id=None)` submits without executing. `runs(db)` (`flow runs list`),
+`inspect_run(run_id, db)` (`flow inspect --run-id`), `explain_run(run_id,
+task, db, worker=None)` (`flow explain --run-id R --task T`), `cancel(task,
+db, run_id=R)` and `cancel_run(db, run_id=R)` (`flow cancel --run-id R
+[TASK]`) read and control engine runs. `resume(..., run_id=R, slots=N)`
+continues one run. Engine refusals raise `LocalCommandError` whose message
+starts with the stable `ENGINE_*` code. YAML authoring still takes joins
+without inputs or retry.
+
 ## Resume a submitted DAG
 
 The native engine submits the entire DAG atomically before dispatching tasks.

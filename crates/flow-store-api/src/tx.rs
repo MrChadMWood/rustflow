@@ -381,6 +381,10 @@ pub trait Tx {
     /// revalidates under lock.
     fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>>;
 
+    /// Up to `limit` runs with key greater than `after`, ascending by key.
+    /// Locks nothing; for listing, not for decisions.
+    fn load_runs(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<RunRow>>;
+
     /// Oldest `limit` rows of the event outbox, in insertion order.
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>>;
 
