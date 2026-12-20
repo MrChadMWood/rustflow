@@ -629,6 +629,8 @@ struct Relay {
     exchanges: Arc<AtomicU64>,
     /// Close new connections at once: the database is unreachable.
     refuse: Arc<AtomicBool>,
+    /// Connections accepted (including refused ones).
+    connections: Arc<AtomicU64>,
 }
 
 enum Upstream {
@@ -715,12 +717,14 @@ impl Relay {
             mode: Arc::default(),
             exchanges: Arc::default(),
             refuse: Arc::default(),
+            connections: Arc::default(),
         };
         let (mode, exchanges) = (relay.mode.clone(), relay.exchanges.clone());
-        let refuse = relay.refuse.clone();
+        let (refuse, connections) = (relay.refuse.clone(), relay.connections.clone());
         std::thread::spawn(move || {
             for caller in listener.incoming() {
                 let Ok(caller) = caller else { return };
+                connections.fetch_add(1, Ordering::SeqCst);
                 if refuse.load(Ordering::SeqCst) {
                     let _ = caller.shutdown(Shutdown::Both);
                     continue;
@@ -932,7 +936,9 @@ fn a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit() {
         networked.complete(&envelope),
         Err(Error::CommitUnknown)
     ));
-    for _ in 0..3 {
+    // Failed reconnects back off: a busy caller does not poll the server.
+    let (refusing, before) = (Instant::now(), relay.connections.load(Ordering::SeqCst));
+    while refusing.elapsed() < Duration::from_millis(1_000) {
         assert!(matches!(
             networked.lookup("refused-reconnect"),
             Err(Error::Store(StoreError::Transient(_)))
@@ -942,6 +948,11 @@ fn a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit() {
             Err(Error::Store(StoreError::Transient(_)))
         ));
     }
+    let attempts = relay.connections.load(Ordering::SeqCst) - before;
+    assert!(
+        (2..=6).contains(&attempts),
+        "{attempts} connection attempts in one second"
+    );
     assert_eq!(direct.lookup("refused-reconnect").unwrap(), None);
     assert_eq!(state(&mut direct, &refused), InvocationState::Running);
     assert_eq!(
@@ -949,7 +960,16 @@ fn a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit() {
         InvocationState::Ready
     );
     relay.refuse.store(false, Ordering::SeqCst);
-    assert_eq!(networked.lookup("refused-reconnect").unwrap(), None);
+    let back = Instant::now();
+    let found = loop {
+        match networked.lookup("refused-reconnect") {
+            Err(Error::Store(StoreError::Transient(_))) if back.elapsed() < LIMIT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => break other.unwrap(),
+        }
+    };
+    assert_eq!(found, None);
     assert_eq!(networked.store_mut().reconnects(), 2);
     networked.complete(&envelope).unwrap();
     assert_eq!(state(&mut direct, &refused), InvocationState::Succeeded);

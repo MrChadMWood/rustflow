@@ -327,6 +327,10 @@ pub fn claim_discovery_sql(schema: &str) -> String {
 }
 
 type Hook = Box<dyn FnMut() + Send>;
+/// Backoff between failed reconnects, doubling up to the maximum.
+const RECONNECT_MIN: std::time::Duration = std::time::Duration::from_millis(100);
+const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Opens a new session to the same server and database.
 pub type Connector = Box<dyn FnMut() -> Result<Client, postgres::Error> + Send>;
 
@@ -342,6 +346,9 @@ pub struct PostgresStore {
     /// transaction, and every loss is `StoreError::Transient`.
     reconnect: Option<Connector>,
     reconnects: u64,
+    /// After a failed reconnect, no new attempt before this instant: an
+    /// unreachable server is not polled in a tight loop.
+    retry_at: Option<(std::time::Instant, std::time::Duration)>,
 }
 
 fn valid_schema(schema: &str) -> StoreResult<Vec<String>> {
@@ -458,6 +465,7 @@ impl PostgresStore {
             before_commit: None,
             reconnect: None,
             reconnects: 0,
+            retry_at: None,
         })
     }
 
@@ -488,12 +496,30 @@ impl PostgresStore {
                 "the PostgreSQL session is closed".into(),
             ));
         };
+        let now = std::time::Instant::now();
+        if let Some((at, _)) = self.retry_at
+            && now < at
+        {
+            return Err(StoreError::Transient(
+                "the PostgreSQL server is unreachable; retrying".into(),
+            ));
+        }
         // A refused or unreachable server stays transient; a server that
         // answers with an error (authentication, permissions) does not.
-        let mut client = connect().map_err(|error| match error.as_db_error() {
-            None => StoreError::Transient(format!("cannot reconnect: {error}")),
-            Some(_) => db(error),
-        })?;
+        let mut client = match connect() {
+            Ok(client) => client,
+            Err(error) => {
+                let delay = self
+                    .retry_at
+                    .map_or(RECONNECT_MIN, |(_, delay)| (delay * 2).min(RECONNECT_MAX));
+                self.retry_at = Some((now + delay, delay));
+                return Err(match error.as_db_error() {
+                    None => StoreError::Transient(format!("cannot reconnect: {error}")),
+                    Some(_) => db(error),
+                });
+            }
+        };
+        self.retry_at = None;
         let prepared = Prepared::new(&mut client, &self.schema).map_err(db)?;
         self.backend_pid = client
             .query_one("SELECT pg_backend_pid()", &[])

@@ -19,20 +19,28 @@ From a fresh venv with the wheel installed, through the installed ``flow``:
   fenced: its late completion or renewal is refused and changes nothing;
 - ``flow workers drain`` and ``flow worker --replace`` drain a worker: it
   finishes what it holds, admits nothing new and exits ``drained``; SIGTERM
-  does the same.
+  does the same;
+- a worker that reaches the database over plain TCP through the R32-F fault
+  proxy (``ordinary_postgres_remote_destination.Proxy``; it parses plaintext
+  protocol, so this lane is not TLS) loses a COMMIT reply and decides it by
+  commit identity on a new session without running the task again; while the
+  database is unreachable it publishes nothing and resumes once it is back.
 """
 
 import argparse
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from local_preview import ROOT, require
+from ordinary_postgres_remote_destination import Proxy, _exact
 
 TIMEOUT = 120
 SOURCE = """\
@@ -41,11 +49,10 @@ import time
 from pathlib import Path
 from flow_sdk.local import task
 
-MARKS = Path({marks!r})
 
 
 def mark(name):
-    (MARKS / f"{{name}}.{{os.getpid()}}").write_text(os.getcwd())
+    (Path({marks!r}) / f"{{name}}.{{os.getpid()}}").write_text(os.getcwd())
 
 
 @task(loss_policy="retry_safe")
@@ -72,6 +79,70 @@ def fast_b():
 """
 
 
+class FaultProxy(Proxy):
+    """The R32-F proxy, with faults armed on live sessions: ``drop_next``
+    cuts the session after the next COMMIT reply (the commit is durable, the
+    worker never hears it); ``cut`` ends every session, and ``mode =
+    "refuse"`` closes new ones (the database is unreachable)."""
+
+    def __init__(self, target):
+        self.sockets = []
+        self.drop_next = threading.Event()
+        super().__init__(target)
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            with self.lock:
+                self.connections += 1
+                mode = self.mode
+            if mode == "refuse":
+                client.close()
+                continue
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.connect(self.target)
+            with self.lock:
+                self.sockets += [client, server]
+            threading.Thread(target=self._upstream, args=(client, server, "pass"),
+                             daemon=True).start()
+            threading.Thread(target=self._replies, args=(client, server), daemon=True).start()
+
+    def _replies(self, client, server):
+        try:
+            while True:
+                header = _exact(server, 5)
+                body = _exact(server, int.from_bytes(header[1:], "big") - 4)
+                if header[:1] == b"C" and body == b"COMMIT\0":
+                    with self.lock:
+                        self.commits += 1
+                    if self.drop_next.is_set():
+                        self.drop_next.clear()
+                        with self.lock:
+                            self.dropped += 1
+                        break
+                client.sendall(header + body)
+        except (EOFError, OSError):
+            pass
+        finally:
+            self._close(client, server)
+
+    @staticmethod
+    def _close(*ends):
+        for end in ends:
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def cut(self):
+        with self.lock:
+            ends, self.sockets = self.sockets, []
+        self._close(*ends)
+
+
 def env_var(name):
     value = os.environ.get(name)
     require(value, f"{name} is required (run under the shared deployment fixture)")
@@ -81,12 +152,12 @@ def env_var(name):
 class Node:
     """One `flow worker` process in its own working directory."""
 
-    def __init__(self, flow, env, cwd, name, *extra):
+    def __init__(self, flow, env, cwd, name, *extra, backend="team", tls="verify-full"):
         cwd.mkdir()
         self.name = name
         self.output = (cwd / "worker.out").open("w+b")
         self.process = subprocess.Popen(
-            [flow, "worker", "--backend", "team", "--logical-id", name, "--lease-ms", "3000",
+            [flow, "worker", "--backend", backend, "--logical-id", name, "--lease-ms", "3000",
              *extra],
             cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=self.output,
             stderr=subprocess.STDOUT, start_new_session=True,
@@ -102,7 +173,7 @@ class Node:
             f"{name}: measured capability {capability}",
         )
         require(
-            self.registered["deployment"]["tls"] == "verify-full"
+            self.registered["deployment"]["tls"] == tls
             and self.registered["deployment"]["schema"] == "rf_team",
             f"{name}: deployment {self.registered['deployment']}",
         )
@@ -174,9 +245,9 @@ def wait_for(what, predicate, timeout=TIMEOUT):
     raise AssertionError(f"timed out waiting for {what}")
 
 
-def started_in(marks, cwd):
+def started_in(marks, cwd, event="slow-started"):
     return [
-        path for path in marks.glob("slow-started.*") if path.read_text() == str(cwd)
+        path for path in marks.glob(f"{event}.*") if path.read_text() == str(cwd)
     ]
 
 
@@ -308,8 +379,9 @@ def journey(root, wheel):
         c.process.send_signal(signal.SIGTERM)
         code, exited = c.exit()
         require(code == 0 and exited["exit"] == "drained", f"node-c: {exited}")
-        require(exited["lost"] >= 1 and exited["succeeded"] == 0,
-                f"node-c's late outcome was not refused: {exited}")
+        # Its fast tasks (if any) were accepted before it stopped; `slow`
+        # is refused, at renewal or at completion.
+        require(exited["lost"] == 1, f"node-c's late outcome was not refused: {exited}")
         require(inspect("late") == before, "the late worker changed the run")
         print(f"late worker: refused (rejected completions {exited['rejected']}, "
               f"lost {exited['lost']})")
@@ -329,9 +401,55 @@ def journey(root, wheel):
         require(code == 0 and exited["exit"] == "drained" and exited["succeeded"] == 4,
                 f"node-e: {exited}")
 
+        # 4. Faults on the wire: a lost COMMIT reply, then an outage.
+        proxy = FaultProxy(Path(env_var("RUSTFLOW_SHARED_FIXTURE")) / "socket/.s.PGSQL.5432")
+        try:
+            plain = url.split("@", 1)[0] + f"@127.0.0.1:{proxy.port}/rf_shared?sslmode=disable"
+            write_profile(profiles / "proxied.json", backend="postgres", url=plain,
+                          password_file=password, schema="rf_team", namespace="team")
+            f = Node(flow, env, root / "node-f", "node-f", "--slots", "2",
+                     backend="proxied", tls="disable")
+            nodes.append(f)
+            submit("unknown")
+            wait_for("slow to finish on node-f",
+                     lambda: started_in(marks, root / "node-f", "slow-finished"))
+            proxy.drop_next.set()
+            wait_for("a dropped COMMIT reply", lambda: proxy.dropped == 1)
+            report = wait_for("the unknown run to settle", lambda: settled("unknown"))
+            require(report["state"] == "succeeded", f"unknown run: {report}")
+            require(report["tasks"]["slow"]["attempts"] == 1, f"slow ran again: {report}")
+            require(len(started_in(marks, root / "node-f")) == 1, "slow started twice")
+
+            proxy.mode = "refuse"
+            proxy.cut()
+            refused_from = proxy.counts()[0]
+            submit("outage")
+            time.sleep(4)
+            # Failed reconnects back off (at most one every two seconds).
+            polls = proxy.counts()[0] - refused_from
+            require(polls <= 12, f"{polls} connection attempts in a four-second outage")
+            stalled = inspect("outage")
+            require(stalled["state"] == "active"
+                    and all(t["attempts"] == 0 for t in stalled["tasks"].values()),
+                    f"work was admitted while the database was unreachable: {stalled}")
+            require(f.process.poll() is None, "node-f gave up during the outage")
+            proxy.mode = "pass"
+            report = wait_for("the outage run to settle", lambda: settled("outage"))
+            require(report["state"] == "succeeded", f"outage run: {report}")
+            f.process.send_signal(signal.SIGTERM)
+            code, exited = f.exit()
+            require(code == 0 and exited["exit"] == "drained" and exited["lost"] == 0
+                    and exited["succeeded"] == 8, f"node-f: {exited}")
+            print(f"wire faults: dropped COMMIT replies {proxy.dropped}, "
+                  f"unknown commits decided by lookup {exited['unknown_commits']}, "
+                  f"proxy connections {proxy.connections}")
+        finally:
+            proxy.close()
+            proxy.cut()
+
         listed = flow_json(flow, env, cwd, "workers", "list", "--backend", "team")
         names = {w["logical_id"]: w for w in listed["workers"]}
-        require(set(names) == {"node-a", "node-b", "node-c", "node-d", "node-e"},
+        require(set(names) == {"node-a", "node-b", "node-c", "node-d", "node-e", "node-f"},
                 f"registry: {sorted(names)}")
         require(all(names[n]["draining"] for n in ("node-b", "node-d")), "drained workers")
         require(all(w["capability_revision"].startswith("sha256:") for w in names.values()),
