@@ -31,6 +31,9 @@ pub enum Refusal {
     DeploymentInactive,
     WorkerNotRegistered,
     WorkerOfOtherIncarnation,
+    /// A drain was requested for this worker incarnation: it admits nothing
+    /// new. Attempts it already holds keep their fences.
+    WorkerDraining,
 }
 
 /// A terminal transition decided at claim time; user code does not run.
@@ -67,6 +70,9 @@ fn guard_deployment(ctx: &ClaimContext) -> Verdict {
         None => Verdict::Refuse(Refusal::WorkerNotRegistered),
         Some(worker) if worker.deployment_incarnation != ctx.deployment.incarnation => {
             Verdict::Refuse(Refusal::WorkerOfOtherIncarnation)
+        }
+        Some(worker) if worker.drain_requested_at_ms.is_some() => {
+            Verdict::Refuse(Refusal::WorkerDraining)
         }
         Some(_) => Verdict::Admit,
     }

@@ -158,6 +158,22 @@ pub struct SqliteTx<'a> {
 const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries_used, i.not_before_ms,
     i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs, i.output_contract, i.output_slots,
     i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested";
+const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
+    capability_revision, capability, drain_requested_at_ms";
+
+fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
+    Ok(WorkerRow {
+        incarnation: r.get(0)?,
+        deployment_incarnation: r.get(1)?,
+        logical_id: r.get(2)?,
+        host: r.get(3)?,
+        registered_at_ms: r.get(4)?,
+        capability_revision: r.get(5)?,
+        capability: r.get(6)?,
+        drain_requested_at_ms: r.get(7)?,
+    })
+}
+
 const ATTEMPT: &str = "id, run, task, epoch, worker_incarnation, deployment_incarnation, state,
     lease_until_ms, started_at_ms, ended_at_ms, commit_id, status, outcome, failure_class, report";
 const RUN: &str =
@@ -455,21 +471,12 @@ impl Tx for SqliteTx<'_> {
         let id = &candidate.id;
         let worker = self
             .tx
-            .prepare(
-                "SELECT incarnation, deployment_incarnation, logical_id, host, registered_at_ms
-                 FROM worker WHERE incarnation = ?1",
-            )
+            .prepare(&format!(
+                "SELECT {WORKER} FROM worker WHERE incarnation = ?1"
+            ))
             .and_then(|mut query| {
                 query
-                    .query_row([&selector.worker_incarnation], |r| {
-                        Ok(WorkerRow {
-                            incarnation: r.get(0)?,
-                            deployment_incarnation: r.get(1)?,
-                            logical_id: r.get(2)?,
-                            host: r.get(3)?,
-                            registered_at_ms: r.get(4)?,
-                        })
-                    })
+                    .query_row([&selector.worker_incarnation], worker_row)
                     .optional()
             })
             .map_err(db)?;
@@ -749,6 +756,31 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
+        self.deployment()?;
+        self.tx
+            .prepare(&format!(
+                "SELECT {WORKER} FROM worker WHERE incarnation = ?1"
+            ))
+            .and_then(|mut query| query.query_row([incarnation], worker_row).optional())
+            .map_err(db)
+    }
+
+    fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>> {
+        self.deployment()?;
+        self.tx
+            .prepare(&format!(
+                "SELECT {WORKER} FROM worker WHERE ?1 IS NULL OR incarnation > ?1
+                 ORDER BY incarnation LIMIT ?2"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![after, limit], worker_row)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.tx
             .prepare(
@@ -936,15 +968,25 @@ impl SqliteTx<'_> {
             ),
             Mutation::InsertWorker(row) => self.one(
                 "worker",
-                "INSERT INTO worker (incarnation, deployment_incarnation, logical_id, host, registered_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO worker (incarnation, deployment_incarnation, logical_id, host,
+                    registered_at_ms, capability_revision, capability, drain_requested_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     row.incarnation,
                     row.deployment_incarnation,
                     row.logical_id,
                     row.host,
-                    row.registered_at_ms
+                    row.registered_at_ms,
+                    row.capability_revision,
+                    row.capability,
+                    row.drain_requested_at_ms
                 ],
+            ),
+            Mutation::DrainWorker { incarnation, at_ms } => self.one(
+                "worker missing or already draining",
+                "UPDATE worker SET drain_requested_at_ms = ?2
+                 WHERE incarnation = ?1 AND drain_requested_at_ms IS NULL",
+                params![incarnation, at_ms],
             ),
             Mutation::UpdateInvocation {
                 id,

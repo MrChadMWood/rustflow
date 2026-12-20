@@ -38,6 +38,8 @@ const MAX_RENEW_INTERVAL: Duration = Duration::from_secs(2);
 /// A body is stopped this long before its absolute deadline, so its failure
 /// is recorded while the lease, which never extends past the deadline, lives.
 const DEADLINE_MARGIN: Duration = Duration::from_millis(200);
+/// A drain requested in the deployment is noticed within this interval.
+const DRAIN_CHECK: Duration = Duration::from_secs(1);
 /// How long stopped bodies get to acknowledge before the worker returns.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const MIN_IDLE: Duration = Duration::from_millis(1);
@@ -80,6 +82,8 @@ struct Worker<'a, S: Store> {
     programs_by_revision: HashMap<String, Result<Arc<dyn Program>, String>>,
     values: HashMap<String, Arc<Vec<OutputRow>>>,
     reconcile_after: Option<InvocationId>,
+    /// Claim nothing new; return once nothing runs.
+    draining: bool,
     report: WorkerReport,
 }
 
@@ -126,16 +130,27 @@ pub(super) fn run<S: Store>(
     if !options.queues.iter().all(|queue| valid_key(queue)) {
         return Err(ExecError::Options("queues must be valid keys"));
     }
+    let capability = options
+        .capability
+        .as_deref()
+        .unwrap_or(flow_engine::EMPTY_CAPABILITY);
+    if capability.is_empty() || capability.len() > flow_engine::MAX_CAPABILITY_BYTES {
+        return Err(ExecError::Options("capability must be a bounded document"));
+    }
     // A registration whose commit is unknown is simply repeated: an unused
     // worker row is harmless and incarnations are never reused anyway.
-    let incarnation = loop {
-        match engine.register_worker(&options.worker, &options.host) {
-            Ok(incarnation) => break incarnation,
-            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
-                thread::sleep(MIN_IDLE);
+    let incarnation = match &options.incarnation {
+        Some(incarnation) if valid_key(incarnation) => incarnation.clone(),
+        Some(_) => return Err(ExecError::Options("incarnation must be a valid key")),
+        None => loop {
+            match engine.register_worker_with(&options.worker, &options.host, capability) {
+                Ok(incarnation) => break incarnation,
+                Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                    thread::sleep(MIN_IDLE);
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => return Err(error.into()),
-        }
+        },
     };
     let (jobs, queue) = mpsc::channel::<Job>();
     let (finished, done) = mpsc::channel();
@@ -185,6 +200,7 @@ pub(super) fn run<S: Store>(
         programs_by_revision: HashMap::new(),
         values: HashMap::new(),
         reconcile_after: None,
+        draining: false,
         report: WorkerReport {
             incarnation,
             ..WorkerReport::default()
@@ -211,9 +227,24 @@ impl<S: Store> Worker<'_, S> {
         let mut last_reconcile = started;
         let mut idle_since: Option<Instant> = None;
         let mut idle_wait = MIN_IDLE;
+        let mut last_drain_check: Option<Instant> = None;
         // The followed run is settled: claim nothing more, finish what runs.
         let mut settled: Option<RunStatus> = None;
         loop {
+            if !self.draining {
+                self.draining = self
+                    .options
+                    .drain
+                    .as_ref()
+                    .is_some_and(|drain| drain.load(Ordering::SeqCst));
+                if !self.draining && last_drain_check.is_none_or(|at| at.elapsed() >= DRAIN_CHECK) {
+                    last_drain_check = Some(Instant::now());
+                    let row = busy(self.engine.worker(&self.report.incarnation))?;
+                    self.draining = row
+                        .flatten()
+                        .is_some_and(|row| row.drain_requested_at_ms.is_some());
+                }
+            }
             let mut progressed = false;
             while let Ok((attempt, outcome)) = self.done.try_recv() {
                 self.finish(&attempt, outcome)?;
@@ -248,10 +279,15 @@ impl<S: Store> Worker<'_, S> {
                 return Ok((Exit::Settled, Some(status.clone())));
             }
 
-            let spent = self
-                .options
-                .max_attempts
-                .is_some_and(|limit| self.report.claimed >= limit);
+            if self.draining && self.running.is_empty() && self.pending.is_empty() {
+                let status = self.status()?;
+                return Ok((Exit::Drained, status));
+            }
+            let spent = self.draining
+                || self
+                    .options
+                    .max_attempts
+                    .is_some_and(|limit| self.report.claimed >= limit);
             if spent && self.running.is_empty() && self.pending.is_empty() {
                 let status = self.status()?;
                 return Ok((Exit::AttemptLimit, status));
@@ -773,6 +809,7 @@ impl<S: Store> Worker<'_, S> {
             // outcome under this commit: either way this one is not accepted.
             Err(Error::Rejected(_)) => {
                 self.report.lost += 1;
+                self.report.rejected += 1;
                 Ok(Completed::Lost)
             }
             Err(error) => Err(error.into()),

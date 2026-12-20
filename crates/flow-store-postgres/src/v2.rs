@@ -2,7 +2,7 @@
 //!
 //! Loads and typed writes only: every lifecycle rule is in `flow-engine`.
 //! Independent of the route-based preview code in this crate and of
-//! `flow-store`. Not reachable from a shipped command yet.
+//! `flow-store`.
 //!
 //! A write transaction runs at READ COMMITTED and takes row locks in the
 //! contract's order (`flow-store-api/ARCHITECTURE.md`, "Lock order"):
@@ -15,8 +15,10 @@
 //!
 //! The schema is `schema::render_postgres(schema)`, nothing else. The store
 //! takes any connected [`postgres::Client`]: a Unix socket, TCP or TLS
-//! session is the caller's choice. Every statement is prepared once per
-//! connection, so each load and each mutation is one exchange.
+//! session is the caller's choice (`crate::transport::Endpoint` makes one
+//! from a URL). [`PostgresStore::open_with`] also replaces a lost session.
+//! Every statement is prepared once per connection, so each load and each
+//! mutation is one exchange.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
 use flow_store_api::schema::{FORMAT, render_postgres};
@@ -39,8 +41,22 @@ fn db(error: postgres::Error) -> StoreError {
         Some(code) if code.code().starts_with("23") || *code == SqlState::RAISE_EXCEPTION => {
             StoreError::Conflict(error.to_string())
         }
+        // No server answer: the session is gone (closed, reset, timed out).
+        // Nothing of an uncommitted transaction survives that, so the
+        // command can be repeated on a new session; a commit whose answer is
+        // lost is `CommitOutcome::Unknown` instead (`commit`).
+        None if lost(&error) => StoreError::Transient(format!("connection lost: {error}")),
         _ => StoreError::Backend(Box::new(error)),
     }
+}
+
+fn lost(error: &postgres::Error) -> bool {
+    use std::error::Error as _;
+    error.as_db_error().is_none()
+        && (error.is_closed()
+            || error
+                .source()
+                .is_some_and(|source| source.is::<std::io::Error>()))
 }
 
 fn corrupt(what: impl Into<String>) -> StoreError {
@@ -120,7 +136,7 @@ queries! {
         ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
     // Lock 3, with the run's running count read after lock 2 is held.
     WORKER = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id, w.host,
-        w.registered_at_ms,
+        w.registered_at_ms, w.capability_revision, w.capability, w.drain_requested_at_ms,
         (SELECT count(*) FROM @invocation c WHERE c.run = $2 AND c.state = 'running')
         FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
@@ -237,7 +253,19 @@ queries! {
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::boolean[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
-        host, registered_at_ms) VALUES ($1, $2, $3, $4, $5)";
+        host, registered_at_ms, capability_revision, capability, drain_requested_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    DRAIN_WORKER = "UPDATE @worker SET drain_requested_at_ms = $2
+        WHERE incarnation = $1 AND drain_requested_at_ms IS NULL";
+    WORKER_ROW = "SELECT incarnation, deployment_incarnation, logical_id, host,
+        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        FROM @worker WHERE incarnation = $1";
+    WORKERS = "SELECT incarnation, deployment_incarnation, logical_id, host,
+        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        FROM @worker ORDER BY incarnation LIMIT $1";
+    WORKERS_AFTER = "SELECT incarnation, deployment_incarnation, logical_id, host,
+        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        FROM @worker WHERE incarnation > $2 ORDER BY incarnation LIMIT $1";
     UPDATE_INVOCATION = "UPDATE @invocation SET state = $6, epoch = $7, retries_used = $8,
         not_before_ms = $9, failure = $10, cancel_requested = $11
         WHERE run = $1 AND task = $2 AND revision = $3 AND state = $4 AND epoch = $5";
@@ -299,6 +327,8 @@ pub fn claim_discovery_sql(schema: &str) -> String {
 }
 
 type Hook = Box<dyn FnMut() + Send>;
+/// Opens a new session to the same server and database.
+pub type Connector = Box<dyn FnMut() -> Result<Client, postgres::Error> + Send>;
 
 /// A connection to one v2 deployment, which is one PostgreSQL schema.
 pub struct PostgresStore {
@@ -308,6 +338,10 @@ pub struct PostgresStore {
     backend_pid: i32,
     exchanges: u64,
     before_commit: Option<Hook>,
+    /// With a connector, a session that was lost is replaced at the next
+    /// transaction, and every loss is `StoreError::Transient`.
+    reconnect: Option<Connector>,
+    reconnects: u64,
 }
 
 fn valid_schema(schema: &str) -> StoreResult<Vec<String>> {
@@ -422,7 +456,53 @@ impl PostgresStore {
             backend_pid,
             exchanges: 0,
             before_commit: None,
+            reconnect: None,
+            reconnects: 0,
         })
+    }
+
+    /// Open the deployment in `schema` on a session from `connect`, and
+    /// replace that session with a new one from `connect` whenever it is
+    /// lost (network failure, server restart, idle timeout). A lost session
+    /// never loses a decision: an uncommitted transaction is gone with it
+    /// and is repeated; a commit whose answer was lost is reported as
+    /// `CommitOutcome::Unknown` and resolved by identity.
+    pub fn open_with(mut connect: Connector, schema: &str) -> StoreResult<Self> {
+        let client = connect().map_err(db)?;
+        let mut store = Self::open(client, schema)?;
+        store.reconnect = Some(connect);
+        Ok(store)
+    }
+
+    /// Sessions opened to replace a lost one.
+    pub fn reconnects(&self) -> u64 {
+        self.reconnects
+    }
+
+    fn ensure_session(&mut self) -> StoreResult<()> {
+        if !self.client.is_closed() {
+            return Ok(());
+        }
+        let Some(connect) = self.reconnect.as_mut() else {
+            return Err(StoreError::Backend(
+                "the PostgreSQL session is closed".into(),
+            ));
+        };
+        // A refused or unreachable server stays transient; a server that
+        // answers with an error (authentication, permissions) does not.
+        let mut client = connect().map_err(|error| match error.as_db_error() {
+            None => StoreError::Transient(format!("cannot reconnect: {error}")),
+            Some(_) => db(error),
+        })?;
+        let prepared = Prepared::new(&mut client, &self.schema).map_err(db)?;
+        self.backend_pid = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .map_err(db)?
+            .get(0);
+        self.client = client;
+        self.prepared = prepared;
+        self.reconnects += 1;
+        Ok(())
     }
 
     pub fn schema(&self) -> &str {
@@ -458,6 +538,7 @@ impl Store for PostgresStore {
     type Tx<'a> = PostgresTx<'a>;
 
     fn begin(&mut self, intent: Intent) -> StoreResult<PostgresTx<'_>> {
+        self.ensure_session()?;
         let Self {
             client,
             prepared,
@@ -591,6 +672,9 @@ fn worker_row(row: &Row) -> StoreResult<WorkerRow> {
         logical_id: get(row, 2)?,
         host: get(row, 3)?,
         registered_at_ms: get(row, 4)?,
+        capability_revision: get(row, 5)?,
+        capability: get(row, 6)?,
+        drain_requested_at_ms: get(row, 7)?,
     })
 }
 
@@ -831,7 +915,7 @@ impl Tx for PostgresTx<'_> {
         let id = candidate.id.clone();
         let (worker, run_running) =
             match self.query_opt(Q::WORKER, &[&selector.worker_incarnation, &id.run])? {
-                Some(row) => (Some(worker_row(&row)?), get(&row, 5)?),
+                Some(row) => (Some(worker_row(&row)?), get(&row, 8)?),
                 None => {
                     let row = self.query_opt(Q::RUNNING, &[&id.run])?;
                     (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -1124,6 +1208,24 @@ impl Tx for PostgresTx<'_> {
         rows.iter().map(run_row).collect()
     }
 
+    fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
+        self.deployment()?;
+        self.query_opt(Q::WORKER_ROW, &[&incarnation])?
+            .as_ref()
+            .map(worker_row)
+            .transpose()
+    }
+
+    fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>> {
+        self.deployment()?;
+        let limit = i64::from(limit);
+        let rows = match after {
+            None => self.query(Q::WORKERS, &[&limit])?,
+            Some(after) => self.query(Q::WORKERS_AFTER, &[&limit, &after])?,
+        };
+        rows.iter().map(worker_row).collect()
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.query(Q::EVENTS, &[&i64::from(limit)])?
             .iter()
@@ -1365,7 +1467,15 @@ impl PostgresTx<'_> {
                     &row.logical_id,
                     &row.host,
                     &row.registered_at_ms,
+                    &row.capability_revision,
+                    &row.capability,
+                    &row.drain_requested_at_ms,
                 ],
+            ),
+            Mutation::DrainWorker { incarnation, at_ms } => self.one(
+                "worker missing or already draining",
+                Q::DRAIN_WORKER,
+                &[&incarnation, &at_ms],
             ),
             Mutation::UpdateInvocation {
                 id,

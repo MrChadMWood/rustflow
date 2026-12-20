@@ -71,6 +71,16 @@ impl From<StoreError> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Capability document of a worker that measured nothing.
+pub const EMPTY_CAPABILITY: &str = "{}";
+/// Bound on a stored capability document.
+pub const MAX_CAPABILITY_BYTES: usize = 16 * 1024;
+
+/// The capability revision of a document: its digest.
+pub fn capability_revision(document: &str) -> String {
+    flow_model::identity::blob_digest(format!("rustflow/capability/v1\0{document}").as_bytes())
+}
+
 fn require(ok: bool) -> Result<()> {
     if ok {
         Ok(())
@@ -188,8 +198,27 @@ impl<S: Store> Engine<S> {
     }
 
     /// A fresh worker incarnation. Never reused, even for the same logical worker.
+    /// Registers the empty capability document `{}`.
     pub fn register_worker(&mut self, logical_id: &str, host: &str) -> Result<String> {
-        require(valid_key(logical_id) && valid_key(host))?;
+        self.register_worker_with(logical_id, host, EMPTY_CAPABILITY)
+    }
+
+    /// [`Self::register_worker`] with the capability document the worker
+    /// measured: canonical JSON of at most [`MAX_CAPABILITY_BYTES`]. The
+    /// engine stores it with its digest as the capability revision; it does
+    /// not interpret it (eligibility does).
+    pub fn register_worker_with(
+        &mut self,
+        logical_id: &str,
+        host: &str,
+        capability: &str,
+    ) -> Result<String> {
+        require(
+            valid_key(logical_id)
+                && valid_key(host)
+                && !capability.is_empty()
+                && capability.len() <= MAX_CAPABILITY_BYTES,
+        )?;
         let mut tx = self.store.begin(Intent::Write)?;
         let (row, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &row)?;
@@ -200,9 +229,48 @@ impl<S: Store> Engine<S> {
             logical_id: logical_id.to_owned(),
             host: host.to_owned(),
             registered_at_ms: now_ms,
+            capability_revision: capability_revision(capability),
+            capability: capability.to_owned(),
+            drain_requested_at_ms: None,
         })])?;
         committed(tx)?;
         Ok(incarnation)
+    }
+
+    /// Ask a worker incarnation to drain: from this commit on it admits
+    /// nothing new (guard 1), while every attempt it holds keeps its fence
+    /// and completes or expires as usual. Idempotent: returns the drain time
+    /// already recorded, or the one just recorded. `None` when no such
+    /// worker is registered.
+    pub fn drain_worker(&mut self, incarnation: &str) -> Result<Option<i64>> {
+        require(valid_key(incarnation))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let Some(worker) = tx.load_worker(incarnation)? else {
+            return Ok(None);
+        };
+        if let Some(at_ms) = worker.drain_requested_at_ms {
+            return Ok(Some(at_ms));
+        }
+        tx.apply(vec![Mutation::DrainWorker {
+            incarnation: incarnation.to_owned(),
+            at_ms: now_ms,
+        }])?;
+        committed(tx)?;
+        Ok(Some(now_ms))
+    }
+
+    /// One registered worker incarnation, from one read.
+    pub fn worker(&mut self, incarnation: &str) -> Result<Option<WorkerRow>> {
+        require(valid_key(incarnation))?;
+        Ok(self.store.begin(Intent::Read)?.load_worker(incarnation)?)
+    }
+
+    /// Registered worker incarnations after `after`, ascending.
+    pub fn workers(&mut self, after: Option<&str>, limit: u32) -> Result<Vec<WorkerRow>> {
+        require(after.is_none_or(valid_key) && (1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        Ok(self.store.begin(Intent::Read)?.load_workers(after, limit)?)
     }
 
     /// Admit a run of a plan revision. Idempotent by run key and content: the
@@ -361,6 +429,8 @@ impl<S: Store> Engine<S> {
             };
             Self::active(&self.deployment, &ctx.deployment)?;
             match decide::decide_claim(&ctx, lease_ms)? {
+                // Nothing written: a draining worker simply finds no work.
+                ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
                 ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
                 ClaimDecision::Admit(admission, mutations) => {
                     tx.apply(mutations)?;

@@ -151,6 +151,15 @@ pub struct WorkerRow {
     pub logical_id: String,
     pub host: String,
     pub registered_at_ms: i64,
+    /// Digest of `capability`: equal documents have equal revisions.
+    pub capability_revision: String,
+    /// The capability document the worker measured at registration:
+    /// canonical JSON, bounded by the engine. Never decides admission here;
+    /// eligibility (guard 5) reads it.
+    pub capability: String,
+    /// Backend time at which a drain was requested. A draining worker
+    /// admits nothing new; attempts it holds keep their fences.
+    pub drain_requested_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

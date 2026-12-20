@@ -168,6 +168,14 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_runs(after, limit)
     }
 
+    fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
+        self.inner.load_worker(incarnation)
+    }
+
+    fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>> {
+        self.inner.load_workers(after, limit)
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.inner.load_events(limit)
     }

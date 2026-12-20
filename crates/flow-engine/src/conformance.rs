@@ -115,6 +115,10 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
             plan_and_summary,
         ),
         ("many_runs_share_one_deployment", many_runs),
+        (
+            "a_drained_worker_admits_nothing_new_and_keeps_its_fences",
+            drained_worker,
+        ),
     ]
 }
 
@@ -1754,4 +1758,73 @@ fn many_runs<B: Backend>(h: &mut Harness<B>) {
         ]
     );
     assert!(engine.run_page("missing", None, 10).unwrap().run.is_none());
+}
+
+fn drained_worker<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let run = e
+        .submit(&plan_of(vec![task("a"), task("b")]), &request("drain-run"))
+        .unwrap();
+    let capability = r#"{"cpus":4,"python":"3.14"}"#;
+    let old = e
+        .register_worker_with("node", "host-a", capability)
+        .unwrap();
+    let stored = e.worker(&old).unwrap().expect("registered");
+    assert_eq!(stored.capability, capability);
+    assert_eq!(stored.capability_revision, capability_revision(capability));
+    assert_eq!(stored.drain_requested_at_ms, None);
+    let plain = e.register_worker("node", "host-b").unwrap();
+    assert_eq!(
+        e.worker(&plain).unwrap().unwrap().capability,
+        EMPTY_CAPABILITY
+    );
+    assert_eq!(e.worker("unknown").unwrap(), None);
+    let mut listed: Vec<String> = e
+        .workers(None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.incarnation)
+        .collect();
+    let mut expected = vec![old.clone(), plain.clone()];
+    expected.sort();
+    listed.sort();
+    assert_eq!(listed, expected);
+    rejected(
+        e.register_worker_with("node", "host", ""),
+        Rejection::Invalid,
+    );
+
+    let (a, b) = (id(&run, "a"), id(&run, "b"));
+    let held = admit(&mut e, &old, &a);
+    let at = e.drain_worker(&old).unwrap().expect("registered");
+    // Idempotent: the first drain time is kept.
+    assert_eq!(e.drain_worker(&old).unwrap(), Some(at));
+    assert_eq!(e.drain_worker("unknown").unwrap(), None);
+    assert_eq!(
+        e.worker(&old).unwrap().unwrap().drain_requested_at_ms,
+        Some(at)
+    );
+    // Nothing new is admitted, and the refusal writes nothing.
+    assert_eq!(
+        verdict(&mut e, &b, &old),
+        Verdict::Refuse(Refusal::WorkerDraining)
+    );
+    assert!(
+        e.claim(&old, &Selector::default(), 10_000)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(state(&mut e, &b), InvocationState::Ready);
+    // The attempt it already holds renews and completes under its fence.
+    e.renew(&held.fence, 10_000).unwrap();
+    e.complete(&succeed(&held, "drained-commit")).unwrap();
+    assert_eq!(state(&mut e, &a), InvocationState::Succeeded);
+    // Its replacement takes the remaining work.
+    let replacement = e
+        .register_worker_with("node", "host-a", capability)
+        .unwrap();
+    assert_eq!(
+        admit(&mut e, &replacement, &b).fence.worker_incarnation,
+        replacement
+    );
 }

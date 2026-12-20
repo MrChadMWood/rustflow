@@ -79,7 +79,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 20);
+    assert_eq!(all.len(), 21);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -627,6 +627,8 @@ struct Relay {
     address: std::net::SocketAddr,
     mode: Arc<AtomicU8>,
     exchanges: Arc<AtomicU64>,
+    /// Close new connections at once: the database is unreachable.
+    refuse: Arc<AtomicBool>,
 }
 
 enum Upstream {
@@ -712,11 +714,17 @@ impl Relay {
             address: listener.local_addr().unwrap(),
             mode: Arc::default(),
             exchanges: Arc::default(),
+            refuse: Arc::default(),
         };
         let (mode, exchanges) = (relay.mode.clone(), relay.exchanges.clone());
+        let refuse = relay.refuse.clone();
         std::thread::spawn(move || {
             for caller in listener.incoming() {
                 let Ok(caller) = caller else { return };
+                if refuse.load(Ordering::SeqCst) {
+                    let _ = caller.shutdown(Shutdown::Both);
+                    continue;
+                }
                 let (mode, exchanges) = (mode.clone(), exchanges.clone());
                 std::thread::spawn(move || {
                     let _ = Self::serve(caller, &mode, &exchanges);
@@ -773,6 +781,10 @@ impl Relay {
 
     /// A client of the test database through this relay, over TCP.
     fn client(&self) -> Client {
+        self.client_config().connect(NoTls).unwrap()
+    }
+
+    fn client_config(&self) -> Config {
         let base = config();
         let mut config = Config::new();
         config
@@ -786,7 +798,13 @@ impl Relay {
         if let Some(password) = base.get_password() {
             config.password(password);
         }
-        config.connect(NoTls).unwrap()
+        config
+    }
+
+    /// A store that opens a new session through this relay when one is lost.
+    fn reconnecting(&self, schema: &str) -> PostgresStore {
+        let config = self.client_config();
+        PostgresStore::open_with(Box::new(move || config.connect(NoTls)), schema).unwrap()
     }
 
     fn arm(&self, mode: u8) {
@@ -855,6 +873,86 @@ fn commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup() {
     assert_eq!(state(&mut direct, &lost), InvocationState::Running);
     let receipt = direct.complete(&envelope).unwrap();
     assert_eq!(direct.lookup("lost").unwrap(), Some(receipt));
+}
+
+/// A store opened with a connector survives a lost session: the command
+/// that lost it is `CommitUnknown` (or transient), the next one opens a new
+/// session, and the same engine decides the unknown commit by lookup. While
+/// the database is unreachable every command is transient and nothing is
+/// published.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit() {
+    let schema = fresh_schema("reconnect");
+    initialize(&schema);
+    let clock = Controls::default();
+    let mut direct = engine(&schema, &clock);
+    let run = direct
+        .submit(
+            &plan(vec![task("landed"), task("refused"), task("later")]),
+            &request("reconnect"),
+        )
+        .unwrap();
+    let worker = direct.register_worker("worker", "host").unwrap();
+    let relay = Relay::start();
+    let mut networked = Engine::open(relay.reconnecting(&schema)).unwrap();
+
+    let landed = id(&run, "landed");
+    let admission = networked
+        .claim(&worker, &Selector::only(&landed), LEASE)
+        .unwrap()
+        .unwrap();
+    let envelope = succeed(&admission, "landed-reconnect");
+    relay.arm(DROP_REPLY);
+    assert!(matches!(
+        networked.complete(&envelope),
+        Err(Error::CommitUnknown)
+    ));
+    assert_eq!(networked.store_mut().reconnects(), 0);
+    // The same engine, on a new session, finds the receipt.
+    let receipt = networked
+        .lookup("landed-reconnect")
+        .unwrap()
+        .expect("the commit took effect");
+    assert_eq!(networked.store_mut().reconnects(), 1);
+    assert_eq!(networked.complete(&envelope).unwrap(), receipt);
+    assert_eq!(succeeded_events(&mut direct, "landed"), 1);
+
+    // Unreachable: the lost session cannot be replaced. Every command is
+    // transient and writes nothing; it succeeds once the database is back.
+    let refused = id(&run, "refused");
+    let admission = networked
+        .claim(&worker, &Selector::only(&refused), LEASE)
+        .unwrap()
+        .unwrap();
+    let envelope = succeed(&admission, "refused-reconnect");
+    relay.refuse.store(true, Ordering::SeqCst);
+    relay.arm(DROP_REQUEST);
+    assert!(matches!(
+        networked.complete(&envelope),
+        Err(Error::CommitUnknown)
+    ));
+    for _ in 0..3 {
+        assert!(matches!(
+            networked.lookup("refused-reconnect"),
+            Err(Error::Store(StoreError::Transient(_)))
+        ));
+        assert!(matches!(
+            networked.claim(&worker, &Selector::default(), LEASE),
+            Err(Error::Store(StoreError::Transient(_)))
+        ));
+    }
+    assert_eq!(direct.lookup("refused-reconnect").unwrap(), None);
+    assert_eq!(state(&mut direct, &refused), InvocationState::Running);
+    assert_eq!(
+        state(&mut direct, &id(&run, "later")),
+        InvocationState::Ready
+    );
+    relay.refuse.store(false, Ordering::SeqCst);
+    assert_eq!(networked.lookup("refused-reconnect").unwrap(), None);
+    assert_eq!(networked.store_mut().reconnects(), 2);
+    networked.complete(&envelope).unwrap();
+    assert_eq!(state(&mut direct, &refused), InvocationState::Succeeded);
 }
 
 fn measure<T>(
