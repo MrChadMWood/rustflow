@@ -98,7 +98,7 @@ class Node:
         capability = self.registered["capability"]
         require(
             capability["os"] == "linux" and capability["cpus"] >= 1
-            and capability["python"] and capability["queues"] == ["default"],
+            and capability["python"] and capability["queues"] == [],
             f"{name}: measured capability {capability}",
         )
         require(

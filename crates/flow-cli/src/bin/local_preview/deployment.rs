@@ -673,10 +673,8 @@ fn measure(python: &Path, slots: usize, queues: &[String]) -> String {
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|text| text.trim().to_owned())
         .filter(|text| text.len() <= 32 && !text.is_empty());
+    // Empty: every queue.
     let mut queues = queues.to_vec();
-    if queues.is_empty() {
-        queues.push(flow_engine::plan::DEFAULT_QUEUE.to_owned());
-    }
     queues.sort_unstable();
     queues.dedup();
     // serde_json's map is ordered by key here (no `preserve_order`).

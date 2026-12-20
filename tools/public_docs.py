@@ -33,6 +33,7 @@ PUBLIC_PAGES = {
     "Evaluate an ordinary local sensor": "runbooks/local-sensor-evaluation.md",
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
     "Configure local task placement": "runbooks/ordinary-placement.md",
+    "Shared deployments and workers": "runbooks/shared-deployments.md",
     "Local ordinary-task preview": "runbooks/local-preview.md",
     "Static catalog screenshots": "screenshots/README.md",
     "Current implementation": "reference/current-implementation.md",
