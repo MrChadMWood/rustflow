@@ -159,9 +159,10 @@ pub struct SqliteTx<'a> {
 
 const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries_used, i.not_before_ms,
     i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs, i.output_contract, i.output_slots,
-    i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once";
+    i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once,
+    i.placement";
 const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
-    capability_revision, capability, drain_requested_at_ms";
+    capability_revision, drain_requested_at_ms";
 
 fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
     Ok(WorkerRow {
@@ -171,15 +172,15 @@ fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
         host: r.get(3)?,
         registered_at_ms: r.get(4)?,
         capability_revision: r.get(5)?,
-        capability: r.get(6)?,
-        drain_requested_at_ms: r.get(7)?,
+        drain_requested_at_ms: r.get(6)?,
     })
 }
 const RESERVATION: &str = "run, task, epoch, kind, name, slice, generation, state";
 const ONCE: &str = "name, slice, run, task, epoch, state, repeat_authorised, admitted_at_ms";
 const HOLD: &str = "run, task, epoch, reason, commit_id, opened_at_ms, state";
 const ATTEMPT: &str = "id, run, task, epoch, worker_incarnation, deployment_incarnation, state,
-    lease_until_ms, started_at_ms, ended_at_ms, commit_id, status, outcome, failure_class, report";
+    lease_until_ms, started_at_ms, ended_at_ms, commit_id, status, outcome, failure_class, report,
+    placement";
 const RUN: &str =
     "run, revision, parameters, created_at_ms, deadline_at_ms, max_running, tasks, sealed,
     cancel_requested_at_ms";
@@ -252,6 +253,7 @@ fn invocation(row: &Row<'_>) -> rusqlite::Result<InvocationRow> {
         cancel_requested: row.get(18)?,
         writes: row.get(19)?,
         once: row.get(20)?,
+        placement: row.get(21)?,
     })
 }
 
@@ -322,6 +324,7 @@ fn attempt(row: &Row<'_>, revision: &str) -> rusqlite::Result<AttemptRow> {
         outcome: row.get(12)?,
         failure_class: row.get(13)?,
         report: row.get(14)?,
+        placement: row.get(15)?,
     })
 }
 
@@ -398,7 +401,7 @@ impl SqliteTx<'_> {
             .prepare(&sql)
             .and_then(|mut query| {
                 query
-                    .query_row(values, |row| attempt(row, &row.get::<_, String>(15)?))
+                    .query_row(values, |row| attempt(row, &row.get::<_, String>(16)?))
                     .optional()
             })
             .map_err(db)
@@ -609,6 +612,7 @@ impl Tx for SqliteTx<'_> {
             invocation: candidate,
             scopes: ScopeContext::default(),
             inputs: InputContext::default(),
+            placement: PlacementContext::default(),
         }))
     }
 
@@ -1084,6 +1088,75 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        self.tx
+            .query_row(
+                "SELECT document FROM capability WHERE revision = ?1",
+                [revision],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        let policy = self
+            .tx
+            .query_row(
+                "SELECT generation, revision, document, published_at_ms FROM route_policy
+                 ORDER BY generation DESC LIMIT 1",
+                [],
+                |r| {
+                    Ok(PolicyRow {
+                        generation: r.get(0)?,
+                        revision: r.get(1)?,
+                        document: r.get(2)?,
+                        published_at_ms: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db)?;
+        let Some(policy) = policy else {
+            return Ok(None);
+        };
+        let groups = self
+            .tx
+            .prepare("SELECT policy, name, tasks, children FROM task_group WHERE policy = ?1 ORDER BY name")
+            .and_then(|mut query| {
+                query
+                    .query_map([policy.generation], |r| {
+                        Ok(TaskGroupRow {
+                            policy: r.get(0)?,
+                            name: r.get(1)?,
+                            tasks: r.get(2)?,
+                            children: r.get(3)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        Ok(Some(PolicyHead { policy, groups }))
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        self.tx
+            .prepare("SELECT name, generation, owner, changed_at_ms FROM domain ORDER BY name")
+            .and_then(|mut query| {
+                query
+                    .query_map([], |r| {
+                        Ok(DomainRow {
+                            name: r.get(0)?,
+                            generation: r.get(1)?,
+                            owner: r.get(2)?,
+                            changed_at_ms: r.get(3)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
         self.tx
             .query_row(
@@ -1209,9 +1282,10 @@ impl SqliteTx<'_> {
                 "invocation",
                 "INSERT INTO invocation (run, revision, task, state, epoch, retries_used, not_before_ms,
                     deadline_at_ms, attempt_timeout_ms, definition, inputs, output_contract, output_slots,
-                    loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once)
+                    loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once,
+                    placement)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                    ?20, ?21)",
+                    ?20, ?21, ?22)",
                 params![
                     row.id.run,
                     row.id.revision,
@@ -1233,7 +1307,8 @@ impl SqliteTx<'_> {
                     row.failure,
                     row.cancel_requested,
                     row.writes,
-                    row.once
+                    row.once,
+                    row.placement
                 ],
             ),
             Mutation::InsertEdge(row) => self.one(
@@ -1253,8 +1328,8 @@ impl SqliteTx<'_> {
             Mutation::InsertWorker(row) => self.one(
                 "worker",
                 "INSERT INTO worker (incarnation, deployment_incarnation, logical_id, host,
-                    registered_at_ms, capability_revision, capability, drain_requested_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    registered_at_ms, capability_revision, drain_requested_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     row.incarnation,
                     row.deployment_incarnation,
@@ -1262,9 +1337,74 @@ impl SqliteTx<'_> {
                     row.host,
                     row.registered_at_ms,
                     row.capability_revision,
-                    row.capability,
                     row.drain_requested_at_ms
                 ],
+            ),
+            Mutation::InsertCapability(row) => {
+                let stored: Option<String> = self
+                    .tx
+                    .query_row(
+                        "SELECT document FROM capability WHERE revision = ?1",
+                        [&row.revision],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                match stored {
+                    Some(stored) if stored == row.document => Ok(()),
+                    Some(_) => Err(StoreError::Conflict(
+                        "capability revision holds another document".into(),
+                    )),
+                    None => self.one(
+                        "capability",
+                        "INSERT INTO capability (revision, document) VALUES (?1, ?2)",
+                        params![row.revision, row.document],
+                    ),
+                }
+            }
+            Mutation::SetWorkerCapability {
+                incarnation,
+                expect_revision,
+                revision,
+            } => self.one(
+                "worker capability changed",
+                "UPDATE worker SET capability_revision = ?3
+                 WHERE incarnation = ?1 AND capability_revision = ?2",
+                params![incarnation, expect_revision, revision],
+            ),
+            Mutation::InsertPolicy(row) => self.one(
+                "route policy generation",
+                "INSERT INTO route_policy (generation, revision, document, published_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![row.generation, row.revision, row.document, row.published_at_ms],
+            ),
+            Mutation::InsertTaskGroup(row) => self.one(
+                "task group",
+                "INSERT INTO task_group (policy, name, tasks, children) VALUES (?1, ?2, ?3, ?4)",
+                params![row.policy, row.name, row.tasks, row.children],
+            ),
+            Mutation::PutDomain {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "domain",
+                "INSERT INTO domain (name, generation, owner, changed_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![row.name, row.generation, row.owner, row.changed_at_ms],
+            ),
+            Mutation::PutDomain {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "domain generation changed",
+                "UPDATE domain SET generation = ?3, owner = ?4, changed_at_ms = ?5
+                 WHERE name = ?1 AND generation = ?2",
+                params![row.name, expected, row.generation, row.owner, row.changed_at_ms],
+            ),
+            Mutation::InsertDomainGeneration(row) => self.one(
+                "domain generation",
+                "INSERT INTO domain_generation (name, generation, owner, changed_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![row.name, row.generation, row.owner, row.changed_at_ms],
             ),
             Mutation::DrainWorker { incarnation, at_ms } => self.one(
                 "worker missing or already draining",
@@ -1300,7 +1440,7 @@ impl SqliteTx<'_> {
                 "attempt",
                 &format!(
                     "INSERT INTO attempt ({ATTEMPT})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
                 ),
                 params![
                     row.id,
@@ -1317,7 +1457,8 @@ impl SqliteTx<'_> {
                     row.status.map(outcome_status_str),
                     row.outcome,
                     row.failure_class,
-                    row.report
+                    row.report,
+                    row.placement
                 ],
             ),
             Mutation::UpdateAttempt {

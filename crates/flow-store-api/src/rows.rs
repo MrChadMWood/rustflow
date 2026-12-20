@@ -240,12 +240,10 @@ pub struct WorkerRow {
     pub logical_id: String,
     pub host: String,
     pub registered_at_ms: i64,
-    /// Digest of `capability`: equal documents have equal revisions.
+    /// The worker's current accepted capability: a `capability` row. A
+    /// capability change is a new revision; claims read the current one and
+    /// attempts record the one they were admitted under.
     pub capability_revision: String,
-    /// The capability document the worker measured at registration:
-    /// canonical JSON, bounded by the engine. Never decides admission here;
-    /// eligibility (guard 5) reads it.
-    pub capability: String,
     /// Backend time at which a drain was requested. A draining worker
     /// admits nothing new; attempts it holds keep their fences.
     pub drain_requested_at_ms: Option<i64>,
@@ -297,6 +295,10 @@ pub struct InvocationRow {
     pub writes: String,
     /// Every asset scope of `writes` is a once-only target.
     pub once: bool,
+    /// Canonical eligibility declarations of the task (`{}` when none):
+    /// required capability facts and plan-declared task groups. Fixed at
+    /// submission; guards 5 and 6 read it with the current policy.
+    pub placement: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,6 +332,10 @@ pub struct AttemptRow {
     pub failure_class: Option<String>,
     /// Bounded worker diagnostics. Never decides an outcome.
     pub report: Vec<u8>,
+    /// Canonical record of what admitted this dispatch: the worker's
+    /// capability revision, the policy generation and revision, and the
+    /// owned domain with its generation. Policy edits never revoke it.
+    pub placement: String,
 }
 
 impl AttemptRow {
@@ -546,4 +552,49 @@ pub struct ResolutionRow {
     /// Digest of the canonical audit record; identifies an exact replay.
     pub digest: String,
     pub at_ms: i64,
+}
+
+/// One accepted capability document. Content-addressed: the revision is the
+/// digest of the document, so the row never changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityRow {
+    pub revision: String,
+    /// Canonical JSON, bounded by the engine.
+    pub document: String,
+}
+
+/// One published routing policy. The current policy is the one with the
+/// greatest generation; publications never change an earlier row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyRow {
+    pub generation: i64,
+    /// Digest of the whole policy, groups included.
+    pub revision: String,
+    /// Canonical JSON of routes, requirements, strictness and domains.
+    pub document: String,
+    pub published_at_ms: i64,
+}
+
+/// One task group of a published policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskGroupRow {
+    /// The policy generation this membership belongs to.
+    pub policy: i64,
+    pub name: String,
+    /// Canonical JSON array of member task names, ascending.
+    pub tasks: String,
+    /// Canonical JSON array of child group names, ascending.
+    pub children: String,
+}
+
+/// The current owner of an owned scheduling domain. Also the shape of one
+/// `domain_generation` history row. `owner` is `None` while unassigned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainRow {
+    pub name: String,
+    /// Strictly increases with every assignment or release.
+    pub generation: i64,
+    /// Worker incarnation that admits the domain's tasks.
+    pub owner: Option<String>,
+    pub changed_at_ms: i64,
 }

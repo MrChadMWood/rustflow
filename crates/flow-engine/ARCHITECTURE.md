@@ -57,10 +57,22 @@ For a completion, call `lookup(commit)`; for the idempotent commands, call them 
 
 `decide::GUARDS` is the fixed order; `claim` acts on the first answer that is not `Admit`
 and `explain` reports every answer from the same functions. Present now: 1 deployment and
-worker, 2 run and invocation state, 3 deadline, 4 dependencies, 7 budgets (the run's
-`max_running`), 8 input availability, 10 write scopes, 12 once admission. Guards 5, 6, 9
-and 11 arrive with their facets and slot into the same table. A guard is `fn(&ClaimContext) -> Verdict`; what
-it needs must be in the context.
+worker, 2 run and invocation state, 3 deadline, 4 dependencies, 5 hard eligibility, 6 owned
+domain, 7 budgets (the run's `max_running`), 8 input availability, 10 write scopes, 12 once
+admission. Guards 9 and 11 arrive with their facets and slot into the same table. A guard is
+`fn(&ClaimContext) -> Verdict`; what it needs must be in the context.
+
+Guards 5 and 6 read `ClaimContext.placement`: the worker's capability document (by the
+revision on its row), the current `route_policy` generation with its `task_group` rows, and
+the `domain` rows. The engine loads them once per claim transaction, after the backend took
+the deployment lock shared; policy publication, domain assignment and capability changes
+take that lock exclusively, so each claim sees one generation of each (`P36`). Their refusals
+(`Refusal::Ineligible`, `Refusal::NotDomainOwner`) are per task, as is guard 8's
+`Refusal::InputUnreachable`, which reads the same capability document: an untargeted claim passes
+the candidate over (bounded by `Limits::eligibility_scan`) and a targeted claim returns
+`Error::Refused` with nothing written. `eligibility::evaluate` is the only implementation;
+`explain`, `explain_task` and `inspect_worker` call it too. The attempt row records what
+admitted it (`attempt.placement`).
 
 Guards 10 and 12 read `ClaimContext.scopes`. The backend returns it empty; for an
 invocation that declares scopes the engine fills it with `Tx::load_scopes`, which also

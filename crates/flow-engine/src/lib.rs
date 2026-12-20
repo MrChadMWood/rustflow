@@ -9,11 +9,13 @@
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod decide;
+pub mod eligibility;
 pub mod envelope;
 pub mod plan;
 pub mod protect;
 pub mod retry;
 pub mod trigger;
+mod workers;
 
 pub use decide::{
     Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
@@ -25,6 +27,7 @@ pub use plan::{
 };
 pub use protect::{REPEAT_RISK, Resolve, ResolveRequest, Resolved};
 pub use retry::{Backoff, RetryOn, RetryPolicy};
+pub use workers::{Published, TaskExplanation, TaskView, WorkerInspection, WorkerVerdict};
 
 use decide::{ClaimDecision, CompleteDecision};
 use flow_model::native_task::{
@@ -43,6 +46,9 @@ pub enum Error {
     /// The commit's fate is unknown. Resolve by identity (`lookup` for a
     /// completion, a repeated idempotent call otherwise); never assume rollback.
     CommitUnknown,
+    /// A targeted claim that guard 5 or 6 refuses for this worker. Nothing
+    /// was written; the task stays `ready` for an eligible worker.
+    Refused(Refusal),
     Store(StoreError),
 }
 
@@ -57,6 +63,7 @@ impl fmt::Display for Error {
                     .try_for_each(|d| write!(f, " [{}] {}", d.code, d.message))
             }
             Self::CommitUnknown => f.write_str("commit outcome unknown; resolve by lookup"),
+            Self::Refused(refusal) => write!(f, "claim refused for this worker: {refusal:?}"),
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -239,16 +246,22 @@ impl<S: Store> Engine<S> {
         let (row, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &row)?;
         let incarnation = tx.fresh_id()?;
-        tx.apply(vec![Mutation::InsertWorker(WorkerRow {
-            incarnation: incarnation.clone(),
-            deployment_incarnation: row.incarnation,
-            logical_id: logical_id.to_owned(),
-            host: host.to_owned(),
-            registered_at_ms: now_ms,
-            capability_revision: capability_revision(capability),
-            capability: capability.to_owned(),
-            drain_requested_at_ms: None,
-        })])?;
+        let revision = capability_revision(capability);
+        tx.apply(vec![
+            Mutation::InsertCapability(CapabilityRow {
+                revision: revision.clone(),
+                document: capability.to_owned(),
+            }),
+            Mutation::InsertWorker(WorkerRow {
+                incarnation: incarnation.clone(),
+                deployment_incarnation: row.incarnation,
+                logical_id: logical_id.to_owned(),
+                host: host.to_owned(),
+                registered_at_ms: now_ms,
+                capability_revision: revision,
+                drain_requested_at_ms: None,
+            }),
+        ])?;
         committed(tx)?;
         Ok(incarnation)
     }
@@ -395,6 +408,7 @@ impl<S: Store> Engine<S> {
                     cancel_requested: false,
                     writes: plan::writes_text(&task.writes),
                     once: task.once,
+                    placement: plan.placement_text(&task.task),
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {
@@ -441,18 +455,39 @@ impl<S: Store> Engine<S> {
             after: None,
         };
         let mut wrote = false;
-        for _ in 0..self.limits.claim_scan {
+        let (mut examined, mut skipped) = (0, 0);
+        let mut placement: Option<PlacementContext> = None;
+        while examined < self.limits.claim_scan && skipped <= self.limits.eligibility_scan {
             let Some(mut ctx) = tx.load_claim_context(&selector)? else {
                 break;
             };
             Self::active(&self.deployment, &ctx.deployment)?;
             Self::load_inputs(&mut tx, &mut ctx)?;
             Self::load_scopes(&mut tx, &mut ctx)?;
+            // The accepted placement rows are read once, under the
+            // deployment lock this transaction holds, so a concurrent policy
+            // publication or capability change is ordered before or after
+            // the whole claim.
+            if placement.is_none() {
+                placement = Some(Self::load_placement(&mut tx, ctx.worker.as_ref())?);
+            }
+            ctx.placement = placement.clone().unwrap_or_default();
             match decide::decide_claim(&ctx, lease_ms)? {
                 // Nothing written: a draining worker simply finds no work.
                 ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
-                // Only this worker is refused this candidate; the next may be its.
-                ClaimDecision::Refuse(Refusal::InputUnreachable) => {}
+                // Not for this worker; the task stays ready for an eligible one.
+                ClaimDecision::Refuse(refusal) if refusal.is_per_task() => {
+                    if selector.only.is_some() {
+                        return Err(Error::Refused(refusal));
+                    }
+                    skipped += 1;
+                    selector.after = Some(ClaimCursor {
+                        not_before_ms: ctx.invocation.not_before_ms,
+                        run: ctx.invocation.id.run,
+                        task: ctx.invocation.id.task,
+                    });
+                    continue;
+                }
                 ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
                 ClaimDecision::Admit(admission, mutations) => {
                     tx.apply(mutations)?;
@@ -467,6 +502,7 @@ impl<S: Store> Engine<S> {
                 ClaimDecision::Wait(Wait::NotBefore(_)) => break,
                 ClaimDecision::Wait(_) => {}
             }
+            examined += 1;
             if selector.only.is_some() {
                 break;
             }
@@ -496,6 +532,19 @@ impl<S: Store> Engine<S> {
             ctx.inputs = tx.load_inputs(&commits)?;
         }
         Ok(())
+    }
+
+    /// What guards 5 and 6 read: the worker's current capability document,
+    /// the policy head and the owned domains.
+    fn load_placement(tx: &mut S::Tx<'_>, worker: Option<&WorkerRow>) -> Result<PlacementContext> {
+        Ok(PlacementContext {
+            capability: match worker {
+                Some(worker) => tx.load_capability(&worker.capability_revision)?,
+                None => None,
+            },
+            policy: tx.load_policy()?,
+            domains: tx.load_domains()?,
+        })
     }
 
     /// Fill what guards 10 and 12 read. Never waits for another
@@ -889,6 +938,7 @@ impl<S: Store> Engine<S> {
         if let Some(ctx) = &mut ctx {
             Self::load_inputs(&mut tx, ctx)?;
             Self::load_scopes(&mut tx, ctx)?;
+            ctx.placement = Self::load_placement(&mut tx, ctx.worker.as_ref())?;
         }
         Ok(ctx.map(|ctx| Explanation {
             guards: decide::verdicts(&ctx),

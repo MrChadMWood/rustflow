@@ -211,7 +211,11 @@ fn unreachable_store<B: Backend>(h: &mut Harness<B>) {
             verdict(&mut e, &consumer, worker),
             Verdict::Refuse(Refusal::InputUnreachable)
         );
-        assert!(claim(&mut e, worker, &consumer).is_none());
+        // A targeted claim reports the per-task refusal, as guards 5 and 6 do.
+        match e.claim(worker, &Selector::only(&consumer), LEASE) {
+            Err(Error::Refused(Refusal::InputUnreachable)) => {}
+            other => panic!("expected a refused claim, got {other:?}"),
+        }
     }
     let unchanged = row(&mut e, &consumer);
     assert_eq!(

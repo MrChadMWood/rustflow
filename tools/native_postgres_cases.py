@@ -274,6 +274,7 @@ SOCKET = (
             "postgres_store_never_duplicates_an_effect_across_the_fault_corpus",
             "overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope",
             "resolutions_serialize_with_claims_and_with_each_other",
+            "claims_and_placement_writes_have_one_transactional_order",
             "postgres_store_passes_every_publication_fault_case",
             "postgres_runs_the_artifact_journey_on_local_and_s3_stores",
         )

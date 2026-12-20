@@ -12,6 +12,7 @@
 //! races between connections are backend-specific and live with each backend.
 
 mod artifacts;
+mod eligibility;
 pub mod faults;
 mod protected;
 
@@ -72,6 +73,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     let mut cases = core_cases::<B>();
     cases.extend(protected::cases::<B>());
     cases.extend(artifacts::cases::<B>());
+    cases.extend(eligibility::cases::<B>());
     cases
 }
 
@@ -1782,13 +1784,19 @@ fn drained_worker<B: Backend>(h: &mut Harness<B>) {
         .register_worker_with("node", "host-a", capability)
         .unwrap();
     let stored = e.worker(&old).unwrap().expect("registered");
-    assert_eq!(stored.capability, capability);
     assert_eq!(stored.capability_revision, capability_revision(capability));
+    assert_eq!(
+        e.capability(&stored.capability_revision)
+            .unwrap()
+            .as_deref(),
+        Some(capability)
+    );
     assert_eq!(stored.drain_requested_at_ms, None);
     let plain = e.register_worker("node", "host-b").unwrap();
+    let plain_revision = e.worker(&plain).unwrap().unwrap().capability_revision;
     assert_eq!(
-        e.worker(&plain).unwrap().unwrap().capability,
-        EMPTY_CAPABILITY
+        e.capability(&plain_revision).unwrap().as_deref(),
+        Some(EMPTY_CAPABILITY)
     );
     assert_eq!(e.worker("unknown").unwrap(), None);
     let mut listed: Vec<String> = e

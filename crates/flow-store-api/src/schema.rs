@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 202;
+pub const FORMAT: i64 = 203;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -190,6 +190,7 @@ pub const TABLES: &[Table] = &[
             col("cancel_requested", Bool).mutable(),
             col("writes", Text),
             col("once", Bool),
+            col("placement", Text),
         ],
         primary_key: &["run", "task"],
         indexes: &[
@@ -241,6 +242,7 @@ pub const TABLES: &[Table] = &[
             col("outcome", Text).null().mutable(),
             col("failure_class", Text).null().mutable(),
             col("report", Bytes).mutable(),
+            col("placement", Text),
         ],
         primary_key: &["id"],
         indexes: &[
@@ -327,8 +329,7 @@ pub const TABLES: &[Table] = &[
             col("logical_id", Text),
             col("host", Text),
             col("registered_at_ms", Int),
-            col("capability_revision", Text),
-            col("capability", Text),
+            col("capability_revision", Text).mutable(),
             col("drain_requested_at_ms", Int).null().mutable(),
         ],
         primary_key: &["incarnation"],
@@ -477,6 +478,69 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run", "task", "epoch", "action"],
         indexes: &[],
         checks: &[],
+        deletable: false,
+    },
+    // Accepted capability documents, content-addressed by revision.
+    Table {
+        name: "capability",
+        columns: &[col("revision", Text), col("document", Text)],
+        primary_key: &["revision"],
+        indexes: &[],
+        checks: &[],
+        deletable: false,
+    },
+    // Published routing policies; the greatest generation is current.
+    Table {
+        name: "route_policy",
+        columns: &[
+            col("generation", Int),
+            col("revision", Text),
+            col("document", Text),
+            col("published_at_ms", Int),
+        ],
+        primary_key: &["generation"],
+        indexes: &[],
+        checks: &["generation > 0"],
+        deletable: false,
+    },
+    Table {
+        name: "task_group",
+        columns: &[
+            col("policy", Int),
+            col("name", Text),
+            col("tasks", Text),
+            col("children", Text),
+        ],
+        primary_key: &["policy", "name"],
+        indexes: &[],
+        checks: &["policy > 0"],
+        deletable: false,
+    },
+    // Current owner generation of each owned scheduling domain (guard 6).
+    Table {
+        name: "domain",
+        columns: &[
+            col("name", Text),
+            col("generation", Int).mutable(),
+            col("owner", Text).null().mutable(),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[],
+        checks: &["generation > 0"],
+        deletable: false,
+    },
+    Table {
+        name: "domain_generation",
+        columns: &[
+            col("name", Text),
+            col("generation", Int),
+            col("owner", Text).null(),
+            col("changed_at_ms", Int),
+        ],
+        primary_key: &["name", "generation"],
+        indexes: &[],
+        checks: &["generation > 0"],
         deletable: false,
     },
 ];

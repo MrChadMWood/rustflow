@@ -112,7 +112,7 @@ queries! {
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
         /*lock*/ FOR UPDATE";
     // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
@@ -120,7 +120,7 @@ queries! {
     DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait')
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
@@ -129,7 +129,7 @@ queries! {
     DISCOVER_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait')
           AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
@@ -138,7 +138,7 @@ queries! {
         ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
     // Lock 3, with the run's running count read after lock 2 is held.
     WORKER = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id, w.host,
-        w.registered_at_ms, w.capability_revision, w.capability, w.drain_requested_at_ms,
+        w.registered_at_ms, w.capability_revision, w.drain_requested_at_ms,
         (SELECT count(*) FROM @invocation c WHERE c.run = $2 AND c.state = 'running')
         FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
@@ -150,22 +150,22 @@ queries! {
     // Lock 5: the fence's attempt, when it belongs to the fence's invocation.
     ATTEMPT_OF = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.id = $1 AND a.run = $2 AND a.task = $3 /*lock*/ FOR UPDATE OF a";
     ATTEMPT_BY_ID = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.id = $1";
     ATTEMPT_BY_COMMIT = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.commit_id = $1";
     ATTEMPT_AT = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.run = $1 AND a.task = $2 AND a.epoch = $3 /*lock*/ FOR UPDATE OF a";
     SUCCESSORS = "SELECT task FROM @edge WHERE run = $1 AND predecessor = $2
@@ -176,7 +176,7 @@ queries! {
     WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
@@ -189,17 +189,17 @@ queries! {
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i WHERE i.run = $1 ORDER BY i.task LIMIT $2 /*lock*/ FOR UPDATE";
     RUN_PAGE_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i WHERE i.run = $1 AND i.task > $3 ORDER BY i.task LIMIT $2
         /*lock*/ FOR UPDATE";
     RUN_PAGE_ATTEMPTS = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         JOIN unnest($2::text[], $3::bigint[]) AS k(task, epoch)
           ON a.task = k.task AND a.epoch = k.epoch
@@ -267,35 +267,55 @@ queries! {
     INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
         retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
         output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
-        cancel_requested, writes, once)
+        cancel_requested, writes, once, placement)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
         $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
         $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
-        $18::text[], $19::boolean[], $20::text[], $21::boolean[])";
+        $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[])";
     INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::boolean[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
-        host, registered_at_ms, capability_revision, capability, drain_requested_at_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+        host, registered_at_ms, capability_revision, drain_requested_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)";
+    INSERT_CAPABILITY = "INSERT INTO @capability (revision, document) VALUES ($1, $2)
+        ON CONFLICT (revision) DO NOTHING";
+    CAPABILITY = "SELECT document FROM @capability WHERE revision = $1";
+    SET_WORKER_CAPABILITY = "UPDATE @worker SET capability_revision = $3
+        WHERE incarnation = $1 AND capability_revision = $2";
+    INSERT_POLICY = "INSERT INTO @route_policy (generation, revision, document, published_at_ms)
+        VALUES ($1, $2, $3, $4)";
+    POLICY_HEAD = "SELECT generation, revision, document, published_at_ms FROM @route_policy
+        ORDER BY generation DESC LIMIT 1";
+    INSERT_TASK_GROUP = "INSERT INTO @task_group (policy, name, tasks, children)
+        VALUES ($1, $2, $3, $4)";
+    TASK_GROUPS = "SELECT policy, name, tasks, children FROM @task_group WHERE policy = $1
+        ORDER BY name";
+    INSERT_DOMAIN = "INSERT INTO @domain (name, generation, owner, changed_at_ms)
+        VALUES ($1, $2, $3, $4)";
+    UPDATE_DOMAIN = "UPDATE @domain SET generation = $3, owner = $4, changed_at_ms = $5
+        WHERE name = $1 AND generation = $2";
+    INSERT_DOMAIN_GENERATION = "INSERT INTO @domain_generation (name, generation, owner,
+        changed_at_ms) VALUES ($1, $2, $3, $4)";
+    DOMAINS = "SELECT name, generation, owner, changed_at_ms FROM @domain ORDER BY name";
     DRAIN_WORKER = "UPDATE @worker SET drain_requested_at_ms = $2
         WHERE incarnation = $1 AND drain_requested_at_ms IS NULL";
     WORKER_ROW = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms
         FROM @worker WHERE incarnation = $1";
     WORKERS = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms
         FROM @worker ORDER BY incarnation LIMIT $1";
     WORKERS_AFTER = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms
         FROM @worker WHERE incarnation > $2 ORDER BY incarnation LIMIT $1";
     UPDATE_INVOCATION = "UPDATE @invocation SET state = $6, epoch = $7, retries_used = $8,
         not_before_ms = $9, failure = $10, cancel_requested = $11
         WHERE run = $1 AND task = $2 AND revision = $3 AND state = $4 AND epoch = $5";
     INSERT_ATTEMPT = "INSERT INTO @attempt (id, run, task, epoch, worker_incarnation,
         deployment_incarnation, state, lease_until_ms, started_at_ms, ended_at_ms, commit_id,
-        status, outcome, failure_class, report)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
+        status, outcome, failure_class, report, placement)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
     UPDATE_ATTEMPT = "UPDATE @attempt SET state = $3, lease_until_ms = $4, ended_at_ms = $5,
         commit_id = $6, status = $7, outcome = $8, failure_class = $9, report = $10
         WHERE id = $1 AND state = $2";
@@ -735,6 +755,7 @@ fn invocation(row: &Row) -> StoreResult<InvocationRow> {
         cancel_requested: get(row, 18)?,
         writes: get(row, 19)?,
         once: get(row, 20)?,
+        placement: get(row, 21)?,
     })
 }
 
@@ -789,6 +810,7 @@ fn attempt(row: &Row) -> StoreResult<AttemptRow> {
         outcome: get(row, 12)?,
         failure_class: get(row, 13)?,
         report: get(row, 14)?,
+        placement: get(row, 16)?,
     })
 }
 
@@ -814,8 +836,7 @@ fn worker_row(row: &Row) -> StoreResult<WorkerRow> {
         host: get(row, 3)?,
         registered_at_ms: get(row, 4)?,
         capability_revision: get(row, 5)?,
-        capability: get(row, 6)?,
-        drain_requested_at_ms: get(row, 7)?,
+        drain_requested_at_ms: get(row, 6)?,
     })
 }
 
@@ -1056,7 +1077,7 @@ impl Tx for PostgresTx<'_> {
         let id = candidate.id.clone();
         let (worker, run_running) =
             match self.query_opt(Q::WORKER, &[&selector.worker_incarnation, &id.run])? {
-                Some(row) => (Some(worker_row(&row)?), get(&row, 8)?),
+                Some(row) => (Some(worker_row(&row)?), get(&row, 7)?),
                 None => {
                     let row = self.query_opt(Q::RUNNING, &[&id.run])?;
                     (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -1108,6 +1129,7 @@ impl Tx for PostgresTx<'_> {
             run_running,
             scopes: ScopeContext::default(),
             inputs: InputContext::default(),
+            placement: PlacementContext::default(),
         }))
     }
 
@@ -1546,6 +1568,58 @@ impl Tx for PostgresTx<'_> {
             .collect()
     }
 
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        self.query(Q::CAPABILITY, &[&revision])?
+            .first()
+            .map(|r| get(r, 0))
+            .transpose()
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        let Some(policy) = self
+            .query(Q::POLICY_HEAD, &[])?
+            .first()
+            .map(|r| {
+                Ok::<_, StoreError>(PolicyRow {
+                    generation: get(r, 0)?,
+                    revision: get(r, 1)?,
+                    document: get(r, 2)?,
+                    published_at_ms: get(r, 3)?,
+                })
+            })
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        let groups = self
+            .query(Q::TASK_GROUPS, &[&policy.generation])?
+            .iter()
+            .map(|r| {
+                Ok(TaskGroupRow {
+                    policy: get(r, 0)?,
+                    name: get(r, 1)?,
+                    tasks: get(r, 2)?,
+                    children: get(r, 3)?,
+                })
+            })
+            .collect::<StoreResult<_>>()?;
+        Ok(Some(PolicyHead { policy, groups }))
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        self.query(Q::DOMAINS, &[])?
+            .iter()
+            .map(|r| {
+                Ok(DomainRow {
+                    name: get(r, 0)?,
+                    generation: get(r, 1)?,
+                    owner: get(r, 2)?,
+                    changed_at_ms: get(r, 3)?,
+                })
+            })
+            .collect()
+    }
+
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
         self.query(Q::PLAN_DOCUMENT, &[&revision])?
             .first()
@@ -1684,6 +1758,7 @@ impl PostgresTx<'_> {
                 &rows.iter().map(|r| r.cancel_requested).collect::<Vec<_>>(),
                 &text(|r| &r.writes),
                 &rows.iter().map(|r| r.once).collect::<Vec<_>>(),
+                &text(|r| &r.placement),
             ],
         )
     }
@@ -1774,9 +1849,74 @@ impl PostgresTx<'_> {
                     &row.host,
                     &row.registered_at_ms,
                     &row.capability_revision,
-                    &row.capability,
                     &row.drain_requested_at_ms,
                 ],
+            ),
+            Mutation::InsertCapability(row) => {
+                if self.execute(Q::INSERT_CAPABILITY, &[&row.revision, &row.document])? == 1 {
+                    return Ok(());
+                }
+                let stored = self.query_opt(Q::CAPABILITY, &[&row.revision])?;
+                match stored.map(|stored| get::<String>(&stored, 0)).transpose()? {
+                    Some(stored) if stored == row.document => Ok(()),
+                    _ => {
+                        self.poisoned = true;
+                        Err(StoreError::Conflict(
+                            "capability revision holds another document".into(),
+                        ))
+                    }
+                }
+            }
+            Mutation::SetWorkerCapability {
+                incarnation,
+                expect_revision,
+                revision,
+            } => self.one(
+                "worker capability changed",
+                Q::SET_WORKER_CAPABILITY,
+                &[&incarnation, &expect_revision, &revision],
+            ),
+            Mutation::InsertPolicy(row) => self.one(
+                "route policy generation",
+                Q::INSERT_POLICY,
+                &[
+                    &row.generation,
+                    &row.revision,
+                    &row.document,
+                    &row.published_at_ms,
+                ],
+            ),
+            Mutation::InsertTaskGroup(row) => self.one(
+                "task group",
+                Q::INSERT_TASK_GROUP,
+                &[&row.policy, &row.name, &row.tasks, &row.children],
+            ),
+            Mutation::PutDomain {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "domain",
+                Q::INSERT_DOMAIN,
+                &[&row.name, &row.generation, &row.owner, &row.changed_at_ms],
+            ),
+            Mutation::PutDomain {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "domain generation changed",
+                Q::UPDATE_DOMAIN,
+                &[
+                    &row.name,
+                    &expected,
+                    &row.generation,
+                    &row.owner,
+                    &row.changed_at_ms,
+                ],
+            ),
+            Mutation::InsertDomainGeneration(row) => self.one(
+                "domain generation",
+                Q::INSERT_DOMAIN_GENERATION,
+                &[&row.name, &row.generation, &row.owner, &row.changed_at_ms],
             ),
             Mutation::DrainWorker { incarnation, at_ms } => self.one(
                 "worker missing or already draining",
@@ -1824,6 +1964,7 @@ impl PostgresTx<'_> {
                     &row.outcome,
                     &row.failure_class,
                     &row.report,
+                    &row.placement,
                 ],
             ),
             Mutation::UpdateAttempt {

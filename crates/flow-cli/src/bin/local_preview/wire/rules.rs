@@ -2096,7 +2096,7 @@ pub static RULES: &[Rule] = &[
             "D6: a data input from a predecessor that may not succeed must be declared optional (`x: T | None = None`)",
         ),
         message: "the trigger rule can run this task after a predecessor that did not succeed, so each data input must be declared optional",
-        hint: "declare the parameter `x: T | None = None`; it then receives None",
+        hint: "declare the parameter `x: T | None = None` (or `x: T | None = producer.output`); it then receives None",
         check: |i| {
             if !i.read.engine {
                 return None;

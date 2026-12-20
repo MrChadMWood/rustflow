@@ -1,4 +1,5 @@
-"""`flow deploy`, `flow worker` and `flow workers`: shared deployments.
+"""`flow deploy`, `flow worker`, `flow workers`, `flow tasks`, `flow policy`
+and `flow domains`: shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -22,8 +23,24 @@ _USAGE = """usage:
   flow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   flow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]... [--logical-id ID]
               [--lease-ms MS] [--idle-exit SECONDS] [--replace INCARNATION]
+              [--pool P]... [--capability FACT]... [--allow-task T]... [--allow-group G]...
+              [--exclude-task T]... [--exclude-group G]...
   flow workers list (--backend NAME | --profile FILE) [--after INCARNATION] [--limit N]
   flow workers drain INCARNATION (--backend NAME | --profile FILE)
+  flow workers inspect INCARNATION (--backend NAME | --profile FILE) [--run-id RUN]
+              [--after TASK] [--limit N]
+  flow tasks explain --run-id RUN --task TASK (--backend NAME | --profile FILE)
+              [--after INCARNATION] [--limit N]
+  flow policy publish POLICY.json (--backend NAME | --profile FILE) [--expect-generation N]
+  flow policy show (--backend NAME | --profile FILE)
+  flow domains list (--backend NAME | --profile FILE)
+  flow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
+  flow domains release NAME (--backend NAME | --profile FILE)
+
+Tasks declare requirements and groups with @task(requires=[...], groups=[...]);
+`flow deploy submit` sends them with the plan. A worker runs a task only if it
+has every required capability, its allow/exclude lists and the policy's routes
+admit the task, and, for a task of an owned domain, it is the domain's owner.
 
 --backend NAME reads $RUSTFLOW_PROFILE_DIR/NAME.json (default
 $XDG_CONFIG_HOME/rustflow/backends, else ~/.config/rustflow/backends).
@@ -71,7 +88,9 @@ def _submit(argv):
     backend.add_argument("--profile")
     options = parser.parse_args(argv)
     try:
-        plan = local._execution_plan(options.source, yaml=options.yaml)
+        plan = local._execution_plan(
+            options.source, yaml=options.yaml, eligibility=options.yaml is None,
+        )
     except (OSError, ValueError, local.LocalCommandError) as exc:
         print(f"flow: {exc}", file=sys.stderr)
         return 2
@@ -125,6 +144,24 @@ def _worker(argv):
     return _status(code)
 
 
+def _publish_policy(argv):
+    if not argv or argv[0].startswith("-"):
+        print(_USAGE, file=sys.stderr, end="")
+        return 2
+    try:
+        with open(argv[0], "rb") as file:
+            document = file.read(256 * 1024 + 1)
+    except OSError as exc:
+        print(f"flow: cannot read the policy: {exc.strerror}", file=sys.stderr)
+        return 2
+    args = ["policy", "publish", *_profile_args(argv[1:])]
+    try:
+        return _status(local._native((args, document), capture=False).returncode)
+    except local.LocalCommandError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv):
     if len(argv) < 2 and argv[:1] != ["worker"] or "--help" in argv or "-h" in argv:
         print(_USAGE, end="")
@@ -133,6 +170,8 @@ def main(argv):
         return _worker(argv[1:])
     if argv[:2] == ["deploy", "submit"]:
         return _submit(argv[2:])
+    if argv[:2] == ["policy", "publish"]:
+        return _publish_policy(argv[2:])
     try:
         return _status(local._native((_profile_args(argv), None), capture=False).returncode)
     except local.LocalCommandError as exc:

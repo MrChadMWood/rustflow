@@ -228,6 +228,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         plan: PlanSpec {
             tasks,
             code: Some(code.clone()),
+            placement: Default::default(),
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -280,6 +281,9 @@ fn engine_error(error: flow_engine::Error) -> Error {
         flow_engine::Error::Rejected(reason) => {
             Error::Engine(format!("ENGINE_REJECTED: {reason:?}; nothing was written"))
         }
+        flow_engine::Error::Refused(refusal) => Error::Engine(format!(
+            "ENGINE_CLAIM_REFUSED: {refusal:?}; nothing was written"
+        )),
         flow_engine::Error::CommitUnknown => Error::Engine(
             "ENGINE_COMMIT_UNKNOWN: the outcome is unknown; repeat the same command (it is idempotent) or inspect the run".to_owned(),
         ),

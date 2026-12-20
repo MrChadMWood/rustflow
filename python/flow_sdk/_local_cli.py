@@ -158,7 +158,7 @@ def main(argv=None):
             print(f"flow: {exc}", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
-    if argv[:1] in (["deploy"], ["worker"], ["workers"]):
+    if argv[:1] in (["deploy"], ["worker"], ["workers"], ["tasks"], ["policy"], ["domains"]):
         from . import _local_deployment
 
         return _local_deployment.main(argv)

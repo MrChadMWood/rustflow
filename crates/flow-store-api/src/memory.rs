@@ -36,6 +36,13 @@ struct State {
     /// `(commit, slot)` of the output.
     unavailable: BTreeMap<Key2, InputUnavailableRow>,
     workers: BTreeMap<String, WorkerRow>,
+    capabilities: BTreeMap<String, String>,
+    policies: BTreeMap<i64, PolicyRow>,
+    /// `(policy, name)`.
+    groups: BTreeMap<(i64, String), TaskGroupRow>,
+    domains: BTreeMap<String, DomainRow>,
+    /// `(name, generation)`.
+    domain_history: BTreeMap<(String, i64), DomainRow>,
     events: Vec<EventRow>,
     event_keys: BTreeSet<(String, String, i64, EventKind)>,
     propagation: BTreeMap<Key2, PropagationRow>,
@@ -317,6 +324,7 @@ impl Tx for MemoryTx<'_> {
             invocation,
             scopes: ScopeContext::default(),
             inputs: InputContext::default(),
+            placement: PlacementContext::default(),
         }))
     }
 
@@ -615,6 +623,31 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        Ok(self.state.capabilities.get(revision).cloned())
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        let state = &*self.state;
+        Ok(state
+            .policies
+            .values()
+            .next_back()
+            .map(|policy| PolicyHead {
+                groups: state
+                    .groups
+                    .range((policy.generation, String::new())..)
+                    .take_while(|((owner, _), _)| *owner == policy.generation)
+                    .map(|(_, row)| row.clone())
+                    .collect(),
+                policy: policy.clone(),
+            }))
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        Ok(self.state.domains.values().cloned().collect())
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         Ok(self
             .state
@@ -715,6 +748,52 @@ impl Tx for MemoryTx<'_> {
                 Mutation::InsertWorker(row) => {
                     if state.workers.insert(row.incarnation.clone(), row).is_some() {
                         return conflict("worker exists");
+                    }
+                }
+                Mutation::InsertCapability(row) => match state.capabilities.get(&row.revision) {
+                    Some(stored) if stored == &row.document => {}
+                    Some(_) => return conflict("capability revision holds another document"),
+                    None => {
+                        state.capabilities.insert(row.revision, row.document);
+                    }
+                },
+                Mutation::SetWorkerCapability {
+                    incarnation,
+                    expect_revision,
+                    revision,
+                } => match state.workers.get_mut(&incarnation) {
+                    Some(row) if row.capability_revision == expect_revision => {
+                        row.capability_revision = revision;
+                    }
+                    _ => return conflict("worker missing or capability changed"),
+                },
+                Mutation::InsertPolicy(row) => {
+                    if state.policies.insert(row.generation, row).is_some() {
+                        return conflict("policy generation exists");
+                    }
+                }
+                Mutation::InsertTaskGroup(row) => {
+                    let position = (row.policy, row.name.clone());
+                    if state.groups.insert(position, row).is_some() {
+                        return conflict("task group exists");
+                    }
+                }
+                Mutation::PutDomain {
+                    expect_generation,
+                    row,
+                } => match (expect_generation, state.domains.get(&row.name)) {
+                    (None, None) => {
+                        state.domains.insert(row.name.clone(), row);
+                    }
+                    (Some(expected), Some(stored)) if stored.generation == expected => {
+                        state.domains.insert(row.name.clone(), row);
+                    }
+                    _ => return conflict("domain generation changed"),
+                },
+                Mutation::InsertDomainGeneration(row) => {
+                    let position = (row.name.clone(), row.generation);
+                    if state.domain_history.insert(position, row).is_some() {
+                        return conflict("domain generation exists");
                     }
                 }
                 Mutation::DrainWorker { incarnation, at_ms } => {
@@ -914,7 +993,6 @@ mod tests {
             host: "h".into(),
             registered_at_ms: 0,
             capability_revision: "c".into(),
-            capability: "{}".into(),
             drain_requested_at_ms: None,
         })
     }
@@ -969,7 +1047,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 202"
+            "unsupported store format: found execution format 106, this build reads only execution format 203"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

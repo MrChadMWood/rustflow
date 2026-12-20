@@ -80,7 +80,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 38);
+    assert_eq!(all.len(), 44);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -326,7 +326,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 202"),
+                error.to_string().contains("execution format 203"),
                 "{error}"
             );
         }
@@ -1327,4 +1327,93 @@ fn resolutions_serialize_with_claims_and_with_each_other() {
             .unwrap()
             .is_none()
     );
+}
+
+/// P36: a claim reads the accepted placement rows under the deployment
+/// lock it holds shared; policy publication and domain assignment take it
+/// exclusively. Each claim is therefore wholly before or wholly after each
+/// placement write, never between.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn claims_and_placement_writes_have_one_transactional_order() {
+    use flow_engine::Refusal;
+    use flow_engine::eligibility::{Ineligibility, PolicySpec};
+    let schema = fresh_schema("placement");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let policy = |document: &str| PolicySpec::parse(document.as_bytes()).unwrap();
+    let run = a
+        .submit(
+            &plan(vec![task("one"), task("two"), task("three")]),
+            &request("ordered"),
+        )
+        .unwrap();
+    let worker = a.register_worker("node", "host").unwrap();
+    let fenced =
+        policy(r#"{"task_routes":{"one":{"pools":["elsewhere"]},"two":{"pools":["elsewhere"]}}}"#);
+
+    // A claim that reached its commit first is admitted under the policy it
+    // read; the publication waits for it.
+    let (claimed, published) = race(
+        &mut a,
+        |e| e.claim(&worker, &Selector::only(&id(&run, "one")), LEASE),
+        &mut b,
+        |e| e.publish_policy(&fenced, None),
+        Meets::Waits,
+    );
+    let admitted = claimed.unwrap().expect("admitted before the policy");
+    assert_eq!(published.unwrap().generation, 1);
+    let record: serde_json::Value =
+        serde_json::from_str(&recorded_placement(&mut a, &id(&run, "one"))).unwrap();
+    assert_eq!(record["policy"], serde_json::Value::Null);
+    a.complete(&succeed(&admitted, "one")).unwrap();
+
+    // A publication that reached its commit first is what the claim reads.
+    let open = policy("{}");
+    let (published, claimed) = race(
+        &mut a,
+        |e| e.publish_policy(&open, Some(1)),
+        &mut b,
+        |e| e.claim(&worker, &Selector::only(&id(&run, "two")), LEASE),
+        Meets::Waits,
+    );
+    assert_eq!(published.unwrap().generation, 2);
+    claimed.unwrap().expect("admitted under the new policy");
+    let record: serde_json::Value =
+        serde_json::from_str(&recorded_placement(&mut b, &id(&run, "two"))).unwrap();
+    assert_eq!(record["policy"]["generation"], 2);
+
+    // Restoring the fence while a claim waits: the claim is refused.
+    let (published, claimed) = race(
+        &mut a,
+        |e| {
+            e.publish_policy(
+                &policy(r#"{"task_routes":{"three":{"pools":["elsewhere"]}}}"#),
+                Some(2),
+            )
+        },
+        &mut b,
+        |e| e.claim(&worker, &Selector::only(&id(&run, "three")), LEASE),
+        Meets::Waits,
+    );
+    assert_eq!(published.unwrap().generation, 3);
+    assert!(matches!(
+        claimed,
+        Err(Error::Refused(Refusal::Ineligible(reasons)))
+            if reasons == [Ineligibility::PoolNotRouted]
+    ));
+    assert_eq!(state(&mut b, &id(&run, "three")), InvocationState::Ready);
+}
+
+fn recorded_placement(engine: &mut E, id: &InvocationId) -> String {
+    engine
+        .run_page(&id.run, None, 100)
+        .unwrap()
+        .tasks
+        .into_iter()
+        .find(|(row, _)| row.id.task == id.task)
+        .and_then(|(_, attempt)| attempt)
+        .expect("attempt")
+        .placement
 }

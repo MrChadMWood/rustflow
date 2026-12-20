@@ -204,6 +204,18 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_workers(after, limit)
     }
 
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        self.inner.load_capability(revision)
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        self.inner.load_policy()
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        self.inner.load_domains()
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.inner.load_events(limit)
     }
