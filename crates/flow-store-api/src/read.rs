@@ -1,0 +1,898 @@
+//! One reader over the v2 schema for both SQL backends (migration stage 8).
+//!
+//! Catalog export, `inspect`, history export and the OpenLineage emitter all
+//! read through this module. The statements are written once, over the table
+//! description in [`crate::schema`], and rendered for the backend's dialect:
+//! `@table` becomes the (schema-qualified) table and `?N` the backend's
+//! placeholder. A backend supplies only a [`Session`]: run a statement in its
+//! open transaction and return cells by the declared column types.
+//!
+//! A [`Session`] is one transaction. Read sessions are one snapshot (SQLite
+//! deferred transaction, PostgreSQL REPEATABLE READ READ ONLY); write
+//! sessions are the backend's write transaction (SQLite `BEGIN IMMEDIATE`,
+//! PostgreSQL READ COMMITTED). Every function here checks the deployment's
+//! format marker first and changes nothing in a deployment it refuses.
+
+use crate::rows::*;
+use crate::schema::{self, FORMAT, Type};
+use crate::{Intent, StoreError, StoreResult};
+use flow_model::native_history::{ObjectPin, OutcomeBatch, OutcomeEvent};
+use flow_model::native_task::{Deployment, InvocationId, MAX_DISCOVERY_PAGE, valid_digest};
+
+/// How statements are spelled for a backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    Sqlite,
+    /// The deployment's schema name.
+    Postgres(String),
+}
+
+/// One result cell, typed by the statement's declared column type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cell {
+    Null,
+    Int(i64),
+    Bool(bool),
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+/// One bound parameter.
+#[derive(Clone, Copy, Debug)]
+pub enum Param<'a> {
+    Text(&'a str),
+    Int(i64),
+    Bool(bool),
+    Null,
+}
+
+/// A statement rendered for one dialect, with the declared type of each
+/// result column (`Serial` reads as `Int`).
+#[derive(Clone, Debug)]
+pub struct Statement {
+    pub sql: String,
+    pub columns: Vec<Type>,
+}
+
+/// One open transaction of a backend.
+pub trait Session {
+    fn dialect(&self) -> Dialect;
+    /// The store clock: PostgreSQL database time, SQLite host time.
+    fn now_ms(&mut self) -> StoreResult<i64>;
+    fn query(&mut self, statement: &Statement, params: &[Param<'_>])
+    -> StoreResult<Vec<Vec<Cell>>>;
+    /// A write; returns the number of rows changed.
+    fn execute(&mut self, sql: &str, params: &[Param<'_>]) -> StoreResult<u64>;
+    /// Serialise every writer that names `key` until this transaction ends.
+    /// SQLite's `BEGIN IMMEDIATE` already does; PostgreSQL takes a
+    /// transaction-scoped advisory lock.
+    fn exclusive(&mut self, key: &str) -> StoreResult<()>;
+}
+
+/// A store that opens [`Session`]s: `flow_store::v2::SqliteStore` and
+/// `flow_store_postgres::v2::PostgresStore`. A session commits only when its
+/// body succeeds. Use [`session`] for a typed result.
+pub trait Sessions {
+    fn run_session(
+        &mut self,
+        intent: Intent,
+        body: &mut dyn FnMut(&mut dyn Session) -> StoreResult<()>,
+    ) -> StoreResult<()>;
+}
+
+/// Run `body` in one transaction of `store` and return its result.
+pub fn session<S: Sessions + ?Sized, T>(
+    store: &mut S,
+    intent: Intent,
+    body: impl FnOnce(&mut dyn Session) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let mut body = Some(body);
+    let mut out = None;
+    store.run_session(intent, &mut |session| {
+        let body = body
+            .take()
+            .ok_or_else(|| corrupt("session body ran twice"))?;
+        out = Some(body(session)?);
+        Ok(())
+    })?;
+    out.ok_or_else(|| corrupt("session body did not run"))
+}
+
+/// Render `@table` and `?N` for `dialect`. Statement text never contains
+/// `@` or `?` otherwise.
+pub fn render(dialect: &Dialect, sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 32);
+    for c in sql.chars() {
+        match c {
+            '@' => {
+                if let Dialect::Postgres(schema) = dialect {
+                    out.push('"');
+                    out.push_str(schema);
+                    out.push_str("\".");
+                }
+            }
+            '?' if matches!(dialect, Dialect::Postgres(_)) => out.push('$'),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Every column of `table` in description order, and their types.
+fn columns(table: &str) -> (String, Vec<Type>) {
+    let table = schema::table(table).expect("described table");
+    let names = table
+        .columns
+        .iter()
+        .map(|column| format!("\"{}\"", column.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    (
+        names,
+        table.columns.iter().map(|column| column.ty).collect(),
+    )
+}
+
+/// `SELECT <all columns> FROM @table <tail>` for `dialect`.
+fn select(dialect: &Dialect, table: &str, tail: &str) -> Statement {
+    let (names, types) = columns(table);
+    Statement {
+        sql: render(dialect, &format!("SELECT {names} FROM @{table} {tail}")),
+        columns: types,
+    }
+}
+
+fn corrupt(what: &str) -> StoreError {
+    StoreError::Corrupt(what.to_owned())
+}
+
+/// Typed access to one result row.
+struct Cells(std::vec::IntoIter<Cell>);
+
+impl Cells {
+    fn new(row: Vec<Cell>) -> Self {
+        Self(row.into_iter())
+    }
+    fn next(&mut self) -> StoreResult<Cell> {
+        self.0.next().ok_or_else(|| corrupt("short result row"))
+    }
+    fn text(&mut self) -> StoreResult<String> {
+        match self.next()? {
+            Cell::Text(text) => Ok(text),
+            _ => Err(corrupt("expected text")),
+        }
+    }
+    fn opt_text(&mut self) -> StoreResult<Option<String>> {
+        match self.next()? {
+            Cell::Text(text) => Ok(Some(text)),
+            Cell::Null => Ok(None),
+            _ => Err(corrupt("expected text")),
+        }
+    }
+    fn int(&mut self) -> StoreResult<i64> {
+        match self.next()? {
+            Cell::Int(value) => Ok(value),
+            _ => Err(corrupt("expected integer")),
+        }
+    }
+    fn opt_int(&mut self) -> StoreResult<Option<i64>> {
+        match self.next()? {
+            Cell::Int(value) => Ok(Some(value)),
+            Cell::Null => Ok(None),
+            _ => Err(corrupt("expected integer")),
+        }
+    }
+    fn bool(&mut self) -> StoreResult<bool> {
+        match self.next()? {
+            Cell::Bool(value) => Ok(value),
+            _ => Err(corrupt("expected boolean")),
+        }
+    }
+    fn bytes(&mut self) -> StoreResult<Vec<u8>> {
+        match self.next()? {
+            Cell::Bytes(value) => Ok(value),
+            _ => Err(corrupt("expected bytes")),
+        }
+    }
+    fn word<T>(&mut self, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
+        let text = self.text()?;
+        parse(&text).ok_or_else(|| StoreError::Corrupt(format!("unknown stored word {text:?}")))
+    }
+}
+
+/// The deployment row, refused unless it carries [`FORMAT`].
+pub fn deployment(session: &mut dyn Session) -> StoreResult<DeploymentRow> {
+    let statement = select(&session.dialect(), "deployment", "WHERE \"singleton\" = 1");
+    let mut rows = session.query(&statement, &[])?;
+    let Some(row) = rows.pop() else {
+        return Err(StoreError::Format {
+            found: "no deployment".into(),
+        });
+    };
+    let mut c = Cells::new(row);
+    c.int()?;
+    let row = DeploymentRow {
+        namespace: c.text()?,
+        incarnation: c.text()?,
+        active: c.bool()?,
+        format: c.int()?,
+    };
+    if row.format != FORMAT {
+        return Err(StoreError::Format {
+            found: format!("execution format {}", row.format),
+        });
+    }
+    Ok(row)
+}
+
+/// An output's metadata; the value bytes stay in the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputMeta {
+    pub commit: String,
+    pub slot: String,
+    pub codec_contract: String,
+    pub size: i64,
+    pub digest: String,
+}
+
+/// One `event_outbox` row with its sequence and export state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub seq: i64,
+    pub event: EventRow,
+    pub exported: bool,
+    pub batch: Option<String>,
+}
+
+/// What a snapshot covers.
+#[derive(Clone, Copy, Debug)]
+pub enum Scope<'a> {
+    Deployment,
+    Run(&'a str),
+}
+
+/// Every core row of a deployment, or of one run, read in one transaction.
+/// Rows are ordered by key: runs by run, invocations and edges by
+/// `(run, task, ..)`, attempts by `(run, task, epoch)`, acceptances by
+/// `(run, task)`, outputs by `(commit, slot)`, events by `seq`.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub deployment: DeploymentRow,
+    /// Store clock when the snapshot was read.
+    pub read_at_ms: i64,
+    pub workers: Vec<WorkerRow>,
+    pub runs: Vec<RunRow>,
+    pub invocations: Vec<InvocationRow>,
+    pub edges: Vec<EdgeRow>,
+    pub attempts: Vec<AttemptRow>,
+    pub acceptances: Vec<AcceptanceRow>,
+    pub outputs: Vec<OutputMeta>,
+    pub events: Vec<Event>,
+}
+
+impl Snapshot {
+    pub fn invocation(&self, run: &str, task: &str) -> Option<&InvocationRow> {
+        self.invocations
+            .binary_search_by(|row| (row.id.run.as_str(), row.id.task.as_str()).cmp(&(run, task)))
+            .ok()
+            .map(|at| &self.invocations[at])
+    }
+
+    pub fn acceptance(&self, run: &str, task: &str) -> Option<&AcceptanceRow> {
+        self.acceptances
+            .binary_search_by(|row| {
+                (row.invocation.run.as_str(), row.invocation.task.as_str()).cmp(&(run, task))
+            })
+            .ok()
+            .map(|at| &self.acceptances[at])
+    }
+
+    /// Attempts of one invocation, ascending by epoch.
+    pub fn attempts_of(&self, run: &str, task: &str) -> &[AttemptRow] {
+        fn key(row: &AttemptRow) -> (&str, &str) {
+            (&row.invocation.run, &row.invocation.task)
+        }
+        let start = self.attempts.partition_point(|row| key(row) < (run, task));
+        let end = self.attempts.partition_point(|row| key(row) <= (run, task));
+        &self.attempts[start..end]
+    }
+
+    /// Edges into one invocation, ascending by predecessor.
+    pub fn edges_into(&self, run: &str, task: &str) -> &[EdgeRow] {
+        fn key(row: &EdgeRow) -> (&str, &str) {
+            (&row.run, &row.task)
+        }
+        let start = self.edges.partition_point(|row| key(row) < (run, task));
+        let end = self.edges.partition_point(|row| key(row) <= (run, task));
+        &self.edges[start..end]
+    }
+
+    pub fn outputs_of(&self, commit: &str) -> &[OutputMeta] {
+        let start = self
+            .outputs
+            .partition_point(|row| row.commit.as_str() < commit);
+        let end = self
+            .outputs
+            .partition_point(|row| row.commit.as_str() <= commit);
+        &self.outputs[start..end]
+    }
+}
+
+/// Read a snapshot. `Ok(None)` when any table holds more than `max_rows`
+/// rows in scope: the reader refuses rather than truncates.
+pub fn snapshot(
+    session: &mut dyn Session,
+    scope: Scope<'_>,
+    max_rows: usize,
+) -> StoreResult<Option<Snapshot>> {
+    let deployment = deployment(session)?;
+    let read_at_ms = session.now_ms()?;
+    let dialect = session.dialect();
+    let limit = i64::try_from(max_rows.saturating_add(1)).unwrap_or(i64::MAX);
+    let (filter, run) = match scope {
+        Scope::Deployment => ("", None),
+        Scope::Run(run) => ("WHERE \"run\" = ?2", Some(run)),
+    };
+    let params: Vec<Param<'_>> = match run {
+        None => vec![Param::Int(limit)],
+        Some(run) => vec![Param::Int(limit), Param::Text(run)],
+    };
+    let mut load = |table: &str, order: &str| -> StoreResult<Option<Vec<Vec<Cell>>>> {
+        let statement = select(
+            &dialect,
+            table,
+            &format!("{filter} ORDER BY {order} LIMIT ?1"),
+        );
+        let rows = session.query(&statement, &params)?;
+        Ok((rows.len() <= max_rows).then_some(rows))
+    };
+    macro_rules! load {
+        ($table:expr, $order:expr) => {
+            match load($table, $order)? {
+                Some(rows) => rows,
+                None => return Ok(None),
+            }
+        };
+    }
+    let runs = load!("run", "\"run\"")
+        .into_iter()
+        .map(run_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let invocations = load!("invocation", "\"run\", \"task\"")
+        .into_iter()
+        .map(invocation_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let edges = load!("edge", "\"run\", \"task\", \"predecessor\"")
+        .into_iter()
+        .map(edge_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let revision = |run: &str, task: &str| -> StoreResult<String> {
+        invocations
+            .binary_search_by(|row| (row.id.run.as_str(), row.id.task.as_str()).cmp(&(run, task)))
+            .map(|at| invocations[at].id.revision.clone())
+            .map_err(|_| corrupt("row of an unknown invocation"))
+    };
+    let mut attempts = Vec::new();
+    for row in load!("attempt", "\"run\", \"task\", \"epoch\"") {
+        attempts.push(attempt_row(row, &revision)?);
+    }
+    let mut acceptances = Vec::new();
+    for row in load!("acceptance", "\"run\", \"task\"") {
+        acceptances.push(acceptance_row(row, &revision)?);
+    }
+    let events = load!("event_outbox", "\"seq\"")
+        .into_iter()
+        .map(event_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    // Outputs and workers are keyed by commit and incarnation; scope them
+    // through the rows already read.
+    let output_statement = Statement {
+        sql: render(
+            &dialect,
+            &format!(
+                "SELECT o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"size\", o.\"digest\"
+                 FROM @output o JOIN @acceptance a ON a.\"commit_id\" = o.\"commit_id\"
+                 {} ORDER BY o.\"commit_id\", o.\"slot\" LIMIT ?1",
+                if run.is_some() {
+                    "WHERE a.\"run\" = ?2"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        columns: vec![Type::Text, Type::Text, Type::Text, Type::Int, Type::Text],
+    };
+    let rows = session.query(&output_statement, &params)?;
+    if rows.len() > max_rows {
+        return Ok(None);
+    }
+    let outputs = rows
+        .into_iter()
+        .map(|row| {
+            let mut c = Cells::new(row);
+            Ok(OutputMeta {
+                commit: c.text()?,
+                slot: c.text()?,
+                codec_contract: c.text()?,
+                size: c.int()?,
+                digest: c.text()?,
+            })
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+    let worker_statement = select(&dialect, "worker", "ORDER BY \"incarnation\" LIMIT ?1");
+    let rows = session.query(&worker_statement, &[Param::Int(limit)])?;
+    if rows.len() > max_rows {
+        return Ok(None);
+    }
+    let mut workers = rows
+        .into_iter()
+        .map(|row| {
+            let mut c = Cells::new(row);
+            Ok(WorkerRow {
+                incarnation: c.text()?,
+                deployment_incarnation: c.text()?,
+                logical_id: c.text()?,
+                host: c.text()?,
+                registered_at_ms: c.int()?,
+            })
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+    if run.is_some() {
+        workers.retain(|worker| {
+            attempts
+                .iter()
+                .any(|attempt| attempt.worker_incarnation == worker.incarnation)
+        });
+    }
+    Ok(Some(Snapshot {
+        deployment,
+        read_at_ms,
+        workers,
+        runs,
+        invocations,
+        edges,
+        attempts,
+        acceptances,
+        outputs,
+        events,
+    }))
+}
+
+fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
+    let mut c = Cells::new(row);
+    Ok(RunRow {
+        run: c.text()?,
+        revision: c.text()?,
+        parameters: c.text()?,
+        created_at_ms: c.int()?,
+        deadline_at_ms: c.opt_int()?,
+        max_running: c.opt_int()?,
+        tasks: c.int()?,
+        sealed: c.bool()?,
+        cancel_requested_at_ms: c.opt_int()?,
+    })
+}
+
+fn invocation_row(row: Vec<Cell>) -> StoreResult<InvocationRow> {
+    let mut c = Cells::new(row);
+    Ok(InvocationRow {
+        id: InvocationId {
+            run: c.text()?,
+            task: c.text()?,
+            revision: c.text()?,
+        },
+        state: c.word(InvocationState::parse)?,
+        epoch: c.int()?,
+        retries_used: c.int()?,
+        not_before_ms: c.int()?,
+        deadline_at_ms: c.opt_int()?,
+        attempt_timeout_ms: c.opt_int()?,
+        definition: c.text()?,
+        inputs: c.text()?,
+        output_contract: c.text()?,
+        output_slots: c.text()?,
+        loss_policy: c.word(parse_loss_policy)?,
+        queue: c.text()?,
+        trigger_rule: c.word(TriggerRule::parse)?,
+        retry: c.opt_text()?,
+        failure: c.opt_text()?,
+        cancel_requested: c.bool()?,
+    })
+}
+
+fn edge_row(row: Vec<Cell>) -> StoreResult<EdgeRow> {
+    let mut c = Cells::new(row);
+    Ok(EdgeRow {
+        run: c.text()?,
+        task: c.text()?,
+        predecessor: c.text()?,
+        kind: c.word(EdgeKind::parse)?,
+        slot: c.opt_text()?,
+        parameter: c.opt_text()?,
+        optional: c.bool()?,
+    })
+}
+
+fn attempt_row(
+    row: Vec<Cell>,
+    revision: &dyn Fn(&str, &str) -> StoreResult<String>,
+) -> StoreResult<AttemptRow> {
+    let mut c = Cells::new(row);
+    let id = c.text()?;
+    let run = c.text()?;
+    let task = c.text()?;
+    let revision = revision(&run, &task)?;
+    Ok(AttemptRow {
+        id,
+        invocation: InvocationId {
+            run,
+            revision,
+            task,
+        },
+        epoch: c.int()?,
+        worker_incarnation: c.text()?,
+        deployment_incarnation: c.text()?,
+        state: c.word(AttemptState::parse)?,
+        lease_until_ms: c.int()?,
+        started_at_ms: c.int()?,
+        ended_at_ms: c.opt_int()?,
+        commit: c.opt_text()?,
+        status: match c.opt_text()? {
+            None => None,
+            Some(text) => Some(
+                parse_outcome_status(&text)
+                    .ok_or_else(|| StoreError::Corrupt(format!("unknown stored word {text:?}")))?,
+            ),
+        },
+        outcome: c.opt_text()?,
+        failure_class: c.opt_text()?,
+        report: c.bytes()?,
+    })
+}
+
+fn acceptance_row(
+    row: Vec<Cell>,
+    revision: &dyn Fn(&str, &str) -> StoreResult<String>,
+) -> StoreResult<AcceptanceRow> {
+    let mut c = Cells::new(row);
+    let commit = c.text()?;
+    let run = c.text()?;
+    let task = c.text()?;
+    let revision = revision(&run, &task)?;
+    Ok(AcceptanceRow {
+        commit,
+        invocation: InvocationId {
+            run,
+            revision,
+            task,
+        },
+        epoch: c.int()?,
+        attempt: c.text()?,
+        status: c.word(parse_outcome_status)?,
+        outcome: c.text()?,
+        accepted_at_ms: c.int()?,
+    })
+}
+
+fn event_row(row: Vec<Cell>) -> StoreResult<Event> {
+    let mut c = Cells::new(row);
+    let seq = c.int()?;
+    let event = EventRow {
+        run: c.text()?,
+        task: c.text()?,
+        epoch: c.int()?,
+        kind: c.word(EventKind::parse)?,
+        commit: c.opt_text()?,
+        at_ms: c.int()?,
+    };
+    Ok(Event {
+        seq,
+        event,
+        exported: c.bool()?,
+        batch: c.opt_text()?,
+    })
+}
+
+/// Runs of the deployment, ascending, after `after`.
+pub fn runs(
+    session: &mut dyn Session,
+    after: Option<&str>,
+    limit: u32,
+) -> StoreResult<Vec<RunRow>> {
+    deployment(session)?;
+    // Two statements rather than a nullable parameter, whose type
+    // PostgreSQL cannot infer.
+    let (tail, params) = match after {
+        Some(after) => (
+            "WHERE \"run\" > ?2 ORDER BY \"run\" LIMIT ?1",
+            vec![Param::Int(i64::from(limit)), Param::Text(after)],
+        ),
+        None => (
+            "ORDER BY \"run\" LIMIT ?1",
+            vec![Param::Int(i64::from(limit))],
+        ),
+    };
+    let statement = select(&session.dialect(), "run", tail);
+    session
+        .query(&statement, &params)?
+        .into_iter()
+        .map(run_row)
+        .collect()
+}
+
+// History export over `event_outbox` (`PROTOCOLS.md` section 5, "Export
+// from SQL to Parquet"). The exported events are the accepted outcomes:
+// rows of kind `succeeded` or `failed` that carry the acceptance's commit
+// id, identified by that commit id. A reservation names its member rows in
+// `event_outbox.batch`, so an event committed after a later one was
+// reserved is still unreserved and is taken by the next batch: no
+// allocation-order watermark exists to skip it.
+
+/// Lock key that serialises history exporters of one deployment.
+const HISTORY_LOCK: &str = "rustflow/history-export";
+
+const OUTCOME_EVENTS: &str = "SELECT a.\"commit_id\", a.\"run\", i.\"revision\", a.\"task\",
+    a.\"epoch\", a.\"status\", a.\"outcome\"
+    FROM @event_outbox e
+    JOIN @acceptance a ON a.\"commit_id\" = e.\"commit_id\"
+    JOIN @invocation i ON i.\"run\" = a.\"run\" AND i.\"task\" = a.\"task\"
+    WHERE e.\"kind\" IN ('succeeded', 'failed') AND ";
+
+fn outcome_events(
+    session: &mut dyn Session,
+    batch: Option<&str>,
+    limit: u32,
+) -> StoreResult<Vec<OutcomeEvent>> {
+    let dialect = session.dialect();
+    let filter = match batch {
+        Some(_) => "e.\"batch\" = ?2",
+        None => "e.\"batch\" IS NULL",
+    };
+    let statement = Statement {
+        sql: render(
+            &dialect,
+            &format!("{OUTCOME_EVENTS}{filter} ORDER BY a.\"commit_id\" LIMIT ?1"),
+        ),
+        columns: vec![
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Int,
+            Type::Text,
+            Type::Text,
+        ],
+    };
+    let mut params = vec![Param::Int(i64::from(limit))];
+    if let Some(batch) = batch {
+        params.push(Param::Text(batch));
+    }
+    session
+        .query(&statement, &params)?
+        .into_iter()
+        .map(|row| {
+            let mut c = Cells::new(row);
+            Ok(OutcomeEvent {
+                event_id: c.text()?,
+                invocation: InvocationId {
+                    run: c.text()?,
+                    revision: c.text()?,
+                    task: c.text()?,
+                },
+                epoch: c.int()?,
+                succeeded: c.word(parse_outcome_status)?
+                    == flow_model::native_task::OutcomeStatus::Succeeded,
+                outcome_digest: c.text()?,
+            })
+        })
+        .collect()
+}
+
+/// The stored reservation `batch`, or `None`.
+pub fn history_batch(session: &mut dyn Session, batch: &str) -> StoreResult<Option<OutcomeBatch>> {
+    if !valid_digest(batch) {
+        return Err(corrupt("history batch id is not a digest"));
+    }
+    let deployment = deployment(session)?;
+    load_batch(session, &deployment.namespace, batch)
+}
+
+fn load_batch(
+    session: &mut dyn Session,
+    namespace: &str,
+    batch: &str,
+) -> StoreResult<Option<OutcomeBatch>> {
+    let statement = select(&session.dialect(), "history_batch", "WHERE \"batch\" = ?1");
+    let Some(row) = session.query(&statement, &[Param::Text(batch)])?.pop() else {
+        return Ok(None);
+    };
+    let mut c = Cells::new(row);
+    c.text()?;
+    let incarnation = c.text()?;
+    c.int()?;
+    let manifest = match (c.opt_text()?, c.opt_int()?) {
+        (Some(sha256), Some(size)) => Some(ObjectPin {
+            path: OutcomeBatch::manifest_path(batch).ok_or_else(|| corrupt("history batch id"))?,
+            sha256,
+            size: u64::try_from(size).map_err(|_| corrupt("manifest size"))?,
+        }),
+        (None, None) => None,
+        _ => return Err(corrupt("half-recorded manifest pin")),
+    };
+    let events = outcome_events(session, Some(batch), MAX_DISCOVERY_PAGE + 1)?;
+    let batch = OutcomeBatch {
+        batch_id: batch.to_owned(),
+        source: Deployment {
+            namespace: namespace.to_owned(),
+            incarnation,
+        },
+        events,
+        manifest,
+    };
+    if !batch.is_valid() {
+        return Err(corrupt("stored history batch does not match its members"));
+    }
+    Ok(Some(batch))
+}
+
+/// In a write session: resume the one unacknowledged reservation, or
+/// reserve at most `limit` unreserved outcome events under a new batch.
+/// `Ok(None)` when there is nothing to export.
+pub fn reserve_history(session: &mut dyn Session, limit: u32) -> StoreResult<Option<OutcomeBatch>> {
+    if !(1..=MAX_DISCOVERY_PAGE).contains(&limit) {
+        return Err(corrupt("history page limit out of range"));
+    }
+    let deployment = deployment(session)?;
+    session.exclusive(HISTORY_LOCK)?;
+    let open = select(
+        &session.dialect(),
+        "history_batch",
+        "WHERE \"manifest_sha256\" IS NULL ORDER BY \"batch\" LIMIT 2",
+    );
+    let open = session.query(&open, &[])?;
+    match open.len() {
+        0 => {}
+        1 => {
+            let id = Cells::new(open.into_iter().next().expect("one row")).text()?;
+            return load_batch(session, &deployment.namespace, &id);
+        }
+        _ => return Err(corrupt("more than one open history reservation")),
+    }
+    let events = outcome_events(session, None, limit)?;
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let source = Deployment {
+        namespace: deployment.namespace.clone(),
+        incarnation: deployment.incarnation.clone(),
+    };
+    let id = OutcomeBatch::identity(&source, &events)
+        .ok_or_else(|| corrupt("outcome events are not a valid batch"))?;
+    let now = session.now_ms()?;
+    let dialect = session.dialect();
+    session.execute(
+        &render(
+            &dialect,
+            "INSERT INTO @history_batch (\"batch\", \"incarnation\", \"reserved_at_ms\")
+             VALUES (?1, ?2, ?3)",
+        ),
+        &[
+            Param::Text(&id),
+            Param::Text(&source.incarnation),
+            Param::Int(now),
+        ],
+    )?;
+    let assign = render(
+        &dialect,
+        "UPDATE @event_outbox SET \"batch\" = ?1
+         WHERE \"commit_id\" = ?2 AND \"kind\" IN ('succeeded', 'failed') AND \"batch\" IS NULL",
+    );
+    for event in &events {
+        if session.execute(&assign, &[Param::Text(&id), Param::Text(&event.event_id)])? != 1 {
+            return Err(StoreError::Conflict(format!(
+                "outcome event {} was reserved concurrently",
+                event.event_id
+            )));
+        }
+    }
+    Ok(Some(OutcomeBatch {
+        batch_id: id,
+        source,
+        events,
+        manifest: None,
+    }))
+}
+
+/// In a write session: record the published manifest pin of `published`
+/// and mark its members exported, idempotently. The stored reservation must
+/// equal `published` exactly, and a pin, once recorded, never changes.
+pub fn acknowledge_history(session: &mut dyn Session, published: &OutcomeBatch) -> StoreResult<()> {
+    let deployment = deployment(session)?;
+    session.exclusive(HISTORY_LOCK)?;
+    let stored = load_batch(session, &deployment.namespace, &published.batch_id)?
+        .ok_or_else(|| corrupt("acknowledged history batch was never reserved"))?;
+    let Some(pin) = published.manifest.as_ref() else {
+        return Err(corrupt("acknowledgement without a manifest pin"));
+    };
+    if stored.source != published.source
+        || stored.events != published.events
+        || stored.manifest.as_ref().is_some_and(|stored| stored != pin)
+    {
+        return Err(StoreError::Conflict(
+            "published history batch differs from its reservation".into(),
+        ));
+    }
+    if stored.manifest.is_some() {
+        return Ok(());
+    }
+    let dialect = session.dialect();
+    let size = i64::try_from(pin.size).map_err(|_| corrupt("manifest size"))?;
+    if session.execute(
+        &render(
+            &dialect,
+            "UPDATE @history_batch SET \"manifest_sha256\" = ?2, \"manifest_size\" = ?3
+             WHERE \"batch\" = ?1 AND \"manifest_sha256\" IS NULL",
+        ),
+        &[
+            Param::Text(&published.batch_id),
+            Param::Text(&pin.sha256),
+            Param::Int(size),
+        ],
+    )? != 1
+    {
+        return Err(StoreError::Conflict(
+            "history batch acknowledged concurrently".into(),
+        ));
+    }
+    session.execute(
+        &render(
+            &dialect,
+            "UPDATE @event_outbox SET \"exported\" = ?2 WHERE \"batch\" = ?1",
+        ),
+        &[Param::Text(&published.batch_id), Param::Bool(true)],
+    )?;
+    Ok(())
+}
+
+/// Number of outcome events not yet reserved by any batch.
+pub fn pending_history(session: &mut dyn Session) -> StoreResult<i64> {
+    deployment(session)?;
+    let statement = Statement {
+        sql: render(
+            &session.dialect(),
+            "SELECT count(*) FROM @event_outbox
+             WHERE \"kind\" IN ('succeeded', 'failed') AND \"commit_id\" IS NOT NULL
+               AND \"batch\" IS NULL",
+        ),
+        columns: vec![Type::Int],
+    };
+    let row = session
+        .query(&statement, &[])?
+        .pop()
+        .ok_or_else(|| corrupt("count"))?;
+    Cells::new(row).int()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statements_render_once_for_both_dialects() {
+        let sql = "SELECT \"run\" FROM @run WHERE \"run\" = ?1 LIMIT ?2";
+        assert_eq!(
+            render(&Dialect::Sqlite, sql),
+            "SELECT \"run\" FROM run WHERE \"run\" = ?1 LIMIT ?2"
+        );
+        assert_eq!(
+            render(&Dialect::Postgres("team_a".into()), sql),
+            "SELECT \"run\" FROM \"team_a\".run WHERE \"run\" = $1 LIMIT $2"
+        );
+        let statement = select(&Dialect::Sqlite, "event_outbox", "ORDER BY \"seq\"");
+        assert_eq!(
+            statement.columns.len(),
+            schema::table("event_outbox").unwrap().columns.len()
+        );
+        assert!(statement.sql.contains("\"batch\""));
+    }
+}

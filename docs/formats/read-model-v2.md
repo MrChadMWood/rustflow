@@ -97,6 +97,19 @@ milliseconds named `*_ms` (decision D7).
 emit, for up to eight native sources of one workspace, each read in one
 read-only snapshot:
 
+`flow catalog export-engine DIRECTORY (--db PATH ... | --postgres)` emits the
+same generation from up to eight execution-engine (v2, format 200)
+deployments. One reader in `flow-store-api` (`read::snapshot`) reads runs,
+invocations, edges, attempts, acceptances and output metadata with the same
+statements on SQLite and PostgreSQL; only that source changed, so the web app
+is unchanged. Engine invocation states map directly to the public statuses
+(`waiting`, `ready`, `running`, `deferred`, `retry_waiting`, `succeeded`,
+`failed`, `skipped`, `upstream_failed`, `cancelled`, `blocked` for `held`);
+named DATA inputs between accepted successes are `verified` lineage edges
+(`input_route` `ordinary_inputs`); CONTROL edges stay predecessors. The engine
+does not record assets, partitions, checks, recovery holds or automations yet,
+so those collections are empty.
+
 | Collection | Resource and relations |
 | --- | --- |
 | `deployments` | `deployment`; relation `runs` (refs) |

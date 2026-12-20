@@ -50,6 +50,9 @@ mod child;
 mod db_host_registration;
 #[path = "engine.rs"]
 mod engine;
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "engine_read.rs"]
+pub(crate) mod engine_read;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "keyed.rs"]

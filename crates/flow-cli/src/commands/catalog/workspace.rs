@@ -42,7 +42,7 @@ const INVALID: Error = Error("INVALID_CATALOG_PAGE");
 const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
 
 /// RFC 3339 UTC instant with millisecond precision from Unix milliseconds.
-fn instant(ms: u64) -> Result<String, Error> {
+pub(super) fn instant(ms: u64) -> Result<String, Error> {
     let secs = ms / 1000;
     let days = i64::try_from(secs / 86_400).map_err(|_| INVALID)?;
     let rem = secs % 86_400;
@@ -280,6 +280,11 @@ impl<'a> Src<'a> {
                 WorkspaceInvocationState::Cancelled => "cancelled",
                 WorkspaceInvocationState::RetryWaiting => "retry_waiting",
                 WorkspaceInvocationState::DeferralWaiting => "deferred",
+                WorkspaceInvocationState::Waiting => "waiting",
+                WorkspaceInvocationState::Eligible => "ready",
+                WorkspaceInvocationState::Skipped => "skipped",
+                WorkspaceInvocationState::UpstreamFailed => "upstream_failed",
+                WorkspaceInvocationState::Failed => "failed",
                 WorkspaceInvocationState::Ready => {
                     match attempts[i].clone().last().map(|k| s.attempts[k].state) {
                         Some(WorkspaceAttemptState::RetryFailed) => "retry_waiting",

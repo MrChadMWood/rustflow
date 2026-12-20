@@ -281,6 +281,38 @@ that stages 0-2 removed still guard the old routes (`flow-local plan rules
 | `explain --run NAME --task T [--worker W]` | the claim guards' verdicts in guard order and the decisive one; guard 1 is `not_evaluated` without a registered worker |
 | `cancel --run NAME [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
 
+`flow-local __engine_read` reads an engine deployment through the shared v2
+reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
+`--postgres`:
+
+| Command (`flow` spelling) | Reply |
+| --- | --- |
+| `export-workspace DIR SOURCE...` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)); up to eight SQLite sources |
+| `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
+| `openlineage [--run NAME]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, events:[...]}` |
+| `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report}]}], workers}` |
+
+`history` exports the accepted outcomes (`event_outbox` rows of kind
+`succeeded` or `failed`, identified by their commit id) through the existing
+Parquet and manifest contract into an unmanaged archive directory. A batch is
+reserved by marking its exact rows (`event_outbox.batch`, `history_batch`)
+under the history lock before it is written, so an exporter never skips a row
+whose transaction commits after a later one (no allocation-order watermark);
+a batch published but not acknowledged is reserved again with the same
+members and identity and acknowledged once, against the same manifest pin.
+`--limit` bounds outcomes per batch (at most 256, the default); one command
+publishes until nothing is pending.
+
+`openlineage` writes standard OpenLineage 2-0-2 run events: per attempt a
+`START` and, once its dispatch ended, `COMPLETE`, `FAIL` (with the redacted
+failure text as `errorMessage`) or `ABORT` (expired or held); the RustFlow run
+is their `parent` with its own `START` and a terminal event once every
+invocation is terminal. Run IDs are derived from the deployment incarnation
+and native IDs, so the same store state replays byte-identical events.
+Named DATA inputs and accepted output slots are the datasets
+(`rustflow-output:INCARNATION`, `RUN/TASK/SLOT`). Each event passes the
+standard OpenLineage parser before it is written.
+
 ## Limits
 
 The Python body, interpreter, and local environment are trusted: this is not a

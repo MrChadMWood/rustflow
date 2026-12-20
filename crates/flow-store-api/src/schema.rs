@@ -69,6 +69,8 @@ pub struct Index {
     pub where_in: Option<(&'static str, &'static [&'static str])>,
     /// Partial index over rows where this column is present.
     pub where_present: Option<&'static str>,
+    /// Partial index over rows where this column is absent.
+    pub where_absent: Option<&'static str>,
 }
 
 const fn index(name: &'static str, columns: &'static [&'static str]) -> Index {
@@ -78,6 +80,7 @@ const fn index(name: &'static str, columns: &'static [&'static str]) -> Index {
         unique: false,
         where_in: None,
         where_present: None,
+        where_absent: None,
     }
 }
 
@@ -92,6 +95,10 @@ impl Index {
     }
     const fn where_present(mut self, column: &'static str) -> Self {
         self.where_present = Some(column);
+        self
+    }
+    const fn where_absent(mut self, column: &'static str) -> Self {
+        self.where_absent = Some(column);
         self
     }
 }
@@ -303,9 +310,35 @@ pub const TABLES: &[Table] = &[
             col("commit_id", Text).null(),
             col("at_ms", Int),
             col("exported", Bool).mutable(),
+            // History export batch reserving this row (`history_batch`);
+            // absent until a reservation names it.
+            col("batch", Text).null().mutable(),
         ],
         primary_key: &["seq"],
-        indexes: &[index("event_transition", &["run", "task", "epoch", "kind"]).unique()],
+        indexes: &[
+            index("event_transition", &["run", "task", "epoch", "kind"]).unique(),
+            // History reservation: unreserved rows by commit id.
+            index("event_unbatched", &["commit_id"]).where_absent("batch"),
+            // Batch membership.
+            index("event_batch", &["batch", "commit_id"]).where_present("batch"),
+        ],
+        checks: &[],
+        deletable: false,
+    },
+    Table {
+        // One history export reservation (`PROTOCOLS.md` section 5): its
+        // members are the `event_outbox` rows naming it. The manifest pin
+        // is recorded once, at acknowledgement.
+        name: "history_batch",
+        columns: &[
+            col("batch", Text),
+            col("incarnation", Text),
+            col("reserved_at_ms", Int),
+            col("manifest_sha256", Text).null().mutable(),
+            col("manifest_size", Int).null().mutable(),
+        ],
+        primary_key: &["batch"],
+        indexes: &[index("history_batch_open", &["batch"]).where_absent("manifest_sha256")],
         checks: &[],
         deletable: false,
     },
@@ -415,12 +448,13 @@ fn render(dialect: Dialect, schema: Option<&str>) -> Vec<String> {
             parts.join(",\n  ")
         ));
         for index in table.indexes {
-            let predicate = match (index.where_in, index.where_present) {
-                (Some((column, values)), _) => {
+            let predicate = match (index.where_in, index.where_present, index.where_absent) {
+                (Some((column, values)), _, _) => {
                     format!(" WHERE {} IN ({})", quoted(column), literals(values))
                 }
-                (None, Some(column)) => format!(" WHERE {} IS NOT NULL", quoted(column)),
-                (None, None) => String::new(),
+                (None, Some(column), _) => format!(" WHERE {} IS NOT NULL", quoted(column)),
+                (None, None, Some(column)) => format!(" WHERE {} IS NULL", quoted(column)),
+                (None, None, None) => String::new(),
             };
             statements.push(format!(
                 "CREATE {}INDEX {} ON {} ({}){predicate}",
@@ -501,7 +535,7 @@ mod tests {
                 if let Some((column, _)) = index.where_in {
                     assert!(has(column), "{}", index.name);
                 }
-                if let Some(column) = index.where_present {
+                if let Some(column) = index.where_present.or(index.where_absent) {
                     assert!(has(column), "{}", index.name);
                 }
             }

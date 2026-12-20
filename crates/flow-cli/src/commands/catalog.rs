@@ -66,6 +66,18 @@ mod checked;
 pub(crate) use checked::execute as check_sqlite;
 #[cfg(test)]
 mod composition;
+// Reached from the installed flow-local reader; the source-only `flow`
+// binary uses them only in tests.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "installed flow-local entry point")
+)]
+pub(crate) mod engine_lineage;
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "installed flow-local entry point")
+)]
+pub(crate) mod engine_source;
 mod exact_check;
 #[cfg(target_os = "linux")]
 mod exact_consumption;
@@ -307,6 +319,21 @@ pub(crate) fn publish_workspace_postgres(
     destination: &Path,
     sources: Vec<flow_store::native_task::CatalogWorkspaceSource>,
 ) -> Result<Value, Error> {
+    workspace::publish(destination, sources)
+}
+
+/// Installed entry point: one workspace catalog from execution-engine (v2)
+/// deployment snapshots read by the shared reader, `(snapshot, backend)`.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn publish_engine_workspace(
+    destination: &Path,
+    snapshots: &[(flow_store_api::read::Snapshot, &'static str)],
+) -> Result<Value, Error> {
+    let sources = snapshots
+        .iter()
+        .map(|(snapshot, backend)| engine_source::source(snapshot, backend))
+        .collect::<Result<Vec<_>, _>>()?;
     workspace::publish(destination, sources)
 }
 

@@ -1,0 +1,226 @@
+//! The v2 execution store as one workspace catalog source.
+//!
+//! [`flow_store_api::read::snapshot`] reads the core v2 tables (runs,
+//! invocations, edges, attempts, acceptances, outputs) through the one shared
+//! reader on either backend; this maps that snapshot onto the existing
+//! `rustflow.read/2` projector input, so an engine run renders in the same
+//! static generation and web UI as before. Only the source queries changed.
+//!
+//! Mapping: v2 invocation states settle the public status directly (no
+//! re-derivation from predecessors); an accepted attempt is the receipt;
+//! named DATA edges between accepted successes are `ordinary_inputs`
+//! lineage. CONTROL edges stay predecessors only. The v2 store has no
+//! assets, partitions, checks, recovery holds or triggers yet: those
+//! collections are empty.
+use flow_model::native_lifecycle::AttemptReport;
+use flow_model::native_task::{Deployment, OutcomeStatus};
+use flow_store::native_task::{
+    CatalogWorkspaceAttempt, CatalogWorkspaceEdge, CatalogWorkspaceInvocation,
+    CatalogWorkspaceLifecycle, CatalogWorkspaceReceipt, CatalogWorkspaceSource,
+    CatalogWorkspaceWorker, WorkspaceAttemptState, WorkspaceInvocationState,
+};
+use flow_store_api::read::Snapshot;
+use flow_store_api::{AttemptState, EdgeKind, InvocationState};
+use std::collections::BTreeMap;
+
+const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
+
+/// Rows per table one source may hold; the reader refuses beyond it.
+pub(crate) const MAX_ROWS: usize = 1 << 21;
+
+/// Map one deployment snapshot; `backend` is `sqlite` or `postgres`.
+pub(crate) fn source(
+    snapshot: &Snapshot,
+    backend: &'static str,
+) -> Result<CatalogWorkspaceSource, flow_model::Error> {
+    let created: BTreeMap<(&str, &str), i64> = snapshot
+        .runs
+        .iter()
+        .map(|r| ((r.run.as_str(), r.revision.as_str()), r.created_at_ms))
+        .collect();
+    let mut invocations = Vec::with_capacity(snapshot.invocations.len());
+    let mut attempts = Vec::with_capacity(snapshot.attempts.len());
+    let mut receipts = Vec::with_capacity(snapshot.acceptances.len());
+    let mut sorted: Vec<_> = snapshot.invocations.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    for (at, row) in sorted.into_iter().enumerate() {
+        let (run, task) = (row.id.run.as_str(), row.id.task.as_str());
+        let accepted = snapshot
+            .acceptance(run, task)
+            .filter(|a| a.invocation == row.id);
+        let state = match (row.state, accepted) {
+            (InvocationState::Succeeded | InvocationState::Failed, Some(_)) => {
+                WorkspaceInvocationState::Accepted
+            }
+            (InvocationState::Failed, None) => WorkspaceInvocationState::Failed,
+            (InvocationState::Waiting, None) => WorkspaceInvocationState::Waiting,
+            (InvocationState::Ready, None) => WorkspaceInvocationState::Eligible,
+            (InvocationState::Running, None) => WorkspaceInvocationState::Claimed,
+            (InvocationState::Deferred, None) => WorkspaceInvocationState::DeferralWaiting,
+            (InvocationState::RetryWait, None) => WorkspaceInvocationState::RetryWaiting,
+            (InvocationState::Skipped, None) => WorkspaceInvocationState::Skipped,
+            (InvocationState::UpstreamFailed, None) => WorkspaceInvocationState::UpstreamFailed,
+            (InvocationState::Cancelled, None) => WorkspaceInvocationState::Cancelled,
+            (InvocationState::Held, None) => WorkspaceInvocationState::Held,
+            _ => return Err(UNAVAILABLE),
+        };
+        let retry_max = row
+            .retry
+            .as_deref()
+            .map(|policy| {
+                serde_json::from_str::<serde_json::Value>(policy)
+                    .ok()
+                    .and_then(|p| p["max_retries"].as_i64())
+                    .ok_or(UNAVAILABLE)
+            })
+            .transpose()?;
+        invocations.push(CatalogWorkspaceInvocation {
+            id: row.id.clone(),
+            definition: row.definition.clone(),
+            state,
+            epoch: row.epoch,
+            predecessors: snapshot
+                .edges_into(run, task)
+                .iter()
+                .map(|e| e.predecessor.clone())
+                .collect(),
+            retry_max,
+            submitted_at_ms: created.get(&(run, row.id.revision.as_str())).copied(),
+        });
+        let tried = snapshot.attempts_of(run, task);
+        for (n, a) in tried.iter().enumerate() {
+            let is_accepted = accepted.is_some_and(|r| r.attempt == a.id);
+            let state = match (a.state, is_accepted) {
+                (AttemptState::Succeeded | AttemptState::Failed, true) => {
+                    WorkspaceAttemptState::Accepted
+                }
+                (AttemptState::Failed, false) => WorkspaceAttemptState::RetryFailed,
+                (AttemptState::Running, false) => WorkspaceAttemptState::Dispatch,
+                (AttemptState::Expired, false) => WorkspaceAttemptState::Expired,
+                (AttemptState::Held, false) => WorkspaceAttemptState::Held,
+                _ => return Err(UNAVAILABLE),
+            };
+            // Telemetry only: a malformed report is shown as unrecorded.
+            let report = (!a.report.is_empty())
+                .then(|| serde_json::from_slice::<AttemptReport>(&a.report).ok())
+                .flatten();
+            let last = n + 1 == tried.len();
+            let retry = state == WorkspaceAttemptState::RetryFailed;
+            attempts.push(CatalogWorkspaceAttempt {
+                id: a.id.clone(),
+                invocation: at,
+                epoch: a.epoch,
+                worker: a.worker_incarnation.clone(),
+                placement_revision: None,
+                state,
+                retry_failed_at_ms: retry.then_some(a.ended_at_ms).flatten(),
+                retry_eligible_at_ms: (retry && last && row.state == InvocationState::RetryWait)
+                    .then_some(row.not_before_ms),
+                lifecycle: CatalogWorkspaceLifecycle {
+                    ready_at_ms: None,
+                    claimed_at_ms: Some(a.started_at_ms),
+                    ended_at_ms: a.ended_at_ms,
+                    last_renewed_at_ms: None,
+                    renewals: None,
+                    // In the projector's ended-as vocabulary.
+                    ended_as: match state {
+                        WorkspaceAttemptState::Accepted => Some("accepted"),
+                        WorkspaceAttemptState::RetryFailed => Some("retry_failed"),
+                        WorkspaceAttemptState::Expired => Some("expired"),
+                        WorkspaceAttemptState::Held => Some("held"),
+                        _ => None,
+                    }
+                    .map(str::to_owned),
+                    reported: Some(report.is_some()),
+                    worker_started_at_ms: report.as_ref().and_then(|r| r.started_at_ms),
+                    worker_finished_at_ms: report.as_ref().and_then(|r| r.finished_at_ms),
+                    cpu_ms: report.as_ref().and_then(|r| r.cpu_ms),
+                    peak_rss_bytes: report.as_ref().and_then(|r| r.peak_rss_bytes),
+                    failure: report
+                        .and_then(|r| r.failure_message)
+                        .or_else(|| a.failure_class.clone()),
+                },
+            });
+        }
+        if let Some(r) = accepted {
+            let attempt = tried
+                .iter()
+                .find(|a| a.id == r.attempt)
+                .ok_or(UNAVAILABLE)?;
+            receipts.push(CatalogWorkspaceReceipt {
+                invocation: r.invocation.clone(),
+                attempt: r.attempt.clone(),
+                epoch: r.epoch,
+                commit: r.commit.clone(),
+                outcome: r.outcome.clone(),
+                succeeded: r.status == OutcomeStatus::Succeeded,
+                worker: attempt.worker_incarnation.clone(),
+                cutoff_accepted_at_ms: None,
+            });
+        }
+    }
+    // Named DATA inputs between accepted successes of the same run.
+    let success = |run: &str, task: &str| {
+        snapshot
+            .acceptance(run, task)
+            .filter(|a| a.status == OutcomeStatus::Succeeded)
+    };
+    let mut edges = Vec::new();
+    for e in snapshot.edges.iter().filter(|e| e.kind == EdgeKind::Data) {
+        let (Some(consumer), Some(upstream), Some(input)) = (
+            success(&e.run, &e.task),
+            success(&e.run, &e.predecessor),
+            e.parameter.as_ref(),
+        ) else {
+            continue;
+        };
+        if consumer.invocation.revision != upstream.invocation.revision {
+            return Err(UNAVAILABLE);
+        }
+        edges.push(CatalogWorkspaceEdge {
+            consumer: consumer.invocation.clone(),
+            consumer_commit: consumer.commit.clone(),
+            input: Some(input.clone()),
+            upstream: upstream.invocation.clone(),
+            upstream_commit: upstream.commit.clone(),
+        });
+    }
+    edges.sort();
+    let source = CatalogWorkspaceSource {
+        deployment: Deployment {
+            namespace: snapshot.deployment.namespace.clone(),
+            incarnation: snapshot.deployment.incarnation.clone(),
+        },
+        backend,
+        captured_at_ms: u64::try_from(snapshot.read_at_ms).map_err(|_| UNAVAILABLE)?,
+        lifecycle: true,
+        workers: snapshot
+            .workers
+            .iter()
+            .map(|w| CatalogWorkspaceWorker {
+                incarnation: w.incarnation.clone(),
+                logical_id: w.logical_id.clone(),
+                runtime: None,
+                host: Some(w.host.clone()),
+                slot: None,
+                slots: None,
+                registered_at_ms: Some(w.registered_at_ms),
+            })
+            .collect(),
+        invocations,
+        attempts,
+        receipts,
+        partitions: Vec::new(),
+        checks: Vec::new(),
+        edges,
+        data_bindings: "ordinary_inputs",
+        holds: Vec::new(),
+        triggers: Vec::new(),
+        trigger_runs: BTreeMap::new(),
+        plan_budgets: Vec::new(),
+    };
+    if !source.validate() {
+        return Err(UNAVAILABLE);
+    }
+    Ok(source)
+}
