@@ -543,8 +543,10 @@ def independent():
         encoding="utf-8",
     )
     env = journey.flow_env(db)
+    # The execution engine renews a 15 s lease (DESIGN.md 4.4); both slots
+    # belong to the one engine worker of the run.
     query = """
-        SELECT id, epoch, deadline_ms, worker FROM flow_native_v1.attempt
+        SELECT id, epoch, lease_until_ms, worker_incarnation FROM flow_native_v2.attempt
         WHERE task = 'producer'
     """
     run = journey.run_args(source)
@@ -556,9 +558,10 @@ def independent():
             wait_for((cwd / "independent.entered").exists, proc, "parallel branch", 8)
             require(
                 journey.sql(db, """
-                    SELECT worker FROM flow_native_v1.attempt WHERE task = 'independent'
-                """).strip() != worker,
-                "parallel branch did not use a second worker",
+                    SELECT worker_incarnation FROM flow_native_v2.attempt
+                    WHERE task = 'independent'
+                """).strip() == worker,
+                "the parallel branch did not run on a second slot of the same worker",
             )
             wait_for(lambda: now_ms() > int(original) + 100, proc, "first lease expiry", 40)
             renewed = journey.sql(db, query).strip().split("|")
@@ -579,18 +582,20 @@ def independent():
         "independent": ("succeeded", -7),
     }
     result = check_report(stdout, expected)
-    before = journey.sql(db, "SELECT task, commit_id FROM flow_native_v1.acceptance ORDER BY task")
-    worker_count = journey.sql(db, "SELECT count(*) FROM flow_native_v1.worker")
+    accepted = "SELECT task, commit_id FROM flow_native_v2.acceptance ORDER BY task"
+    workers = "SELECT count(*) FROM flow_native_v2.worker"
+    before = journey.sql(db, accepted)
+    worker_count = journey.sql(db, workers)
     resumed = journey.command("resume renewed scalar DAG", [
         journey.flow, "resume", source, "--postgres", "--workers", "2",
     ], cwd=cwd, env=env)
     require(check_report(resumed, expected) == result, "resume changed accepted results")
     require(
-        journey.sql(db, "SELECT task, commit_id FROM flow_native_v1.acceptance ORDER BY task") == before
+        journey.sql(db, accepted) == before
         and (cwd / "body.entered").read_bytes() == b"entered\n",
         "resume repeated a body or replaced its commit",
     )
-    require(journey.sql(db, "SELECT count(*) FROM flow_native_v1.worker") == worker_count,
+    require(journey.sql(db, workers) == worker_count,
             "completed scalar resume registered a worker")
 
 
@@ -711,138 +716,6 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
                 future.result(timeout=16)
 
 
-def check_scalar_acceptance_ack(journey):
-    db = "scalar_acceptance"
-    journey.sql("postgres", f"CREATE DATABASE {db}")
-    cwd = journey.root / db
-    cwd.mkdir()
-    source = cwd / "dag.py"
-    source.write_text("""
-from pathlib import Path
-from flow_sdk.local import task
-
-@task
-def producer():
-    with Path("calls").open("ab") as calls:
-        calls.write(b"once\\n")
-    return False
-
-@task(inputs={"value": "producer"})
-def consumer(value):
-    assert value is False
-    return None
-""", encoding="utf-8")
-    # Attachment, prepared evidence, then the actual acceptance.
-    with _hold_worker_commit_ready(journey, "acceptance", commit_number=3) as (directory, ready, retired):
-        start = monotonic()
-        stdout = journey.command(
-            "bounded accepted ACK loss",
-            [journey.flow, "run", source, "--postgres", "--workers", "1"],
-            cwd=cwd, env=journey.flow_env(db, address=f"host='{directory}'"),
-            code=1, timeout=10,
-        )
-        require(ready.is_set() and retired.wait(1), "acceptance owner did not retire at the ACK gate")
-        require(monotonic() - start < 8, "acceptance waited for backend cleanup")
-        check_report(stdout, {"producer": ("succeeded", False), "consumer": ("pending", NO_VALUE)})
-    original = journey.sql(db, "SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'producer'")
-    prepared = journey.sql(db, "SELECT preview_completion FROM flow_native_v1.attempt WHERE task = 'producer'")
-    require(prepared.strip(), "the original receipt has no durable prepared envelope")
-    stdout = journey.command("resume on fresh owners", [
-        journey.flow, "resume", source, "--postgres", "--workers", "2",
-    ], cwd=cwd, env=journey.flow_env(db))
-    check_report(stdout, {"producer": ("succeeded", False), "consumer": ("succeeded", None)})
-    require(
-        (cwd / "calls").read_bytes() == b"once\n"
-        and journey.sql(db, "SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'producer'") == original
-        and journey.sql(db, "SELECT count(*) FROM flow_native_v1.attempt").strip() == "2",
-        "ACK recovery changed the original commit or repeated its body",
-    )
-    require(journey.sql(db, "SELECT preview_completion FROM flow_native_v1.attempt WHERE task = 'producer'") == prepared,
-            "resume changed the original prepared envelope")
-
-
-def check_scalar_renewal_ack(journey):
-    from ordinary_renewal import SCALAR, wait_for
-
-    db = "scalar_renewal_ack"
-    journey.sql("postgres", f"CREATE DATABASE {db}")
-    cwd = journey.root / db
-    cwd.mkdir()
-    source = cwd / "dag.py"
-    source.write_text(SCALAR.replace("@task(deadline_at_ms={cutoff})", "@task").format(), encoding="utf-8")
-    sql = "SELECT id, epoch, deadline_ms, state FROM flow_native_v1.attempt WHERE task = 'producer'"
-    with _hold_worker_commit_ready(journey, "renewal") as (directory, ready, retired):
-        env = journey.flow_env(db, address=f"host='{directory}'")
-        run = [journey.flow, "run", source, "--postgres", "--workers", "1"]
-        with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE) as proc:
-            try:
-                wait_for((cwd / "body.entered").exists, proc, "producer entry", 8)
-                initial = journey.sql(db, sql).strip().split("|")
-                wait_for(ready.is_set, proc, "committed renewal", 13)
-                # A body result, even if it reaches the native reader while a
-                # renewal is in flight, cannot hand off after a lost ACK.
-                (cwd / "release").touch()
-                # The runner must wait out its bounded renewal exchange budget
-                # (LEASE_MS / 7 = 5 s) before it can declare authority lost, so
-                # it exits about 5 s after the withheld ACK; allow a fixed
-                # margin for child teardown instead of racing the budget itself.
-                stdout, stderr = proc.communicate(timeout=RENEWAL_EXCHANGE_BUDGET_S + 5)
-                require(proc.returncode == 2 and not stdout, "unacknowledged renewal published a report")
-                require(b"local worker authority could not be confirmed" in stderr,
-                        f"unacknowledged renewal lost its precise diagnostic: {stderr!r}")
-                require(retired.wait(1), "renewal owner remained attached")
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.communicate(timeout=5)
-    after = journey.sql(db, sql).strip().split("|")
-    require(
-        initial[:2] == after[:2] and after[1] == "1" and int(after[2]) > int(initial[2])
-        and after[3] == "active"
-        and journey.sql(db, "SELECT count(*) FROM flow_native_v1.acceptance").strip() == "0"
-        and (cwd / "body.entered").read_bytes() == b"entered\n"
-        and not (cwd / "consumer.entered").exists(),
-        "renewal fault changed the attempt, allowed a repeat, or accepted a result",
-    )
-
-
-def check_scalar_start_capacity(journey):
-    db = "scalar_capacity"
-    journey.sql("postgres", "CREATE ROLE scalar_worker LOGIN")
-    journey.sql("postgres", f"CREATE DATABASE {db} OWNER scalar_worker CONNECTION LIMIT 4")
-    cwd = journey.root / db
-    cwd.mkdir()
-    source = cwd / "dag.py"
-    source.write_text("""
-from pathlib import Path
-from flow_sdk.local import task
-
-@task
-def producer():
-    Path("body.entered").touch()
-    return None
-""", encoding="utf-8")
-    env = journey.flow_env(db)
-    env[DSN] = env[DSN].replace("user=postgres", "user=scalar_worker")
-    journey.command(
-        "refuse claim without every independent connection",
-        [journey.flow, "run", source, "--postgres", "--workers", "1"],
-        cwd=cwd, env=env, code=2, timeout=8,
-    )
-    require(
-        not (cwd / "body.entered").exists()
-        and journey.sql(db, "SELECT count(*) FROM flow_native_v1.attempt").strip() == "0",
-        "task dispatched without capacity for final acceptance and readback",
-    )
-    journey.sql("postgres", f"ALTER DATABASE {db} CONNECTION LIMIT 5")
-    check_report(journey.command(
-        "resume after capacity becomes available",
-        [journey.flow, "resume", source, "--postgres", "--workers", "1"],
-        cwd=cwd, env=env,
-    ), {"producer": ("succeeded", None)})
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="preview wheel outside this checkout")
@@ -872,10 +745,14 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) as version:
                 if args.renewal:
+                    # Plain plans run on the execution engine. The acceptance
+                    # ACK, renewal ACK and start-capacity faults are internal
+                    # to the old PostgreSQL scalar route's sessions, which only
+                    # legacy-facet plans still reach (stage 5); the engine's
+                    # lost-reply and backend-loss cases are
+                    # ordinary_fault_boundaries --backend-loss and the
+                    # flow-engine fault corpus.
                     check_scalar_renewal(journey)
-                    check_scalar_acceptance_ack(journey)
-                    check_scalar_renewal_ack(journey)
-                    check_scalar_start_capacity(journey)
                 else:
                     check_bad_endpoint(journey)
                     check_overlap(journey)

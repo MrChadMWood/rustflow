@@ -525,6 +525,11 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
         .first()
         .and_then(|arg| arg.to_str())
         .unwrap_or_default();
+    // Plan admission, limits and explanation read no store (their storage
+    // flags only select the admission rules of the request).
+    if matches!(verb, "plan" | "limits" | "explain") {
+        return Ok(());
+    }
     let refusal = || {
         Err(Error::Engine(format!(
             "ENGINE_ROUTE_UNAVAILABLE: `{verb}` does not address an execution-engine \

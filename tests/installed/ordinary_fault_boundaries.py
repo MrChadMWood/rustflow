@@ -591,7 +591,12 @@ def run_race_once(backend, index, offset):
                     f"{name}: held attempt recorded as accepted")
     if tasks["target"] == "held":
         require(tasks["child"] == "cancelled_before_dispatch", "dependent of a held task started")
-    expected = {name: (RUN_STATUS[outcome], NO_VALUE) for name, outcome in tasks.items()}
+    # The engine report carries each accepted task's value.
+    values = {"a_done": 1, "target": 11, "child": 12, "z_tail": 2}
+    expected = {
+        name: (RUN_STATUS[outcome], values[name] if outcome == "already_accepted" else NO_VALUE)
+        for name, outcome in tasks.items()
+    }
     if ack["outcome"] == "already_completed":
         require(run.returncode == 0, f"completed run exited {run.returncode}: {run_err}")
     else:
