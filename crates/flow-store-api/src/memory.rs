@@ -53,6 +53,9 @@ struct State {
     once: BTreeMap<Key2, OnceRow>,
     holds: BTreeMap<(String, String, i64), HoldRow>,
     resolutions: BTreeMap<(String, String, i64, ResolutionAction), ResolutionRow>,
+    run_links: BTreeMap<String, RunLinkRow>,
+    /// `(run, task)` of the bound invocation.
+    bindings: BTreeMap<Key2, BindingRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -94,6 +97,12 @@ impl MemoryStore {
         Self {
             state: Arc::new(Mutex::new(self.lock().clone())),
         }
+    }
+
+    /// Fault injection: lose the stored outputs of `commit`, as a damaged
+    /// or partially restored store would. Nothing else changes.
+    pub fn lose_outputs(&self, commit: &str) {
+        self.lock().outputs.retain(|(owner, _), _| owner != commit);
     }
 
     /// Move the store clock forward.
@@ -303,6 +312,7 @@ impl Tx for MemoryTx<'_> {
                     acceptance: state
                         .accepted
                         .get(&pair)
+                        .or_else(|| state.bindings.get(&pair).map(|bound| &bound.commit))
                         .and_then(|commit| state.acceptances.get(commit))
                         .cloned(),
                     edge: edge.clone(),
@@ -658,6 +668,18 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        Ok(self.state.run_links.get(run).cloned())
+    }
+
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        Ok(self
+            .state
+            .bindings
+            .get(&(run.to_owned(), task.to_owned()))
+            .cloned())
+    }
+
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
         Ok(self.state.plans.get(revision).cloned())
     }
@@ -970,6 +992,19 @@ impl Tx for MemoryTx<'_> {
                         return conflict("resolution exists");
                     }
                 }
+                Mutation::InsertRunLink(row) => {
+                    if !state.runs.contains_key(&row.run)
+                        || state.run_links.insert(row.run.clone(), row).is_some()
+                    {
+                        return conflict("run link exists or run missing");
+                    }
+                }
+                Mutation::InsertBinding(row) => {
+                    let position = (row.run.clone(), row.task.clone());
+                    if state.bindings.insert(position, row).is_some() {
+                        return conflict("binding exists");
+                    }
+                }
             }
         }
         Ok(())
@@ -1047,7 +1082,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 203"
+            "unsupported store format: found execution format 106, this build reads only execution format 204"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

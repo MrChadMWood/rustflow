@@ -228,6 +228,14 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_run_summary(run)
     }
 
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        self.inner.load_run_link(run)
+    }
+
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        self.inner.load_binding(run, task)
+    }
+
     fn apply(&mut self, mut mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.controls.lose_propagation.load(Ordering::SeqCst) {
             mutations.retain(|mutation| !matches!(mutation, Mutation::PutPropagation(_)));

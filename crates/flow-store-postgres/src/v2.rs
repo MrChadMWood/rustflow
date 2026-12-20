@@ -145,7 +145,10 @@ queries! {
     CLAIM_PREDECESSORS = "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional,
         p.state, a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms
         FROM @edge e JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
-        LEFT JOIN @acceptance a ON a.run = e.run AND a.task = e.predecessor
+        LEFT JOIN @binding b ON b.run = e.run AND b.task = e.predecessor
+        LEFT JOIN @acceptance a ON a.commit_id = coalesce(b.commit_id,
+            (SELECT own.commit_id FROM @acceptance own
+             WHERE own.run = e.run AND own.task = e.predecessor))
         WHERE e.run = $1 AND e.task = $2 ORDER BY e.predecessor";
     // Lock 5: the fence's attempt, when it belongs to the fence's invocation.
     ATTEMPT_OF = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
@@ -376,6 +379,12 @@ queries! {
     INSERT_RESOLUTION = "INSERT INTO @resolution (run, task, epoch, action, actor, explanation,
         evidence, commit_id, scopes, digest, at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+    INSERT_RUN_LINK = "INSERT INTO @run_link (run, parent, request, decision)
+        VALUES ($1, $2, $3, $4)";
+    RUN_LINK = "SELECT run, parent, request, decision FROM @run_link WHERE run = $1";
+    BINDING = "SELECT run, task, source_run, commit_id FROM @binding WHERE run = $1 AND task = $2";
+    INSERT_BINDING = "INSERT INTO @binding (run, task, source_run, commit_id)
+        VALUES ($1, $2, $3, $4)";
 }
 
 const LOCK_MARK: &str = "/*lock*/";
@@ -489,6 +498,82 @@ impl PostgresStore {
         .map_err(db)?;
         tx.commit().map_err(db)?;
         Self::open(client, schema)
+    }
+
+    /// Copy this inactive deployment, as a restore source, into the new
+    /// schema `target` of the same database from one snapshot. The copy
+    /// keeps every row and the inactive incarnation; it is validated and
+    /// activated on its own under a new incarnation. An active source and
+    /// an existing target are refused.
+    pub fn restore_copy(&mut self, target: &str) -> StoreResult<()> {
+        let statements = valid_schema(target)?;
+        let source = self.schema.clone();
+        let mut tx = self
+            .client
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .map_err(db)?;
+        let exists: bool = tx
+            .query_one(
+                "SELECT to_regnamespace(quote_ident($1)) IS NOT NULL",
+                &[&target],
+            )
+            .map_err(db)?
+            .get(0);
+        if exists {
+            return Err(StoreError::Conflict(format!(
+                "schema {target} already exists; an existing schema is never adopted"
+            )));
+        }
+        let active: bool = tx
+            .query_one(
+                &format!("SELECT active FROM \"{source}\".deployment WHERE singleton = 1"),
+                &[],
+            )
+            .map_err(db)?
+            .get(0);
+        if active {
+            return Err(StoreError::Conflict(
+                "restore source is active; deactivate it first".into(),
+            ));
+        }
+        for statement in statements {
+            tx.batch_execute(&statement).map_err(db)?;
+        }
+        for table in flow_store_api::schema::TABLES {
+            let columns = table
+                .columns
+                .iter()
+                .map(|column| format!("\"{}\"", column.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let serial = table
+                .columns
+                .iter()
+                .find(|column| column.ty == flow_store_api::schema::Type::Serial);
+            let overriding = if serial.is_some() {
+                " OVERRIDING SYSTEM VALUE"
+            } else {
+                ""
+            };
+            tx.batch_execute(&format!(
+                "INSERT INTO \"{target}\".\"{name}\" ({columns}){overriding} \
+                 SELECT {columns} FROM \"{source}\".\"{name}\"",
+                name = table.name
+            ))
+            .map_err(db)?;
+            if let Some(serial) = serial {
+                tx.batch_execute(&format!(
+                    "SELECT setval(pg_get_serial_sequence('\"{target}\".\"{name}\"', '{column}'), \
+                     coalesce((SELECT max(\"{column}\") FROM \"{target}\".\"{name}\"), 0) + 1, false)",
+                    name = table.name,
+                    column = serial.name
+                ))
+                .map_err(db)?;
+            }
+        }
+        tx.commit().map_err(db)
     }
 
     /// Open the v2 deployment in schema `schema`. Refuses anything else by
@@ -1620,6 +1705,34 @@ impl Tx for PostgresTx<'_> {
             .collect()
     }
 
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        self.query(Q::BINDING, &[&run, &task])?
+            .first()
+            .map(|r| {
+                Ok(BindingRow {
+                    run: get(r, 0)?,
+                    task: get(r, 1)?,
+                    source_run: get(r, 2)?,
+                    commit: get(r, 3)?,
+                })
+            })
+            .transpose()
+    }
+
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        self.query(Q::RUN_LINK, &[&run])?
+            .first()
+            .map(|r| {
+                Ok(RunLinkRow {
+                    run: get(r, 0)?,
+                    parent: get(r, 1)?,
+                    request: get(r, 2)?,
+                    decision: get(r, 3)?,
+                })
+            })
+            .transpose()
+    }
+
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
         self.query(Q::PLAN_DOCUMENT, &[&revision])?
             .first()
@@ -2128,6 +2241,16 @@ impl PostgresTx<'_> {
                     &row.digest,
                     &row.at_ms,
                 ],
+            ),
+            Mutation::InsertRunLink(row) => self.one(
+                "run_link",
+                Q::INSERT_RUN_LINK,
+                &[&row.run, &row.parent, &row.request, &row.decision],
+            ),
+            Mutation::InsertBinding(row) => self.one(
+                "binding",
+                Q::INSERT_BINDING,
+                &[&row.run, &row.task, &row.source_run, &row.commit],
             ),
         }
     }

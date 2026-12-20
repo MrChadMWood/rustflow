@@ -74,13 +74,29 @@ impl Backend for Pg {
     fn connect(&mut self) -> PostgresStore {
         open(&self.schema)
     }
+
+    fn restore_copy(&mut self) -> Self {
+        let schema = fresh_schema("restored");
+        open(&self.schema).restore_copy(&schema).unwrap();
+        Self { schema }
+    }
+
+    fn lose_outputs(&mut self, commit: &str) {
+        session()
+            .batch_execute(&format!(
+                "DROP TRIGGER IF EXISTS output_no_delete ON \"{schema}\".output;
+                 DELETE FROM \"{schema}\".output WHERE commit_id = '{commit}'",
+                schema = self.schema
+            ))
+            .unwrap();
+    }
 }
 
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 44);
+    assert_eq!(all.len(), 55);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -326,7 +342,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 203"),
+                error.to_string().contains("execution format 204"),
                 "{error}"
             );
         }

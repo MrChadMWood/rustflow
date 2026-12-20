@@ -974,13 +974,27 @@ pub fn decide_return(
 
 /// Lease expiry never proves that work stopped: the loss policy decides.
 pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), StoreError> {
+    recover(ctx, false)
+}
+
+/// Recovery of a running attempt admitted under an earlier deployment
+/// incarnation, decided while a restored copy is activated: its lease is
+/// over whatever it says, because its fence can never be presented again.
+/// The loss policy decides as for any lost lease.
+pub fn decide_restore_recover(
+    ctx: &SettleContext,
+) -> Result<(Recovery, Vec<Mutation>), StoreError> {
+    recover(ctx, true)
+}
+
+fn recover(ctx: &SettleContext, fenced: bool) -> Result<(Recovery, Vec<Mutation>), StoreError> {
     let Some(row) = &ctx.invocation else {
         return Ok((Recovery::NotExpired, Vec::new()));
     };
     match (row.state, &ctx.attempt) {
         (InvocationState::Held, _) => Ok((Recovery::Held, Vec::new())),
         (InvocationState::Running, Some(attempt)) if attempt.state == AttemptState::Running => {
-            if attempt.lease_until_ms > ctx.now_ms {
+            if attempt.lease_until_ms > ctx.now_ms && !fenced {
                 return Ok((Recovery::NotExpired, Vec::new()));
             }
             let cancelled = row.cancel_requested

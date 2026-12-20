@@ -1,0 +1,505 @@
+//! Linked runs: a rerun is a submission with a parent run and a selection.
+//!
+//! The decision is pure over rows loaded in the first submission page's
+//! transaction and is stored with the run (`run_link`), so every later page,
+//! a continuation after a crash and a replay use the same one. Per task of
+//! the new plan it says one of three things:
+//!
+//! - `run`: a fresh invocation of the new revision. Selected tasks, their
+//!   downstream closure when asked, every task whose declaration (definition,
+//!   inputs, output contract or edges) differs from the parent's and every
+//!   dependant of such a task, and, when asked, the upstream tasks a selected
+//!   task needs and the parent cannot supply.
+//! - `bind`: the parent's accepted success is reused by receipt. The new
+//!   invocation is `succeeded` and a `binding` row names the accepted commit;
+//!   dependants read that acceptance and its outputs as their input evidence.
+//!   Only an unchanged task with no re-executed ancestor whose parent outcome
+//!   is a success with every declared output present, intact (size and
+//!   content digest equal the recorded ones) and of the declared contract.
+//! - `skip`: everything else (unselected tasks downstream of re-executed work
+//!   without the downstream closure, unselected failures). `skipped` with
+//!   failure `not_selected`.
+//!
+//! This carries the meaning of the route-based `plan_preview_rerun`
+//! (`preview_rerun_source.rs`) and `Mode::LinkedResume`: a selected task must
+//! have a decided parent outcome (`RERUN_UNCERTAIN`), a selected once-only
+//! task that was admitted is not repeated by a rerun (`RERUN_ONCE_ONLY`),
+//! and a selected task whose unselected predecessor has no retained success
+//! blocks (`RERUN_MISSING_PREREQUISITE`) unless the upstream closure is asked.
+//! A linked parent is allowed: its bindings resolve to the original commit.
+
+use crate::plan::{self, Diagnostic, PlanSpec};
+use crate::{ArtifactCheck, output_intact};
+use flow_model::native_task::OutcomeStatus;
+use flow_store_api::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What a linked run re-executes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rerun {
+    pub parent: String,
+    /// Selected tasks. Order and duplicates do not matter.
+    pub seeds: Vec<String>,
+    /// Also re-execute every dependant of a selected task.
+    pub downstream: bool,
+    /// Also re-execute the upstream tasks a selected task needs that the
+    /// parent has no retained success for.
+    pub upstream: bool,
+}
+
+impl Rerun {
+    /// The canonical request text stored in `run_link.request`.
+    pub fn request(&self) -> String {
+        let mut canonical = self.clone();
+        canonical.seeds.sort();
+        canonical.seeds.dedup();
+        serde_json::to_string(&canonical).expect("rerun request serializes")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Run,
+    Bind,
+    Skip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Named in the selection.
+    Selected,
+    /// A dependant of a selected task, with the downstream closure.
+    Downstream,
+    /// Needed by a re-executed task, with the upstream closure.
+    Upstream,
+    /// Absent from the parent or declared differently there.
+    Changed,
+    /// A dependant of a changed task.
+    DependsOnChanged,
+    /// The parent's accepted success, bound by receipt.
+    Reused,
+    /// Neither selected nor reusable.
+    NotSelected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskDecision {
+    pub task: String,
+    pub action: Action,
+    pub reason: Reason,
+    /// For `bind`: the run whose acceptance is bound and its commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+/// The per-task decision of a linked run, in plan task order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerunDecision {
+    pub parent: String,
+    pub parent_revision: String,
+    pub tasks: Vec<TaskDecision>,
+}
+
+impl RerunDecision {
+    pub fn document(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("rerun decision serializes")
+    }
+
+    pub fn parse(document: &[u8]) -> Option<Self> {
+        serde_json::from_slice(document).ok()
+    }
+
+    pub fn task(&self, task: &str) -> Option<&TaskDecision> {
+        self.tasks
+            .binary_search_by(|decision| decision.task.as_str().cmp(task))
+            .ok()
+            .map(|at| &self.tasks[at])
+    }
+
+    pub fn count(&self, action: Action) -> usize {
+        self.tasks.iter().filter(|t| t.action == action).count()
+    }
+}
+
+/// One parent invocation as the decision sees it.
+pub struct ParentTask {
+    pub row: InvocationRow,
+    /// The accepted success this invocation carries: `(source run, commit)`.
+    pub success: Option<(String, String)>,
+    /// Outputs of that commit.
+    pub outputs: Vec<OutputRow>,
+    /// Every one of those outputs still has its recorded bytes: an inline
+    /// value in its row, an external one in its artifact store.
+    pub intact: bool,
+}
+
+/// Everything the decision reads, loaded from one transaction.
+pub struct Parent {
+    pub run: RunRow,
+    pub plan: PlanSpec,
+    pub tasks: BTreeMap<String, ParentTask>,
+}
+
+fn diagnostic(code: &'static str, task: Option<&str>, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        code,
+        task: task.map(str::to_owned),
+        message: message.into(),
+    }
+}
+
+/// Load what [`decide`] reads. `Ok(None)` when the parent run is unknown.
+pub fn load<T: Tx + ?Sized>(
+    tx: &mut T,
+    parent: &str,
+    check: Option<&ArtifactCheck>,
+) -> StoreResult<Option<Parent>> {
+    let Some(summary) = tx.load_run_summary(parent)? else {
+        return Ok(None);
+    };
+    let run = summary.run;
+    let document = tx
+        .load_plan(&run.revision)?
+        .ok_or_else(|| StoreError::Corrupt(format!("run {parent} without its plan")))?;
+    let plan = PlanSpec::parse(&document)
+        .ok_or_else(|| StoreError::Corrupt(format!("plan of run {parent} does not parse")))?;
+    let link = match tx.load_run_link(parent)? {
+        Some(row) => Some(RerunDecision::parse(&row.decision).ok_or_else(|| {
+            StoreError::Corrupt(format!("link decision of run {parent} does not parse"))
+        })?),
+        None => None,
+    };
+    let mut tasks = BTreeMap::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_run_page(parent, after.as_deref(), 256)?;
+        let Some(last) = page.tasks.last() else { break };
+        after = Some(last.0.id.task.clone());
+        for (row, attempt) in page.tasks {
+            let bound = link
+                .as_ref()
+                .and_then(|decision| decision.task(&row.id.task))
+                .filter(|decision| decision.action == Action::Bind)
+                .and_then(|decision| decision.source_run.clone().zip(decision.commit.clone()));
+            let success = if row.state != InvocationState::Succeeded {
+                None
+            } else if let Some(bound) = bound {
+                tx.load_attempt_by_commit(&bound.1)?
+                    .filter(|attempt| attempt.status == Some(OutcomeStatus::Succeeded))
+                    .map(|_| bound)
+            } else {
+                attempt
+                    .filter(|attempt| attempt.status == Some(OutcomeStatus::Succeeded))
+                    .and_then(|attempt| attempt.commit)
+                    .map(|commit| (parent.to_owned(), commit))
+            };
+            let outputs = match &success {
+                Some((_, commit)) => tx.load_outputs(commit)?,
+                None => Vec::new(),
+            };
+            tasks.insert(
+                row.id.task.clone(),
+                ParentTask {
+                    row,
+                    success,
+                    intact: outputs.iter().all(|output| output_intact(output, check)),
+                    outputs,
+                },
+            );
+        }
+    }
+    Ok(Some(Parent { run, plan, tasks }))
+}
+
+/// Every declared output is present, of the declared contract, and its
+/// bytes still have the recorded size and content digest.
+fn outputs_intact(spec: &plan::TaskSpec, before: &ParentTask) -> bool {
+    before.intact
+        && spec.outputs.iter().all(|slot| {
+            let found = before
+                .outputs
+                .iter()
+                .find(|output| output.slot == slot.slot);
+            match found {
+                Some(output) => output.codec_contract == slot.codec_contract,
+                None => !slot.required,
+            }
+        })
+}
+
+/// The decision of a linked run of `plan` from `parent`.
+pub fn decide(
+    plan: &PlanSpec,
+    rerun: &Rerun,
+    parent: &Parent,
+) -> Result<RerunDecision, Vec<Diagnostic>> {
+    let mut found = Vec::new();
+    if !parent.run.sealed {
+        found.push(diagnostic(
+            "RERUN_PARENT_UNSEALED",
+            None,
+            format!("parent run {} is still being submitted", parent.run.run),
+        ));
+    }
+    let index: BTreeMap<&str, &plan::TaskSpec> =
+        plan.tasks.iter().map(|t| (t.task.as_str(), t)).collect();
+    let seeds: BTreeSet<&str> = rerun.seeds.iter().map(String::as_str).collect();
+    if seeds.is_empty() {
+        found.push(diagnostic(
+            "RERUN_EMPTY_SELECTION",
+            None,
+            "a rerun selects at least one task",
+        ));
+    }
+    for seed in &seeds {
+        if !index.contains_key(seed) {
+            found.push(diagnostic(
+                "RERUN_UNKNOWN_TASK",
+                Some(seed),
+                "the selected task is not in the plan",
+            ));
+        }
+    }
+    if !found.is_empty() {
+        return Err(found);
+    }
+    let parent_specs: BTreeMap<&str, &plan::TaskSpec> = parent
+        .plan
+        .tasks
+        .iter()
+        .map(|t| (t.task.as_str(), t))
+        .collect();
+    let mut successors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for spec in &plan.tasks {
+        for edge in &spec.after {
+            successors
+                .entry(edge.predecessor.as_str())
+                .or_default()
+                .push(spec.task.as_str());
+        }
+    }
+    let changed = |spec: &plan::TaskSpec| match (
+        parent.tasks.get(&spec.task),
+        parent_specs.get(spec.task.as_str()),
+    ) {
+        (Some(before), Some(declared)) => {
+            before.row.definition != spec.definition
+                || before.row.inputs != spec.inputs
+                || before.row.output_contract != plan::output_contract(&spec.outputs).1
+                || declared.after != spec.after
+        }
+        _ => true,
+    };
+    let mut run: BTreeMap<&str, Reason> = BTreeMap::new();
+    for seed in &seeds {
+        run.insert(seed, Reason::Selected);
+    }
+    if rerun.downstream {
+        closure(
+            &successors,
+            &mut run,
+            seeds.iter().copied().collect(),
+            Reason::Downstream,
+        );
+    }
+    let changes: Vec<&str> = plan
+        .tasks
+        .iter()
+        .filter(|spec| changed(spec))
+        .map(|spec| spec.task.as_str())
+        .collect();
+    for task in &changes {
+        run.entry(task).or_insert(Reason::Changed);
+    }
+    closure(&successors, &mut run, changes, Reason::DependsOnChanged);
+    // A task binds only when none of its ancestors re-executes; tasks are
+    // in topological order, so one forward pass decides it.
+    let topological = topological(plan);
+    let bindable = |spec: &plan::TaskSpec| {
+        parent
+            .tasks
+            .get(&spec.task)
+            .is_some_and(|before| before.success.is_some() && outputs_intact(spec, before))
+    };
+    let missing = loop {
+        let mut tainted: BTreeSet<&str> = BTreeSet::new();
+        for task in &topological {
+            let spec = index[task];
+            if run.contains_key(task)
+                || spec
+                    .after
+                    .iter()
+                    .any(|e| tainted.contains(e.predecessor.as_str()))
+            {
+                tainted.insert(task);
+            }
+        }
+        // Unselected predecessors of re-executed tasks that cannot bind.
+        let mut missing: Vec<(&str, &str)> = Vec::new();
+        for task in run.keys() {
+            for edge in &index[task].after {
+                let predecessor = edge.predecessor.as_str();
+                if !run.contains_key(predecessor)
+                    && (tainted.contains(predecessor) || !bindable(index[predecessor]))
+                {
+                    missing.push((task, predecessor));
+                }
+            }
+        }
+        if !rerun.upstream || missing.is_empty() {
+            break missing;
+        }
+        for (_, predecessor) in missing {
+            run.insert(predecessor, Reason::Upstream);
+        }
+    };
+    for (task, predecessor) in missing {
+        found.push(diagnostic(
+            "RERUN_MISSING_PREREQUISITE",
+            Some(task),
+            format!(
+                "predecessor {predecessor} has no retained, intact success in run {} \
+                 and is not selected; select it or include upstream",
+                parent.run.run
+            ),
+        ));
+    }
+    for task in run.keys() {
+        let Some(before) = parent.tasks.get(*task) else {
+            continue;
+        };
+        if !before.row.state.is_terminal() {
+            found.push(diagnostic(
+                "RERUN_UNCERTAIN",
+                Some(task),
+                format!(
+                    "the parent invocation is {} and its outcome is not decided",
+                    before.row.state.as_str()
+                ),
+            ));
+        } else if index[task].once && before.row.epoch > 0 {
+            found.push(diagnostic(
+                "RERUN_ONCE_ONLY",
+                Some(task),
+                "a once-only task that was admitted is not repeated by a rerun",
+            ));
+        }
+    }
+    if !found.is_empty() {
+        return Err(found);
+    }
+    let mut tainted: BTreeSet<&str> = BTreeSet::new();
+    let mut decided: BTreeMap<&str, TaskDecision> = BTreeMap::new();
+    for task in &topological {
+        let spec = index[task];
+        let upstream_runs = spec
+            .after
+            .iter()
+            .any(|e| tainted.contains(e.predecessor.as_str()));
+        let decision = if let Some(reason) = run.get(task) {
+            tainted.insert(task);
+            TaskDecision {
+                task: task.to_string(),
+                action: Action::Run,
+                reason: *reason,
+                source_run: None,
+                commit: None,
+            }
+        } else if !upstream_runs && bindable(spec) {
+            let (source, commit) = parent.tasks[*task].success.clone().expect("bindable");
+            TaskDecision {
+                task: task.to_string(),
+                action: Action::Bind,
+                reason: Reason::Reused,
+                source_run: Some(source),
+                commit: Some(commit),
+            }
+        } else {
+            if upstream_runs {
+                tainted.insert(task);
+            }
+            TaskDecision {
+                task: task.to_string(),
+                action: Action::Skip,
+                reason: Reason::NotSelected,
+                source_run: None,
+                commit: None,
+            }
+        };
+        decided.insert(task, decision);
+    }
+    Ok(RerunDecision {
+        parent: parent.run.run.clone(),
+        parent_revision: parent.run.revision.clone(),
+        tasks: decided.into_values().collect(),
+    })
+}
+
+/// Add every transitive dependant of `start` not yet in `into`.
+fn closure<'a>(
+    successors: &BTreeMap<&'a str, Vec<&'a str>>,
+    into: &mut BTreeMap<&'a str, Reason>,
+    start: Vec<&'a str>,
+    reason: Reason,
+) {
+    let mut stack = start;
+    while let Some(task) = stack.pop() {
+        for next in successors.get(task).into_iter().flatten() {
+            if !into.contains_key(next) {
+                into.insert(next, reason);
+                stack.push(next);
+            }
+        }
+    }
+}
+
+/// Plan tasks with every predecessor before its dependants. The plan is
+/// validated acyclic before this runs.
+fn topological(plan: &PlanSpec) -> Vec<&str> {
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    let mut order = Vec::with_capacity(plan.tasks.len());
+    while order.len() < plan.tasks.len() {
+        let before = order.len();
+        for spec in &plan.tasks {
+            if !done.contains(spec.task.as_str())
+                && spec
+                    .after
+                    .iter()
+                    .all(|e| done.contains(e.predecessor.as_str()))
+            {
+                done.insert(spec.task.as_str());
+                order.push(spec.task.as_str());
+            }
+        }
+        assert!(order.len() > before, "validated plans are acyclic");
+    }
+    order
+}
+
+/// The state a linked run's invocation starts in.
+pub fn initial_state(decision: &RerunDecision, spec: &plan::TaskSpec) -> InvocationState {
+    match decision.task(&spec.task).map(|d| d.action) {
+        Some(Action::Bind) => InvocationState::Succeeded,
+        Some(Action::Skip) => InvocationState::Skipped,
+        _ if spec.after.iter().all(|edge| {
+            decision
+                .task(&edge.predecessor)
+                .is_some_and(|d| d.action == Action::Bind)
+        }) =>
+        {
+            InvocationState::Ready
+        }
+        _ => InvocationState::Waiting,
+    }
+}
+
+/// The failure recorded on an invocation a linked run skips.
+pub const NOT_SELECTED: &str = "not_selected";

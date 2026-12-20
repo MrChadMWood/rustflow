@@ -14,6 +14,7 @@
 mod artifacts;
 mod eligibility;
 pub mod faults;
+mod linked;
 mod protected;
 
 use crate::*;
@@ -32,6 +33,24 @@ pub trait Backend {
     /// Another handle on this case's deployment, like a new connection or a
     /// restarted process. The deployment's namespace is `"deployment"`.
     fn connect(&mut self) -> Self::Store;
+
+    /// A physical copy of this case's deployment, which the case has
+    /// deactivated, as another backend: the restore of a backup. The copy
+    /// shares nothing with the source afterwards.
+    /// Required by the linked-run and restore cases.
+    fn restore_copy(&mut self) -> Self
+    where
+        Self: Sized,
+    {
+        unimplemented!("this backend does not run the restore cases")
+    }
+
+    /// Fault injection: lose the stored outputs of `commit` (a damaged or
+    /// incomplete store), bypassing every guard of the schema.
+    fn lose_outputs(&mut self, commit: &str) {
+        let _ = commit;
+        unimplemented!("this backend does not run the restore cases")
+    }
 }
 
 pub struct Harness<B: Backend> {
@@ -47,6 +66,15 @@ impl<B: Backend> Harness<B> {
             backend,
             controls: Controls::default(),
         }
+    }
+
+    /// A harness on a restored copy of this (deactivated) deployment.
+    pub fn restore_copy(&mut self) -> Self {
+        Self::new(self.backend.restore_copy())
+    }
+
+    pub fn lose_outputs(&mut self, commit: &str) {
+        self.backend.lose_outputs(commit);
     }
 
     /// Another plain handle on this case's deployment.
@@ -74,6 +102,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(protected::cases::<B>());
     cases.extend(artifacts::cases::<B>());
     cases.extend(eligibility::cases::<B>());
+    cases.extend(linked::cases::<B>());
     cases
 }
 

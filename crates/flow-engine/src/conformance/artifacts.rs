@@ -30,6 +30,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_returned_once_attempt_gives_back_its_scopes_and_admission",
             returned_once,
         ),
+        (
+            "a_bound_external_output_is_verified_in_its_store_and_guarded_like_any_input",
+            linked_external,
+        ),
     ]
 }
 
@@ -542,4 +546,128 @@ fn returned_once<B: Backend>(h: &mut Harness<B>) {
     e.complete(&succeed(&again, "c")).unwrap();
     let view = e.explain(&consumer, &worker).unwrap().unwrap();
     assert_eq!(view.invocation.state, InvocationState::Succeeded);
+}
+
+/// Linked runs and restore read a parent's external output through the
+/// artifact check, never through the row, and a consumer of a bound
+/// external output passes guard 8 like a consumer of its own run's.
+fn linked_external<B: Backend>(h: &mut Harness<B>) {
+    use crate::link::{Action, Rerun};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let present = Arc::new(AtomicBool::new(true));
+    let check: ArtifactCheck = {
+        let present = present.clone();
+        Arc::new(move |artifact: &ArtifactRef| {
+            artifact.store == STORE && present.load(Ordering::SeqCst)
+        })
+    };
+    let refused = |result: Result<link::RerunDecision>| match result {
+        Err(Error::Invalid(found)) => assert_eq!(found[0].code, "RERUN_MISSING_PREREQUISITE"),
+        other => panic!("expected a missing prerequisite, got {other:?}"),
+    };
+    let mut e = h.engine();
+    let plan = plan_of(vec![
+        data("consumer", "producer", "return"),
+        task("producer"),
+    ]);
+    let parent = e.submit(&plan, &request("parent")).unwrap();
+    let near = e
+        .register_worker_with("near", "host", &capability(&[STORE]))
+        .unwrap();
+    let plain = e.register_worker("plain", "other-host").unwrap();
+    external_producer(&mut e, &parent, &near, "p");
+    let admitted = admit(&mut e, &near, &id(&parent, "consumer"));
+    e.complete(&succeed(&admitted, "c")).unwrap();
+
+    // Binding needs the bytes confirmed where they live: an engine with no
+    // check, or a store that no longer has them, has no retained output.
+    let selection = Rerun {
+        parent: "parent".into(),
+        seeds: vec!["consumer".into()],
+        downstream: false,
+        upstream: false,
+    };
+    refused(e.preview_rerun(&plan, &selection));
+    e.verify_artifacts_with(check.clone());
+    present.store(false, Ordering::SeqCst);
+    refused(e.preview_rerun(&plan, &selection));
+    present.store(true, Ordering::SeqCst);
+    let (linked, decision) = e.rerun(&plan, &request("linked"), &selection).unwrap();
+    let bound = decision.task("producer").unwrap();
+    assert_eq!(
+        (bound.action, bound.commit.as_deref()),
+        (Action::Bind, Some("p"))
+    );
+
+    // Guard 8 reads the bound acceptance's output row.
+    let consumer = id(&linked, "consumer");
+    assert_eq!(
+        verdict(&mut e, &consumer, &plain),
+        Verdict::Refuse(Refusal::InputUnreachable)
+    );
+    assert_eq!(verdict(&mut e, &consumer, &near), Verdict::Admit);
+    let admitted = admit(&mut e, &near, &consumer);
+    assert_eq!(admitted.inputs[0].evidence.as_ref().unwrap().commit, "p");
+    // The bytes are gone when the linked consumer fetches them: the record
+    // is against the parent's output and blocks the linked consumer.
+    present.store(false, Ordering::SeqCst);
+    e.return_unavailable(
+        &admitted.fence,
+        &[InputReport {
+            predecessor: "producer".into(),
+            fault: InputFault::Missing,
+        }],
+    )
+    .unwrap();
+    let records = e.unavailable_inputs(None, 10).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        (
+            records[0].commit.as_str(),
+            records[0].run.as_str(),
+            records[0].state
+        ),
+        ("p", "linked", InputFaultState::Open)
+    );
+    assert_eq!(
+        verdict(&mut e, &consumer, &near),
+        Verdict::Wait(Wait::InputUnavailable {
+            predecessor: "producer".into(),
+            slot: "return".into(),
+            commit: "p".into(),
+            fault: InputFault::Missing,
+        })
+    );
+    refused(e.preview_rerun(&plan, &selection));
+
+    // Restore validates the same way: the parent's own success and the
+    // linked run's binding both depend on the stored object.
+    e.deactivate().unwrap();
+    let mut copy = h.restore_copy();
+    let mut restored = copy.engine();
+    let unverified = restored.validate_restore().unwrap();
+    assert_eq!(unverified.bindings, 1);
+    assert_eq!(unverified.problems.len(), 2, "{:?}", unverified.problems);
+    restored.verify_artifacts_with(check.clone());
+    assert_eq!(restored.validate_restore().unwrap().problems.len(), 2);
+    match restored.activate_restored() {
+        Err(Error::Invalid(found)) => assert_eq!(found[0].code, "RESTORE_REFERENCE"),
+        other => panic!("expected a refused activation, got {other:?}"),
+    }
+    present.store(true, Ordering::SeqCst);
+    assert!(restored.validate_restore().unwrap().problems.is_empty());
+    assert!(restored.activate_restored().unwrap().active);
+    // The open record carried over; clearing it dispatches the consumer.
+    let worker = restored
+        .register_worker_with("after", "host", &capability(&[STORE]))
+        .unwrap();
+    assert!(matches!(
+        verdict(&mut restored, &consumer, &worker),
+        Verdict::Wait(Wait::InputUnavailable { .. })
+    ));
+    assert!(restored.restore_input("p", "return").unwrap());
+    let admitted = admit(&mut restored, &worker, &consumer);
+    assert_eq!(admitted.inputs[0].evidence.as_ref().unwrap().commit, "p");
 }

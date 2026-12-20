@@ -44,6 +44,10 @@ path, endpoint, credential or version.
 `Stores` is the set one process can read; it publishes to the first.
 `Stores::configured(artifact_root, object_store)` accepts a directory, an S3
 configuration file, or both.
+`Stores::check()` is the engine's `ArtifactCheck`: linked-run binding and
+restore validation accept an external output only when its store reads the
+whole object back with the recorded size and digest. A store this process
+did not register, or cannot reach, confirms nothing.
 
 ## Publication order
 

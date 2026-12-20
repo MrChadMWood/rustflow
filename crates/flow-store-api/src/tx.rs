@@ -104,6 +104,8 @@ pub struct ClaimSelector {
 pub struct Predecessor {
     pub edge: EdgeRow,
     pub state: InvocationState,
+    /// The predecessor's accepted outcome: its own, or, for an invocation
+    /// of a linked run bound by a `binding` row, the bound one.
     pub acceptance: Option<AcceptanceRow>,
 }
 
@@ -444,6 +446,10 @@ pub enum Mutation {
         epoch: i64,
     },
     InsertResolution(ResolutionRow),
+    /// The link of a linked run; written with its first submission page.
+    InsertRunLink(RunLinkRow),
+    /// One bound invocation of a linked run.
+    InsertBinding(BindingRow),
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -592,6 +598,14 @@ pub trait Tx {
     /// run does not exist. Takes no lock: a summary for following and
     /// listing, never an input to a decision.
     fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>>;
+
+    /// The link of a linked run, or `None` for a run submitted without one.
+    /// Takes no lock: the row is immutable once written.
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>>;
+
+    /// The binding of one invocation of a linked run, if it is bound.
+    /// Takes no lock: the row is immutable once written.
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

@@ -297,6 +297,19 @@ impl Stores {
         Some(document.to_string())
     }
 
+    /// The engine's verification of external values (linked-run binding and
+    /// restore validation): the whole object is read back from the store it
+    /// names. An unregistered or unreachable store verifies nothing, so the
+    /// value counts as not intact.
+    pub fn check(&self) -> flow_engine::ArtifactCheck {
+        let stores = self.clone();
+        Arc::new(move |artifact: &ArtifactRef| {
+            stores
+                .by_identity(&artifact.store)
+                .is_some_and(|store| store.verify(artifact).is_ok())
+        })
+    }
+
     /// The value an accepted output row names: its inline bytes, or the
     /// verified bytes of its artifact.
     pub fn value(&self, row: &OutputRow) -> Result<Vec<u8>> {
@@ -378,6 +391,24 @@ mod tests {
             place(Some(&store), 4, "return", &codec, b"other".to_vec()),
             Err(ArtifactError::Unreachable(_))
         ));
+    }
+
+    #[test]
+    fn the_engine_check_confirms_only_bytes_a_registered_store_reads_back() {
+        let store = MemoryArtifacts::new("store-a");
+        let check = Stores::one(Arc::new(store.clone())).check();
+        let artifact = store.put_bytes(b"value").unwrap();
+        assert!(check(&artifact));
+        let mut elsewhere = artifact.clone();
+        elsewhere.store = "store-b".into();
+        assert!(!check(&elsewhere), "an unregistered store confirms nothing");
+        store.set_unreachable(true);
+        assert!(!check(&artifact), "an outage confirms nothing");
+        store.set_unreachable(false);
+        assert!(store.corrupt(&artifact.digest));
+        assert!(!check(&artifact));
+        assert!(store.remove(&artifact.digest));
+        assert!(!check(&artifact));
     }
 
     #[cfg(target_os = "linux")]

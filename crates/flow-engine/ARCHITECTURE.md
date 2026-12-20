@@ -48,7 +48,9 @@ with `Rejection::Inactive`.
 | `propagate(steps)`, `reconcile(after)` | | Bounded control work. |
 | `lookup`, `outputs`, `expired`, `explain`, `events`, `now_ms` | | Read-only. |
 | `plan_document(revision)`, `run_summary(run)` | stored plan bytes; run row and invocations per state | Read-only, no locks. What a worker needs to load a revision's code and to know a run is settled. |
-| `deactivate`, `activate` | | Activation assigns a fresh incarnation. Restore validation is a later stage. |
+| `rerun(plan, request, rerun)`, `preview_rerun(plan, rerun)`, `run_link(run)`, `binding(run, task)` | `(Submitted, RerunDecision)`; the decision without writing; the stored link and decision; one bound invocation | A linked run: see "Linked runs". |
+| `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
+| `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
 `Error::CommitUnknown` means the backend could not tell whether the commit took effect.
 For a completion, call `lookup(commit)`; for the idempotent commands, call them again.
@@ -184,6 +186,62 @@ and so does each resolution that returns a held invocation to `ready`. A later h
 same invocation therefore has its own key and its own events; the epoch is not a count of
 dispatches.
 
+## Linked runs
+
+`rerun` is `submit` with a parent run (same deployment) and a selection: seed tasks, a
+downstream closure flag and an upstream closure flag (`link::Rerun`). The first submission
+page loads the parent (run, stored plan, every invocation with its accepted success and
+that success's outputs) and decides per task of the new plan (`link::decide`, pure):
+
+- **run**: seeds; with `downstream`, every dependant of a seed; every task whose
+  `(definition, inputs, output_contract)` or edge list differs from the parent's, or that
+  the parent lacks, and every dependant of such a task, selected or not; with `upstream`,
+  each unselected predecessor of a re-executed task that cannot be bound, transitively.
+- **bind**: an unchanged task with no re-executed ancestor whose parent outcome is an
+  accepted success with every declared output present, of the declared contract and intact
+  (size and content digest equal the recorded ones; an external value is read back in its
+  artifact store through the `ArtifactCheck` given to `Engine::verify_artifacts_with`, and
+  is not intact when the engine has none or the store cannot confirm it). The invocation is written
+  `succeeded` with a `binding` row naming that acceptance's commit; for a parent that bound
+  the task itself, the original commit and run. Claim contexts read a bound predecessor's
+  acceptance as the invocation's own, so dependants receive the exact retained receipt as
+  input evidence and read its outputs by commit. Nothing is copied.
+- **skip**: everything else (`skipped`, failure `not_selected`).
+
+Refusals, all before anything is written: `RERUN_UNKNOWN_PARENT`, `RERUN_PARENT_UNSEALED`,
+`RERUN_EMPTY_SELECTION`, `RERUN_UNKNOWN_TASK`; `RERUN_UNCERTAIN` for a re-executed task
+whose parent invocation is not terminal (live, waiting or held work); `RERUN_ONCE_ONLY` for
+a re-executed once-only task that the parent admitted; `RERUN_MISSING_PREREQUISITE` for a
+re-executed task with an unselected predecessor that cannot be bound, unless `upstream`
+approves the expansion. The decision is stored with the run (`run_link`, immutable): every
+continuation page, a continuation after a crash and a replay use it, so a parent that
+changes meanwhile does not change a submission in progress. The run key and the canonical
+request are the idempotency key; a different request or plan under the key is `Conflict`.
+The parent's rows are never written.
+
+## Restore
+
+A restore is a copy of an inactive deployment (`SqliteStore::restore_copy` is `VACUUM
+INTO` a new file; `PostgresStore::restore_copy` copies every table into a new schema in one
+snapshot; a database dump restored elsewhere is the same thing). The copy keeps the
+inactive incarnation, so every write is `Inactive` until activation.
+`validate_restore` reads every run and checks references: each succeeded invocation has its
+accepted success (its own attempt's, or the bound one, whose `binding` row must agree with
+the link decision) with complete outputs that are intact by the same check as binding
+(inline rows by their bytes, external ones in their store); each running invocation has its running
+attempt; each linked run's parent exists. It reports unsettled invocations with an
+absolute deadline as cutoffs. `activate_restored` repeats the scan in its write
+transaction and refuses on any problem (`RESTORE_REFERENCE`) or cutoff
+(`RESTORE_ABSOLUTE_CUTOFF`: a restore never renews a deadline on another clock), then
+records a fresh incarnation and settles every attempt that was running in the copy with
+`decide::decide_restore_recover`, the ordinary recovery rule with the lease treated as
+over (its fence belongs to an earlier incarnation and can never be presented again):
+`RetrySafe` work returns to `ready`, everything else is `held` with a hold row. Holds, once
+admissions, reservations, retry budgets and deadlines carry over unchanged. Both commands
+need the handle's pinned incarnation (`Stale` otherwise) and an inactive deployment
+(`RESTORE_ACTIVE`). On `CommitUnknown`, reopen: an active, different incarnation means the
+activation committed.
+
 ## Rules worth knowing before changing anything
 
 - **Completion needs a live lease.** An expired lease is stale even before recovery ran,
@@ -215,7 +273,9 @@ dispatches.
 
 ## Tests
 
-- `tests/memory_conformance.rs`: the conformance cases on the memory store.
+- `tests/memory_conformance.rs`: the conformance cases on the memory store. The linked-run
+  and restore cases (`conformance/linked.rs`) need `Backend::restore_copy` and
+  `Backend::lose_outputs`.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a
   controller on a two-task run, with the protocol invariants checked after each step.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
