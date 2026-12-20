@@ -231,6 +231,9 @@ pub struct OutputMeta {
     pub commit: String,
     pub slot: String,
     pub codec_contract: String,
+    pub representation: Representation,
+    /// The artifact store of an external value.
+    pub store: Option<String>,
     pub size: i64,
     pub digest: String,
 }
@@ -390,7 +393,8 @@ pub fn snapshot(
         sql: render(
             &dialect,
             &format!(
-                "SELECT o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"size\", o.\"digest\"
+                "SELECT o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"representation\",
+                        o.\"store\", o.\"size\", o.\"digest\"
                  FROM @output o JOIN @acceptance a ON a.\"commit_id\" = o.\"commit_id\"
                  {} ORDER BY o.\"commit_id\", o.\"slot\" LIMIT ?1",
                 if run.is_some() {
@@ -400,7 +404,15 @@ pub fn snapshot(
                 }
             ),
         ),
-        columns: vec![Type::Text, Type::Text, Type::Text, Type::Int, Type::Text],
+        columns: vec![
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Int,
+            Type::Text,
+        ],
     };
     let rows = session.query(&output_statement, &params)?;
     if rows.len() > max_rows {
@@ -414,6 +426,8 @@ pub fn snapshot(
                 commit: c.text()?,
                 slot: c.text()?,
                 codec_contract: c.text()?,
+                representation: c.word(Representation::parse)?,
+                store: c.opt_text()?,
                 size: c.int()?,
                 digest: c.text()?,
             })

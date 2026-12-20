@@ -176,6 +176,18 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_outputs(commit)
     }
 
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        self.inner.load_inputs(commits)
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        self.inner.load_unavailable(after, limit)
+    }
+
     fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
         self.inner.load_expiring(limit)
     }

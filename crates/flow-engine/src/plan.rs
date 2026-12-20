@@ -232,8 +232,11 @@ pub struct Limits {
     pub max_plan_tasks: usize,
     pub max_edges_per_task: usize,
     pub max_output_slots: usize,
-    /// Largest inline output value.
+    /// Largest output value stored inline in its `output` row. A larger
+    /// value is external: its bytes are in an artifact store.
     pub inline_bytes: usize,
+    /// Largest external output value.
+    pub object_bytes: usize,
     pub report_bytes: usize,
     /// Largest `PlanSpec::code`.
     pub code_bytes: usize,
@@ -256,6 +259,7 @@ impl Default for Limits {
             max_edges_per_task: 10_000,
             max_output_slots: 64,
             inline_bytes: 16 * 1024,
+            object_bytes: 64 * 1024 * 1024,
             report_bytes: 4096,
             code_bytes: 8 * 1024 * 1024,
             submit_page: 256,

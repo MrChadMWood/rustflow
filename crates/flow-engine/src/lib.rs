@@ -15,8 +15,11 @@ pub mod protect;
 pub mod retry;
 pub mod trigger;
 
-pub use decide::{Admission, Input, Refusal, Settlement, Verdict, Wait};
-pub use envelope::{BodyStarted, Envelope, Output, Status};
+pub use decide::{
+    Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
+    Settlement, Verdict, Wait, reachable_stores,
+};
+pub use envelope::{BodyStarted, Envelope, Output, Status, Value};
 pub use plan::{
     Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
 };
@@ -443,10 +446,13 @@ impl<S: Store> Engine<S> {
                 break;
             };
             Self::active(&self.deployment, &ctx.deployment)?;
+            Self::load_inputs(&mut tx, &mut ctx)?;
             Self::load_scopes(&mut tx, &mut ctx)?;
             match decide::decide_claim(&ctx, lease_ms)? {
                 // Nothing written: a draining worker simply finds no work.
                 ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
+                // Only this worker is refused this candidate; the next may be its.
+                ClaimDecision::Refuse(Refusal::InputUnreachable) => {}
                 ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
                 ClaimDecision::Admit(admission, mutations) => {
                     tx.apply(mutations)?;
@@ -474,6 +480,22 @@ impl<S: Store> Engine<S> {
             committed(tx)?;
         }
         Ok(None)
+    }
+
+    /// Fill what guard 8 reads: the output rows, without values, and the
+    /// unavailability records of every succeeded data predecessor.
+    fn load_inputs(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext) -> Result<()> {
+        let commits: Vec<String> = ctx
+            .predecessors
+            .iter()
+            .filter(|predecessor| predecessor.edge.kind == EdgeKind::Data)
+            .filter_map(|predecessor| predecessor.acceptance.as_ref())
+            .map(|accepted| accepted.commit.clone())
+            .collect();
+        if !commits.is_empty() {
+            ctx.inputs = tx.load_inputs(&commits)?;
+        }
+        Ok(())
     }
 
     /// Fill what guards 10 and 12 read. Never waits for another
@@ -531,7 +553,91 @@ impl<S: Store> Engine<S> {
             .transpose()?)
     }
 
-    /// Inline output values of an accepted success, ordered by slot.
+    /// Hand back an admitted attempt whose body did not start because the
+    /// bytes of committed inputs were missing or corrupt in their artifact
+    /// store. Each named input gets an open unavailability record, the
+    /// attempt ends without an outcome, and the invocation is `ready` again
+    /// but is not dispatched to any worker until [`Engine::restore_input`]
+    /// clears the record. No retry budget is used. Repeating the call with
+    /// the same fence is a no-op, so an unknown commit is resolved by
+    /// calling it again.
+    pub fn return_unavailable(&mut self, fence: &Fence, reports: &[InputReport]) -> Result<()> {
+        require(
+            envelope::valid_fence(fence)
+                && reports.iter().all(|report| valid_key(&report.predecessor)),
+        )?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let claim = tx.load_claim_context(&ClaimSelector {
+            worker_incarnation: fence.worker_incarnation.clone(),
+            queues: Vec::new(),
+            only: Some(fence.invocation.clone()),
+            after: None,
+        })?;
+        let Some(mut claim) = claim else {
+            return Err(Rejection::Stale.into());
+        };
+        Self::active(&self.deployment, &claim.deployment)?;
+        Self::load_inputs(&mut tx, &mut claim)?;
+        let ctx = tx.load_completion_context(fence, None, 0)?;
+        match decide::decide_return(&claim, &ctx, &self.deployment, fence, reports)? {
+            decide::ReturnDecision::Replay => Ok(()),
+            decide::ReturnDecision::Record(mutations) => {
+                tx.apply(mutations)?;
+                committed(tx)
+            }
+        }
+    }
+
+    /// Record that the bytes of an output were verified present again, so
+    /// its consumers may be dispatched. The caller verifies first (read the
+    /// bytes back from the artifact store against the row's size and
+    /// digest); this command only records it. Returns whether an open
+    /// record was cleared.
+    pub fn restore_input(&mut self, commit: &str, slot: &str) -> Result<bool> {
+        require(valid_key(commit) && valid_key(slot))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let inputs = tx.load_inputs(&[commit.to_owned()])?;
+        let Some(open) = inputs.open(commit, slot) else {
+            return Ok(false);
+        };
+        tx.apply(vec![Mutation::PutInputUnavailable(InputUnavailableRow {
+            state: InputFaultState::Cleared,
+            cleared_at_ms: Some(now_ms),
+            ..open.clone()
+        })])?;
+        committed(tx)?;
+        Ok(true)
+    }
+
+    /// Up to `limit` open unavailability records after `after`, in
+    /// `(commit, slot)` order.
+    pub fn unavailable_inputs(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> Result<Vec<InputUnavailableRow>> {
+        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_unavailable(after, limit)?)
+    }
+
+    /// The output rows of a commit without their values: what a passive
+    /// command reads. Never touches an artifact store.
+    pub fn output_heads(&mut self, commit: &str) -> Result<Vec<OutputHead>> {
+        require(valid_key(commit))?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_inputs(&[commit.to_owned()])?
+            .outputs)
+    }
+
+    /// Output rows of an accepted success, ordered by slot. An inline row
+    /// carries its value; an external row carries its artifact reference.
     pub fn outputs(&mut self, commit: &str) -> Result<Vec<OutputRow>> {
         require(valid_key(commit))?;
         Ok(self.store.begin(Intent::Read)?.load_outputs(commit)?)
@@ -781,6 +887,7 @@ impl<S: Store> Engine<S> {
             after: None,
         })?;
         if let Some(ctx) = &mut ctx {
+            Self::load_inputs(&mut tx, ctx)?;
             Self::load_scopes(&mut tx, ctx)?;
         }
         Ok(ctx.map(|ctx| Explanation {

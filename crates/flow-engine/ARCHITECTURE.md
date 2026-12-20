@@ -38,6 +38,9 @@ with `Rejection::Inactive`.
 | `claim(worker, selector, lease)` | `Option<Admission>` | Walks candidates in `(not_before_ms, run, task)` order, at most `Limits::claim_scan`, and stops at the first one not yet due. |
 | `renew(fence, lease)` | new lease end | Never beyond the absolute deadline. |
 | `complete(envelope)` | `Receipt` | Fence check, contract check, attempt outcome, acceptance, outputs, event, dependants: one transaction. |
+| `return_unavailable(fence, reports)` | | A worker hands back an admitted attempt whose body did not start because committed input bytes were missing or corrupt. See "Outputs and input availability". Idempotent per fence. |
+| `restore_input(commit, slot)` | whether an open record was cleared | Records that the caller verified the bytes present again. |
+| `unavailable_inputs(after, limit)`, `output_heads(commit)` | open unavailability records in key order; output rows without values | Read-only. |
 | `recover_expired(id)` | `Recovery` | `RetrySafe` returns to `ready` and releases its scopes; otherwise `held`, with a `hold` row and its reservations kept as `held`. |
 | `holds(after, limit)`, `hold(id, epoch)` | open holds in key order; one hold with its reservations, resolutions and the protection rows overlapping its scopes | Read-only. |
 | `resolve(request)` | `Resolved { record, replayed }` | Records one operator action on one hold. See "Holds and resolution". |
@@ -55,8 +58,8 @@ For a completion, call `lookup(commit)`; for the idempotent commands, call them 
 `decide::GUARDS` is the fixed order; `claim` acts on the first answer that is not `Admit`
 and `explain` reports every answer from the same functions. Present now: 1 deployment and
 worker, 2 run and invocation state, 3 deadline, 4 dependencies, 7 budgets (the run's
-`max_running`), 10 write scopes, 12 once admission. Guards 5, 6, 8, 9 and 11 arrive with
-their facets and slot into the same table. A guard is `fn(&ClaimContext) -> Verdict`; what
+`max_running`), 8 input availability, 10 write scopes, 12 once admission. Guards 5, 6, 9
+and 11 arrive with their facets and slot into the same table. A guard is `fn(&ClaimContext) -> Verdict`; what
 it needs must be in the context.
 
 Guards 10 and 12 read `ClaimContext.scopes`. The backend returns it empty; for an
@@ -64,8 +67,42 @@ invocation that declares scopes the engine fills it with `Tx::load_scopes`, whic
 takes the scope locks. A claim never waits for a scope lock: a scope another transaction
 holds is `Wait::ScopeBusy` and the candidate is passed over.
 
+Guard 8 reads `ClaimContext.inputs`, filled the same way with `Tx::load_inputs` for the
+commits of succeeded data predecessors: output rows without their values and the
+unavailability records of those outputs.
+
 A `Wait` writes nothing. A `Settle` (deadline passed, trigger rule can no longer be met)
-commits a terminal state without running user code. A `Refuse` is `Rejection::Stale`.
+commits a terminal state without running user code. A `Refuse` is `Rejection::Stale`,
+except `Refusal::InputUnreachable`, which only passes the candidate over for this worker.
+
+## Outputs and input availability
+
+A task declares any number of output slots. An envelope carries one `Output` per produced
+slot, each `Value::Inline(bytes)` or `Value::External(ArtifactRef)`. The worker encodes a
+value once and decides the placement (`flow_artifacts::place`): at most
+`Limits::inline_bytes` stays in the `output` row; a larger value, up to
+`Limits::object_bytes`, is made durable in an artifact store first and the row carries
+only `store`, `size` and `digest`. The engine never touches an artifact store. All
+outputs of a success commit with its acceptance or not at all, and the outcome digest
+covers each slot's contract, size, digest and placement, so a replay is decided from
+retained metadata.
+
+Guard 8 looks at the accepted output each data edge binds:
+
+- an open `input_unavailable` record for that output is `Wait::InputUnavailable` for every
+  worker;
+- an external value in a store the asking worker did not register (capability key
+  `artifact_stores`) is `Refusal::InputUnreachable` for that worker only; the invocation
+  stays `ready` for a worker that can read it.
+
+A worker that was admitted and then finds the bytes missing or corrupt calls
+`return_unavailable`. In one transaction the engine opens (or reopens) the record keyed by
+`(commit, slot)`, ends the attempt as `failed` with class `input_unavailable` and no
+commit, returns the invocation to `ready`, writes one `input_unavailable` event and
+settles the attempt's scopes as a failure whose body provably did not start. No outcome is
+accepted, no retry budget is used, and the producer's acceptance and rows are untouched.
+The invocation is then dispatched to no one until `restore_input` records a verification.
+A store that merely does not answer is not a fault and is never recorded.
 
 ## States
 
@@ -158,6 +195,9 @@ dispatches.
   terminal state reached outside a completion, it writes one `propagation` row. A
   settlement produced while evaluating dependants also writes one, so cascades are
   drained by `propagate`, never inside the completion.
+- **A returned attempt is not a failure of the task.** `return_unavailable` leaves
+  `retries_used` alone and schedules nothing; guard 8 is what keeps the invocation from
+  being dispatched again. Cancelling it afterwards follows the dispatched rule above.
 - **Attempt ids are derived** from the deployment incarnation, invocation and epoch. The
   engine uses no randomness; `Tx::fresh_id` supplies worker, run and incarnation ids.
 

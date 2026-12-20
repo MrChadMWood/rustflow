@@ -99,6 +99,39 @@ vocabulary! {
         Cancelled => "cancelled",
         Held => "held",
         Recovered => "recovered",
+        // A dispatch was returned before its body started because the
+        // bytes of a committed input were not available to its worker.
+        InputUnavailable => "input_unavailable",
+    }
+}
+
+vocabulary! {
+    /// Where the bytes of an output value are. A representation, not a route:
+    /// both are the same accepted value to every command.
+    Representation {
+        // In the `output` row itself.
+        Inline => "inline",
+        // In an artifact store, addressed by the row's content digest.
+        External => "external",
+    }
+}
+
+vocabulary! {
+    /// What a worker found when it read the bytes of a committed output.
+    InputFault {
+        // The store answered that it holds no object for the digest.
+        Missing => "missing",
+        // The store returned bytes of another size or digest.
+        Corrupt => "corrupt",
+    }
+}
+
+vocabulary! {
+    InputFaultState {
+        // Consumers of the output are not dispatched.
+        Open => "open",
+        // The bytes were verified present again.
+        Cleared => "cleared",
     }
 }
 
@@ -326,15 +359,95 @@ pub struct AcceptanceRow {
     pub accepted_at_ms: i64,
 }
 
-/// An inline output value of an accepted success.
+/// Bytes in an artifact store: which store, and the content address there.
+/// The store is named by its identity, never by a path or an endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ArtifactRef {
+    /// Identity of the artifact store (`ArtifactStore::identity`).
+    pub store: String,
+    /// `sha256:<hex>` of the bytes; the address in the store.
+    pub digest: String,
+    pub size: i64,
+}
+
+/// One output value of an accepted success.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputRow {
     pub commit: String,
     pub slot: String,
     pub codec_contract: String,
+    pub representation: Representation,
+    /// The artifact store holding an external value; absent when inline.
+    pub store: Option<String>,
+    /// The value itself when inline; empty when external.
     pub bytes: Vec<u8>,
+    /// Size and content digest of the encoded value, whatever its representation.
     pub size: i64,
     pub digest: String,
+}
+
+impl OutputRow {
+    /// The reference of an external value.
+    pub fn artifact(&self) -> Option<ArtifactRef> {
+        self.head().artifact()
+    }
+
+    pub fn head(&self) -> OutputHead {
+        OutputHead {
+            commit: self.commit.clone(),
+            slot: self.slot.clone(),
+            codec_contract: self.codec_contract.clone(),
+            representation: self.representation,
+            store: self.store.clone(),
+            size: self.size,
+            digest: self.digest.clone(),
+        }
+    }
+}
+
+/// An output row without its value: what a decision or a passive reader needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputHead {
+    pub commit: String,
+    pub slot: String,
+    pub codec_contract: String,
+    pub representation: Representation,
+    pub store: Option<String>,
+    pub size: i64,
+    pub digest: String,
+}
+
+impl OutputHead {
+    pub fn artifact(&self) -> Option<ArtifactRef> {
+        match (self.representation, &self.store) {
+            (Representation::External, Some(store)) => Some(ArtifactRef {
+                store: store.clone(),
+                digest: self.digest.clone(),
+                size: self.size,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The recorded condition "the bytes of this committed output were found
+/// unavailable". One row per output; it is opened by a fenced worker that
+/// could not read the bytes and cleared only by a recorded verification.
+/// It never changes the output or its acceptance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputUnavailableRow {
+    pub commit: String,
+    pub slot: String,
+    pub state: InputFaultState,
+    pub fault: InputFault,
+    /// The consumer dispatch that last reported it.
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    pub reported_at_ms: i64,
+    /// Number of reports so far.
+    pub reports: i64,
+    pub cleared_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -68,6 +68,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
         ),
         ("refusals_are_reported_not_run", refusals),
         (
+            "large_values_go_through_the_artifact_store_and_a_lost_one_is_returned",
+            artifacts,
+        ),
+        (
             "a_drained_worker_finishes_what_it_holds_and_a_replacement_continues",
             drained,
         ),
@@ -926,6 +930,131 @@ fn refusals<D: Deployment>(h: &Harness<D>) {
         execute(&mut engine, &programs, &run.run, &options(1)),
         Err(ExecError::Inactive)
     ));
+}
+
+fn artifacts<D: Deployment>(h: &Harness<D>) {
+    use flow_artifacts::{ArtifactStore, MemoryArtifacts, Stores};
+    let mut engine = h.engine();
+    let mut reader = task("reader");
+    reader.after = vec![data("big", "x", false)];
+    let mut tail = task("tail");
+    tail.after = vec![data("reader", "n", false)];
+    let run = submit(
+        &mut engine,
+        &plan(vec![task("big"), reader, tail]),
+        "artifacts",
+    );
+    let big: Vec<u8> = (0..200_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+    let store = MemoryArtifacts::new("store-a");
+    let ledger = Ledger::default();
+    let (value, starts) = (big.clone(), ledger.clone());
+    let programs = program(move |attempt, _| {
+        starts.note(attempt);
+        match attempt.task() {
+            "big" => Outcome::value(value.clone()),
+            _ => {
+                let read = attempt.inputs[0].value.as_deref().unwrap();
+                Outcome::value(read.len().to_string())
+            }
+        }
+    });
+    let with_store = |extra: ExecOptions| ExecOptions {
+        artifacts: Stores::one(Arc::new(store.clone())),
+        ..extra
+    };
+    // The producer alone: its value is above the inline limit, so it is
+    // written once to the store and the row carries only the reference.
+    let first = execute(
+        &mut engine,
+        &programs,
+        &run.run,
+        &with_store(ExecOptions {
+            max_attempts: Some(1),
+            ..options(1)
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        (first.exit, first.worker.succeeded),
+        (Exit::AttemptLimit, 1)
+    );
+    assert_eq!(store.digests(), [blob_digest(&big)]);
+    assert_eq!(store.puts(), 1);
+
+    // The bytes vanish after the commit. A worker without the store is
+    // dispatched nothing; one with it returns the attempt before any task
+    // code runs, and then nobody is dispatched the consumer.
+    assert!(store.remove(&blob_digest(&big)));
+    let brief = || ExecOptions {
+        deadline: Some(Duration::from_millis(700)),
+        ..options(2)
+    };
+    let blind = execute(&mut engine, &programs, &run.run, &brief()).unwrap();
+    assert_eq!((blind.exit, blind.worker.claimed), (Exit::Deadline, 0));
+    let returned = execute(&mut engine, &programs, &run.run, &with_store(brief())).unwrap();
+    assert_eq!(returned.exit, Exit::Deadline);
+    assert_eq!(
+        (
+            returned.worker.claimed,
+            returned.worker.inputs_unavailable,
+            returned.worker.failed
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(returned.status.state, RunState::Active);
+    assert_eq!(
+        ledger.count("artifacts/reader"),
+        0,
+        "the body never started"
+    );
+    let records = engine.unavailable_inputs(None, 10).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        (
+            records[0].task.as_str(),
+            records[0].fault,
+            records[0].reports
+        ),
+        ("reader", flow_store_api::InputFault::Missing, 1)
+    );
+    let waiting = row(&mut engine, &run, "reader");
+    assert_eq!(
+        (waiting.state, waiting.retries_used),
+        (InvocationState::Ready, 0)
+    );
+
+    // Restored and verified, the run finishes; small values stay inline.
+    let artifact = store.put_bytes(&big).unwrap();
+    store.verify(&artifact).unwrap();
+    assert!(
+        engine
+            .restore_input(&records[0].commit, &records[0].slot)
+            .unwrap()
+    );
+    let done = execute(&mut engine, &programs, &run.run, &with_store(options(2))).unwrap();
+    assert_eq!(done.status.state, RunState::Succeeded);
+    assert_eq!(done.worker.succeeded, 2);
+    assert_eq!(
+        (
+            ledger.count("artifacts/reader"),
+            ledger.count("artifacts/big")
+        ),
+        (1, 1)
+    );
+    assert_eq!(store.digests().len(), 1, "inline values are never written");
+    let tail = row(&mut engine, &run, "tail");
+    assert_eq!(tail.state, InvocationState::Succeeded);
+
+    // A store that fails the write fails the attempt and commits nothing.
+    let run = submit(&mut engine, &plan(vec![task("big")]), "write-fails");
+    store.set_unreachable(true);
+    let failed = execute(&mut engine, &programs, &run.run, &with_store(options(1))).unwrap();
+    store.set_unreachable(false);
+    assert_eq!(failed.status.state, RunState::Failed);
+    assert_eq!(
+        row(&mut engine, &run, "big").failure.as_deref(),
+        Some(class::ARTIFACT_STORE)
+    );
 }
 
 // ---- a worker process killed in the middle of its tasks -------------------

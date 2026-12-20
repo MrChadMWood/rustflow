@@ -198,6 +198,24 @@ pub fn claim_candidate_sql() -> String {
 }
 
 /// Decode a stored vocabulary word; an unknown word is corruption, not a default.
+const UNAVAILABLE: &str =
+    "commit_id, slot, state, fault, run, task, epoch, reported_at_ms, reports, cleared_at_ms";
+
+fn unavailable_row(r: &Row<'_>) -> rusqlite::Result<InputUnavailableRow> {
+    Ok(InputUnavailableRow {
+        commit: r.get(0)?,
+        slot: r.get(1)?,
+        state: word(r, 2, InputFaultState::parse)?,
+        fault: word(r, 3, InputFault::parse)?,
+        run: r.get(4)?,
+        task: r.get(5)?,
+        epoch: r.get(6)?,
+        reported_at_ms: r.get(7)?,
+        reports: r.get(8)?,
+        cleared_at_ms: r.get(9)?,
+    })
+}
+
 fn word<T>(row: &Row<'_>, column: usize, parse: fn(&str) -> Option<T>) -> rusqlite::Result<T> {
     let text: String = row.get(column)?;
     parse(&text).ok_or_else(|| {
@@ -590,6 +608,7 @@ impl Tx for SqliteTx<'_> {
             predecessors,
             invocation: candidate,
             scopes: ScopeContext::default(),
+            inputs: InputContext::default(),
         }))
     }
 
@@ -894,8 +913,8 @@ impl Tx for SqliteTx<'_> {
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
         self.tx
             .prepare(
-                "SELECT commit_id, slot, codec_contract, bytes, size, digest FROM output
-                 WHERE commit_id = ?1 ORDER BY slot",
+                "SELECT commit_id, slot, codec_contract, representation, store, bytes, size, digest
+                 FROM output WHERE commit_id = ?1 ORDER BY slot",
             )
             .and_then(|mut query| {
                 query
@@ -904,11 +923,79 @@ impl Tx for SqliteTx<'_> {
                             commit: r.get(0)?,
                             slot: r.get(1)?,
                             codec_contract: r.get(2)?,
-                            bytes: r.get(3)?,
-                            size: r.get(4)?,
-                            digest: r.get(5)?,
+                            representation: word(r, 3, Representation::parse)?,
+                            store: r.get(4)?,
+                            bytes: r.get(5)?,
+                            size: r.get(6)?,
+                            digest: r.get(7)?,
                         })
                     })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        let mut commits: Vec<&String> = commits.iter().collect();
+        commits.sort();
+        commits.dedup();
+        let mut context = InputContext::default();
+        let mut heads = self
+            .tx
+            .prepare(
+                "SELECT commit_id, slot, codec_contract, representation, store, size, digest
+                 FROM output WHERE commit_id = ?1 ORDER BY slot",
+            )
+            .map_err(db)?;
+        let mut records = self
+            .tx
+            .prepare(&format!(
+                "SELECT {UNAVAILABLE} FROM input_unavailable WHERE commit_id = ?1 ORDER BY slot"
+            ))
+            .map_err(db)?;
+        for commit in commits {
+            let rows = heads
+                .query_map([commit], |r| {
+                    Ok(OutputHead {
+                        commit: r.get(0)?,
+                        slot: r.get(1)?,
+                        codec_contract: r.get(2)?,
+                        representation: word(r, 3, Representation::parse)?,
+                        store: r.get(4)?,
+                        size: r.get(5)?,
+                        digest: r.get(6)?,
+                    })
+                })
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(db)?;
+            context.outputs.extend(rows);
+            let rows = records
+                .query_map([commit], unavailable_row)
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(db)?;
+            context.unavailable.extend(rows);
+        }
+        Ok(context)
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        let (commit, slot) = match after {
+            Some((commit, slot)) => (Some(commit), Some(slot)),
+            None => (None, None),
+        };
+        self.tx
+            .prepare(&format!(
+                "SELECT {UNAVAILABLE} FROM input_unavailable
+                 WHERE state IN ('open') AND (?1 IS NULL OR (commit_id, slot) > (?1, ?2))
+                 ORDER BY commit_id, slot LIMIT ?3"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![commit, slot, limit], unavailable_row)
                     .and_then(Iterator::collect)
             })
             .map_err(db)
@@ -1272,9 +1359,43 @@ impl SqliteTx<'_> {
             ),
             Mutation::InsertOutput(row) => self.one(
                 "output",
-                "INSERT INTO output (commit_id, slot, codec_contract, bytes, size, digest)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![row.commit, row.slot, row.codec_contract, row.bytes, row.size, row.digest],
+                "INSERT INTO output
+                   (commit_id, slot, codec_contract, representation, store, bytes, size, digest)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    row.commit,
+                    row.slot,
+                    row.codec_contract,
+                    row.representation.as_str(),
+                    row.store,
+                    row.bytes,
+                    row.size,
+                    row.digest
+                ],
+            ),
+            Mutation::PutInputUnavailable(row) => self.one(
+                "unavailability record",
+                "INSERT INTO input_unavailable
+                   (commit_id, slot, state, fault, run, task, epoch, reported_at_ms, reports,
+                    cleared_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (commit_id, slot) DO UPDATE SET
+                   state = excluded.state, fault = excluded.fault, run = excluded.run,
+                   task = excluded.task, epoch = excluded.epoch,
+                   reported_at_ms = excluded.reported_at_ms, reports = excluded.reports,
+                   cleared_at_ms = excluded.cleared_at_ms",
+                params![
+                    row.commit,
+                    row.slot,
+                    row.state.as_str(),
+                    row.fault.as_str(),
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.reported_at_ms,
+                    row.reports,
+                    row.cleared_at_ms
+                ],
             ),
             Mutation::InsertEvent(row) => self.one(
                 "event",

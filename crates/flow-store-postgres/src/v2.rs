@@ -214,8 +214,29 @@ queries! {
     WAITING_SCAN_AFTER = "SELECT i.run, i.task FROM @invocation i JOIN @run r ON r.run = i.run
         WHERE i.state = 'waiting' AND r.sealed AND (i.run, i.task) > ($2, $3)
         ORDER BY i.run, i.task LIMIT $1";
-    OUTPUTS = "SELECT commit_id, slot, codec_contract, bytes, size, digest FROM @output
-        WHERE commit_id = $1 ORDER BY slot";
+    OUTPUTS = "SELECT commit_id, slot, codec_contract, representation, store, bytes, size,
+        digest FROM @output WHERE commit_id = $1 ORDER BY slot";
+    // Guard 8, one exchange each: the output rows without their values and
+    // the unavailability records of a set of commits.
+    OUTPUT_HEADS = "SELECT commit_id, slot, codec_contract, representation, store, size, digest
+        FROM @output WHERE commit_id = ANY($1) ORDER BY commit_id, slot";
+    UNAVAILABLE_OF = "SELECT commit_id, slot, state, fault, run, task, epoch, reported_at_ms,
+        reports, cleared_at_ms FROM @input_unavailable WHERE commit_id = ANY($1)
+        ORDER BY commit_id, slot";
+    UNAVAILABLE_OPEN = "SELECT commit_id, slot, state, fault, run, task, epoch, reported_at_ms,
+        reports, cleared_at_ms FROM @input_unavailable WHERE state = 'open'
+        ORDER BY commit_id, slot LIMIT $1";
+    UNAVAILABLE_OPEN_AFTER = "SELECT commit_id, slot, state, fault, run, task, epoch,
+        reported_at_ms, reports, cleared_at_ms FROM @input_unavailable
+        WHERE state = 'open' AND (commit_id, slot) > ($2, $3)
+        ORDER BY commit_id, slot LIMIT $1";
+    PUT_UNAVAILABLE = "INSERT INTO @input_unavailable (commit_id, slot, state, fault, run, task,
+        epoch, reported_at_ms, reports, cleared_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        ON CONFLICT (commit_id, slot) DO UPDATE SET state = excluded.state,
+        fault = excluded.fault, run = excluded.run, task = excluded.task,
+        epoch = excluded.epoch, reported_at_ms = excluded.reported_at_ms,
+        reports = excluded.reports, cleared_at_ms = excluded.cleared_at_ms";
     EXPIRING = "SELECT a.run, i.revision, a.task, a.lease_until_ms
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.state = 'running' ORDER BY a.lease_until_ms, a.run, a.task LIMIT $1";
@@ -280,8 +301,8 @@ queries! {
         WHERE id = $1 AND state = $2";
     INSERT_ACCEPTANCE = "INSERT INTO @acceptance (commit_id, run, task, epoch, attempt,
         status, outcome, accepted_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
-    INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, bytes, size, digest)
-        VALUES ($1, $2, $3, $4, $5, $6)";
+    INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, representation,
+        store, bytes, size, digest) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
     INSERT_EVENT = "INSERT INTO @event_outbox (run, task, epoch, kind, commit_id, at_ms,
         exported) VALUES ($1, $2, $3, $4, $5, $6, false)";
     PUT_PROPAGATION = "INSERT INTO @propagation (run, task, after_task) VALUES ($1, $2, $3)
@@ -662,6 +683,21 @@ impl Drop for PostgresTx<'_> {
             *self.exchanges += 1;
         }
     }
+}
+
+fn unavailable_row(r: &Row) -> StoreResult<InputUnavailableRow> {
+    Ok(InputUnavailableRow {
+        commit: get(r, 0)?,
+        slot: get(r, 1)?,
+        state: word(r, 2, InputFaultState::parse)?,
+        fault: word(r, 3, InputFault::parse)?,
+        run: get(r, 4)?,
+        task: get(r, 5)?,
+        epoch: get(r, 6)?,
+        reported_at_ms: get(r, 7)?,
+        reports: get(r, 8)?,
+        cleared_at_ms: get(r, 9)?,
+    })
 }
 
 fn word<T>(row: &Row, column: usize, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
@@ -1071,6 +1107,7 @@ impl Tx for PostgresTx<'_> {
             predecessors,
             run_running,
             scopes: ScopeContext::default(),
+            inputs: InputContext::default(),
         }))
     }
 
@@ -1399,12 +1436,56 @@ impl Tx for PostgresTx<'_> {
                     commit: get(r, 0)?,
                     slot: get(r, 1)?,
                     codec_contract: get(r, 2)?,
-                    bytes: get(r, 3)?,
-                    size: get(r, 4)?,
-                    digest: get(r, 5)?,
+                    representation: word(r, 3, Representation::parse)?,
+                    store: get(r, 4)?,
+                    bytes: get(r, 5)?,
+                    size: get(r, 6)?,
+                    digest: get(r, 7)?,
                 })
             })
             .collect()
+    }
+
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        let outputs = self
+            .query(Q::OUTPUT_HEADS, &[&commits])?
+            .iter()
+            .map(|r| {
+                Ok(OutputHead {
+                    commit: get(r, 0)?,
+                    slot: get(r, 1)?,
+                    codec_contract: get(r, 2)?,
+                    representation: word(r, 3, Representation::parse)?,
+                    store: get(r, 4)?,
+                    size: get(r, 5)?,
+                    digest: get(r, 6)?,
+                })
+            })
+            .collect::<StoreResult<_>>()?;
+        let unavailable = self
+            .query(Q::UNAVAILABLE_OF, &[&commits])?
+            .iter()
+            .map(unavailable_row)
+            .collect::<StoreResult<_>>()?;
+        Ok(InputContext {
+            outputs,
+            unavailable,
+        })
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        let limit = i64::from(limit);
+        let rows = match after {
+            None => self.query(Q::UNAVAILABLE_OPEN, &[&limit])?,
+            Some((commit, slot)) => {
+                self.query(Q::UNAVAILABLE_OPEN_AFTER, &[&limit, commit, slot])?
+            }
+        };
+        rows.iter().map(unavailable_row).collect()
     }
 
     fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
@@ -1786,9 +1867,27 @@ impl PostgresTx<'_> {
                     &row.commit,
                     &row.slot,
                     &row.codec_contract,
+                    &row.representation.as_str(),
+                    &row.store,
                     &row.bytes,
                     &row.size,
                     &row.digest,
+                ],
+            ),
+            Mutation::PutInputUnavailable(row) => self.one(
+                "unavailability record",
+                Q::PUT_UNAVAILABLE,
+                &[
+                    &row.commit,
+                    &row.slot,
+                    &row.state.as_str(),
+                    &row.fault.as_str(),
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.reported_at_ms,
+                    &row.reports,
+                    &row.cleared_at_ms,
                 ],
             ),
             Mutation::InsertEvent(row) => self.one(

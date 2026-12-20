@@ -115,11 +115,7 @@ fn run_tasks(engine: &mut Engine<SqliteStore>, run: &str, tasks: &[&str]) {
                 fence: admission.fence.clone(),
                 commit: format!("{run}-{name}"),
                 status: Status::Succeeded,
-                outputs: vec![Output {
-                    slot: "return".into(),
-                    codec_contract: blob_digest(b"codec"),
-                    bytes: b"1".to_vec(),
-                }],
+                outputs: vec![Output::inline("return", &blob_digest(b"codec"), *b"1")],
                 report: Vec::new(),
             })
             .unwrap();

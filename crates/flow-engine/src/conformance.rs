@@ -11,6 +11,7 @@
 //! (`flow-store/src/native_task/tests*`, `preview_retry/tests.rs`). Real
 //! races between connections are backend-specific and live with each backend.
 
+mod artifacts;
 pub mod faults;
 mod protected;
 
@@ -70,6 +71,7 @@ pub type Case<B> = (&'static str, fn(&mut Harness<B>));
 pub fn cases<B: Backend>() -> Vec<Case<B>> {
     let mut cases = core_cases::<B>();
     cases.extend(protected::cases::<B>());
+    cases.extend(artifacts::cases::<B>());
     cases
 }
 
@@ -214,11 +216,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         fence: admission.fence.clone(),
         commit: commit.into(),
         status: Status::Succeeded,
-        outputs: vec![Output {
-            slot: "return".into(),
-            codec_contract: codec(),
-            bytes: b"null".to_vec(),
-        }],
+        outputs: vec![Output::inline("return", &codec(), *b"null")],
         report: Vec::new(),
     }
 }
@@ -504,7 +502,7 @@ fn atomic_replay<B: Backend>(h: &mut Harness<B>) {
     );
     // Same commit id, different content: a conflict, never a second outcome.
     let mut changed = envelope.clone();
-    changed.outputs[0].bytes = b"false".to_vec();
+    changed.outputs[0].value = Value::Inline(b"false".to_vec());
     rejected(reader.complete(&changed), Rejection::Conflict);
     let mut failed = fail(&admitted, "commit-a", "error");
     rejected(reader.complete(&failed), Rejection::Conflict);
@@ -1593,11 +1591,7 @@ fn output_contract<B: Backend>(h: &mut Harness<B>) {
     let worker = e.register_worker("worker", "host").unwrap();
     let admitted = admit(&mut e, &worker, &id(&run, "a"));
     let good = succeed(&admitted, "a");
-    let output = |slot: &str, bytes: &[u8]| Output {
-        slot: slot.into(),
-        codec_contract: codec(),
-        bytes: bytes.to_vec(),
-    };
+    let output = |slot: &str, bytes: &[u8]| Output::inline(slot, &codec(), bytes);
 
     let mut missing = good.clone();
     missing.outputs = vec![output("extra", b"1")];
@@ -1612,7 +1606,7 @@ fn output_contract<B: Backend>(h: &mut Harness<B>) {
         rejected(e.complete(refused), Rejection::Conflict);
     }
     let mut oversize = good.clone();
-    oversize.outputs[0].bytes = vec![0; e.limits().inline_bytes + 1];
+    oversize.outputs[0].value = Value::Inline(vec![0; e.limits().inline_bytes + 1]);
     let mut duplicate = good.clone();
     duplicate.outputs.push(output("return", b"null"));
     let mut long_report = good.clone();

@@ -122,6 +122,35 @@ pub struct ClaimContext {
     /// What guards 10 and 12 read. A backend returns it empty; the engine
     /// fills it from [`Tx::load_scopes`] for an invocation that declares scopes.
     pub scopes: ScopeContext,
+    /// What guard 8 reads. A backend returns it empty; the engine fills it
+    /// from [`Tx::load_inputs`] for an invocation with data edges.
+    pub inputs: InputContext,
+}
+
+/// The output rows, without their values, and the unavailability records of
+/// a set of accepted commits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputContext {
+    /// Every output of the commits, ordered by `(commit, slot)`.
+    pub outputs: Vec<OutputHead>,
+    /// Every unavailability record of those outputs, in any state, ordered
+    /// by `(commit, slot)`.
+    pub unavailable: Vec<InputUnavailableRow>,
+}
+
+impl InputContext {
+    pub fn output(&self, commit: &str, slot: &str) -> Option<&OutputHead> {
+        self.outputs
+            .iter()
+            .find(|head| head.commit == commit && head.slot == slot)
+    }
+
+    /// The open unavailability record of an output.
+    pub fn open(&self, commit: &str, slot: &str) -> Option<&InputUnavailableRow> {
+        self.unavailable.iter().find(|row| {
+            row.commit == commit && row.slot == slot && row.state == InputFaultState::Open
+        })
+    }
 }
 
 /// Most once admissions a backend returns for one scope key, ascending by
@@ -337,6 +366,9 @@ pub enum Mutation {
     },
     InsertAcceptance(AcceptanceRow),
     InsertOutput(OutputRow),
+    /// Insert, or replace every mutable column of, the unavailability
+    /// record of an output.
+    PutInputUnavailable(InputUnavailableRow),
     InsertEvent(EventRow),
     /// Insert, or replace the cursor of, the propagation row of `(run, task)`.
     PutPropagation(PropagationRow),
@@ -461,6 +493,20 @@ pub trait Tx {
     fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>>;
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>>;
+
+    /// The output rows of `commits`, without their values, and the
+    /// unavailability records of those outputs. Takes no lock: output rows
+    /// are immutable, and an unavailability record that opens after this
+    /// read is met by the consumer's own verified read of the bytes.
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext>;
+
+    /// Up to `limit` `open` unavailability records after `after`, in
+    /// `(commit, slot)` order. Locks nothing; for listing.
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>>;
 
     /// Up to `limit` invocations with a `running` attempt and that attempt's
     /// lease end, earliest lease first, whether or not the lease has ended.

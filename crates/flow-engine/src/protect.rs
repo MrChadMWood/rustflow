@@ -564,16 +564,12 @@ pub fn decide_resolve(
                 outcome: completion.outcome.clone(),
                 accepted_at_ms: now_ms,
             }));
-            mutations.extend(envelope.outputs.iter().map(|output| {
-                Mutation::InsertOutput(OutputRow {
-                    commit: completion.commit.clone(),
-                    slot: output.slot.clone(),
-                    codec_contract: output.codec_contract.clone(),
-                    size: output.bytes.len() as i64,
-                    digest: output.digest(),
-                    bytes: output.bytes.clone(),
-                })
-            }));
+            mutations.extend(
+                envelope
+                    .outputs
+                    .iter()
+                    .map(|output| Mutation::InsertOutput(output.row(&completion.commit))),
+            );
             mutations.push(event(EventKind::Succeeded, commit.as_deref()));
             mutations.push(propagate());
             release(&mut mutations, &mut affected)?;

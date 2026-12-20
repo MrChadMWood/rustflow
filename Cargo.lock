@@ -308,6 +308,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow-artifacts"
+version = "0.0.0"
+dependencies = [
+ "flow-engine",
+ "flow-model",
+ "flow-store-api",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flow-cli"
 version = "0.0.1-alpha.1"
 dependencies = [
@@ -379,6 +392,7 @@ dependencies = [
 name = "flow-runtime"
 version = "0.0.0"
 dependencies = [
+ "flow-artifacts",
  "flow-core",
  "flow-engine",
  "flow-model",
@@ -398,6 +412,7 @@ name = "flow-store"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "flow-artifacts",
  "flow-core",
  "flow-engine",
  "flow-model",
@@ -420,6 +435,7 @@ dependencies = [
 name = "flow-store-postgres"
 version = "0.0.0"
 dependencies = [
+ "flow-artifacts",
  "flow-core",
  "flow-engine",
  "flow-inspect",

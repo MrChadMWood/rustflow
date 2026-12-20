@@ -80,12 +80,60 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 33);
+    assert_eq!(all.len(), 38);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
         initialize(&schema);
         case(&mut Harness::new(Pg { schema }));
+    }
+}
+
+/// Publication ordering under faults: no committed output names missing
+/// bytes and no orphan is published, with the same cases as the other stores.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn postgres_store_passes_every_publication_fault_case() {
+    let all = flow_artifacts::conformance::cases::<Pg>();
+    assert_eq!(all.len(), 6);
+    for (name, case) in all {
+        eprintln!("artifact case: {name}");
+        let schema = fresh_schema("artifacts");
+        initialize(&schema);
+        case(&mut Harness::new(Pg { schema }));
+    }
+}
+
+/// PostgreSQL with a local content-addressed directory, and with an S3
+/// bucket when `RUSTFLOW_TEST_S3` names a store configuration.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn postgres_runs_the_artifact_journey_on_local_and_s3_stores() {
+    use flow_artifacts::conformance::{damage_local, journey, s3_fixture};
+    let root = std::env::temp_dir().join(format!("flow-v2-pg-cas-{}", std::process::id()));
+    let store = flow_artifacts::LocalCas::open(&root).unwrap();
+    let schema = fresh_schema("journey_local");
+    initialize(&schema);
+    journey(
+        &mut Harness::new(Pg { schema }),
+        Arc::new(store.clone()),
+        &mut damage_local(&store),
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+    match s3_fixture(std::env::var_os("RUSTFLOW_TEST_S3")) {
+        None => eprintln!("artifact journey on postgres: S3 not configured, local store only"),
+        Some(store) => {
+            let store = Arc::new(store);
+            let schema = fresh_schema("journey_s3");
+            initialize(&schema);
+            let damaged = store.clone();
+            journey(
+                &mut Harness::new(Pg { schema }),
+                store,
+                &mut |artifact, fault| damaged.damage(artifact, fault),
+            );
+            eprintln!("artifact journey on postgres: local store and S3");
+        }
     }
 }
 
@@ -155,11 +203,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         fence: admission.fence.clone(),
         commit: commit.into(),
         status: Status::Succeeded,
-        outputs: vec![Output {
-            slot: "return".into(),
-            codec_contract: blob_digest(b"codec"),
-            bytes: b"null".to_vec(),
-        }],
+        outputs: vec![Output::inline("return", &blob_digest(b"codec"), *b"null")],
         report: Vec::new(),
     }
 }
@@ -282,7 +326,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 201"),
+                error.to_string().contains("execution format 202"),
                 "{error}"
             );
         }
@@ -577,7 +621,7 @@ fn concurrent_identical_completions_accept_once_and_replay_the_receipt() {
     assert_eq!(b.lookup("replayed").unwrap(), Some(receipt));
     assert_eq!(succeeded_events(&mut b, "replayed"), 1);
     let mut changed = envelope.clone();
-    changed.outputs[0].bytes = b"1".to_vec();
+    changed.outputs[0].value = flow_engine::Value::Inline(b"1".to_vec());
     assert!(matches!(
         b.complete(&changed),
         Err(Error::Rejected(Rejection::Conflict))

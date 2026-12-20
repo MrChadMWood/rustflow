@@ -33,6 +33,8 @@ struct State {
     /// `(run, task)` -> commit id.
     accepted: BTreeMap<Key2, String>,
     outputs: BTreeMap<Key2, OutputRow>,
+    /// `(commit, slot)` of the output.
+    unavailable: BTreeMap<Key2, InputUnavailableRow>,
     workers: BTreeMap<String, WorkerRow>,
     events: Vec<EventRow>,
     event_keys: BTreeSet<(String, String, i64, EventKind)>,
@@ -314,6 +316,7 @@ impl Tx for MemoryTx<'_> {
             predecessors,
             invocation,
             scopes: ScopeContext::default(),
+            inputs: InputContext::default(),
         }))
     }
 
@@ -522,6 +525,49 @@ impl Tx for MemoryTx<'_> {
             .outputs
             .range((commit.to_owned(), String::new())..)
             .take_while(|((c, _), _)| c == commit)
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        let state = &*self.state;
+        let of = |commit: &String| (commit.clone(), String::new())..;
+        let mut context = InputContext::default();
+        let mut commits: Vec<&String> = commits.iter().collect();
+        commits.sort();
+        commits.dedup();
+        for commit in commits {
+            context.outputs.extend(
+                state
+                    .outputs
+                    .range(of(commit))
+                    .take_while(|((c, _), _)| c == commit)
+                    .map(|(_, row)| row.head()),
+            );
+            context.unavailable.extend(
+                state
+                    .unavailable
+                    .range(of(commit))
+                    .take_while(|((c, _), _)| c == commit)
+                    .map(|(_, row)| row.clone()),
+            );
+        }
+        Ok(context)
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        Ok(self
+            .state
+            .unavailable
+            .iter()
+            .filter(|(key, row)| {
+                row.state == InputFaultState::Open && after.is_none_or(|after| *key > after)
+            })
+            .take(limit as usize)
             .map(|(_, row)| row.clone())
             .collect())
     }
@@ -754,10 +800,26 @@ impl Tx for MemoryTx<'_> {
                     state.acceptances.insert(row.commit.clone(), row);
                 }
                 Mutation::InsertOutput(row) => {
+                    // The schema's own checks.
+                    let external = row.representation == Representation::External;
+                    if row.size < 0
+                        || external != row.store.is_some()
+                        || (external && !row.bytes.is_empty())
+                    {
+                        return conflict("output representation");
+                    }
                     let position = (row.commit.clone(), row.slot.clone());
                     if state.outputs.insert(position, row).is_some() {
                         return conflict("output exists");
                     }
+                }
+                Mutation::PutInputUnavailable(row) => {
+                    if row.epoch <= 0 || row.reports <= 0 {
+                        return conflict("unavailability record");
+                    }
+                    state
+                        .unavailable
+                        .insert((row.commit.clone(), row.slot.clone()), row);
                 }
                 Mutation::InsertEvent(row) => {
                     let position = (row.run.clone(), row.task.clone(), row.epoch, row.kind);
@@ -907,7 +969,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 201"
+            "unsupported store format: found execution format 106, this build reads only execution format 202"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

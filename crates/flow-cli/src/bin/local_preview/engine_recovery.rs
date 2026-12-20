@@ -250,10 +250,12 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
         outputs: retained
             .outputs
             .into_iter()
-            .map(|output| Output {
-                slot: output.slot,
-                codec_contract: output.codec_contract,
-                bytes: output.bytes.into_bytes(),
+            .map(|output| {
+                Output::inline(
+                    &output.slot,
+                    &output.codec_contract,
+                    output.bytes.into_bytes(),
+                )
             })
             .collect(),
         report: Vec::new(),

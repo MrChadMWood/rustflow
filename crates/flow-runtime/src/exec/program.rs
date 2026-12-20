@@ -27,6 +27,9 @@ pub mod class {
     pub const CHILD_PROTOCOL: &str = "child_protocol";
     /// A required input had no accepted value. The body did not start.
     pub const INPUT_UNAVAILABLE: &str = "input_unavailable";
+    /// A returned value could not be made durable in the artifact store.
+    /// Nothing was committed.
+    pub const ARTIFACT_STORE: &str = "artifact_store";
     /// The plan's program could not be loaded. The body did not start.
     pub const PROGRAM_UNAVAILABLE: &str = "program_unavailable";
     /// The child process could not be started. The body did not start.
@@ -44,7 +47,8 @@ pub struct InputValue {
     pub optional: bool,
     /// The predecessor's state when the attempt was admitted.
     pub state: InvocationState,
-    /// The predecessor's accepted output bytes for `slot`. `None` for a
+    /// The predecessor's accepted output bytes for `slot`, read and verified
+    /// by the worker whether they were inline or external. `None` for a
     /// control edge, and for an optional data edge whose predecessor did not
     /// succeed: the parameter then receives the program's "no value".
     pub value: Option<Vec<u8>>,
@@ -79,7 +83,8 @@ impl Attempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Succeeded {
-        /// `(slot, bytes)`: inline values, stored as they are.
+        /// `(slot, bytes)`: each value encoded once. The worker stores a
+        /// small one inline and a large one in its artifact store.
         outputs: Vec<(String, Vec<u8>)>,
         report: AttemptReport,
     },
