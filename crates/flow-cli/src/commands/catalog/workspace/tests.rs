@@ -9,6 +9,8 @@ use flow_store::native_task::{
     CatalogWorkspaceTrigger, CatalogWorkspaceWorker,
 };
 
+mod engine;
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {

@@ -129,6 +129,22 @@ impl<T: Tx> Tx for ControlledTx<T> {
         Ok(context)
     }
 
+    fn load_scopes(&mut self, keys: &[ScopeKey], wait: bool) -> StoreResult<ScopeContext> {
+        self.inner.load_scopes(keys, wait)
+    }
+
+    fn load_hold(&mut self, run: &str, task: &str, epoch: i64) -> StoreResult<Option<HoldDetail>> {
+        self.inner.load_hold(run, task, epoch)
+    }
+
+    fn load_holds(
+        &mut self,
+        after: Option<&(String, String, i64)>,
+        limit: u32,
+    ) -> StoreResult<Vec<HoldRow>> {
+        self.inner.load_holds(after, limit)
+    }
+
     fn load_run_page(
         &mut self,
         run: &str,
@@ -166,6 +182,14 @@ impl<T: Tx> Tx for ControlledTx<T> {
 
     fn load_runs(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<RunRow>> {
         self.inner.load_runs(after, limit)
+    }
+
+    fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
+        self.inner.load_worker(incarnation)
+    }
+
+    fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>> {
+        self.inner.load_workers(after, limit)
     }
 
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {

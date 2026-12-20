@@ -296,6 +296,61 @@ guard the old facet routes (`flow-local plan rules
 | `cancel-run [--run NAME]` | the run cancel reply below with `tasks:{T: outcome}`; exit 0 |
 | `explain --run NAME --task T [--worker W]` | the claim guards' verdicts in guard order and the decisive one; guard 1 is `not_evaluated` without a registered worker |
 | `cancel [--run NAME] [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
+| `recovery list [--after RUN/TASK/EPOCH] [--limit N]` | `{version, route, holds:[{run, task, epoch, reason, commit, opened_at_ms, state}], next}`: open holds in key order |
+| `recovery inspect --run NAME --task T [--epoch N]` | `{version, route, found, hold, invocation:{state, epoch, once, cancel_requested}, decides_invocation, reservations, overlapping_reservations, once_admissions, resolutions}`; the latest hold without `--epoch`; exit 1 when there is none |
+| `recovery resolve --run NAME --task T --epoch N --action A --actor WHO --explanation KEY [--evidence DIGEST] [--risk TEXT] [--result PATH]` | `{version, route, replayed, resolution, after}`; `after` is the `inspect` reply once the action is recorded |
+
+`recovery` with `--db` or `--postgres` addresses an engine deployment. Every engine task
+whose dispatch was lost, cancelled after admission, or (for a once-only operation) failed
+after its body may have started is held and listed; nothing leaves that state without one
+recorded action:
+
+| `--action` | Also needs | Effect |
+| --- | --- | --- |
+| `reconcile-completion` | `--evidence`, `--result` | accepts the retained result of the held dispatch without running it again |
+| `established-non-start` | `--evidence` | records that the body never started; the task becomes eligible again |
+| `release-exclusion` | `--evidence` | frees the held write scopes for other work; the task stays held and is not run |
+| `authorise-repeat` | `--risk possible_overlap_and_duplicate_effects` | permits exactly one more dispatch of the held task |
+| `abandon` | | cancels the task; its scopes stay held until released |
+
+`--result` names a JSON file `{"fence": ..., "commit": ..., "outputs": [{"slot",
+"codec_contract", "bytes"}]}`: the fence the result was produced under and the exact
+output bytes as text. The identical command repeats safely and reports `replayed: true`.
+A refusal is `ENGINE_RESOLUTION_REFUSED` with `Invalid` (missing evidence or risk text),
+`Stale` (no open hold at that epoch) or `Conflict` (the record contradicts the action, or
+a different request already recorded it), and records nothing.
+
+`flow-local __engine_read` reads an engine deployment through the shared v2
+reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
+`--postgres`:
+
+| Command (`flow` spelling) | Reply |
+| --- | --- |
+| `export-workspace DIR SOURCE...` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)); up to eight SQLite sources |
+| `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
+| `openlineage [--run NAME]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, events:[...]}` |
+| `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report}]}], workers}` |
+
+`history` exports the accepted outcomes (`event_outbox` rows of kind
+`succeeded` or `failed`, identified by their commit id) through the existing
+Parquet and manifest contract into an unmanaged archive directory. A batch is
+reserved by marking its exact rows (`event_outbox.batch`, `history_batch`)
+under the history lock before it is written, so an exporter never skips a row
+whose transaction commits after a later one (no allocation-order watermark);
+a batch published but not acknowledged is reserved again with the same
+members and identity and acknowledged once, against the same manifest pin.
+`--limit` bounds outcomes per batch (at most 256, the default); one command
+publishes until nothing is pending.
+
+`openlineage` writes standard OpenLineage 2-0-2 run events: per attempt a
+`START` and, once its dispatch ended, `COMPLETE`, `FAIL` (with the redacted
+failure text as `errorMessage`) or `ABORT` (expired or held); the RustFlow run
+is their `parent` with its own `START` and a terminal event once every
+invocation is terminal. Run IDs are derived from the deployment incarnation
+and native IDs, so the same store state replays byte-identical events.
+Named DATA inputs and accepted output slots are the datasets
+(`rustflow-output:INCARNATION`, `RUN/TASK/SLOT`). Each event passes the
+standard OpenLineage parser before it is written.
 
 ## Limits
 

@@ -268,8 +268,21 @@ SOCKET = (
             "completion_and_expiry_recovery_have_one_winner",
             "concurrent_identical_completions_accept_once_and_replay_the_receipt",
             "two_predecessors_completing_together_make_their_dependant_ready",
+            "a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit",
             "commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup",
             "exchanges_and_latency_per_command_stay_within_the_claim_budget",
+            "postgres_store_never_duplicates_an_effect_across_the_fault_corpus",
+            "overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope",
+            "resolutions_serialize_with_claims_and_with_each_other",
+        )
+    ),
+    # The shared v2 reader and history export over event_outbox.
+    *(
+        case("v2_read_postgres", test)
+        for test in (
+            "postgres_store_passes_every_reader_conformance_case",
+            "engine_history_on_postgres_replays_a_lost_acknowledgement",
+            "an_exporter_never_skips_an_event_committed_after_a_later_one",
         )
     ),
 )
@@ -448,4 +461,6 @@ LIBRARY = (
             "a_killed_worker_process_is_resumed_without_rerunning_successes_on_postgres",
         )
     ),
+    # crates/flow-runtime/tests/exec_postgres_tls.rs needs a verified-TLS
+    # server and runs under tests/postgres_shared_deployment_fixture.sh.
 )

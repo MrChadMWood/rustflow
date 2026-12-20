@@ -14,11 +14,12 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | --- | --- |
 | `src/lib.rs` | `Engine<S>`: one method per command; transaction plumbing only |
 | `src/decide.rs` | The pure decisions: guards, admission, `next_state`, dependant evaluation, recovery, cancellation |
+| `src/protect.rs` | Write scopes, once admissions, holds and the five resolution actions: what admission reserves, what an outcome releases, and `decide_resolve` with the one audit-record encoding |
 | `src/trigger.rs` | The five trigger rules over predecessor states |
 | `src/retry.rs` | Retry policy: classification, backoff, jitter, maximum delay |
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`) |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -37,7 +38,9 @@ with `Rejection::Inactive`.
 | `claim(worker, selector, lease)` | `Option<Admission>` | Walks candidates in `(not_before_ms, run, task)` order, at most `Limits::claim_scan`, and stops at the first one not yet due. |
 | `renew(fence, lease)` | new lease end | Never beyond the absolute deadline. |
 | `complete(envelope)` | `Receipt` | Fence check, contract check, attempt outcome, acceptance, outputs, event, dependants: one transaction. |
-| `recover_expired(id)` | `Recovery` | `RetrySafe` returns to `ready`; otherwise `held`. |
+| `recover_expired(id)` | `Recovery` | `RetrySafe` returns to `ready` and releases its scopes; otherwise `held`, with a `hold` row and its reservations kept as `held`. |
+| `holds(after, limit)`, `hold(id, epoch)` | open holds in key order; one hold with its reservations, resolutions and the protection rows overlapping its scopes | Read-only. |
+| `resolve(request)` | `Resolved { record, replayed }` | Records one operator action on one hold. See "Holds and resolution". |
 | `cancel(id)`, `cancel_run(run)` | `Cancellation`, `RunCancellation` | An intent and a truthful per-task result. |
 | `propagate(steps)`, `reconcile(after)` | | Bounded control work. |
 | `lookup`, `outputs`, `expired`, `explain`, `events`, `now_ms` | | Read-only. |
@@ -52,8 +55,14 @@ For a completion, call `lookup(commit)`; for the idempotent commands, call them 
 `decide::GUARDS` is the fixed order; `claim` acts on the first answer that is not `Admit`
 and `explain` reports every answer from the same functions. Present now: 1 deployment and
 worker, 2 run and invocation state, 3 deadline, 4 dependencies, 7 budgets (the run's
-`max_running`). Guards 5, 6 and 8 to 12 arrive with their facets and slot into the same
-table. A guard is `fn(&ClaimContext) -> Verdict`; what it needs must be in the context.
+`max_running`), 10 write scopes, 12 once admission. Guards 5, 6, 8, 9 and 11 arrive with
+their facets and slot into the same table. A guard is `fn(&ClaimContext) -> Verdict`; what
+it needs must be in the context.
+
+Guards 10 and 12 read `ClaimContext.scopes`. The backend returns it empty; for an
+invocation that declares scopes the engine fills it with `Tx::load_scopes`, which also
+takes the scope locks. A claim never waits for a scope lock: a scope another transaction
+holds is `Wait::ScopeBusy` and the candidate is passed over.
 
 A `Wait` writes nothing. A `Settle` (deadline passed, trigger rule can no longer be met)
 commits a terminal state without running user code. A `Refuse` is `Rejection::Stale`.
@@ -72,6 +81,59 @@ not produced yet.
 - A failure with retry budget left ends the attempt with its commit id and moves the
   invocation to `retry_wait`. Only a final outcome writes `acceptance`.
 - `failed` with `failure = "deadline"` and epoch 0 never ran.
+
+## Scopes and once admission
+
+A task may declare `writes`: scopes `(kind, name, slice)` with kind `asset` or `resource`;
+an empty slice is the whole name. Two scopes overlap when kind and name are equal and
+either slice is empty or both are equal. `once: true` makes every asset scope of the task
+a once target. Both are stored on the invocation row and are part of the plan revision
+only when present.
+
+- **Guard 10.** An active (`reserved` or `held`) reservation of another invocation on an
+  overlapping scope is `Wait::ScopeReserved`. Admission releases the invocation's own
+  carried reservations and inserts one reservation per scope at the next generation of
+  its `(kind, name)`. Exclusion is deployment-wide, across runs.
+- **Guard 12.** A once admission that is not `void` on an overlapping asset scope is
+  `Wait::OnceAdmitted`, for every writer of that target, once-only or not. The one
+  exception is the owner's own admission carrying a recorded repeat authorisation, which
+  the claim consumes. A completed admission is history and is never refunded: a new run
+  of the same target does not run again.
+- **Outcomes.** Success releases the reservations and completes the admission. A failure
+  whose envelope says the body did not start releases them and voids the admission, and
+  the retry policy applies. A failure of a once task whose body may have started moves
+  the invocation to `held` (reason `accepted_failure`) whatever retry budget is left; its
+  attempt keeps the commit id, so the completion still replays.
+- **Plan validation** refuses malformed or unsorted scopes (`INVALID_WRITE_SCOPES`), `once`
+  without an asset scope (`ONCE_WITHOUT_TARGET`), `once` with `RetrySafe`
+  (`LOSS_RETRY_SAFE_WITH_ONCE`) and two once tasks of one plan on overlapping targets
+  (`ONCE_TARGET_OVERLAP`).
+
+## Holds and resolution
+
+Every transition to `held` writes one `hold` row keyed `(run, task, epoch)` with its
+reason (`prior_dispatch_unresolved`, `cancelled_after_admission`, `accepted_failure`), for
+tasks with and without scopes, and keeps the dispatch's reservations as `held`. Nothing
+leaves `held` except through `resolve`. A request names the hold, an actor, an explanation
+and one action; the record's digest covers all of it (`protect::record_digest`, the only
+encoding). The identical request replays its record; a different request for an action
+already recorded is `Conflict`; a missing or closed hold is `Stale`.
+
+| Action | Needs | Effect |
+| --- | --- | --- |
+| `reconcile_completion` | evidence, the retained success envelope under the held attempt's fence | Accepted exactly as a live completion: acceptance, outputs, event, dependants, reservations released, admission completed. No second dispatch. Refused for an accepted failure. |
+| `established_non_start` | evidence | The dispatch never started its body: attempt expired, reservations released, admission void, invocation `ready` (or `cancelled` when cancellation was requested). Refused for an accepted failure. The engine cannot check the claim; it records who made it. |
+| `release_exclusion` | evidence, active reservations | Releases the reservations at new generations. The invocation stays `held`, nothing is dispatched and the once admission stays. |
+| `authorise_repeat` | the exact risk text `REPEAT_RISK` | The invocation returns to `ready` for one dispatch. Its exclusion is carried to the new epoch as `held`, so only the repeat can take the scopes; the admission is marked authorised and the next claim consumes the mark. Refused after cancellation. |
+| `abandon` | | The invocation becomes `cancelled` and dependants settle. Reservations stay `held` and the hold stays open until a `release_exclusion`; non-start, repeat and reconciliation are refused afterwards. |
+
+The hold closes when it no longer decides anything: when the invocation left `held` and no
+reservation of the dispatch is active.
+
+**Epoch.** The epoch is the fence generation of an invocation. Each dispatch advances it,
+and so does each resolution that returns a held invocation to `ready`. A later hold of the
+same invocation therefore has its own key and its own events; the epoch is not a count of
+dispatches.
 
 ## Rules worth knowing before changing anything
 
@@ -105,6 +167,12 @@ not produced yet.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a
   controller on a two-task run, with the protocol invariants checked after each step.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
+- `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
+  between admission, dispatch, completion and resolution, every truthful order of
+  operator actions after it, and a lost commit or lost acknowledgement of each action. The
+  runner keeps the truth the engine cannot see (did the body run) and fails on a dispatch
+  that no recorded authorisation covers. The same list runs on SQLite and PostgreSQL from
+  their own test files.
 
 Add a conformance case for every rule a backend could get wrong, and a decision test for
 every rule it could not.

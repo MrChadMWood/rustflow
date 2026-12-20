@@ -660,3 +660,206 @@ fn postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes(
 }
 
 use flow_engine::Submitted;
+
+/// `recovery list | inspect | resolve` over a real SQLite deployment: a lost
+/// once-only dispatch is listed, inspected, released, authorised once and,
+/// in a second run, reconciled from a retained result file.
+#[test]
+fn recovery_lists_inspects_and_resolves_engine_holds() {
+    use flow_engine::WriteScope;
+    use flow_model::native_task::Recovery;
+
+    assert!(owns(&args(&["recovery", "list"], Path::new("x"))).unwrap());
+    assert!(owns(&args(&["recovery", "resolve"], Path::new("x"))).unwrap());
+    // The positional verbs of the route-based stores are not the engine's.
+    let old = ["recovery", "list", "tasks.db"].map(OsString::from);
+    assert!(!owns(&old).unwrap());
+    assert!(!owns(&args(&["recovery", "hold"], Path::new("x"))).unwrap());
+
+    let scratch = Scratch::new("recovery");
+    let db = scratch.db();
+    let mut lowered = lower(&parse(&frame(&CHAIN[..2])), None).unwrap();
+    lowered.plan.tasks[0].writes = vec![WriteScope::asset("wh:orders", Some("d1"))];
+    lowered.plan.tasks[0].once = true;
+    let slot = lowered.plan.tasks[0].outputs[0].clone();
+    let mut engine = Engine::open(open_sqlite(&db, true).unwrap()).unwrap();
+    let request = |run: &str| flow_engine::RunRequest {
+        run: Some(run.into()),
+        ..lowered.request.clone()
+    };
+    let first = engine.submit(&lowered.plan, &request("first")).unwrap();
+    let worker = engine.register_worker("worker", "host").unwrap();
+    let a = InvocationId {
+        run: first.run.clone(),
+        revision: first.revision.clone(),
+        task: "a".into(),
+    };
+    let lose = |engine: &mut Engine<flow_store::v2::SqliteStore>, id: &InvocationId| {
+        let admission = engine
+            .claim(&worker, &Selector::only(id), 1)
+            .unwrap()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(engine.recover_expired(id).unwrap(), Recovery::Held);
+        admission
+    };
+    lose(&mut engine, &a);
+    let call = |words: &[&str]| dispatch(args(words, &db), &b""[..], None);
+
+    let (list, code) = reply(call(&["recovery", "list"]));
+    assert_eq!((code, list["route"].as_str()), (0, Some("engine")));
+    assert_eq!(list["holds"].as_array().unwrap().len(), 1);
+    assert_eq!(list["holds"][0]["run"], "first");
+    assert_eq!(list["holds"][0]["reason"], "prior_dispatch_unresolved");
+    assert_eq!(list["next"], Value::Null);
+    let (page, _) = reply(call(&["recovery", "list", "--limit", "1"]));
+    assert_eq!(page["next"], "first/a/1");
+    let (rest, _) = reply(call(&["recovery", "list", "--after", "first/a/1"]));
+    assert!(rest["holds"].as_array().unwrap().is_empty());
+
+    let on = ["recovery", "inspect", "--run", "first", "--task", "a"];
+    let (view, code) = reply(call(&on));
+    assert_eq!(code, 0);
+    assert_eq!(view["decides_invocation"], true);
+    assert_eq!(view["invocation"]["state"], "held");
+    assert_eq!(view["reservations"][0]["state"], "held");
+    assert_eq!(view["reservations"][0]["name"], "wh:orders");
+    assert_eq!(view["once_admissions"][0]["state"], "admitted");
+    let (missing, code) = reply(call(&[
+        "recovery", "inspect", "--run", "first", "--task", "b",
+    ]));
+    assert_eq!((code, &missing["found"]), (1, &Value::Bool(false)));
+
+    let resolve = |action: &str, more: &[&str]| {
+        let mut words = vec![
+            "recovery",
+            "resolve",
+            "--run",
+            "first",
+            "--task",
+            "a",
+            "--epoch",
+            "1",
+            "--actor",
+            "operator",
+            "--explanation",
+            "assessed",
+            "--action",
+            action,
+        ];
+        words.extend(more);
+        call(&words)
+    };
+    let evidence = blob_digest(b"assessment");
+    // Usage: an unknown action, a flag of another action, a missing risk.
+    assert!(matches!(resolve("keep", &[]), Err(Error::Usage)));
+    assert!(matches!(
+        resolve("abandon", &["--risk", "x"]),
+        Err(Error::Usage)
+    ));
+    assert!(matches!(
+        resolve("authorise-repeat", &[]),
+        Err(Error::Usage)
+    ));
+    assert!(matches!(
+        resolve("reconcile-completion", &[]),
+        Err(Error::Usage)
+    ));
+    let refused = failure(resolve("release-exclusion", &[]));
+    assert!(
+        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Invalid"),
+        "{refused}"
+    );
+    let refused = failure(resolve("authorise-repeat", &["--risk", "none"]));
+    assert!(
+        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Invalid"),
+        "{refused}"
+    );
+    let (released, _) = reply(resolve("release-exclusion", &["--evidence", &evidence]));
+    assert_eq!(released["replayed"], false);
+    assert_eq!(released["resolution"]["action"], "release_exclusion");
+    assert_eq!(released["after"]["invocation"]["state"], "held");
+    assert_eq!(released["after"]["reservations"][0]["state"], "released");
+    let risk = ["--risk", flow_engine::REPEAT_RISK];
+    let (authorised, _) = reply(resolve("authorise-repeat", &risk));
+    assert_eq!(authorised["replayed"], false);
+    assert_eq!(authorised["after"]["invocation"]["state"], "ready");
+    assert_eq!(authorised["after"]["invocation"]["epoch"], 2);
+    assert_eq!(authorised["after"]["hold"]["state"], "closed");
+    assert_eq!(
+        reply(resolve("authorise-repeat", &risk)).0["replayed"],
+        true
+    );
+    let refused = failure(resolve("abandon", &[]));
+    assert!(
+        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Stale"),
+        "{refused}"
+    );
+    assert!(
+        reply(call(&["recovery", "list"])).0["holds"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Reconciliation from a retained result file, on another target.
+    lowered.plan.tasks[0].writes = vec![WriteScope::asset("wh:orders", Some("d2"))];
+    let second = engine.submit(&lowered.plan, &request("second")).unwrap();
+    let a = InvocationId {
+        run: second.run.clone(),
+        revision: second.revision.clone(),
+        task: "a".into(),
+    };
+    let lost = lose(&mut engine, &a);
+    let result = scratch.0.join("result.json");
+    let document = |commit: &str| {
+        json!({
+            "fence": lost.fence,
+            "commit": commit,
+            "outputs": [{"slot": slot.slot, "codec_contract": slot.codec_contract, "bytes": "1"}],
+        })
+        .to_string()
+    };
+    let reconcile = || {
+        call(&[
+            "recovery",
+            "resolve",
+            "--run",
+            "second",
+            "--task",
+            "a",
+            "--epoch",
+            "1",
+            "--actor",
+            "operator",
+            "--explanation",
+            "assessed",
+            "--action",
+            "reconcile-completion",
+            "--evidence",
+            &evidence,
+            "--result",
+            result.to_str().unwrap(),
+        ])
+    };
+    assert!(failure(reconcile()).starts_with("ENGINE_RESULT_UNREADABLE"));
+    std::fs::write(&result, "{}").unwrap();
+    assert!(failure(reconcile()).starts_with("ENGINE_RESULT_INVALID"));
+    std::fs::write(&result, document("second-a")).unwrap();
+    let (reconciled, _) = reply(reconcile());
+    assert_eq!(reconciled["resolution"]["commit"], "second-a");
+    assert_eq!(reconciled["after"]["invocation"]["state"], "succeeded");
+    assert_eq!(
+        reconciled["after"]["once_admissions"][0]["state"],
+        "completed"
+    );
+    assert_eq!(reply(reconcile()).0["replayed"], true);
+    std::fs::write(&result, document("another")).unwrap();
+    let refused = failure(reconcile());
+    assert!(
+        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Conflict"),
+        "{refused}"
+    );
+    let (inspected, _) = reply(call(&["inspect", "--run", "second"]));
+    assert_eq!(inspected["tasks"]["a"]["state"], "succeeded");
+}

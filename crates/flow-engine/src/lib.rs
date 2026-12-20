@@ -11,12 +11,16 @@ pub mod conformance;
 pub mod decide;
 pub mod envelope;
 pub mod plan;
+pub mod protect;
 pub mod retry;
 pub mod trigger;
 
 pub use decide::{Admission, Input, Refusal, Settlement, Verdict, Wait};
 pub use envelope::{BodyStarted, Envelope, Output, Status};
-pub use plan::{Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec};
+pub use plan::{
+    Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
+};
+pub use protect::{REPEAT_RISK, Resolve, ResolveRequest, Resolved};
 pub use retry::{Backoff, RetryOn, RetryPolicy};
 
 use decide::{ClaimDecision, CompleteDecision};
@@ -70,6 +74,16 @@ impl From<StoreError> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Capability document of a worker that measured nothing.
+pub const EMPTY_CAPABILITY: &str = "{}";
+/// Bound on a stored capability document.
+pub const MAX_CAPABILITY_BYTES: usize = 16 * 1024;
+
+/// The capability revision of a document: its digest.
+pub fn capability_revision(document: &str) -> String {
+    flow_model::identity::blob_digest(format!("rustflow/capability/v1\0{document}").as_bytes())
+}
 
 fn require(ok: bool) -> Result<()> {
     if ok {
@@ -132,6 +146,15 @@ impl Explanation {
     }
 }
 
+/// A hold as `recovery inspect` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldView {
+    pub invocation: InvocationRow,
+    pub detail: HoldDetail,
+    /// The protection rows overlapping the invocation's declared scopes.
+    pub scopes: ScopeContext,
+}
+
 /// A handle on one deployment. It pins the incarnation it opened, so a
 /// handle that outlives a deactivation or a new incarnation writes nothing.
 pub struct Engine<S> {
@@ -188,8 +211,27 @@ impl<S: Store> Engine<S> {
     }
 
     /// A fresh worker incarnation. Never reused, even for the same logical worker.
+    /// Registers the empty capability document `{}`.
     pub fn register_worker(&mut self, logical_id: &str, host: &str) -> Result<String> {
-        require(valid_key(logical_id) && valid_key(host))?;
+        self.register_worker_with(logical_id, host, EMPTY_CAPABILITY)
+    }
+
+    /// [`Self::register_worker`] with the capability document the worker
+    /// measured: canonical JSON of at most [`MAX_CAPABILITY_BYTES`]. The
+    /// engine stores it with its digest as the capability revision; it does
+    /// not interpret it (eligibility does).
+    pub fn register_worker_with(
+        &mut self,
+        logical_id: &str,
+        host: &str,
+        capability: &str,
+    ) -> Result<String> {
+        require(
+            valid_key(logical_id)
+                && valid_key(host)
+                && !capability.is_empty()
+                && capability.len() <= MAX_CAPABILITY_BYTES,
+        )?;
         let mut tx = self.store.begin(Intent::Write)?;
         let (row, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &row)?;
@@ -200,9 +242,48 @@ impl<S: Store> Engine<S> {
             logical_id: logical_id.to_owned(),
             host: host.to_owned(),
             registered_at_ms: now_ms,
+            capability_revision: capability_revision(capability),
+            capability: capability.to_owned(),
+            drain_requested_at_ms: None,
         })])?;
         committed(tx)?;
         Ok(incarnation)
+    }
+
+    /// Ask a worker incarnation to drain: from this commit on it admits
+    /// nothing new (guard 1), while every attempt it holds keeps its fence
+    /// and completes or expires as usual. Idempotent: returns the drain time
+    /// already recorded, or the one just recorded. `None` when no such
+    /// worker is registered.
+    pub fn drain_worker(&mut self, incarnation: &str) -> Result<Option<i64>> {
+        require(valid_key(incarnation))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let Some(worker) = tx.load_worker(incarnation)? else {
+            return Ok(None);
+        };
+        if let Some(at_ms) = worker.drain_requested_at_ms {
+            return Ok(Some(at_ms));
+        }
+        tx.apply(vec![Mutation::DrainWorker {
+            incarnation: incarnation.to_owned(),
+            at_ms: now_ms,
+        }])?;
+        committed(tx)?;
+        Ok(Some(now_ms))
+    }
+
+    /// One registered worker incarnation, from one read.
+    pub fn worker(&mut self, incarnation: &str) -> Result<Option<WorkerRow>> {
+        require(valid_key(incarnation))?;
+        Ok(self.store.begin(Intent::Read)?.load_worker(incarnation)?)
+    }
+
+    /// Registered worker incarnations after `after`, ascending.
+    pub fn workers(&mut self, after: Option<&str>, limit: u32) -> Result<Vec<WorkerRow>> {
+        require(after.is_none_or(valid_key) && (1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        Ok(self.store.begin(Intent::Read)?.load_workers(after, limit)?)
     }
 
     /// Admit a run of a plan revision. Idempotent by run key and content: the
@@ -309,6 +390,8 @@ impl<S: Store> Engine<S> {
                     retry,
                     failure: None,
                     cancel_requested: false,
+                    writes: plan::writes_text(&task.writes),
+                    once: task.once,
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {
@@ -356,11 +439,14 @@ impl<S: Store> Engine<S> {
         };
         let mut wrote = false;
         for _ in 0..self.limits.claim_scan {
-            let Some(ctx) = tx.load_claim_context(&selector)? else {
+            let Some(mut ctx) = tx.load_claim_context(&selector)? else {
                 break;
             };
             Self::active(&self.deployment, &ctx.deployment)?;
+            Self::load_scopes(&mut tx, &mut ctx)?;
             match decide::decide_claim(&ctx, lease_ms)? {
+                // Nothing written: a draining worker simply finds no work.
+                ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
                 ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
                 ClaimDecision::Admit(admission, mutations) => {
                     tx.apply(mutations)?;
@@ -388,6 +474,16 @@ impl<S: Store> Engine<S> {
             committed(tx)?;
         }
         Ok(None)
+    }
+
+    /// Fill what guards 10 and 12 read. Never waits for another
+    /// transaction's scope lock: a contended scope is a `Wait`.
+    fn load_scopes(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext) -> Result<()> {
+        let scopes = protect::scopes_of(&ctx.invocation)?;
+        if !scopes.is_empty() {
+            ctx.scopes = tx.load_scopes(&scopes, false)?;
+        }
+        Ok(())
     }
 
     /// Extend the lease of the current fence. Returns the new lease end.
@@ -468,6 +564,104 @@ impl<S: Store> Engine<S> {
             committed(tx)?;
         }
         Ok(recovery)
+    }
+
+    /// Up to `limit` open holds after `after`, in `(run, task, epoch)` order.
+    pub fn holds(
+        &mut self,
+        after: Option<&(String, String, i64)>,
+        limit: u32,
+    ) -> Result<Vec<HoldRow>> {
+        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        Ok(self.store.begin(Intent::Read)?.load_holds(after, limit)?)
+    }
+
+    /// The hold of an invocation at `epoch`, or at its current epoch, with
+    /// its reservations, once admissions and recorded resolutions.
+    pub fn hold(&mut self, id: &InvocationId, epoch: Option<i64>) -> Result<Option<HoldView>> {
+        require(id.is_valid())?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let ctx = tx.load_settle_context(id)?;
+        let Some(invocation) = ctx.invocation else {
+            return Ok(None);
+        };
+        let epoch = epoch.unwrap_or(invocation.epoch);
+        let Some(detail) = tx.load_hold(&id.run, &id.task, epoch)? else {
+            return Ok(None);
+        };
+        let scopes = protect::scopes_of(&invocation)?;
+        let scopes = if scopes.is_empty() {
+            ScopeContext::default()
+        } else {
+            tx.load_scopes(&scopes, true)?
+        };
+        Ok(Some(HoldView {
+            invocation,
+            detail,
+            scopes,
+        }))
+    }
+
+    /// Record one operator action on a hold, atomically with everything it
+    /// changes. The identical request replays its retained record; a
+    /// different request for an action already recorded conflicts. A hold
+    /// that does not exist or is closed is `Stale`.
+    pub fn resolve(&mut self, request: &ResolveRequest) -> Result<Resolved> {
+        require(
+            request.id.is_valid()
+                && request.epoch > 0
+                && valid_key(&request.actor)
+                && valid_key(&request.explanation)
+                && request
+                    .evidence
+                    .as_deref()
+                    .is_none_or(flow_model::native_task::valid_digest),
+        )?;
+        if let Resolve::ReconcileCompletion(envelope) = &request.action {
+            require(envelope.is_well_formed(&self.limits))?;
+        }
+        let mut tx = self.store.begin(Intent::Write)?;
+        let settle = tx.load_settle_context(&request.id)?;
+        Self::active(&self.deployment, &settle.deployment)?;
+        let Some(row) = &settle.invocation else {
+            return Err(Rejection::Stale.into());
+        };
+        let Some(detail) = tx.load_hold(&request.id.run, &request.id.task, request.epoch)? else {
+            return Err(Rejection::Stale.into());
+        };
+        let declared = protect::scopes_of(row)?;
+        let scopes = if declared.is_empty() {
+            ScopeContext::default()
+        } else {
+            tx.load_scopes(&declared, true)?
+        };
+        let commit_owner = match &request.action {
+            Resolve::ReconcileCompletion(envelope) => {
+                tx.load_attempt_by_commit(&envelope.commit)?
+            }
+            _ => None,
+        };
+        let ctx = protect::ResolveContext {
+            pinned: &self.deployment,
+            settle: &settle,
+            detail: &detail,
+            scopes: &scopes,
+            commit_owner: commit_owner.as_ref(),
+        };
+        match protect::decide_resolve(&ctx, request)? {
+            protect::ResolveDecision::Replay(record) => Ok(Resolved {
+                record,
+                replayed: true,
+            }),
+            protect::ResolveDecision::Record(record, mutations) => {
+                tx.apply(mutations)?;
+                committed(tx)?;
+                Ok(Resolved {
+                    record,
+                    replayed: false,
+                })
+            }
+        }
     }
 
     /// Record a cancellation intent for one invocation.
@@ -580,12 +774,15 @@ impl<S: Store> Engine<S> {
     pub fn explain(&mut self, id: &InvocationId, worker: &str) -> Result<Option<Explanation>> {
         require(id.is_valid())?;
         let mut tx = self.store.begin(Intent::Read)?;
-        let ctx = tx.load_claim_context(&ClaimSelector {
+        let mut ctx = tx.load_claim_context(&ClaimSelector {
             worker_incarnation: worker.to_owned(),
             queues: Vec::new(),
             only: Some(id.clone()),
             after: None,
         })?;
+        if let Some(ctx) = &mut ctx {
+            Self::load_scopes(&mut tx, ctx)?;
+        }
         Ok(ctx.map(|ctx| Explanation {
             guards: decide::verdicts(&ctx),
             predecessors: ctx

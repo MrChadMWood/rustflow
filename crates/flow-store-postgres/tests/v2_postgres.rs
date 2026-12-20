@@ -8,10 +8,11 @@
 //! COMMIT test reaches it through a fixture-only TCP relay, so the store is
 //! also exercised over a network connection.
 
-use flow_engine::conformance::{Backend, Harness, cases};
+use flow_engine::conformance::{Backend, Harness, cases, faults};
 use flow_engine::{
-    Admission, EdgeSpec, Engine, Envelope, Error, Limits, Output, PlanSpec, RunRequest, Selector,
-    SlotContract, Status, Submitted, TaskSpec,
+    Admission, EdgeSpec, Engine, Envelope, Error, Limits, Output, PlanSpec, REPEAT_RISK, Resolve,
+    ResolveRequest, RunRequest, Selector, SlotContract, Status, Submitted, TaskSpec, Verdict, Wait,
+    WriteScope,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Cancellation, InvocationId, LossPolicy, Recovery, Rejection};
@@ -79,13 +80,24 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 20);
+    assert_eq!(all.len(), 33);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
         initialize(&schema);
         case(&mut Harness::new(Pg { schema }));
     }
+}
+
+/// The protected-path fault corpus: the same list as the in-memory run.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn postgres_store_never_duplicates_an_effect_across_the_fault_corpus() {
+    let schema = fresh_schema("faults");
+    initialize(&schema);
+    let report = faults::run_all(&mut Harness::new(Pg { schema }));
+    eprintln!("fault corpus on postgres: {report:?}");
+    assert_eq!(report.scenarios, faults::EXPECTED_SCENARIOS);
 }
 
 fn task(name: &str) -> TaskSpec {
@@ -105,6 +117,8 @@ fn task(name: &str) -> TaskSpec {
         deadline_at_ms: None,
         attempt_timeout_ms: None,
         after: Vec::new(),
+        writes: Vec::new(),
+        once: false,
     }
 }
 
@@ -268,7 +282,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 200"),
+                error.to_string().contains("execution format 201"),
                 "{error}"
             );
         }
@@ -627,6 +641,10 @@ struct Relay {
     address: std::net::SocketAddr,
     mode: Arc<AtomicU8>,
     exchanges: Arc<AtomicU64>,
+    /// Close new connections at once: the database is unreachable.
+    refuse: Arc<AtomicBool>,
+    /// Connections accepted (including refused ones).
+    connections: Arc<AtomicU64>,
 }
 
 enum Upstream {
@@ -712,11 +730,19 @@ impl Relay {
             address: listener.local_addr().unwrap(),
             mode: Arc::default(),
             exchanges: Arc::default(),
+            refuse: Arc::default(),
+            connections: Arc::default(),
         };
         let (mode, exchanges) = (relay.mode.clone(), relay.exchanges.clone());
+        let (refuse, connections) = (relay.refuse.clone(), relay.connections.clone());
         std::thread::spawn(move || {
             for caller in listener.incoming() {
                 let Ok(caller) = caller else { return };
+                connections.fetch_add(1, Ordering::SeqCst);
+                if refuse.load(Ordering::SeqCst) {
+                    let _ = caller.shutdown(Shutdown::Both);
+                    continue;
+                }
                 let (mode, exchanges) = (mode.clone(), exchanges.clone());
                 std::thread::spawn(move || {
                     let _ = Self::serve(caller, &mode, &exchanges);
@@ -773,6 +799,10 @@ impl Relay {
 
     /// A client of the test database through this relay, over TCP.
     fn client(&self) -> Client {
+        self.client_config().connect(NoTls).unwrap()
+    }
+
+    fn client_config(&self) -> Config {
         let base = config();
         let mut config = Config::new();
         config
@@ -786,7 +816,13 @@ impl Relay {
         if let Some(password) = base.get_password() {
             config.password(password);
         }
-        config.connect(NoTls).unwrap()
+        config
+    }
+
+    /// A store that opens a new session through this relay when one is lost.
+    fn reconnecting(&self, schema: &str) -> PostgresStore {
+        let config = self.client_config();
+        PostgresStore::open_with(Box::new(move || config.connect(NoTls)), schema).unwrap()
     }
 
     fn arm(&self, mode: u8) {
@@ -855,6 +891,102 @@ fn commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup() {
     assert_eq!(state(&mut direct, &lost), InvocationState::Running);
     let receipt = direct.complete(&envelope).unwrap();
     assert_eq!(direct.lookup("lost").unwrap(), Some(receipt));
+}
+
+/// A store opened with a connector survives a lost session: the command
+/// that lost it is `CommitUnknown` (or transient), the next one opens a new
+/// session, and the same engine decides the unknown commit by lookup. While
+/// the database is unreachable every command is transient and nothing is
+/// published.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit() {
+    let schema = fresh_schema("reconnect");
+    initialize(&schema);
+    let clock = Controls::default();
+    let mut direct = engine(&schema, &clock);
+    let run = direct
+        .submit(
+            &plan(vec![task("landed"), task("refused"), task("later")]),
+            &request("reconnect"),
+        )
+        .unwrap();
+    let worker = direct.register_worker("worker", "host").unwrap();
+    let relay = Relay::start();
+    let mut networked = Engine::open(relay.reconnecting(&schema)).unwrap();
+
+    let landed = id(&run, "landed");
+    let admission = networked
+        .claim(&worker, &Selector::only(&landed), LEASE)
+        .unwrap()
+        .unwrap();
+    let envelope = succeed(&admission, "landed-reconnect");
+    relay.arm(DROP_REPLY);
+    assert!(matches!(
+        networked.complete(&envelope),
+        Err(Error::CommitUnknown)
+    ));
+    assert_eq!(networked.store_mut().reconnects(), 0);
+    // The same engine, on a new session, finds the receipt.
+    let receipt = networked
+        .lookup("landed-reconnect")
+        .unwrap()
+        .expect("the commit took effect");
+    assert_eq!(networked.store_mut().reconnects(), 1);
+    assert_eq!(networked.complete(&envelope).unwrap(), receipt);
+    assert_eq!(succeeded_events(&mut direct, "landed"), 1);
+
+    // Unreachable: the lost session cannot be replaced. Every command is
+    // transient and writes nothing; it succeeds once the database is back.
+    let refused = id(&run, "refused");
+    let admission = networked
+        .claim(&worker, &Selector::only(&refused), LEASE)
+        .unwrap()
+        .unwrap();
+    let envelope = succeed(&admission, "refused-reconnect");
+    relay.refuse.store(true, Ordering::SeqCst);
+    relay.arm(DROP_REQUEST);
+    assert!(matches!(
+        networked.complete(&envelope),
+        Err(Error::CommitUnknown)
+    ));
+    // Failed reconnects back off: a busy caller does not poll the server.
+    let (refusing, before) = (Instant::now(), relay.connections.load(Ordering::SeqCst));
+    while refusing.elapsed() < Duration::from_millis(1_000) {
+        assert!(matches!(
+            networked.lookup("refused-reconnect"),
+            Err(Error::Store(StoreError::Transient(_)))
+        ));
+        assert!(matches!(
+            networked.claim(&worker, &Selector::default(), LEASE),
+            Err(Error::Store(StoreError::Transient(_)))
+        ));
+    }
+    let attempts = relay.connections.load(Ordering::SeqCst) - before;
+    assert!(
+        (2..=6).contains(&attempts),
+        "{attempts} connection attempts in one second"
+    );
+    assert_eq!(direct.lookup("refused-reconnect").unwrap(), None);
+    assert_eq!(state(&mut direct, &refused), InvocationState::Running);
+    assert_eq!(
+        state(&mut direct, &id(&run, "later")),
+        InvocationState::Ready
+    );
+    relay.refuse.store(false, Ordering::SeqCst);
+    let back = Instant::now();
+    let found = loop {
+        match networked.lookup("refused-reconnect") {
+            Err(Error::Store(StoreError::Transient(_))) if back.elapsed() < LIMIT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => break other.unwrap(),
+        }
+    };
+    assert_eq!(found, None);
+    assert_eq!(networked.store_mut().reconnects(), 2);
+    networked.complete(&envelope).unwrap();
+    assert_eq!(state(&mut direct, &refused), InvocationState::Succeeded);
 }
 
 fn measure<T>(
@@ -962,4 +1094,193 @@ fn exchanges_and_latency_per_command_stay_within_the_claim_budget() {
     println!("wire check: claim+renew+complete counted {counted}, relay saw {seen}");
     assert_eq!(counted, seen);
     assert_eq!(run.run, "measure");
+}
+
+fn writer(name: &str, writes: Vec<WriteScope>, once: bool) -> TaskSpec {
+    TaskSpec {
+        writes,
+        once,
+        ..task(name)
+    }
+}
+
+fn resolution(id: &InvocationId, action: Resolve) -> ResolveRequest {
+    ResolveRequest {
+        id: id.clone(),
+        epoch: 1,
+        actor: "operator".into(),
+        explanation: "assessed".into(),
+        evidence: Some(blob_digest(b"assessment")),
+        action,
+    }
+}
+
+fn waits(engine: &mut E, id: &InvocationId, worker: &str) -> Option<Wait> {
+    let explained = engine.explain(id, worker).unwrap().unwrap();
+    explained
+        .guards
+        .into_iter()
+        .find_map(|(_, verdict)| match verdict {
+            Verdict::Wait(wait) => Some(wait),
+            _ => None,
+        })
+}
+
+fn active_reservations(schema: &str) -> i64 {
+    session()
+        .query_one(
+            &format!("SELECT count(*) FROM \"{schema}\".reservation WHERE state <> 'released'"),
+            &[],
+        )
+        .unwrap()
+        .get(0)
+}
+
+/// Two invocations that write one asset are claimed together. The first is
+/// paused in its commit holding the scope lock; the second never waits on a
+/// scope (it would hold its invocation lock meanwhile), admits nothing, and
+/// after the commit finds the reservation.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope() {
+    let schema = fresh_schema("scopes");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let slice = plan(vec![writer(
+        "writer",
+        vec![WriteScope::asset("wh:orders", Some("d1"))],
+        true,
+    )]);
+    let whole = plan(vec![
+        task("free"),
+        writer("writer", vec![WriteScope::asset("wh:orders", None)], false),
+    ]);
+    let first = a.submit(&slice, &request("first")).unwrap();
+    let second = a.submit(&whole, &request("second")).unwrap();
+    let (first, second, free) = (
+        id(&first, "writer"),
+        id(&second, "writer"),
+        id(&second, "free"),
+    );
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+
+    let (won, lost) = race(
+        &mut a,
+        |e| e.claim(&wa, &Selector::only(&first), LEASE),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&second), LEASE),
+        Meets::Passes,
+    );
+    let won = won.unwrap().unwrap();
+    assert!(lost.unwrap().is_none(), "one asset, one writer");
+    assert_eq!(active_reservations(&schema), 1);
+    assert!(matches!(
+        waits(&mut b, &second, &wb),
+        Some(Wait::ScopeReserved { run, held: false, .. }) if run == first.run
+    ));
+
+    // Discovery passes the blocked writer and takes unrelated work, also
+    // while the scope lock is held by a completion in its commit.
+    let (done, other) = race(
+        &mut a,
+        |e| e.complete(&succeed(&won, "first-1")),
+        &mut b,
+        |e| e.claim(&wb, &Selector::default(), LEASE),
+        Meets::Passes,
+    );
+    done.unwrap();
+    assert_eq!(other.unwrap().unwrap().invocation.id, free);
+    // Released, and the once admission of the slice now forbids the whole asset.
+    assert_eq!(active_reservations(&schema), 0);
+    assert!(
+        b.claim(&wb, &Selector::only(&second), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        waits(&mut b, &second, &wb),
+        Some(Wait::OnceAdmitted { run, .. }) if run == first.run
+    ));
+}
+
+/// A resolution in its commit holds the scope lock: a rival claim admits
+/// nothing early, and of two contradictory resolutions the second waits and
+/// then finds the hold already decided.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn resolutions_serialize_with_claims_and_with_each_other() {
+    let schema = fresh_schema("resolve");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let spec = plan(vec![
+        writer("load", vec![WriteScope::resource("warehouse")], false),
+        writer(
+            "once",
+            vec![WriteScope::asset("wh:orders", Some("d1"))],
+            true,
+        ),
+    ]);
+    let held = a.submit(&spec, &request("held")).unwrap();
+    let rival = a.submit(&spec, &request("rival")).unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let (load, once) = (id(&held, "load"), id(&held, "once"));
+    admit(&mut a, &wa, &load);
+    admit(&mut a, &wa, &once);
+    clock.advance(i64::from(LEASE) + 50_000);
+    assert_eq!(a.recover_expired(&load).unwrap(), Recovery::Held);
+    assert_eq!(a.recover_expired(&once).unwrap(), Recovery::Held);
+
+    // Release against a rival claim of the same resource.
+    let rival_load = id(&rival, "load");
+    let (released, early) = race(
+        &mut a,
+        |e| e.resolve(&resolution(&load, Resolve::ReleaseExclusion)),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&rival_load), LEASE),
+        Meets::Passes,
+    );
+    assert!(!released.unwrap().replayed);
+    assert!(
+        early.unwrap().is_none(),
+        "not admitted before the release commits"
+    );
+    let admitted = admit(&mut b, &wb, &rival_load);
+    assert_eq!(active_reservations(&schema), 2);
+    b.complete(&succeed(&admitted, "rival-load")).unwrap();
+
+    // Authorise a repeat against an abandonment of the same hold.
+    let repeat = Resolve::AuthoriseRepeat {
+        risk: REPEAT_RISK.into(),
+    };
+    let (authorised, abandoned) = race(
+        &mut a,
+        |e| e.resolve(&resolution(&once, repeat)),
+        &mut b,
+        |e| e.resolve(&resolution(&once, Resolve::Abandon)),
+        Meets::Waits,
+    );
+    assert!(!authorised.unwrap().replayed);
+    assert!(matches!(abandoned, Err(Error::Rejected(Rejection::Stale))));
+    assert_eq!(state(&mut b, &once), InvocationState::Ready);
+    // Either handle replays the one record; a replay writes nothing.
+    let again = || Resolve::AuthoriseRepeat {
+        risk: REPEAT_RISK.into(),
+    };
+    assert!(a.resolve(&resolution(&once, again())).unwrap().replayed);
+    assert!(b.resolve(&resolution(&once, again())).unwrap().replayed);
+    let repeated = admit(&mut b, &wb, &once);
+    assert_eq!(repeated.fence.epoch, 3);
+    assert!(
+        a.claim(&wa, &Selector::only(&id(&rival, "once")), LEASE)
+            .unwrap()
+            .is_none()
+    );
 }

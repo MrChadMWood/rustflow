@@ -2,7 +2,7 @@
 //!
 //! Loads and typed writes only: every lifecycle rule is in `flow-engine`.
 //! Independent of the route-based preview code in this crate and of
-//! `flow-store`. Not reachable from a shipped command yet.
+//! `flow-store`.
 //!
 //! A write transaction runs at READ COMMITTED and takes row locks in the
 //! contract's order (`flow-store-api/ARCHITECTURE.md`, "Lock order"):
@@ -15,8 +15,10 @@
 //!
 //! The schema is `schema::render_postgres(schema)`, nothing else. The store
 //! takes any connected [`postgres::Client`]: a Unix socket, TCP or TLS
-//! session is the caller's choice. Every statement is prepared once per
-//! connection, so each load and each mutation is one exchange.
+//! session is the caller's choice (`crate::transport::Endpoint` makes one
+//! from a URL). [`PostgresStore::open_with`] also replaces a lost session.
+//! Every statement is prepared once per connection, so each load and each
+//! mutation is one exchange.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
 use flow_store_api::schema::{FORMAT, render_postgres};
@@ -24,6 +26,8 @@ use flow_store_api::*;
 use postgres::error::SqlState;
 use postgres::types::ToSql;
 use postgres::{Client, IsolationLevel, Row, Statement, Transaction};
+
+mod read;
 
 fn db(error: postgres::Error) -> StoreError {
     match error.code() {
@@ -39,8 +43,22 @@ fn db(error: postgres::Error) -> StoreError {
         Some(code) if code.code().starts_with("23") || *code == SqlState::RAISE_EXCEPTION => {
             StoreError::Conflict(error.to_string())
         }
+        // No server answer: the session is gone (closed, reset, timed out).
+        // Nothing of an uncommitted transaction survives that, so the
+        // command can be repeated on a new session; a commit whose answer is
+        // lost is `CommitOutcome::Unknown` instead (`commit`).
+        None if lost(&error) => StoreError::Transient(format!("connection lost: {error}")),
         _ => StoreError::Backend(Box::new(error)),
     }
+}
+
+fn lost(error: &postgres::Error) -> bool {
+    use std::error::Error as _;
+    error.as_db_error().is_none()
+        && (error.is_closed()
+            || error
+                .source()
+                .is_some_and(|source| source.is::<std::io::Error>()))
 }
 
 fn corrupt(what: impl Into<String>) -> StoreError {
@@ -94,7 +112,7 @@ queries! {
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested
+        i.failure, i.cancel_requested, i.writes, i.once
         FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
         /*lock*/ FOR UPDATE";
     // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
@@ -102,7 +120,7 @@ queries! {
     DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested
+        i.failure, i.cancel_requested, i.writes, i.once
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait')
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
@@ -111,7 +129,7 @@ queries! {
     DISCOVER_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested
+        i.failure, i.cancel_requested, i.writes, i.once
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait')
           AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
@@ -120,7 +138,7 @@ queries! {
         ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
     // Lock 3, with the run's running count read after lock 2 is held.
     WORKER = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id, w.host,
-        w.registered_at_ms,
+        w.registered_at_ms, w.capability_revision, w.capability, w.drain_requested_at_ms,
         (SELECT count(*) FROM @invocation c WHERE c.run = $2 AND c.state = 'running')
         FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
@@ -158,7 +176,7 @@ queries! {
     WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested
+        i.failure, i.cancel_requested, i.writes, i.once
         FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
@@ -171,12 +189,12 @@ queries! {
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested
+        i.failure, i.cancel_requested, i.writes, i.once
         FROM @invocation i WHERE i.run = $1 ORDER BY i.task LIMIT $2 /*lock*/ FOR UPDATE";
     RUN_PAGE_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested
+        i.failure, i.cancel_requested, i.writes, i.once
         FROM @invocation i WHERE i.run = $1 AND i.task > $3 ORDER BY i.task LIMIT $2
         /*lock*/ FOR UPDATE";
     RUN_PAGE_ATTEMPTS = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
@@ -228,16 +246,28 @@ queries! {
     INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
         retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
         output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
-        cancel_requested)
+        cancel_requested, writes, once)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
         $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
         $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
-        $18::text[], $19::boolean[])";
+        $18::text[], $19::boolean[], $20::text[], $21::boolean[])";
     INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::boolean[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
-        host, registered_at_ms) VALUES ($1, $2, $3, $4, $5)";
+        host, registered_at_ms, capability_revision, capability, drain_requested_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    DRAIN_WORKER = "UPDATE @worker SET drain_requested_at_ms = $2
+        WHERE incarnation = $1 AND drain_requested_at_ms IS NULL";
+    WORKER_ROW = "SELECT incarnation, deployment_incarnation, logical_id, host,
+        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        FROM @worker WHERE incarnation = $1";
+    WORKERS = "SELECT incarnation, deployment_incarnation, logical_id, host,
+        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        FROM @worker ORDER BY incarnation LIMIT $1";
+    WORKERS_AFTER = "SELECT incarnation, deployment_incarnation, logical_id, host,
+        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        FROM @worker WHERE incarnation > $2 ORDER BY incarnation LIMIT $1";
     UPDATE_INVOCATION = "UPDATE @invocation SET state = $6, epoch = $7, retries_used = $8,
         not_before_ms = $9, failure = $10, cancel_requested = $11
         WHERE run = $1 AND task = $2 AND revision = $3 AND state = $4 AND epoch = $5";
@@ -257,6 +287,54 @@ queries! {
     PUT_PROPAGATION = "INSERT INTO @propagation (run, task, after_task) VALUES ($1, $2, $3)
         ON CONFLICT (run, task) DO UPDATE SET after_task = excluded.after_task";
     DELETE_PROPAGATION = "DELETE FROM @propagation WHERE run = $1 AND task = $2";
+    // Lock 8: the anchor row of one asset or resource. A claim never waits
+    // for it; a resolution does.
+    SCOPE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('@' || $1 || '/' || $2, 0)) IS NULL";
+    SCOPE_TRY_LOCK =
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('@' || $1 || '/' || $2, 0))";
+    SCOPE_GENERATION = "SELECT generation FROM @scope_generation WHERE kind = $1 AND name = $2";
+    SCOPE_RESERVATIONS = "SELECT run, task, epoch, kind, name, slice, generation, state
+        FROM @reservation
+        WHERE kind = $1 AND name = $2 AND state IN ('reserved', 'held')
+          AND (slice = $3 OR slice = '' OR $3 = '')
+        ORDER BY slice, run, task, epoch";
+    SCOPE_ONCE = "SELECT name, slice, run, task, epoch, state, repeat_authorised, admitted_at_ms
+        FROM @once_admission
+        WHERE name = $1 AND (slice = $2 OR slice = '' OR $2 = '')
+        ORDER BY slice LIMIT 256";
+    HOLD = "SELECT run, task, epoch, reason, commit_id, opened_at_ms, state FROM @hold
+        WHERE run = $1 AND task = $2 AND epoch = $3";
+    HOLD_RESERVATIONS = "SELECT run, task, epoch, kind, name, slice, generation, state
+        FROM @reservation WHERE run = $1 AND task = $2 AND epoch = $3
+        ORDER BY kind, name, slice";
+    HOLD_RESOLUTIONS = "SELECT run, task, epoch, action, actor, explanation, evidence,
+        commit_id, scopes, digest, at_ms
+        FROM @resolution WHERE run = $1 AND task = $2 AND epoch = $3 ORDER BY action";
+    HOLDS = "SELECT run, task, epoch, reason, commit_id, opened_at_ms, state FROM @hold
+        WHERE state IN ('open') ORDER BY run, task, epoch LIMIT $1";
+    HOLDS_AFTER = "SELECT run, task, epoch, reason, commit_id, opened_at_ms, state FROM @hold
+        WHERE state IN ('open') AND (run, task, epoch) > ($2, $3, $4)
+        ORDER BY run, task, epoch LIMIT $1";
+    PUT_SCOPE_GENERATION = "INSERT INTO @scope_generation (kind, name, generation)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (kind, name) DO UPDATE SET generation = excluded.generation";
+    INSERT_RESERVATION = "INSERT INTO @reservation (run, task, epoch, kind, name, slice,
+        generation, state) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    SET_RESERVATIONS = "UPDATE @reservation SET state = $4
+        WHERE run = $1 AND task = $2 AND epoch = $3 AND state IN ('reserved', 'held')";
+    PUT_ONCE = "INSERT INTO @once_admission (name, slice, run, task, epoch, state,
+        repeat_authorised, admitted_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (name, slice) DO UPDATE SET run = excluded.run, task = excluded.task,
+        epoch = excluded.epoch, state = excluded.state,
+        repeat_authorised = excluded.repeat_authorised,
+        admitted_at_ms = excluded.admitted_at_ms";
+    INSERT_HOLD = "INSERT INTO @hold (run, task, epoch, reason, commit_id, opened_at_ms, state)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)";
+    CLOSE_HOLD = "UPDATE @hold SET state = 'closed'
+        WHERE run = $1 AND task = $2 AND epoch = $3 AND state = 'open'";
+    INSERT_RESOLUTION = "INSERT INTO @resolution (run, task, epoch, action, actor, explanation,
+        evidence, commit_id, scopes, digest, at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
 }
 
 const LOCK_MARK: &str = "/*lock*/";
@@ -299,6 +377,12 @@ pub fn claim_discovery_sql(schema: &str) -> String {
 }
 
 type Hook = Box<dyn FnMut() + Send>;
+/// Backoff between failed reconnects, doubling up to the maximum.
+const RECONNECT_MIN: std::time::Duration = std::time::Duration::from_millis(100);
+const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Opens a new session to the same server and database.
+pub type Connector = Box<dyn FnMut() -> Result<Client, postgres::Error> + Send>;
 
 /// A connection to one v2 deployment, which is one PostgreSQL schema.
 pub struct PostgresStore {
@@ -308,6 +392,13 @@ pub struct PostgresStore {
     backend_pid: i32,
     exchanges: u64,
     before_commit: Option<Hook>,
+    /// With a connector, a session that was lost is replaced at the next
+    /// transaction, and every loss is `StoreError::Transient`.
+    reconnect: Option<Connector>,
+    reconnects: u64,
+    /// After a failed reconnect, no new attempt before this instant: an
+    /// unreachable server is not polled in a tight loop.
+    retry_at: Option<(std::time::Instant, std::time::Duration)>,
 }
 
 fn valid_schema(schema: &str) -> StoreResult<Vec<String>> {
@@ -422,7 +513,72 @@ impl PostgresStore {
             backend_pid,
             exchanges: 0,
             before_commit: None,
+            reconnect: None,
+            reconnects: 0,
+            retry_at: None,
         })
+    }
+
+    /// Open the deployment in `schema` on a session from `connect`, and
+    /// replace that session with a new one from `connect` whenever it is
+    /// lost (network failure, server restart, idle timeout). A lost session
+    /// never loses a decision: an uncommitted transaction is gone with it
+    /// and is repeated; a commit whose answer was lost is reported as
+    /// `CommitOutcome::Unknown` and resolved by identity.
+    pub fn open_with(mut connect: Connector, schema: &str) -> StoreResult<Self> {
+        let client = connect().map_err(db)?;
+        let mut store = Self::open(client, schema)?;
+        store.reconnect = Some(connect);
+        Ok(store)
+    }
+
+    /// Sessions opened to replace a lost one.
+    pub fn reconnects(&self) -> u64 {
+        self.reconnects
+    }
+
+    fn ensure_session(&mut self) -> StoreResult<()> {
+        if !self.client.is_closed() {
+            return Ok(());
+        }
+        let Some(connect) = self.reconnect.as_mut() else {
+            return Err(StoreError::Backend(
+                "the PostgreSQL session is closed".into(),
+            ));
+        };
+        let now = std::time::Instant::now();
+        if let Some((at, _)) = self.retry_at
+            && now < at
+        {
+            return Err(StoreError::Transient(
+                "the PostgreSQL server is unreachable; retrying".into(),
+            ));
+        }
+        // A refused or unreachable server stays transient; a server that
+        // answers with an error (authentication, permissions) does not.
+        let mut client = match connect() {
+            Ok(client) => client,
+            Err(error) => {
+                let delay = self
+                    .retry_at
+                    .map_or(RECONNECT_MIN, |(_, delay)| (delay * 2).min(RECONNECT_MAX));
+                self.retry_at = Some((now + delay, delay));
+                return Err(match error.as_db_error() {
+                    None => StoreError::Transient(format!("cannot reconnect: {error}")),
+                    Some(_) => db(error),
+                });
+            }
+        };
+        self.retry_at = None;
+        let prepared = Prepared::new(&mut client, &self.schema).map_err(db)?;
+        self.backend_pid = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .map_err(db)?
+            .get(0);
+        self.client = client;
+        self.prepared = prepared;
+        self.reconnects += 1;
+        Ok(())
     }
 
     pub fn schema(&self) -> &str {
@@ -458,6 +614,7 @@ impl Store for PostgresStore {
     type Tx<'a> = PostgresTx<'a>;
 
     fn begin(&mut self, intent: Intent) -> StoreResult<PostgresTx<'_>> {
+        self.ensure_session()?;
         let Self {
             client,
             prepared,
@@ -540,6 +697,35 @@ fn invocation(row: &Row) -> StoreResult<InvocationRow> {
         retry: get(row, 16)?,
         failure: get(row, 17)?,
         cancel_requested: get(row, 18)?,
+        writes: get(row, 19)?,
+        once: get(row, 20)?,
+    })
+}
+
+fn reservation(row: &Row) -> StoreResult<ReservationRow> {
+    Ok(ReservationRow {
+        run: get(row, 0)?,
+        task: get(row, 1)?,
+        epoch: get(row, 2)?,
+        scope: ScopeKey {
+            kind: word(row, 3, ScopeKind::parse)?,
+            name: get(row, 4)?,
+            slice: get(row, 5)?,
+        },
+        generation: get(row, 6)?,
+        state: word(row, 7, ReservationState::parse)?,
+    })
+}
+
+fn hold(row: &Row) -> StoreResult<HoldRow> {
+    Ok(HoldRow {
+        run: get(row, 0)?,
+        task: get(row, 1)?,
+        epoch: get(row, 2)?,
+        reason: word(row, 3, HoldReason::parse)?,
+        commit: get(row, 4)?,
+        opened_at_ms: get(row, 5)?,
+        state: word(row, 6, HoldState::parse)?,
     })
 }
 
@@ -591,6 +777,9 @@ fn worker_row(row: &Row) -> StoreResult<WorkerRow> {
         logical_id: get(row, 2)?,
         host: get(row, 3)?,
         registered_at_ms: get(row, 4)?,
+        capability_revision: get(row, 5)?,
+        capability: get(row, 6)?,
+        drain_requested_at_ms: get(row, 7)?,
     })
 }
 
@@ -831,7 +1020,7 @@ impl Tx for PostgresTx<'_> {
         let id = candidate.id.clone();
         let (worker, run_running) =
             match self.query_opt(Q::WORKER, &[&selector.worker_incarnation, &id.run])? {
-                Some(row) => (Some(worker_row(&row)?), get(&row, 5)?),
+                Some(row) => (Some(worker_row(&row)?), get(&row, 8)?),
                 None => {
                     let row = self.query_opt(Q::RUNNING, &[&id.run])?;
                     (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -881,6 +1070,7 @@ impl Tx for PostgresTx<'_> {
             invocation: candidate,
             predecessors,
             run_running,
+            scopes: ScopeContext::default(),
         }))
     }
 
@@ -943,6 +1133,123 @@ impl Tx for PostgresTx<'_> {
             invocation,
             attempt,
         })
+    }
+
+    fn load_scopes(&mut self, keys: &[ScopeKey], wait: bool) -> StoreResult<ScopeContext> {
+        let mut context = ScopeContext::default();
+        let write = self.intent == Intent::Write;
+        let lock = if wait {
+            Q::SCOPE_LOCK
+        } else {
+            Q::SCOPE_TRY_LOCK
+        };
+        for key in keys {
+            let kind = key.kind.as_str();
+            if context
+                .generations
+                .last()
+                .is_none_or(|(known, name, _)| (*known, name) != (key.kind, &key.name))
+            {
+                // The anchor is a transaction-level advisory lock on the
+                // deployment's (kind, name): it exists before the first row
+                // does, and a claim can try it without ever waiting. Two
+                // names that hash alike only share a lock.
+                if write {
+                    let taken = self
+                        .query_opt(lock, &[&kind, &key.name])?
+                        .map(|row| get::<Option<bool>>(&row, 0))
+                        .transpose()?
+                        .flatten();
+                    if taken != Some(true) && !wait {
+                        return Ok(ScopeContext {
+                            contended: true,
+                            ..ScopeContext::default()
+                        });
+                    }
+                }
+                let row = self.query_opt(Q::SCOPE_GENERATION, &[&kind, &key.name])?;
+                let generation = row.map(|row| get(&row, 0)).transpose()?.unwrap_or(0);
+                context
+                    .generations
+                    .push((key.kind, key.name.clone(), generation));
+            }
+            for row in self.query(Q::SCOPE_RESERVATIONS, &[&kind, &key.name, &key.slice])? {
+                let row = reservation(&row)?;
+                if !context.reservations.contains(&row) {
+                    context.reservations.push(row);
+                }
+            }
+            if key.kind == ScopeKind::Asset {
+                for row in self.query(Q::SCOPE_ONCE, &[&key.name, &key.slice])? {
+                    let row = OnceRow {
+                        scope: ScopeKey {
+                            kind: ScopeKind::Asset,
+                            name: get(&row, 0)?,
+                            slice: get(&row, 1)?,
+                        },
+                        run: get(&row, 2)?,
+                        task: get(&row, 3)?,
+                        epoch: get(&row, 4)?,
+                        state: word(&row, 5, OnceState::parse)?,
+                        repeat_authorised: get(&row, 6)?,
+                        admitted_at_ms: get(&row, 7)?,
+                    };
+                    if !context.once.contains(&row) {
+                        context.once.push(row);
+                    }
+                }
+            }
+        }
+        Ok(context)
+    }
+
+    fn load_hold(&mut self, run: &str, task: &str, epoch: i64) -> StoreResult<Option<HoldDetail>> {
+        let Some(found) = self.query_opt(Q::HOLD, &[&run, &task, &epoch])? else {
+            return Ok(None);
+        };
+        let reservations = self
+            .query(Q::HOLD_RESERVATIONS, &[&run, &task, &epoch])?
+            .iter()
+            .map(reservation)
+            .collect::<StoreResult<_>>()?;
+        let resolutions = self
+            .query(Q::HOLD_RESOLUTIONS, &[&run, &task, &epoch])?
+            .iter()
+            .map(|row| {
+                Ok(ResolutionRow {
+                    run: get(row, 0)?,
+                    task: get(row, 1)?,
+                    epoch: get(row, 2)?,
+                    action: word(row, 3, ResolutionAction::parse)?,
+                    actor: get(row, 4)?,
+                    explanation: get(row, 5)?,
+                    evidence: get(row, 6)?,
+                    commit: get(row, 7)?,
+                    scopes: get(row, 8)?,
+                    digest: get(row, 9)?,
+                    at_ms: get(row, 10)?,
+                })
+            })
+            .collect::<StoreResult<_>>()?;
+        Ok(Some(HoldDetail {
+            hold: hold(&found)?,
+            reservations,
+            resolutions,
+        }))
+    }
+
+    fn load_holds(
+        &mut self,
+        after: Option<&(String, String, i64)>,
+        limit: u32,
+    ) -> StoreResult<Vec<HoldRow>> {
+        self.deployment()?;
+        let limit = i64::from(limit);
+        let rows = match after {
+            Some((run, task, epoch)) => self.query(Q::HOLDS_AFTER, &[&limit, run, task, epoch])?,
+            None => self.query(Q::HOLDS, &[&limit])?,
+        };
+        rows.iter().map(hold).collect()
     }
 
     fn load_run_page(
@@ -1124,6 +1431,24 @@ impl Tx for PostgresTx<'_> {
         rows.iter().map(run_row).collect()
     }
 
+    fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
+        self.deployment()?;
+        self.query_opt(Q::WORKER_ROW, &[&incarnation])?
+            .as_ref()
+            .map(worker_row)
+            .transpose()
+    }
+
+    fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>> {
+        self.deployment()?;
+        let limit = i64::from(limit);
+        let rows = match after {
+            None => self.query(Q::WORKERS, &[&limit])?,
+            Some(after) => self.query(Q::WORKERS_AFTER, &[&limit, &after])?,
+        };
+        rows.iter().map(worker_row).collect()
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.query(Q::EVENTS, &[&i64::from(limit)])?
             .iter()
@@ -1276,6 +1601,8 @@ impl PostgresTx<'_> {
                 &optional(|r| r.retry.as_deref()),
                 &optional(|r| r.failure.as_deref()),
                 &rows.iter().map(|r| r.cancel_requested).collect::<Vec<_>>(),
+                &text(|r| &r.writes),
+                &rows.iter().map(|r| r.once).collect::<Vec<_>>(),
             ],
         )
     }
@@ -1365,7 +1692,15 @@ impl PostgresTx<'_> {
                     &row.logical_id,
                     &row.host,
                     &row.registered_at_ms,
+                    &row.capability_revision,
+                    &row.capability,
+                    &row.drain_requested_at_ms,
                 ],
+            ),
+            Mutation::DrainWorker { incarnation, at_ms } => self.one(
+                "worker missing or already draining",
+                Q::DRAIN_WORKER,
+                &[&incarnation, &at_ms],
             ),
             Mutation::UpdateInvocation {
                 id,
@@ -1476,6 +1811,84 @@ impl PostgresTx<'_> {
             Mutation::DeletePropagation { run, task } => self
                 .execute(Q::DELETE_PROPAGATION, &[&run, &task])
                 .map(|_| ()),
+            Mutation::PutScopeGeneration {
+                kind,
+                name,
+                generation,
+            } => self.one(
+                "scope generation",
+                Q::PUT_SCOPE_GENERATION,
+                &[&kind.as_str(), &name, &generation],
+            ),
+            Mutation::InsertReservation(row) => self.one(
+                "reservation",
+                Q::INSERT_RESERVATION,
+                &[
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.scope.kind.as_str(),
+                    &row.scope.name,
+                    &row.scope.slice,
+                    &row.generation,
+                    &row.state.as_str(),
+                ],
+            ),
+            Mutation::SetReservations {
+                run,
+                task,
+                epoch,
+                state,
+            } => self
+                .execute(Q::SET_RESERVATIONS, &[&run, &task, &epoch, &state.as_str()])
+                .map(|_| ()),
+            Mutation::PutOnce(row) => self.one(
+                "once admission",
+                Q::PUT_ONCE,
+                &[
+                    &row.scope.name,
+                    &row.scope.slice,
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.state.as_str(),
+                    &row.repeat_authorised,
+                    &row.admitted_at_ms,
+                ],
+            ),
+            Mutation::InsertHold(row) => self.one(
+                "hold",
+                Q::INSERT_HOLD,
+                &[
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.reason.as_str(),
+                    &row.commit,
+                    &row.opened_at_ms,
+                    &row.state.as_str(),
+                ],
+            ),
+            Mutation::CloseHold { run, task, epoch } => {
+                self.one("hold", Q::CLOSE_HOLD, &[&run, &task, &epoch])
+            }
+            Mutation::InsertResolution(row) => self.one(
+                "resolution",
+                Q::INSERT_RESOLUTION,
+                &[
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.action.as_str(),
+                    &row.actor,
+                    &row.explanation,
+                    &row.evidence,
+                    &row.commit,
+                    &row.scopes,
+                    &row.digest,
+                    &row.at_ms,
+                ],
+            ),
         }
     }
 }

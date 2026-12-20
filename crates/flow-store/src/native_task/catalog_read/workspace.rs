@@ -37,6 +37,19 @@ pub enum WorkspaceInvocationState {
     Accepted,
     Cancelled,
     CancelHeld,
+    // Settled states the v2 execution store records directly; the projector
+    // maps them without re-deriving them from predecessors (which would be
+    // wrong for tolerant trigger rules).
+    /// v2 `waiting`: a predecessor is not yet decided.
+    Waiting,
+    /// v2 `ready`: the trigger rule is satisfied; claimable.
+    Eligible,
+    /// v2 `skipped`.
+    Skipped,
+    /// v2 `upstream_failed`.
+    UpstreamFailed,
+    /// v2 `failed` without an accepted attempt (no receipt).
+    Failed,
 }
 
 impl WorkspaceInvocationState {

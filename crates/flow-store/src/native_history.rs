@@ -110,6 +110,9 @@ pub struct HistoryArchive(File);
 #[cfg(target_os = "linux")]
 pub(crate) const MANAGED_MARKER: &str = ".rustflow-history.managed";
 
+mod engine;
+pub use engine::EngineOutbox;
+
 #[cfg(target_os = "linux")]
 pub(crate) mod compaction;
 #[cfg(target_os = "linux")]

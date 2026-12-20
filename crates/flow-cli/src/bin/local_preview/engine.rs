@@ -219,6 +219,8 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             deadline_at_ms: task.deadline_at_ms,
             attempt_timeout_ms: None,
             after: edges.into_values().collect(),
+            writes: Vec::new(),
+            once: false,
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
@@ -470,6 +472,7 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
             }
             _ => false,
         },
+        Some("recovery") => recovery::owns(rest),
         _ => false,
     })
 }
@@ -811,14 +814,15 @@ pub fn dispatch(
     let mut args = args.into_iter();
     let verb = args.next().and_then(|verb| verb.into_string().ok());
     match verb.as_deref() {
+        Some("recovery") => recovery::dispatch(args.collect()),
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
-        // Attempt history over the execution schema comes with its reader
-        // (PLAN stage 8); the run report carries each current failure.
+        // Attempt history of an engine run is served by the shared v2 reader,
+        // which names its run (`flow inspect --run-id NAME --attempts`).
         Some("inspect-attempts") => Err(Error::Engine(
-            "ENGINE_ATTEMPT_HISTORY_UNAVAILABLE: attempt history of an execution-engine \
-             deployment is not served yet; `flow inspect` reports each task's current \
-             failure_class and failure_message"
+            "ENGINE_RUN_REQUIRED: attempt history of an execution-engine deployment \
+             names its run: use `flow inspect --run-id NAME --attempts` (`flow runs list` \
+             lists runs); `flow inspect` reports each task's current failure_message"
                 .to_owned(),
         )),
         Some("runs") => {
@@ -1359,6 +1363,9 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
     }))?;
     Ok(0)
 }
+
+#[path = "engine_recovery.rs"]
+mod recovery;
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]

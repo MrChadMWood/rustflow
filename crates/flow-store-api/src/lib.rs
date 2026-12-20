@@ -6,6 +6,7 @@
 //! backend must meet, including the canonical lock order.
 
 pub mod memory;
+pub mod read;
 pub mod rows;
 pub mod schema;
 pub mod testkit;

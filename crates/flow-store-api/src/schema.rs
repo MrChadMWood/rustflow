@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 200;
+pub const FORMAT: i64 = 201;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -69,6 +69,8 @@ pub struct Index {
     pub where_in: Option<(&'static str, &'static [&'static str])>,
     /// Partial index over rows where this column is present.
     pub where_present: Option<&'static str>,
+    /// Partial index over rows where this column is absent.
+    pub where_absent: Option<&'static str>,
 }
 
 const fn index(name: &'static str, columns: &'static [&'static str]) -> Index {
@@ -78,6 +80,7 @@ const fn index(name: &'static str, columns: &'static [&'static str]) -> Index {
         unique: false,
         where_in: None,
         where_present: None,
+        where_absent: None,
     }
 }
 
@@ -92,6 +95,10 @@ impl Index {
     }
     const fn where_present(mut self, column: &'static str) -> Self {
         self.where_present = Some(column);
+        self
+    }
+    const fn where_absent(mut self, column: &'static str) -> Self {
+        self.where_absent = Some(column);
         self
     }
 }
@@ -181,6 +188,8 @@ pub const TABLES: &[Table] = &[
             col("retry", Text).null(),
             col("failure", Text).null().mutable(),
             col("cancel_requested", Bool).mutable(),
+            col("writes", Text),
+            col("once", Bool),
         ],
         primary_key: &["run", "task"],
         indexes: &[
@@ -286,6 +295,9 @@ pub const TABLES: &[Table] = &[
             col("logical_id", Text),
             col("host", Text),
             col("registered_at_ms", Int),
+            col("capability_revision", Text),
+            col("capability", Text),
+            col("drain_requested_at_ms", Int).null().mutable(),
         ],
         primary_key: &["incarnation"],
         indexes: &[],
@@ -303,9 +315,35 @@ pub const TABLES: &[Table] = &[
             col("commit_id", Text).null(),
             col("at_ms", Int),
             col("exported", Bool).mutable(),
+            // History export batch reserving this row (`history_batch`);
+            // absent until a reservation names it.
+            col("batch", Text).null().mutable(),
         ],
         primary_key: &["seq"],
-        indexes: &[index("event_transition", &["run", "task", "epoch", "kind"]).unique()],
+        indexes: &[
+            index("event_transition", &["run", "task", "epoch", "kind"]).unique(),
+            // History reservation: unreserved rows by commit id.
+            index("event_unbatched", &["commit_id"]).where_absent("batch"),
+            // Batch membership.
+            index("event_batch", &["batch", "commit_id"]).where_present("batch"),
+        ],
+        checks: &[],
+        deletable: false,
+    },
+    Table {
+        // One history export reservation (`PROTOCOLS.md` section 5): its
+        // members are the `event_outbox` rows naming it. The manifest pin
+        // is recorded once, at acknowledgement.
+        name: "history_batch",
+        columns: &[
+            col("batch", Text),
+            col("incarnation", Text),
+            col("reserved_at_ms", Int),
+            col("manifest_sha256", Text).null().mutable(),
+            col("manifest_size", Int).null().mutable(),
+        ],
+        primary_key: &["batch"],
+        indexes: &[index("history_batch_open", &["batch"]).where_absent("manifest_sha256")],
         checks: &[],
         deletable: false,
     },
@@ -320,6 +358,94 @@ pub const TABLES: &[Table] = &[
         indexes: &[],
         checks: &[],
         deletable: true,
+    },
+    // The lock anchor of every scope of one asset or resource, and the
+    // counter its reservations and releases draw generations from.
+    Table {
+        name: "scope_generation",
+        columns: &[
+            col("kind", Text).one_of(ScopeKind::NAMES),
+            col("name", Text),
+            col("generation", Int).mutable(),
+        ],
+        primary_key: &["kind", "name"],
+        indexes: &[],
+        checks: &["generation >= 0"],
+        deletable: false,
+    },
+    Table {
+        name: "reservation",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("kind", Text).one_of(ScopeKind::NAMES),
+            col("name", Text),
+            col("slice", Text),
+            col("generation", Int),
+            col("state", Text).mutable().one_of(ReservationState::NAMES),
+        ],
+        primary_key: &["run", "task", "epoch", "kind", "name", "slice"],
+        // Guard 10: who excludes writers of this asset or resource now.
+        indexes: &[index("reservation_active", &["kind", "name", "slice"])
+            .where_in("state", &["reserved", "held"])],
+        checks: &["epoch > 0", "generation > 0"],
+        deletable: false,
+    },
+    // Keyed by the once-only target alone, never by run, attempt or worker.
+    Table {
+        name: "once_admission",
+        columns: &[
+            col("name", Text),
+            col("slice", Text),
+            col("run", Text).mutable(),
+            col("task", Text).mutable(),
+            col("epoch", Int).mutable(),
+            col("state", Text).mutable().one_of(OnceState::NAMES),
+            col("repeat_authorised", Bool).mutable(),
+            col("admitted_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name", "slice"],
+        indexes: &[index("once_owner", &["run", "task"])],
+        checks: &["epoch > 0"],
+        deletable: false,
+    },
+    Table {
+        name: "hold",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("reason", Text).one_of(HoldReason::NAMES),
+            col("commit_id", Text).null(),
+            col("opened_at_ms", Int),
+            col("state", Text).mutable().one_of(HoldState::NAMES),
+        ],
+        primary_key: &["run", "task", "epoch"],
+        // Recovery listing.
+        indexes: &[index("hold_open", &["run", "task", "epoch"]).where_in("state", &["open"])],
+        checks: &[],
+        deletable: false,
+    },
+    Table {
+        name: "resolution",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("action", Text).one_of(ResolutionAction::NAMES),
+            col("actor", Text),
+            col("explanation", Text),
+            col("evidence", Text).null(),
+            col("commit_id", Text).null(),
+            col("scopes", Text),
+            col("digest", Text),
+            col("at_ms", Int),
+        ],
+        primary_key: &["run", "task", "epoch", "action"],
+        indexes: &[],
+        checks: &[],
+        deletable: false,
     },
 ];
 
@@ -415,12 +541,13 @@ fn render(dialect: Dialect, schema: Option<&str>) -> Vec<String> {
             parts.join(",\n  ")
         ));
         for index in table.indexes {
-            let predicate = match (index.where_in, index.where_present) {
-                (Some((column, values)), _) => {
+            let predicate = match (index.where_in, index.where_present, index.where_absent) {
+                (Some((column, values)), _, _) => {
                     format!(" WHERE {} IN ({})", quoted(column), literals(values))
                 }
-                (None, Some(column)) => format!(" WHERE {} IS NOT NULL", quoted(column)),
-                (None, None) => String::new(),
+                (None, Some(column), _) => format!(" WHERE {} IS NOT NULL", quoted(column)),
+                (None, None, Some(column)) => format!(" WHERE {} IS NULL", quoted(column)),
+                (None, None, None) => String::new(),
             };
             statements.push(format!(
                 "CREATE {}INDEX {} ON {} ({}){predicate}",
@@ -501,7 +628,7 @@ mod tests {
                 if let Some((column, _)) = index.where_in {
                     assert!(has(column), "{}", index.name);
                 }
-                if let Some(column) = index.where_present {
+                if let Some(column) = index.where_present.or(index.where_absent) {
                     assert!(has(column), "{}", index.name);
                 }
             }

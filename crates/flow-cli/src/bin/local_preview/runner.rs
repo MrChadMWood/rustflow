@@ -48,8 +48,13 @@ mod child;
 #[cfg(test)]
 #[path = "db_host_registration.rs"]
 mod db_host_registration;
+#[path = "deployment.rs"]
+mod deployment;
 #[path = "engine.rs"]
 mod engine;
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "engine_read.rs"]
+pub(crate) mod engine_read;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "keyed.rs"]
@@ -1470,6 +1475,9 @@ fn command() -> Result<u8> {
     // The dispatcher: engine commands, and run/resume of a plan without
     // legacy facets, go to the execution engine; the rest is unchanged.
     let mut planned = None;
+    if deployment::owns(&all) {
+        return deployment::command(all);
+    }
     if engine::owns(&all)? {
         match engine::command(all.clone(), io::stdin().lock())? {
             engine::Outcome::Exit(code) | engine::Outcome::Reply(_, code) => return Ok(code),

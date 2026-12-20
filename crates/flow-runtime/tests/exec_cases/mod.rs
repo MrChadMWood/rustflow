@@ -12,7 +12,7 @@ use flow_model::identity::blob_digest;
 use flow_model::native_task::{InvocationId, LossPolicy};
 use flow_runtime::exec::{
     Attempt, ExecError, ExecOptions, Exit, Fixed, Outcome, Program, RETURN_SLOT, RunState, Stop,
-    StopReason, class, execute, resume, run_status, serve,
+    StopReason, class, execute, resume, run_status, serve, serve_with_exit,
 };
 use flow_store_api::testkit::{CommitFault, Controlled, Controls};
 use flow_store_api::{EdgeKind, InvocationState, Store, TriggerRule};
@@ -67,6 +67,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             stopped_worker,
         ),
         ("refusals_are_reported_not_run", refusals),
+        (
+            "a_drained_worker_finishes_what_it_holds_and_a_replacement_continues",
+            drained,
+        ),
     ]
 }
 
@@ -98,6 +102,8 @@ pub fn task(name: &str) -> TaskSpec {
         deadline_at_ms: None,
         attempt_timeout_ms: None,
         after: Vec::new(),
+        writes: Vec::new(),
+        once: false,
     }
 }
 
@@ -735,6 +741,108 @@ fn stopped_worker<D: Deployment>(h: &Harness<D>) {
     let again = resume(&mut h.engine(), &programs, &run.run, &lease).unwrap();
     assert_eq!(again.worker.claimed, 0);
     assert_eq!(again.status, resumed.status);
+}
+
+fn drained<D: Deployment>(h: &Harness<D>) {
+    let run = submit(
+        &mut h.engine(),
+        &plan(vec![
+            task("first"),
+            task("second"),
+            after("third", &["first"]),
+        ]),
+        "drained",
+    );
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let release = Arc::new(AtomicBool::new(false));
+    let released = release.clone();
+    let programs = program(move |attempt, stop| {
+        seen.note(attempt);
+        if attempt.task() == "first" && !released.load(Ordering::SeqCst) {
+            while !released.load(Ordering::SeqCst) {
+                if let Some(reason) = stop.reason() {
+                    return Outcome::Stopped(reason);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Outcome::value(b"1".to_vec())
+    });
+    let capability = r#"{"cpus":1}"#.to_owned();
+    let only_first = ExecOptions {
+        // One slot: `second` stays ready while `first` runs.
+        capability: Some(capability.clone()),
+        ..options(1)
+    };
+    let drained = thread::scope(|scope| {
+        let worker =
+            scope.spawn(|| serve_with_exit(&mut h.engine(), &programs, &only_first).unwrap());
+        ledger.wait_for("drained/first", 1);
+        let mut operator = h.engine();
+        let workers = operator.workers(None, 10).unwrap();
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[0].capability, capability);
+        let at = operator
+            .drain_worker(&workers[0].incarnation)
+            .unwrap()
+            .expect("registered");
+        assert_eq!(
+            operator
+                .worker(&workers[0].incarnation)
+                .unwrap()
+                .unwrap()
+                .drain_requested_at_ms,
+            Some(at)
+        );
+        // The drain reaches the loop before the body is let go.
+        thread::sleep(Duration::from_millis(1_500));
+        release.store(true, Ordering::SeqCst);
+        worker.join().unwrap()
+    });
+    let (exit, drained) = drained;
+    assert_eq!(exit, Exit::Drained);
+    assert_eq!(
+        (drained.claimed, drained.succeeded, drained.lost),
+        (1, 1, 0)
+    );
+    assert_eq!(ledger.count("drained/second"), 0);
+
+    // A local drain signal has the same effect without the deployment.
+    let drain = Arc::new(AtomicBool::new(true));
+    let (exit, idle) = serve_with_exit(
+        &mut h.engine(),
+        &programs,
+        &ExecOptions {
+            drain: Some(drain),
+            ..options(1)
+        },
+    )
+    .unwrap();
+    assert_eq!(exit, Exit::Drained);
+    assert_eq!((idle.claimed, idle.succeeded), (0, 0));
+
+    // A replacement registered first serves under the incarnation given.
+    let mut engine = h.engine();
+    let replacement = engine
+        .register_worker_with("local", "localhost", &capability)
+        .unwrap();
+    let report = execute(
+        &mut engine,
+        &programs,
+        &run.run,
+        &ExecOptions {
+            incarnation: Some(replacement.clone()),
+            ..options(2)
+        },
+    )
+    .unwrap();
+    assert_eq!(report.worker.incarnation, replacement);
+    assert_eq!(report.status.state, RunState::Succeeded);
+    assert_eq!(report.worker.claimed, 2);
+    for name in ["first", "second", "third"] {
+        assert_eq!(ledger.count(&format!("drained/{name}")), 1, "{name}");
+    }
 }
 
 fn refusals<D: Deployment>(h: &Harness<D>) {

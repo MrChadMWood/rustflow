@@ -1,0 +1,845 @@
+//! Shared deployments of the execution engine (migration stage 4, part a).
+//!
+//! A *backend profile* names one deployment: a SQLite file, or one schema of
+//! one PostgreSQL database reached over a Unix socket or TCP with verified
+//! TLS (`flow_store_postgres::transport`). Several deployments may share a
+//! database, one per schema (D14, option A: a coordinator default pending
+//! user confirmation). Every node that names the same profile joins the same
+//! deployment:
+//!
+//! - `deploy init` creates the deployment (never adopts an existing schema);
+//! - `deploy status` reads it and its workers;
+//! - `deploy submit --run RUN` submits a plan (stdin, from the SDK) without
+//!   executing it, and `deploy inspect --run RUN` reports a run;
+//! - `worker` registers this node with its measured capability and serves
+//!   every run of the deployment until it is drained, stopped or idle;
+//! - `workers list` and `workers drain INCARNATION` operate the registry.
+//!
+//! Leases and every decision use the database's clock only. Placement is not
+//! isolation: a worker that can reach the control database can act as any
+//! worker of the deployment (see the shared-deployments runbook).
+
+use super::engine;
+use super::wire::Plan;
+use super::{Error, Result, write_response};
+use flow_engine::Engine;
+use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, valid_key};
+use flow_runtime::exec::{ExecOptions, Exit, python::PythonPrograms, serve_with_exit};
+use flow_store_api::{Store, StoreError, WorkerRow};
+use flow_store_postgres::transport::Endpoint;
+use flow_store_postgres::v2::PostgresStore;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::io::{BufRead, Read};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+const PROFILE_LIMIT: u64 = 64 * 1024;
+const PASSWORD_LIMIT: u64 = 1024;
+const MAX_SLOTS: usize = 64;
+const MAX_QUEUES: usize = 32;
+/// Default namespace of a deployment a profile initializes.
+const DEFAULT_NAMESPACE: &str = "deployment";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileFile {
+    version: u32,
+    backend: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    password_file: Option<PathBuf>,
+    #[serde(default)]
+    schema: Option<String>,
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    namespace: Option<String>,
+}
+
+enum Backend {
+    Sqlite(PathBuf),
+    Postgres {
+        endpoint: Arc<Endpoint>,
+        schema: String,
+    },
+}
+
+/// One parsed backend profile. Holds a password: no `Debug`.
+pub struct Profile {
+    backend: Backend,
+    namespace: String,
+}
+
+fn refused(code: &str, message: impl std::fmt::Display) -> Error {
+    Error::Engine(format!("{code}: {message}"))
+}
+
+fn private_file(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
+    if !path.is_absolute() {
+        return Err(refused(
+            "DEPLOY_PROFILE",
+            format!("{what} must be an absolute path"),
+        ));
+    }
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|_| refused("DEPLOY_PROFILE", format!("cannot read the {what}")))?;
+    if !metadata.is_file() {
+        return Err(refused(
+            "DEPLOY_PROFILE",
+            format!("the {what} is not a regular file"),
+        ));
+    }
+    if metadata.permissions().mode() & 0o077 != 0
+        || metadata.uid() != rustix::process::getuid().as_raw()
+    {
+        return Err(refused(
+            "DEPLOY_PROFILE",
+            format!("the {what} must be owned by this user and private (mode 0600)"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|_| refused("DEPLOY_PROFILE", format!("cannot read the {what}")))?;
+    if bytes.len() as u64 > limit {
+        return Err(refused(
+            "DEPLOY_PROFILE",
+            format!("the {what} is too large"),
+        ));
+    }
+    Ok(bytes)
+}
+
+impl Profile {
+    /// `--profile FILE`, or `--backend NAME` from the profile directory:
+    /// `$RUSTFLOW_PROFILE_DIR`, else `$XDG_CONFIG_HOME/rustflow/backends`,
+    /// else `~/.config/rustflow/backends`.
+    fn locate(profile: Option<PathBuf>, backend: Option<String>) -> Result<PathBuf> {
+        match (profile, backend) {
+            (Some(path), None) => Ok(path),
+            (None, Some(name)) => {
+                let dir = std::env::var_os("RUSTFLOW_PROFILE_DIR")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("XDG_CONFIG_HOME")
+                            .map(|base| PathBuf::from(base).join("rustflow/backends"))
+                    })
+                    .or_else(|| {
+                        std::env::var_os("HOME")
+                            .map(|home| PathBuf::from(home).join(".config/rustflow/backends"))
+                    })
+                    .filter(|dir| dir.is_absolute())
+                    .ok_or_else(|| {
+                        refused("DEPLOY_PROFILE", "no profile directory; use --profile FILE")
+                    })?;
+                Ok(dir.join(format!("{name}.json")))
+            }
+            _ => Err(Error::Usage),
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = private_file(path, PROFILE_LIMIT, "backend profile")?;
+        let file: ProfileFile = serde_json::from_slice(&bytes).map_err(|error| {
+            refused(
+                "DEPLOY_PROFILE",
+                format!("the backend profile is not a version 1 profile: {error}"),
+            )
+        })?;
+        if file.version != 1 {
+            return Err(refused(
+                "DEPLOY_PROFILE",
+                "only profile version 1 is supported",
+            ));
+        }
+        let namespace = file
+            .namespace
+            .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());
+        if !valid_key(&namespace) {
+            return Err(refused("DEPLOY_PROFILE", "namespace is not a valid key"));
+        }
+        let backend = match (file.backend.as_str(), file.url, file.path) {
+            ("postgres", Some(url), None) => {
+                let schema = file.schema.ok_or_else(|| {
+                    refused(
+                        "DEPLOY_PROFILE",
+                        "a PostgreSQL profile names its deployment's schema",
+                    )
+                })?;
+                if !plain_identifier(&schema) {
+                    return Err(refused(
+                        "DEPLOY_PROFILE",
+                        "schema must be a lower-case identifier of at most 63 bytes",
+                    ));
+                }
+                let mut endpoint =
+                    Endpoint::parse(&url).map_err(|error| refused("DEPLOY_PROFILE", error))?;
+                if endpoint.has_password() {
+                    return Err(refused(
+                        "DEPLOY_PROFILE",
+                        "the URL holds a password; put it in password_file (mode 0600)",
+                    ));
+                }
+                if let Some(password_file) = file.password_file {
+                    let mut password =
+                        private_file(&password_file, PASSWORD_LIMIT, "password file")?;
+                    while password.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                        password.pop();
+                    }
+                    if password.is_empty() {
+                        return Err(refused("DEPLOY_PROFILE", "the password file is empty"));
+                    }
+                    endpoint = endpoint.with_password(&password);
+                }
+                Backend::Postgres {
+                    endpoint: Arc::new(endpoint),
+                    schema,
+                }
+            }
+            ("sqlite", None, Some(path))
+                if file.schema.is_none() && file.password_file.is_none() =>
+            {
+                if !path.is_absolute() {
+                    return Err(refused("DEPLOY_PROFILE", "path must be absolute"));
+                }
+                Backend::Sqlite(path)
+            }
+            _ => {
+                return Err(refused(
+                    "DEPLOY_PROFILE",
+                    "backend is \"postgres\" (url, schema, optional password_file) or \"sqlite\" (path)",
+                ));
+            }
+        };
+        Ok(Self { backend, namespace })
+    }
+
+    fn describe(&self) -> Value {
+        match &self.backend {
+            Backend::Sqlite(path) => json!({"backend": "sqlite", "path": path}),
+            Backend::Postgres { endpoint, schema } => json!({
+                "backend": "postgres",
+                "endpoint": endpoint.describe(),
+                "tls": endpoint.mode().as_str(),
+                "schema": schema,
+            }),
+        }
+    }
+
+    fn connector(endpoint: &Arc<Endpoint>) -> flow_store_postgres::v2::Connector {
+        let endpoint = endpoint.clone();
+        Box::new(move || endpoint.connect())
+    }
+}
+
+/// What PostgreSQL accepts unquoted and `PostgresStore` renders.
+fn plain_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !name.starts_with("pg_")
+}
+
+fn store_error(error: StoreError) -> Error {
+    match error {
+        StoreError::Format { found } => refused(
+            "DEPLOY_NOT_FOUND",
+            format!("the profile's deployment is not usable ({found}); run `flow deploy init`"),
+        ),
+        StoreError::Transient(message) => refused("DEPLOY_UNREACHABLE", message),
+        other => refused("DEPLOY_STORE", other),
+    }
+}
+
+fn engine_error(error: flow_engine::Error) -> Error {
+    match error {
+        flow_engine::Error::Store(error) => store_error(error),
+        flow_engine::Error::CommitUnknown => refused(
+            "DEPLOY_COMMIT_UNKNOWN",
+            "the outcome is unknown; repeat the same command (it is idempotent)",
+        ),
+        other => refused("DEPLOY_REJECTED", format!("{other:?}")),
+    }
+}
+
+/// Open the profile's deployment and evaluate `$body` with
+/// `$engine: &mut Engine<_>`, as a `Result`.
+macro_rules! with_profile {
+    ($profile:expr, |$engine:ident| $body:expr) => {
+        match &$profile.backend {
+            Backend::Sqlite(path) => (|| -> Result<_> {
+                let store = flow_store::v2::SqliteStore::open(path).map_err(store_error)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                $body
+            })(),
+            Backend::Postgres { endpoint, schema } => (|| -> Result<_> {
+                let store = PostgresStore::open_with(Profile::connector(endpoint), schema)
+                    .map_err(store_error)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                $body
+            })(),
+        }
+    };
+}
+
+/// Commands this module owns.
+pub fn owns(args: &[OsString]) -> bool {
+    matches!(
+        args.first().and_then(|arg| arg.to_str()),
+        Some("deploy" | "worker" | "workers")
+    )
+}
+
+#[derive(Default)]
+struct Options {
+    profile: Option<PathBuf>,
+    backend: Option<String>,
+    run: Option<String>,
+    python: Option<PathBuf>,
+    slots: Option<usize>,
+    queues: Vec<String>,
+    logical_id: Option<String>,
+    lease_ms: Option<u32>,
+    idle_exit: Option<Duration>,
+    replace: Option<String>,
+    control_stdin: bool,
+    after: Option<String>,
+    limit: Option<u32>,
+    positional: Option<String>,
+}
+
+fn parse(
+    args: impl Iterator<Item = OsString>,
+    allowed: &[&str],
+    positional: bool,
+) -> Result<Options> {
+    let mut options = Options::default();
+    let mut args = args.map(|arg| arg.into_string().map_err(|_| Error::Usage));
+    let key = |value: String| {
+        Some(value)
+            .filter(|value| valid_key(value))
+            .ok_or(Error::Usage)
+    };
+    let number = |value: String| value.parse::<u64>().map_err(|_| Error::Usage);
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(flag) = args.next().transpose()? {
+        if !allowed.contains(&flag.as_str()) {
+            if positional && options.positional.is_none() && !flag.starts_with('-') {
+                options.positional = Some(key(flag)?);
+                continue;
+            }
+            return Err(Error::Usage);
+        }
+        if flag != "--queue" && seen.contains(&flag) {
+            return Err(Error::Usage);
+        }
+        seen.push(flag.clone());
+        if flag == "--control-stdin" {
+            options.control_stdin = true;
+            continue;
+        }
+        let value = args
+            .next()
+            .transpose()?
+            .filter(|value| !value.is_empty())
+            .ok_or(Error::Usage)?;
+        match flag.as_str() {
+            "--profile" => {
+                let path = PathBuf::from(value);
+                if !path.is_absolute() {
+                    return Err(Error::Usage);
+                }
+                options.profile = Some(path);
+            }
+            "--backend" => options.backend = Some(key(value)?),
+            "--run" => options.run = Some(key(value)?),
+            "--python" => {
+                let path = PathBuf::from(value);
+                if !path.is_absolute() {
+                    return Err(Error::Usage);
+                }
+                options.python = Some(path);
+            }
+            "--slots" => {
+                let slots = usize::try_from(number(value)?).map_err(|_| Error::Usage)?;
+                if !(1..=MAX_SLOTS).contains(&slots) {
+                    return Err(Error::Usage);
+                }
+                options.slots = Some(slots);
+            }
+            "--queue" => {
+                if options.queues.len() == MAX_QUEUES {
+                    return Err(Error::Usage);
+                }
+                options.queues.push(key(value)?);
+            }
+            "--logical-id" => options.logical_id = Some(key(value)?),
+            "--lease-ms" => {
+                options.lease_ms = Some(
+                    u32::try_from(number(value)?)
+                        .ok()
+                        .filter(|ms| (1_000..=600_000).contains(ms))
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--idle-exit" => {
+                let seconds = number(value)?;
+                if !(1..=86_400).contains(&seconds) {
+                    return Err(Error::Usage);
+                }
+                options.idle_exit = Some(Duration::from_secs(seconds));
+            }
+            "--replace" => options.replace = Some(key(value)?),
+            "--after" => options.after = Some(key(value)?),
+            "--limit" => {
+                options.limit = Some(
+                    u32::try_from(number(value)?)
+                        .ok()
+                        .filter(|n| (1..=MAX_DISCOVERY_PAGE).contains(n))
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            _ => return Err(Error::Usage),
+        }
+    }
+    Ok(options)
+}
+
+impl Options {
+    fn profile(&mut self) -> Result<Profile> {
+        let path = Profile::locate(self.profile.take(), self.backend.take())?;
+        Profile::load(&path)
+    }
+}
+
+const PROFILE_FLAGS: [&str; 2] = ["--profile", "--backend"];
+
+fn with_flags(extra: &[&'static str]) -> Vec<&'static str> {
+    PROFILE_FLAGS.iter().chain(extra).copied().collect()
+}
+
+/// `flow-local deploy … | worker … | workers …`.
+pub fn command(args: Vec<OsString>) -> Result<u8> {
+    let mut args = args.into_iter();
+    let verb = args.next().and_then(|verb| verb.into_string().ok());
+    match verb.as_deref() {
+        Some("deploy") => {
+            let operation = args.next().and_then(|verb| verb.into_string().ok());
+            match operation.as_deref() {
+                Some("init") => init(parse(args, &PROFILE_FLAGS, false)?.profile()?),
+                Some("status") => status(parse(args, &PROFILE_FLAGS, false)?.profile()?),
+                Some("submit") => {
+                    let mut options = parse(args, &with_flags(&["--run"]), false)?;
+                    let run = options.run.take().ok_or(Error::Usage)?;
+                    submit(options.profile()?, &run, std::io::stdin().lock())
+                }
+                Some("inspect") => {
+                    let mut options = parse(args, &with_flags(&["--run"]), false)?;
+                    let run = options.run.take().ok_or(Error::Usage)?;
+                    let profile = options.profile()?;
+                    let report =
+                        with_profile!(profile, |engine| engine::report_with(engine, &run))?;
+                    write_response(&report.json)?;
+                    Ok(0)
+                }
+                _ => Err(Error::Usage),
+            }
+        }
+        Some("worker") => worker(parse(
+            args,
+            &with_flags(&[
+                "--python",
+                "--slots",
+                "--queue",
+                "--logical-id",
+                "--lease-ms",
+                "--idle-exit",
+                "--replace",
+                "--control-stdin",
+            ]),
+            false,
+        )?),
+        Some("workers") => {
+            let operation = args.next().and_then(|verb| verb.into_string().ok());
+            match operation.as_deref() {
+                Some("list") => {
+                    let mut options = parse(args, &with_flags(&["--after", "--limit"]), false)?;
+                    let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
+                    let after = options.after.take();
+                    let profile = options.profile()?;
+                    let rows = with_profile!(profile, |engine| engine
+                        .workers(after.as_deref(), limit)
+                        .map_err(engine_error))?;
+                    let next = (rows.len() == limit as usize)
+                        .then(|| rows.last().map(|row| row.incarnation.clone()))
+                        .flatten();
+                    write_response(&json!({
+                        "version": 1,
+                        "deployment": profile.describe(),
+                        "workers": rows.iter().map(worker_json).collect::<Vec<_>>(),
+                        "next": next,
+                    }))?;
+                    Ok(0)
+                }
+                Some("drain") => {
+                    let mut options = parse(args, &PROFILE_FLAGS, true)?;
+                    let incarnation = options.positional.take().ok_or(Error::Usage)?;
+                    let profile = options.profile()?;
+                    let drained = with_profile!(profile, |engine| engine
+                        .drain_worker(&incarnation)
+                        .map_err(engine_error))?;
+                    write_response(&json!({
+                        "version": 1,
+                        "incarnation": incarnation,
+                        "found": drained.is_some(),
+                        "drain_requested_at_ms": drained,
+                    }))?;
+                    Ok(u8::from(drained.is_none()))
+                }
+                _ => Err(Error::Usage),
+            }
+        }
+        _ => Err(Error::Usage),
+    }
+}
+
+fn worker_json(row: &WorkerRow) -> Value {
+    json!({
+        "incarnation": row.incarnation,
+        "logical_id": row.logical_id,
+        "host": row.host,
+        "registered_at_ms": row.registered_at_ms,
+        "capability_revision": row.capability_revision,
+        "capability": serde_json::from_str::<Value>(&row.capability).unwrap_or(Value::Null),
+        "draining": row.drain_requested_at_ms.is_some(),
+        "drain_requested_at_ms": row.drain_requested_at_ms,
+    })
+}
+
+fn init(profile: Profile) -> Result<u8> {
+    let deployment = match &profile.backend {
+        Backend::Sqlite(path) => {
+            if path.exists() {
+                return Err(refused(
+                    "DEPLOY_EXISTS",
+                    "a file is already at the profile's path; nothing was written",
+                ));
+            }
+            flow_store::v2::SqliteStore::initialize(path, &profile.namespace)
+                .map_err(store_error)
+                .and_then(|store| Engine::open(store).map_err(engine_error))?
+                .deployment()
+                .clone()
+        }
+        Backend::Postgres { endpoint, schema } => {
+            let client = endpoint
+                .connect()
+                .map_err(|error| refused("DEPLOY_UNREACHABLE", error))?;
+            match PostgresStore::initialize(client, schema, &profile.namespace) {
+                Ok(store) => Engine::open(store)
+                    .map_err(engine_error)?
+                    .deployment()
+                    .clone(),
+                Err(StoreError::Conflict(_)) => {
+                    return Err(refused(
+                        "DEPLOY_EXISTS",
+                        format!(
+                            "schema {schema} already exists; a deployment is never adopted \
+                             (`flow deploy status` reads it); nothing was written"
+                        ),
+                    ));
+                }
+                Err(error) => return Err(store_error(error)),
+            }
+        }
+    };
+    write_response(&json!({
+        "version": 1,
+        "created": true,
+        "deployment": profile.describe(),
+        "namespace": deployment.namespace,
+        "incarnation": deployment.incarnation,
+    }))?;
+    Ok(0)
+}
+
+fn status(profile: Profile) -> Result<u8> {
+    let (deployment, workers, runs) = with_profile!(profile, |engine| {
+        let workers = engine
+            .workers(None, MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        let runs = engine
+            .runs(None, MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        Ok((engine.deployment().clone(), workers, runs))
+    })?;
+    write_response(&json!({
+        "version": 1,
+        "deployment": profile.describe(),
+        "namespace": deployment.namespace,
+        "incarnation": deployment.incarnation,
+        "workers": workers.iter().map(worker_json).collect::<Vec<_>>(),
+        "draining": workers.iter().filter(|row| row.drain_requested_at_ms.is_some()).count(),
+        "runs": runs.len(),
+    }))?;
+    Ok(0)
+}
+
+/// Submit an ordinary plan (stdin) without executing it. Workers of the
+/// deployment run it. The same run name and plan repeat idempotently.
+fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
+    let mut raw = Vec::new();
+    stdin
+        .take(super::wire::MAX_RUN_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| Error::Contract)?;
+    let postgres = matches!(profile.backend, Backend::Postgres { .. });
+    let mut facets = Vec::new();
+    let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
+        facets = engine::legacy_facets(plan, postgres, engine::Storage::default())
+            .into_iter()
+            // An authored `retry_safe` loss policy is an engine facet for a
+            // task that is not a deferral root (deferral is its own facet).
+            .filter(|facet| facet.name != "loss_policy")
+            .collect();
+        facets.is_empty()
+    });
+    if !facets.is_empty() {
+        return Err(refused(
+            "DEPLOY_ROUTE_UNAVAILABLE",
+            format!(
+                "a shared deployment runs only execution-engine plans; this plan needs {}",
+                facets
+                    .iter()
+                    .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+    let (plan, _) = routed?;
+    let mut lowered = engine::lower(&plan, Some(run))?;
+    for task in &mut lowered.plan.tasks {
+        let authored = plan.tasks.iter().find(|t| t.name == task.task);
+        if authored.is_some_and(|t| t.loss_policy.is_some()) {
+            task.loss_policy = LossPolicy::RetrySafe;
+        }
+    }
+    let report = with_profile!(profile, |engine| {
+        let submitted = engine
+            .submit(&lowered.plan, &lowered.request)
+            .map_err(engine_error)?;
+        engine::report_with(engine, &submitted.run)
+    })?;
+    write_response(&report.json)?;
+    Ok(0)
+}
+
+/// What this node measures about itself; stored with its registration.
+/// Keys are sorted: equal measurements give equal documents.
+fn measure(python: &Path, slots: usize, queues: &[String]) -> String {
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let memory = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("MemTotal:"))
+                .and_then(|value| value.trim().strip_suffix("kB"))
+                .and_then(|kb| kb.trim().parse::<u64>().ok())
+                .map(|kb| kb * 1024)
+        });
+    let python_version = std::process::Command::new(python)
+        .args([
+            "-I",
+            "-c",
+            "import sys; print('%d.%d.%d' % sys.version_info[:3])",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| text.len() <= 32 && !text.is_empty());
+    // Empty: every queue.
+    let mut queues = queues.to_vec();
+    queues.sort_unstable();
+    queues.dedup();
+    // serde_json's map is ordered by key here (no `preserve_order`).
+    json!({
+        "arch": std::env::consts::ARCH,
+        "cpus": cpus,
+        "flow": env!("CARGO_PKG_VERSION"),
+        "memory_bytes": memory,
+        "os": std::env::consts::OS,
+        "python": python_version,
+        "queues": queues,
+        "slots": slots,
+    })
+    .to_string()
+}
+
+fn hostname() -> String {
+    let name: String = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "_-.".contains(*c))
+        .take(128)
+        .collect();
+    if name.is_empty() {
+        "host".to_owned()
+    } else {
+        name
+    }
+}
+
+fn event(value: &Value) -> Result<()> {
+    write_response(value)
+}
+
+/// `flow worker`: join the profile's deployment and serve it.
+fn worker(mut options: Options) -> Result<u8> {
+    let python = options.python.take().ok_or(Error::Usage)?;
+    let slots = options.slots.unwrap_or(1);
+    let profile = options.profile()?;
+    let host = hostname();
+    let logical_id = options.logical_id.take().unwrap_or_else(|| host.clone());
+    let capability = measure(&python, slots, &options.queues);
+    let drain = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    if options.control_stdin {
+        // The SDK's `flow worker` holds the other end: `drain` on the first
+        // SIGTERM/SIGINT, `stop` on the second; end of input (the parent is
+        // gone) stops this worker too.
+        let (drain, stop) = (drain.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                match line.as_deref().map(str::trim) {
+                    Ok("drain") => drain.store(true, Ordering::SeqCst),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+                if matches!(line.as_deref().map(str::trim), Ok("stop")) {
+                    break;
+                }
+            }
+            stop.store(true, Ordering::SeqCst);
+        });
+    }
+    let base = ExecOptions {
+        slots,
+        lease_ms: options.lease_ms.unwrap_or(ExecOptions::default().lease_ms),
+        idle_exit: options.idle_exit,
+        stop: Some(stop),
+        drain: Some(drain),
+        queues: options.queues.clone(),
+        worker: logical_id.clone(),
+        host: host.clone(),
+        capability: Some(capability.clone()),
+        ..ExecOptions::default()
+    };
+    let programs = PythonPrograms { python };
+    let replace = options.replace.take();
+    let result = with_profile!(profile, |engine| {
+        serve_profile(engine, &programs, base, replace.as_deref(), &profile)
+    })?;
+    let (exit, report) = result;
+    event(&json!({
+        "event": "exited",
+        "exit": match exit {
+            Exit::Drained => "drained",
+            Exit::Idle => "idle",
+            Exit::Interrupted => "interrupted",
+            Exit::Deadline => "deadline",
+            Exit::Settled => "settled",
+            Exit::AttemptLimit => "attempt_limit",
+        },
+        "incarnation": report.incarnation,
+        "claimed": report.claimed,
+        "succeeded": report.succeeded,
+        "failed": report.failed,
+        "lost": report.lost,
+        "rejected": report.rejected,
+        "abandoned": report.abandoned,
+        "recovered_ready": report.recovered_ready,
+        "recovered_held": report.recovered_held,
+        "unknown_commits": report.unknown_commits,
+    }))?;
+    Ok(if exit == Exit::Interrupted { 3 } else { 0 })
+}
+
+fn serve_profile<S: Store>(
+    engine: &mut Engine<S>,
+    programs: &PythonPrograms,
+    mut options: ExecOptions,
+    replace: Option<&str>,
+    profile: &Profile,
+) -> Result<(Exit, flow_runtime::exec::WorkerReport)> {
+    if let Some(old) = replace {
+        let row = engine.worker(old).map_err(engine_error)?;
+        if row.is_none() {
+            return Err(refused(
+                "DEPLOY_WORKER_NOT_FOUND",
+                format!("no worker {old} in this deployment; nothing was written"),
+            ));
+        }
+    }
+    let incarnation = loop {
+        match engine.register_worker_with(
+            &options.worker,
+            &options.host,
+            options
+                .capability
+                .as_deref()
+                .unwrap_or(flow_engine::EMPTY_CAPABILITY),
+        ) {
+            Ok(incarnation) => break incarnation,
+            Err(
+                flow_engine::Error::CommitUnknown
+                | flow_engine::Error::Store(StoreError::Transient(_)),
+            ) => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(error) => return Err(engine_error(error)),
+        }
+    };
+    // The replacement is registered before the old incarnation drains: the
+    // old one finishes what it holds and admits nothing new.
+    let replaced = match replace {
+        Some(old) => engine.drain_worker(old).map_err(engine_error)?,
+        None => None,
+    };
+    let deployment = engine.deployment().clone();
+    event(&json!({
+        "event": "registered",
+        "pid": std::process::id(),
+        "incarnation": incarnation,
+        "logical_id": options.worker,
+        "host": options.host,
+        "capability_revision": flow_engine::capability_revision(
+            options.capability.as_deref().unwrap_or(flow_engine::EMPTY_CAPABILITY)
+        ),
+        "capability": options.capability.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()),
+        "deployment": profile.describe(),
+        "namespace": deployment.namespace,
+        "deployment_incarnation": deployment.incarnation,
+        "replaced": replace,
+        "replaced_drain_requested_at_ms": replaced,
+    }))?;
+    options.incarnation = Some(incarnation);
+    serve_with_exit(engine, programs, &options).map_err(|error| refused("DEPLOY_WORKER", error))
+}
