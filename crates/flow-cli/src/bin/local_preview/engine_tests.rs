@@ -1,0 +1,662 @@
+use super::*;
+use flow_engine::{BodyStarted, Envelope, Output, Selector, Status};
+use flow_store_api::memory::MemoryStore;
+
+const SOURCE: &str = "def a():\n    return 1\n";
+
+fn frame(tasks: &[&str]) -> String {
+    format!(
+        r#"{{"version":1,"source":{},"tasks":[{}]}}"#,
+        serde_json::to_string(SOURCE).unwrap(),
+        tasks.join(",")
+    )
+}
+
+fn parse(raw: &str) -> Plan {
+    Plan::parse(raw.as_bytes()).unwrap_or_else(|_| panic!("parses: {raw}"))
+}
+
+fn names(facets: &[Facet]) -> Vec<&'static str> {
+    facets.iter().map(|facet| facet.name).collect()
+}
+
+const CHAIN: [&str; 3] = [
+    r#"{"name":"a","inputs":{}}"#,
+    r#"{"name":"b","inputs":{"x":"a"}}"#,
+    r#"{"name":"c","inputs":{"y":"b"},"after":["a"]}"#,
+];
+
+/// Which plans the dispatcher sends where. Every engine row is an ordinary
+/// scalar DAG feature of stage 2; every legacy row names its facet.
+#[test]
+fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_route() {
+    let engine: &[&[&str]] = &[
+        &CHAIN,
+        &[
+            r#"{"name":"a","inputs":{}}"#,
+            r#"{"name":"b","inputs":{},"after":["a"]}"#,
+        ],
+        &[
+            r#"{"name":"a","inputs":{},"retry":{"delay_ms":5,"max_retries":3,"backoff":"exponential"}}"#,
+            r#"{"name":"b","inputs":{},"deadline_at_ms":4102444800000,"after":["a"],"trigger_rule":"all_done","retry":{"delay_ms":1}}"#,
+        ],
+        &[
+            r#"{"name":"a","inputs":{}}"#,
+            r#"{"name":"j","inputs":{"x":"a"},"optional_inputs":["x"],"trigger_rule":"one_success"}"#,
+        ],
+        &[
+            r#"{"name":"a","inputs":{}}"#,
+            r#"{"name":"j","inputs":{},"after":["a"],"trigger_rule":"none_failed_min_one_success"}"#,
+        ],
+    ];
+    for tasks in engine {
+        let plan = parse(&frame(tasks));
+        for postgres in [false, true] {
+            assert_eq!(
+                names(&legacy_facets(&plan, postgres, Storage::default())),
+                Vec::<&str>::new(),
+                "{tasks:?}"
+            );
+        }
+    }
+    let codec = r#""output_codec":{"id":"json","version":1,"max_bytes":64}"#;
+    let legacy: &[(String, Storage, &[&str])] = &[
+        (
+            frame(&CHAIN),
+            Storage {
+                artifact_root: true,
+                object_store: false,
+            },
+            &["artifact_root"],
+        ),
+        (
+            frame(&CHAIN),
+            Storage {
+                artifact_root: false,
+                object_store: true,
+            },
+            &["object_store"],
+        ),
+        (
+            frame(&[&format!(r#"{{"name":"a","inputs":{{}},{codec}}}"#)]),
+            Storage::default(),
+            &["managed_objects"],
+        ),
+        (
+            frame(&[
+                r#"{"name":"a","inputs":{}}"#,
+                r#"{"name":"b","inputs":{"x":"a","y":"a"}}"#,
+            ]),
+            Storage::default(),
+            &["repeated_input_binding"],
+        ),
+        (
+            frame(&[r#"{"name":"a","inputs":{},"loss_policy":"retry_safe"}"#]),
+            Storage::default(),
+            &["loss_policy"],
+        ),
+        (
+            frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"]}"#]),
+            Storage::default(),
+            &["assets"],
+        ),
+        (
+            frame(&[
+                r#"{"name":"a","inputs":{}}"#,
+                r#"{"name":"h","inputs":{},"after":["a"],"trigger_rule":"on_failure"}"#,
+            ]),
+            Storage::default(),
+            &["hook_trigger_rule"],
+        ),
+        (
+            frame(&[r#"{"name":"a","inputs":{},"resources":{"db":"main"}}"#]),
+            Storage::default(),
+            &["resources"],
+        ),
+    ];
+    for (raw, storage, expected) in legacy {
+        assert_eq!(
+            names(&legacy_facets(&parse(raw), false, *storage)),
+            *expected,
+            "{raw}"
+        );
+    }
+    let artifacts = r#"{"version":1,"source":"...","artifacts":true,"repair_source":"new","tasks":[{"name":"root","inputs":{}}]}"#;
+    assert_eq!(
+        names(&legacy_facets(&parse(artifacts), false, Storage::default())),
+        ["artifacts", "repair_source"]
+    );
+}
+
+fn routed(raw: &str, engine: bool) -> std::result::Result<Plan, Vec<&'static str>> {
+    match Plan::read_ordinary_routed(raw.as_bytes(), false, |_| engine) {
+        Ok((plan, chosen)) => {
+            assert_eq!(chosen, engine);
+            Ok(plan)
+        }
+        Err(Error::Plan(diagnostics)) => Err(diagnostics.iter().map(|d| d.code).collect()),
+        Err(other) => panic!("unexpected {}", other.message()),
+    }
+}
+
+#[test]
+fn stage_two_rows_are_lifted_only_on_the_engine_and_d6_replaces_the_no_inputs_rule() {
+    // A join with retry and a deadline: refused on the old route, admitted here.
+    let join = frame(&[
+        r#"{"name":"a","inputs":{}}"#,
+        r#"{"name":"j","inputs":{},"after":["a"],"trigger_rule":"all_done","retry":{"delay_ms":1},"deadline_at_ms":4102444800000}"#,
+    ]);
+    assert!(routed(&join, true).is_ok());
+    assert!(
+        routed(&join, false)
+            .err()
+            .unwrap()
+            .contains(&"TRIGGER_RULE_WITH_RETRY")
+    );
+
+    // D6: a tolerant join's data input must be optional ...
+    let required = frame(&[
+        r#"{"name":"a","inputs":{}}"#,
+        r#"{"name":"j","inputs":{"x":"a"},"trigger_rule":"all_done"}"#,
+    ]);
+    assert_eq!(
+        routed(&required, true).err().unwrap(),
+        ["REQUIRED_INPUT_FROM_TOLERATED_FAILURE"]
+    );
+    assert!(
+        routed(&required, false)
+            .err()
+            .unwrap()
+            .contains(&"TRIGGER_RULE_WITH_INPUTS")
+    );
+    // ... and is admitted once declared `x: T | None = None`.
+    let optional = frame(&[
+        r#"{"name":"a","inputs":{}}"#,
+        r#"{"name":"j","inputs":{"x":"a"},"optional_inputs":["x"],"trigger_rule":"all_done"}"#,
+    ]);
+    assert!(routed(&optional, true).is_ok());
+    // all_success never runs after a failure: required inputs stay legal.
+    let strict = frame(&[
+        r#"{"name":"a","inputs":{}}"#,
+        r#"{"name":"j","inputs":{"x":"a"},"trigger_rule":"all_success"}"#,
+    ]);
+    assert!(routed(&strict, true).is_ok());
+    assert!(
+        routed(&strict, false)
+            .err()
+            .unwrap()
+            .contains(&"ENGINE_TRIGGER_RULE_ON_OLD_ROUTE")
+    );
+    // optional_inputs names bound parameters only, on either route.
+    let unbound = frame(&[r#"{"name":"a","inputs":{},"optional_inputs":["x"]}"#]);
+    assert_eq!(
+        routed(&unbound, true).err().unwrap(),
+        ["OPTIONAL_INPUT_UNBOUND"]
+    );
+}
+
+#[test]
+fn ledger_omits_completed_stage_rows_and_keeps_the_d6_row() {
+    let ledger = wire::rules::ledger_with(false);
+    for lifted in [
+        "TRIGGER_RULE_WITH_RETRY",
+        "TRIGGER_RULE_WITH_INPUTS",
+        "POSTGRES_DEADLINE_WITH_RETRY",
+        "MAX_ATTEMPTS_SCOPE",
+    ] {
+        assert!(!ledger.contains(&format!("\n{lifted}\t")), "{lifted}");
+    }
+    assert!(ledger.contains("\nREQUIRED_INPUT_FROM_TOLERATED_FAILURE\t"));
+    assert!(ledger.contains("\nENGINE_TRIGGER_RULE_ON_OLD_ROUTE\t"));
+}
+
+#[test]
+fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
+    let raw = frame(&[
+        r#"{"name":"a","inputs":{},"retry":{"delay_ms":7,"max_retries":2,"backoff":"exponential"}}"#,
+        r#"{"name":"b","inputs":{}}"#,
+        r#"{"name":"j","inputs":{"x":"a"},"optional_inputs":["x"],"after":["a","b"],"trigger_rule":"none_failed","deadline_at_ms":4102444800000}"#,
+    ]);
+    let plan = routed(&raw, true).unwrap();
+    let lowered = lower(&plan, Some("nightly")).unwrap();
+    let [a, b, j] = &lowered.plan.tasks[..] else {
+        panic!("three tasks")
+    };
+    assert_eq!(
+        (a.task.as_str(), b.task.as_str(), j.task.as_str()),
+        ("a", "b", "j")
+    );
+    let retry = a.retry.as_ref().unwrap();
+    assert_eq!((retry.max_retries, retry.delay_ms), (2, 7));
+    assert_eq!(retry.backoff, Backoff::Exponential);
+    assert_eq!(retry.retry_on, RetryOn::Only(vec![RETRY_CLASS.into()]));
+    assert_eq!(j.trigger_rule, flow_store_api::TriggerRule::NoneFailed);
+    assert_eq!(b.trigger_rule, flow_store_api::TriggerRule::AllSuccess);
+    assert_eq!(j.deadline_at_ms, Some(4_102_444_800_000));
+    // The data edge replaces the control edge to `a`; `b` stays control-only.
+    assert_eq!(j.after.len(), 2);
+    assert_eq!(j.after[0].kind, EdgeKind::Data);
+    assert_eq!(j.after[0].parameter.as_deref(), Some("x"));
+    assert_eq!(j.after[0].slot.as_deref(), Some(RETURN_SLOT));
+    assert!(j.after[0].optional);
+    assert_eq!(j.after[1], EdgeSpec::control("b"));
+    assert_ne!(a.definition, b.definition);
+    assert_eq!(lowered.request.run.as_deref(), Some("nightly"));
+    let code: Value = serde_json::from_str(&lowered.code).unwrap();
+    assert_eq!(code["kind"], "python-source/1");
+    assert_eq!(code["source"], SOURCE);
+
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    let submitted = engine.submit(&lowered.plan, &lowered.request).unwrap();
+    assert_eq!(submitted.run, "nightly");
+    assert_eq!(submitted.revision, lowered.plan.revision());
+    // The same submission replays; another source is another revision.
+    assert!(
+        engine
+            .submit(&lowered.plan, &lowered.request)
+            .unwrap()
+            .replayed
+    );
+    let mut other = parse(&raw);
+    other.source = "def b():\n    pass\n".into();
+    assert_ne!(
+        lower(&other, None).unwrap().plan.revision(),
+        submitted.revision
+    );
+}
+
+/// A worker loop stand-in: claims serially and runs a fixed program. A task
+/// named `fail*` fails, `flaky*` asks for one retry; every other task returns
+/// 1 + the sum of its integer inputs + 100 for each input it received as None.
+struct Scripted;
+
+impl Executor for Scripted {
+    fn run(&self, job: &Job<'_>) -> std::result::Result<(), String> {
+        with_engine!(job.target, false, |engine| drive(engine, job)?)
+            .map_err(|error| error.message().into_owned())
+    }
+}
+
+fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
+    assert!(job.python.is_absolute() && job.slots >= 1);
+    // A resume never submits: the run must already exist.
+    if job.mode == JobMode::Resume {
+        engine
+            .run_page(job.run, None, 1)
+            .map_err(engine_error)?
+            .run
+            .expect("resumed run");
+    }
+    let worker = engine
+        .register_worker("scripted", "test")
+        .map_err(engine_error)?;
+    let mut attempts = 0;
+    for _ in 0..10_000 {
+        if job
+            .stop_after_attempts
+            .is_some_and(|limit| attempts >= limit)
+        {
+            return Ok(());
+        }
+        engine.propagate(8).map_err(engine_error)?;
+        let Some(admission) = engine
+            .claim(&worker, &Selector::default(), 30_000)
+            .map_err(engine_error)?
+        else {
+            let report = report_with(engine, job.run)?;
+            if report.json["state"] != "active" {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            continue;
+        };
+        attempts += 1;
+        let task = admission.invocation.id.task.clone();
+        let mut value = 1_i64;
+        for input in &admission.inputs {
+            if input.edge.kind != EdgeKind::Data {
+                continue;
+            }
+            match &input.evidence {
+                Some(evidence) => {
+                    let outputs = engine.outputs(&evidence.commit).map_err(engine_error)?;
+                    let bytes = &outputs[0].bytes;
+                    value += serde_json::from_slice::<i64>(bytes).unwrap_or(0);
+                }
+                None => value += 100,
+            }
+        }
+        let status = if task.starts_with("fail")
+            || (task.starts_with("flaky") && admission.retries_used == 0)
+        {
+            Status::Failed {
+                class: if task.starts_with("fail") {
+                    "task"
+                } else {
+                    RETRY_CLASS
+                }
+                .into(),
+                body_started: BodyStarted::Yes,
+            }
+        } else {
+            Status::Succeeded
+        };
+        let outputs = match status {
+            Status::Succeeded => vec![Output {
+                slot: RETURN_SLOT.into(),
+                codec_contract: inline_scalar_contract(),
+                bytes: value.to_string().into_bytes(),
+            }],
+            Status::Failed { .. } => Vec::new(),
+        };
+        engine
+            .complete(&Envelope {
+                fence: admission.fence.clone(),
+                commit: format!("c-{}", admission.fence.attempt),
+                status,
+                outputs,
+                report: Vec::new(),
+            })
+            .map_err(engine_error)?;
+    }
+    Err(Error::Engine("scripted worker did not settle".into()))
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "rf-engine-{name}-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn db(&self) -> PathBuf {
+        self.0.join("engine.sqlite3")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn args(words: &[&str], db: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = words.iter().map(OsString::from).collect();
+    args.extend(["--db".into(), db.as_os_str().to_owned()]);
+    args
+}
+
+fn reply(outcome: Result<Outcome>) -> (Value, u8) {
+    match outcome {
+        Ok(Outcome::Reply(json, code)) => (json, code),
+        Ok(Outcome::Exit(_) | Outcome::Legacy(_)) => panic!("expected a reply"),
+        Err(error) => panic!("{}", error.message()),
+    }
+}
+
+fn failure(outcome: Result<Outcome>) -> String {
+    match outcome {
+        Err(error) => error.message().into_owned(),
+        Ok(_) => panic!("expected a refusal"),
+    }
+}
+
+const RUN: &[&str] = &["run", "--python", "/usr/bin/python3"];
+
+#[test]
+fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
+    let scratch = Scratch::new("surface");
+    let db = scratch.db();
+    let raw = frame(&CHAIN);
+    let submit = |run: &[&str]| {
+        let mut words = RUN.to_vec();
+        words.extend(["--slots", "0"]);
+        words.extend(run);
+        dispatch(args(&words, &db), raw.as_bytes(), None)
+    };
+    let (first, code) = reply(submit(&["--run", "nightly"]));
+    assert_eq!(code, 0);
+    assert_eq!(first["run"], "nightly");
+    assert_eq!(first["state"], "active");
+    assert_eq!(first["tasks"]["a"]["state"], "ready");
+    assert_eq!(first["tasks"]["b"]["state"], "waiting");
+    // Idempotent by run name; a generated name each time otherwise.
+    assert_eq!(
+        reply(submit(&["--run", "nightly"])).0["revision"],
+        first["revision"]
+    );
+    let generated = reply(submit(&[])).0["run"].as_str().unwrap().to_owned();
+    assert_ne!(generated, "nightly");
+
+    let (list, _) = reply(dispatch(args(&["runs", "list"], &db), &b""[..], None));
+    let runs: Vec<&str> = list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["run"].as_str().unwrap())
+        .collect();
+    let mut expected = vec!["nightly", generated.as_str()];
+    expected.sort_unstable();
+    assert_eq!(runs, expected);
+    let (page, _) = reply(dispatch(
+        args(&["runs", "list", "--limit", "1"], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!(page["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(page["next"], expected[0]);
+
+    let (inspect, _) = reply(dispatch(
+        args(&["inspect", "--run", "nightly"], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!(inspect["counts"], json!({"ready": 1, "waiting": 2}));
+
+    let (explained, _) = reply(dispatch(
+        args(&["explain", "--run", "nightly", "--task", "c"], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!(explained["state"], "waiting");
+    assert_eq!(explained["guards"][0]["verdict"], "not_evaluated");
+    assert_eq!(explained["decisive"]["verdict"], "wait");
+    assert_eq!(
+        explained["predecessors"],
+        json!([{"task": "a", "state": "ready"}, {"task": "b", "state": "waiting"}])
+    );
+
+    let (cancelled, code) = reply(dispatch(
+        args(&["cancel", "--run", "nightly", "a"], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!(
+        (cancelled["outcome"].as_str(), code),
+        (Some("cancelled_before_dispatch"), 0)
+    );
+    let (whole, _) = reply(dispatch(
+        args(&["cancel", "--run", &generated], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!(whole["outcome"], "cancelled");
+    let (missing, code) = reply(dispatch(
+        args(&["cancel", "--run", "absent"], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!((missing["found"].as_bool(), code), (Some(false), 1));
+    // The other run is untouched by either cancellation.
+    let (after, _) = reply(dispatch(
+        args(&["inspect", "--run", &generated], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!(after["state"], "cancelled");
+
+    // Without a linked worker loop only submission is available.
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "2"]);
+    assert!(
+        failure(dispatch(args(&words, &db), raw.as_bytes(), None)).starts_with("ENGINE_NOT_LINKED")
+    );
+    // A plan with legacy facets is never submitted to the engine.
+    let objects = frame(&[
+        r#"{"name":"a","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":64}}"#,
+    ]);
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "0"]);
+    assert!(
+        failure(dispatch(args(&words, &db), objects.as_bytes(), None))
+            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of managed_objects (stage 3)")
+    );
+    // Without engine flags it goes back to the old route with the same bytes.
+    match dispatch(args(RUN, &db), objects.as_bytes(), None) {
+        Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, objects.as_bytes()),
+        _ => panic!("legacy"),
+    }
+}
+
+#[test]
+fn an_old_format_store_is_refused_by_name_and_left_unchanged() {
+    let scratch = Scratch::new("format");
+    let db = scratch.db();
+    {
+        let store = flow_store::v2::SqliteStore::initialize(&db, "other").unwrap();
+        store
+            .connection()
+            .execute_batch("PRAGMA user_version = 7;")
+            .unwrap();
+    }
+    let before = std::fs::read(&db).unwrap();
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "0"]);
+    let message = failure(dispatch(args(&words, &db), frame(&CHAIN).as_bytes(), None));
+    assert!(message.starts_with("ENGINE_STORE_FORMAT:"), "{message}");
+    assert!(message.contains("(D7)"), "{message}");
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert!(
+        failure(dispatch(
+            args(&["runs", "list"], &scratch.0.join("none")),
+            &b""[..],
+            None
+        ))
+        .starts_with("ENGINE_STORE_MISSING")
+    );
+}
+
+#[test]
+fn a_linked_executor_runs_branching_tolerant_joins_retries_and_resume() {
+    let scratch = Scratch::new("execute");
+    let db = scratch.db();
+    let raw = frame(&[
+        r#"{"name":"a","inputs":{}}"#,
+        r#"{"name":"fail_b","inputs":{"x":"a"}}"#,
+        r#"{"name":"flaky_c","inputs":{"x":"a"},"retry":{"delay_ms":1}}"#,
+        r#"{"name":"j","inputs":{"b":"fail_b","c":"flaky_c"},"optional_inputs":["b","c"],"trigger_rule":"all_done"}"#,
+        r#"{"name":"skipped","inputs":{"x":"fail_b"}}"#,
+        r#"{"name":"tail","inputs":{},"after":["flaky_c"]}"#,
+    ]);
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "3", "--run", "one"]);
+    let (report, code) = reply(dispatch(args(&words, &db), raw.as_bytes(), Some(&Scripted)));
+    let tasks = &report["tasks"];
+    assert_eq!(tasks["a"]["value"], 1);
+    assert_eq!(tasks["fail_b"]["state"], "failed");
+    assert_eq!(tasks["flaky_c"]["value"], 2);
+    assert_eq!(tasks["flaky_c"]["retries_used"], 1);
+    // D6: the failed branch's optional input arrives as None.
+    assert_eq!(tasks["j"]["value"], 1 + 100 + 2);
+    assert_eq!(tasks["skipped"]["state"], "upstream_failed");
+    assert_eq!(tasks["tail"]["value"], 1);
+    assert_eq!((report["state"].as_str(), code), (Some("failed"), 1));
+
+    // Stop after one attempt, then resume the same run: nothing reruns.
+    let chain = frame(&CHAIN);
+    let mut words = RUN.to_vec();
+    words.extend(["--run", "two", "--max-attempts", "1", "--workers", "4"]);
+    let (stopped, _) = reply(dispatch(
+        args(&words, &db),
+        chain.as_bytes(),
+        Some(&Scripted),
+    ));
+    assert_eq!(
+        stopped["counts"],
+        json!({"ready": 1, "succeeded": 1, "waiting": 1})
+    );
+    let resume = |run: &str, plan: &str| {
+        let mut words = vec!["resume", "--python", "/usr/bin/python3", "--run", run];
+        words.extend(["--slots", "1"]);
+        dispatch(args(&words, &db), plan.as_bytes(), Some(&Scripted))
+    };
+    let (resumed, code) = reply(resume("two", &chain));
+    assert_eq!((resumed["state"].as_str(), code), (Some("succeeded"), 0));
+    assert_eq!(resumed["tasks"]["a"]["attempts"], 1);
+    assert_eq!(resumed["tasks"]["c"]["value"], 3);
+    assert!(
+        failure(resume("two", &frame(&[r#"{"name":"a","inputs":{}}"#])))
+            .starts_with("ENGINE_RESUME_MISMATCH")
+    );
+    assert!(failure(resume("absent", &chain)).starts_with("ENGINE_RUN_NOT_FOUND"));
+}
+
+/// The same surface over the PostgreSQL v2 store. The gate provides a fresh
+/// database through `RUSTFLOW_TEST_ENGINE_POSTGRES` (a socket DSN).
+#[test]
+#[ignore = "needs the socket PostgreSQL fixture"]
+fn postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes() {
+    let dsn = std::env::var("RUSTFLOW_TEST_ENGINE_POSTGRES").expect("socket DSN");
+    let target = Target::Postgres(Box::new(SocketEndpoint::parse(&dsn).unwrap()));
+    let plan = routed(&frame(&CHAIN), true).unwrap();
+    let submit = |run: &str| {
+        let lowered = lower(&plan, Some(run)).unwrap();
+        with_engine!(&target, true, |engine| engine
+            .submit(&lowered.plan, &lowered.request)
+            .map_err(engine_error)?)
+        .unwrap()
+    };
+    let first = submit("pg-a");
+    assert_eq!(
+        submit("pg-a"),
+        Submitted {
+            replayed: true,
+            ..first.clone()
+        }
+    );
+    submit("pg-b");
+    let runs: Vec<String> = with_engine!(&target, false, |engine| engine.runs(None, 10).unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|row| row.run)
+        .collect();
+    assert_eq!(runs, ["pg-a", "pg-b"]);
+    let submitted = report(&target, "pg-a").unwrap();
+    assert_eq!(submitted.json["counts"], json!({"ready": 1, "waiting": 2}));
+    let explained =
+        with_engine!(&target, false, |engine| explain(engine, "pg-a", "b", None)?).unwrap();
+    assert_eq!(explained["decisive"]["verdict"], "wait");
+    let cancelled = with_engine!(&target, false, |engine| cancel(engine, "pg-b", None)?).unwrap();
+    assert_eq!(cancelled["outcome"], "cancelled");
+    let job = Job {
+        target: &target,
+        run: "pg-a",
+        python: Path::new("/usr/bin/python3"),
+        slots: 1,
+        stop_after_attempts: None,
+        mode: JobMode::Execute,
+    };
+    Scripted.run(&job).unwrap();
+    let done = report(&target, "pg-a").unwrap();
+    assert!(done.all_succeeded);
+    assert_eq!(done.json["tasks"]["c"]["value"], 3);
+    assert_eq!(report(&target, "pg-b").unwrap().json["state"], "cancelled");
+}
+
+use flow_engine::Submitted;

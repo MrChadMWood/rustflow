@@ -513,7 +513,6 @@ def check_preflight(journey, site_packages, parent):
                 ROOT_TASK.replace("deadline_at_ms=1", 'deadline_at_ms=1, loss_policy="retry_safe"'),
                 verb, "--postgres", environ=pg,
             )
-            refuse(f"all_done co-plan {verb}", all_done, verb, *storage)
             refuse(f"asset declaration {verb}", assets, verb, *storage)
         refuse(
             "materialize", materialize, "materialize", *storage, "--artifact-root", cas
@@ -546,6 +545,10 @@ def check_preflight(journey, site_packages, parent):
             f"placement {verb}", ROOT_TASK, verb, *storage, "--placement", placement,
             error="DEADLINE_REQUEST_SCOPE",
         )
+        # A deadline beside a trigger rule is the execution engine's (stage 2);
+        # the frozen old route refuses it natively.
+        refuse(f"all_done co-plan {verb}", all_done, verb, *storage,
+               error="DEADLINE_WITH_TRIGGER_RULE")
     refuse("linked resume", ROOT_TASK, "resume-linked", *storage, error="DEADLINE_REQUEST_SCOPE")
     for target in (["--dry-run"], storage):
         refuse(

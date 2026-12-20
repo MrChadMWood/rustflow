@@ -597,6 +597,27 @@ impl<S: Store> Engine<S> {
         }))
     }
 
+    /// Up to `limit` runs of this deployment with key after `after`, in key
+    /// order. A read: it locks nothing and decides nothing.
+    pub fn runs(&mut self, after: Option<&str>, limit: u32) -> Result<Vec<RunRow>> {
+        require(after.is_none_or(valid_key) && (1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        Ok(self.store.begin(Intent::Read)?.load_runs(after, limit)?)
+    }
+
+    /// One page of a run's invocations in task order, each with the attempt
+    /// at its current epoch, from one read snapshot.
+    pub fn run_page(&mut self, run: &str, after: Option<&str>, limit: u32) -> Result<RunPage> {
+        require(
+            valid_key(run)
+                && after.is_none_or(valid_key)
+                && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
+        )?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_run_page(run, after, limit)?)
+    }
+
     /// The oldest rows of the event outbox.
     pub fn events(&mut self, limit: u32) -> Result<Vec<EventRow>> {
         Ok(self.store.begin(Intent::Read)?.load_events(limit)?)

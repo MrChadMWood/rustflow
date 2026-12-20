@@ -43,8 +43,10 @@ __all__ = [
     "drain_placement_domain",
     "environment",
     "explain",
+    "explain_run",
     "handoff_placement_domain",
     "inspect",
+    "inspect_run",
     "inspect_materialization",
     "inspect_placement",
     "inspect_placement_domain",
@@ -57,6 +59,8 @@ __all__ = [
     "recovery_copy",
     "recovery_deactivate",
     "recovery_status",
+    "runs",
+    "submit",
     "recovery_validate",
     "rerun",
     "restore_artifact",
@@ -143,6 +147,10 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _HOOK_RULES = ("on_success", "on_failure")
 _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
+# Trigger rules only the execution engine runs (`flow run --slots`); a plan
+# that an old route keeps is refused with ENGINE_TRIGGER_RULE_ON_OLD_ROUTE.
+_ENGINE_RULES = ("all_success", "one_success", "none_failed", "none_failed_min_one_success")
+_TRIGGER_RULES = (*_TERMINAL_RULES, *_ENGINE_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _ONCE_VALUE_ERROR = (
     'once requires a {"asset": KEY, "partition": KEY} mapping (partition optional) or a list '
@@ -493,7 +501,7 @@ def task(
         raise ValueError(_DEADLINE_VALUE_ERROR)
     if deferral is not None and (type(deferral) is not str or deferral != "checkpoint_v1"):
         raise ValueError("invalid deferral contract")
-    if trigger_rule is not None and trigger_rule not in _TERMINAL_RULES:
+    if trigger_rule is not None and trigger_rule not in _TRIGGER_RULES:
         raise ValueError("invalid trigger_rule")
     if semantic_yield is not None and (
         type(semantic_yield) is not str or semantic_yield != _SEMANTIC_YIELD_BYTES
@@ -656,11 +664,15 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             options[option] = value.value
             continue
         if option == "trigger_rule":
-            if not isinstance(value, ast.Constant) or value.value not in _TERMINAL_RULES:
+            if not isinstance(value, ast.Constant) or value.value not in _TRIGGER_RULES:
                 raise _declaration_error(
-                    value, 'trigger_rule must be literal "all_done", "on_success", or "on_failure"'
+                    value,
+                    'trigger_rule must be literal "all_done", "on_success", "on_failure", '
+                    '"all_success", "one_success", "none_failed", or "none_failed_min_one_success"',
                 )
-            options[option] = value.value
+            # all_success is the default rule: the plan omits it.
+            if value.value != "all_success":
+                options[option] = value.value
             continue
         if option == "after":
             after = _task_after(value, direct_references)
@@ -722,13 +734,25 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
         raise _declaration_error(
             node, "loss_policy and deadline_at_ms cannot be declared on the same task"
         )
+    # Inputs and retry on a join are route rows of the native admission
+    # table: the execution engine admits them (an input from a predecessor
+    # that may fail must be optional, D6); the old routes refuse them.
+    # Follow-up hooks (on_success, on_failure) keep their old shape.
+    if options.get("trigger_rule") in ("on_success", "on_failure") and (
+        not options.get("after") or not seen.isdisjoint(("inputs", "retry", "assets", "subsettable"))
+    ):
+        raise _declaration_error(
+            node,
+            f"{options['trigger_rule']} requires nonempty after and no inputs, retry, assets, "
+            "or subsettable",
+        )
     if "trigger_rule" in options and (
-        not options.get("after")
-        or not seen.isdisjoint(("inputs", "retry", "assets", "subsettable"))
+        not (options.get("after") or options.get("inputs"))
+        or not seen.isdisjoint(("assets", "subsettable"))
     ):
         rule = options["trigger_rule"]
         raise _declaration_error(
-            node, f"{rule} requires nonempty after and no inputs, retry, assets, or subsettable"
+            node, f"{rule} requires predecessors (after or inputs) and no assets or subsettable"
         )
     if "checks" in options and "record_assets" not in options:
         raise _declaration_error(node, "checks require record_assets=True")
@@ -979,6 +1003,8 @@ def _parameters(node, *, typed_defaults=()):
     args = node.args
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
+    # The one admitted annotation marks an optional input (D6): ``x: T | None = None``.
+    typed_defaults = {*typed_defaults, *_optional_parameters(node)}
     if (
         node.returns is not None
         or any(arg.annotation is not None and arg.arg not in typed_defaults for arg in parameters)
@@ -1008,6 +1034,34 @@ def _required_parameters(node):
     return {argument.arg for argument in args.args[:len(args.args) - len(args.defaults)]} | {
         argument.arg for argument, default in zip(args.kwonlyargs, args.kw_defaults)
         if default is None
+    }
+
+
+def _optional_annotation(annotation):
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return any(
+            isinstance(side, ast.Constant) and side.value is None
+            for side in (annotation.left, annotation.right)
+        )
+    if isinstance(annotation, ast.Subscript):
+        base = annotation.value
+        name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(
+            base, ast.Attribute
+        ) else None
+        return name == "Optional"
+    return False
+
+
+def _optional_parameters(node):
+    """Parameters declared ``x: T | None = None`` (or ``Optional[T] = None``)."""
+    args = node.args
+    positional = args.posonlyargs + args.args
+    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+    return {
+        argument.arg
+        for argument, default in (*zip(positional, defaults), *zip(args.kwonlyargs, args.kw_defaults))
+        if isinstance(default, ast.Constant) and default.value is None
+        and _optional_annotation(argument.annotation)
     }
 
 
@@ -1361,10 +1415,9 @@ def _plan(
         raise ValueError("ordinary hooks require a plan without asset declarations")
     # Scalar plans keep joins and cutoffs apart; managed-object plans (which
     # never declare assets) can pin both.
-    if has_asset_declaration or (
-        any("trigger_rule" in options for options in tasks.values())
-        and not _has_objects(tasks.values())
-    ):
+    # Scalar joins with cutoffs are a route row (DEADLINE_WITH_TRIGGER_RULE)
+    # that the execution engine lifts.
+    if has_asset_declaration:
         _reject_deadlines(
             tasks.values(), reason="plans with asset declarations or all_done are unsupported"
         )
@@ -1411,6 +1464,12 @@ def _plan(
                 raise _declaration_error(
                     function, "every task parameter needs exactly one input binding unless it has a default"
                 )
+        if "trigger_rule" in options:
+            # D6: a join receives None for an input declared `x: T | None = None`
+            # whose predecessor did not succeed.
+            optional = sorted(_optional_parameters(function) & options["inputs"].keys())
+            if optional:
+                options["optional_inputs"] = optional
         dependencies[function.name] = data | control
     if _has_named(tasks.values()):
         _validate_named_graph(tasks)
@@ -1619,7 +1678,7 @@ def _yaml_projection(report, raw, digest):
         if "trigger_rule" in entry:
             rule = entry["trigger_rule"]
             if (
-                rule not in _TERMINAL_RULES or inputs or not after or "retry" in entry
+                rule not in _TRIGGER_RULES or inputs or not after or "retry" in entry
             ):
                 raise invalid
             tasks[name]["trigger_rule"] = rule
@@ -2607,12 +2666,24 @@ def _execution_request(
     config=None,
     keyed_child=None,
     object_store=None,
+    slots=None,
+    run_id=None,
 ):
     # Argument values only: every feature-combination rule is a native
     # admission-table row, checked before launch (`flow-local plan check`).
-    if type(workers) is not int or workers not in (1, 2):
+    # `slots` or `run_id` ask for the execution engine; `flow-local` refuses
+    # them for a plan that a legacy facet keeps on an old route.
+    engine = _engine_requested(slots, run_id)
+    if engine:
+        engine_args = [
+            "--slots", str(_engine_slots(slots, workers)),
+            *_engine_run_id(run_id, required=command == "resume"),
+        ]
+        if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
+            raise ValueError("max_attempts must be a positive integer")
+    elif type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
-    if max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
+    elif max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
         raise ValueError("max_attempts must be 1")
     artifact_args = []
     for flag, path in (("--artifact-root", artifact_root), ("--object-store", object_store)):
@@ -2627,7 +2698,7 @@ def _execution_request(
         from ._local_keyed import declaration
 
         plan["keyed_child"] = declaration(plan["source"], plan["tasks"], keyed_child)
-    attempt_args = ["--max-attempts", "1"] if max_attempts is not None else []
+    attempt_args = ["--max-attempts", str(max_attempts)] if max_attempts is not None else []
     if placement is not None:
         plan["placement"] = placement
     named = _has_named(plan["tasks"])
@@ -2646,7 +2717,10 @@ def _execution_request(
         # Repair is a specialized route and keeps the 64 KiB source bound.
         plan["repair_source"] = _read_source(repair_source, _SOURCE_LIMIT)
     frame = _encode(plan)
-    args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
+    if engine:
+        args = [command, *arguments, *artifact_args, *attempt_args, *_python_args(), *engine_args]
+    else:
+        args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
     # The launch environment is observed only after the native check admits.
     observe = (command == "run" and not postgres and placement is None and keyed_child is None
                and not named)
@@ -2659,6 +2733,241 @@ def _execution_request(
     else:
         locations = _python_locations(source)
     return _ExecutionRequest(args, frame, flags, locations, observe)
+
+
+# The execution engine (migration stage 2). `flow-local` dispatches a run or
+# resume to it when the request names the engine (`--slots`, `--run`) and the
+# plan has no legacy facet (`flow-local plan route --json`); every other plan
+# keeps its old route unchanged.
+_ENGINE_SLOTS = 64
+_ENGINE_RUN_STATES = frozenset(
+    {"active", "cancelling", "blocked", "cancelled", "failed", "succeeded"}
+)
+_ENGINE_TASK_STATES = frozenset(
+    {
+        "waiting", "ready", "running", "deferred", "retry_wait", "succeeded", "failed",
+        "skipped", "upstream_failed", "cancelled", "held",
+    }
+)
+_ENGINE_CANCELLATIONS = frozenset(
+    {
+        "not_found", "already_accepted", "cancelled_before_dispatch", "held_for_recovery",
+        "exclusion_released",
+    }
+)
+_ENGINE_RUN_FIELDS = {"run", "revision", "created_at_ms", "task_count", "sealed", "cancel_requested"}
+
+
+def _engine_requested(slots, run_id):
+    return slots is not None or run_id is not None
+
+
+def _engine_slots(slots, workers):
+    value = workers if slots is None else slots
+    if type(value) is not int or not 0 <= value <= _ENGINE_SLOTS:
+        raise ValueError(f"slots must be an integer from 0 to {_ENGINE_SLOTS}")
+    return value
+
+
+def _engine_run_id(run_id, *, required=False):
+    if run_id is None and not required:
+        return []
+    if not _native_key(run_id):
+        raise ValueError("run_id must be a native key (letters, digits, '_', '-', '.', ':')")
+    return ["--run", run_id]
+
+
+def _check_engine_run(report):
+    if (
+        not _version_one(report)
+        or report.get("route") != "engine"
+        or not _native_key(report.get("run"))
+        or not _digest(report.get("revision"))
+        or type(report.get("task_count")) is not int
+        or type(report.get("sealed")) is not bool
+        or type(report.get("cancel_requested")) is not bool
+        or type(report.get("created_at_ms")) is not int
+    ):
+        raise ValueError
+
+
+def _engine_failure(result, what):
+    """The execution engine's coded refusal (``ENGINE_*``) or a generic error."""
+    line = (result.stderr or b"").decode("ascii", errors="replace").strip()
+    match = re.fullmatch(r"flow-local: (ENGINE_[A-Z_]{1,40}: [ -~]{1,480})", line)
+    if match:
+        return LocalCommandError(match.group(1))
+    return LocalCommandError(f"local engine exited with status {result.returncode}; no usable {what}")
+
+
+def _engine_report(result, *, running):
+    if result.returncode not in ((0, 1) if running else (0,)):
+        raise _engine_failure(result, "report")
+    try:
+        report = _decode(result.stdout)
+        _check_engine_run(report)
+        if (
+            report.keys() != {"version", "route", "state", "counts", "tasks", *_ENGINE_RUN_FIELDS}
+            or report["state"] not in _ENGINE_RUN_STATES
+            or type(report["tasks"]) is not dict
+            or len(report["tasks"]) != report["task_count"]
+            or type(report["counts"]) is not dict
+            or not report["counts"].keys() <= _ENGINE_TASK_STATES
+            or sum(report["counts"].values()) != report["task_count"]
+        ):
+            raise ValueError
+        for name, task in report["tasks"].items():
+            if (
+                not _identifier(name)
+                or type(task) is not dict
+                or task.get("state") not in _ENGINE_TASK_STATES
+                or not {"state", "attempts", "retries_used", "trigger_rule"} <= task.keys() <= {
+                    "state", "attempts", "retries_used", "trigger_rule", "failure",
+                    "failure_class", "cancel_requested", "value",
+                }
+                or ("value" in task) is not (task["state"] == "succeeded")
+                or ("value" in task and not (
+                    task["value"] is None or type(task["value"]) in (bool, int)
+                ))
+            ):
+                raise ValueError
+    except (ValueError, RecursionError, TypeError):
+        raise LocalCommandError("local engine returned an invalid run report") from None
+    if result.returncode == 1:
+        raise LocalRunIncomplete(report)
+    return report
+
+
+def submit(source, db=None, *, postgres=False, run_id=None, yaml=None):
+    """Submit a scalar DAG to the execution engine without executing it.
+
+    The plan must have no legacy facet (``flow-local plan route --json``);
+    otherwise PlanRefused or LocalCommandError names what keeps it on an old
+    route. Many runs share one deployment: ``run_id`` names the run (the
+    same name and plan replay the submission), and without it the engine
+    generates one. Return the run report with every task's state.
+    """
+    return _engine_report(
+        _native(_run_request(source, db, 1, postgres=postgres, yaml=yaml, slots=0, run_id=run_id),
+                capture=True, diagnostic=True),
+        running=False,
+    )
+
+
+def _engine_read(args):
+    return _native((args, None), capture=True, diagnostic=True)
+
+
+def runs(db=None, *, postgres=False, after=None, limit=None):
+    """List the execution engine's runs in one deployment, in run-key order.
+
+    Return ``{"version": 1, "route": "engine", "runs": [...], "next": KEY}``;
+    pass ``after=next`` for the following page (``limit`` up to 256).
+    """
+    args = ["runs", "list", *_backend_args(db, postgres)]
+    if after is not None:
+        if not _native_key(after):
+            raise ValueError("after must be a run key from a previous page")
+        args.extend(("--after", after))
+    if limit is not None:
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError("limit must be an integer from 1 to 256")
+        args.extend(("--limit", str(limit)))
+    result = _engine_read(args)
+    if result.returncode != 0:
+        raise _engine_failure(result, "run list")
+    try:
+        report = _decode(result.stdout)
+        if (
+            not _version_one(report)
+            or report.keys() != {"version", "route", "runs", "next"}
+            or report["route"] != "engine"
+            or type(report["runs"]) is not list
+            or (report["next"] is not None and not _native_key(report["next"]))
+        ):
+            raise ValueError
+        for row in report["runs"]:
+            if type(row) is not dict or row.keys() != _ENGINE_RUN_FIELDS:
+                raise ValueError
+            _check_engine_run({"version": 1, "route": "engine", **row})
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid run list") from None
+    return report
+
+
+def inspect_run(run_id, db=None, *, postgres=False):
+    """Read one execution-engine run: its state, counts and every task."""
+    return _engine_report(
+        _engine_read(["inspect", *_engine_run_id(run_id, required=True), *_backend_args(db, postgres)]),
+        running=False,
+    )
+
+
+def explain_run(run_id, task, db=None, *, postgres=False, worker=None):
+    """Why one task of an execution-engine run is or is not running.
+
+    Return the claim guards' own verdicts in guard order and the decisive one.
+    Without ``worker`` (a registered worker incarnation) guard 1 is not evaluated.
+    """
+    if not _identifier(task):
+        raise ValueError("task must be an ASCII identifier up to 64 characters")
+    args = [
+        "explain", *_engine_run_id(run_id, required=True), "--task", task,
+        *_backend_args(db, postgres),
+    ]
+    if worker is not None:
+        if not _native_key(worker):
+            raise ValueError("worker must be a native worker incarnation")
+        args.extend(("--worker", worker))
+    result = _engine_read(args)
+    if result.returncode != 0:
+        raise _engine_failure(result, "explanation")
+    try:
+        report = _decode(result.stdout)
+        if (
+            not _version_one(report)
+            or report.keys() != {
+                "version", "route", "run", "revision", "task", "state", "trigger_rule",
+                "predecessors", "guards", "decisive",
+            }
+            or report["run"] != run_id or report["task"] != task
+            or report["state"] not in _ENGINE_TASK_STATES
+            or type(report["guards"]) is not list
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid explanation") from None
+    return report
+
+
+def _engine_cancel(run_id, task, db, postgres):
+    args = ["cancel", *_engine_run_id(run_id, required=True)]
+    if task is not None:
+        if not _identifier(task):
+            raise ValueError("task must be an ASCII identifier up to 64 characters")
+        args.append(task)
+    result = _engine_read([*args, *_backend_args(db, postgres)])
+    if result.returncode not in (0, 1):
+        raise _engine_failure(result, "cancellation acknowledgement")
+    try:
+        reply = _decode(result.stdout)
+        if (
+            not _version_one(reply) or reply.get("route") != "engine"
+            or reply.get("run") != run_id
+            or reply.get("found") is not (result.returncode == 0)
+            or (reply["found"] and (
+                reply.get("outcome") not in (
+                    _ENGINE_CANCELLATIONS
+                    | {"cancelled", "unresolved", "partially_completed", "already_completed"}
+                )
+            ))
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            "local engine returned an invalid cancellation acknowledgement"
+        ) from None
+    return reply
 
 
 def _run_request(
@@ -2676,6 +2985,8 @@ def _run_request(
     expected_incarnation=None,
     keyed_child=None,
     object_store=None,
+    slots=None,
+    run_id=None,
 ):
     if expected_incarnation is not None and not _native_key(expected_incarnation):
         raise ValueError("expected_incarnation must be a native deployment incarnation ID")
@@ -2694,6 +3005,8 @@ def _run_request(
         keyed_child=keyed_child,
         postgres=postgres,
         object_store=object_store,
+        slots=slots,
+        run_id=run_id,
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
@@ -3040,9 +3353,7 @@ def _check_explain_reasons(reasons):
 
 def _explain_report(result, expected):
     if result.returncode != 0:
-        raise LocalCommandError(
-            f"local engine exited with status {result.returncode}; no usable explanation"
-        )
+        raise _engine_failure(result, "explanation")
     try:
         report = _decode(result.stdout)
         if (
@@ -3587,7 +3898,7 @@ def _check_recorded_assets(assets):
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
-    object_store=None,
+    object_store=None, slots=None, run_id=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
@@ -3666,26 +3977,37 @@ def run(
     attempt's accepted reference pins the version that attempt uploaded.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
+
+    Pass ``slots=N`` (concurrent task bodies; ``workers`` is its old spelling)
+    or ``run_id=NAME`` to run a scalar DAG on the execution engine: many runs
+    share one deployment, any trigger rule (``all_success``, ``all_done``,
+    ``one_success``, ``none_failed``, ``none_failed_min_one_success``)
+    combines with inputs, retry and ``deadline_at_ms``, and a join's input
+    from a predecessor that may fail must be declared ``x: T | None = None``
+    and then receives None. ``slots=0`` submits without executing (see
+    submit). Only plans without a legacy facet take this route.
     """
+    request = _run_request(
+        source,
+        db,
+        workers,
+        postgres=postgres,
+        yaml=yaml,
+        artifact_root=artifact_root,
+        placement=placement,
+        max_attempts=max_attempts,
+        config=config,
+        expected_incarnation=expected_incarnation,
+        keyed_child=keyed_child,
+        object_store=object_store,
+        slots=slots,
+        run_id=run_id,
+    )
+    if _engine_requested(slots, run_id):
+        return _engine_report(_native(request, capture=True, diagnostic=True), running=True)
     storage = artifact_root if object_store is None else object_store
     return _report(
-        _native(
-            _run_request(
-                source,
-                db,
-                workers,
-                postgres=postgres,
-                yaml=yaml,
-                artifact_root=artifact_root,
-                placement=placement,
-                max_attempts=max_attempts,
-                config=config,
-                expected_incarnation=expected_incarnation,
-                keyed_child=keyed_child,
-                object_store=object_store,
-            ),
-            capture=True,
-        ),
+        _native(request, capture=True),
         running=True,
         allow_artifacts=storage is not None,
         allow_placement=placement is not None,
@@ -4750,19 +5072,20 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     )
 
 
-def cancel(task, db=None, *, postgres=False):
+def cancel(task, db=None, *, postgres=False, run_id=None):
     """Request cancellation of one exact task in an existing local preview run.
 
     Return the native acknowledgement without stopping a running task body,
     releasing a hold, or authorizing repeat. On LocalCommandError, inspect the
     stored report; a missing acknowledgement does not establish non-commit.
+    With ``run_id``, cancel the task in that execution-engine run; the reply's
+    ``found`` is False for an unknown run or task.
     """
+    if run_id is not None:
+        return _engine_cancel(run_id, task, db, postgres)
     result = _native(_cancel_request(task, db, postgres=postgres), capture=True)
     if result.returncode != 0:
-        raise LocalCommandError(
-            f"local engine exited with status {result.returncode}; "
-            "no usable cancellation acknowledgement"
-        )
+        raise _engine_failure(result, "cancellation acknowledgement")
     try:
         reply = _decode(result.stdout)
         if (
@@ -4779,7 +5102,7 @@ def cancel(task, db=None, *, postgres=False):
     return reply
 
 
-def cancel_run(db=None, *, postgres=False):
+def cancel_run(db=None, *, postgres=False, run_id=None):
     """Request run-wide cancellation of an existing local preview run.
 
     The native engine durably records the intent and applies the per-task
@@ -4791,8 +5114,11 @@ def cancel_run(db=None, *, postgres=False):
     ``unresolved`` (a held dispatch). This does not stop a running body,
     release a hold or authorize repeat. Repeating returns the same report. On
     LocalCommandError, inspect the stored report; a missing acknowledgement
-    does not establish non-commit.
+    does not establish non-commit. With ``run_id``, record the intent on that
+    execution-engine run and report each task's resolution.
     """
+    if run_id is not None:
+        return _engine_cancel(run_id, None, db, postgres)
     result = _native(_cancel_run_request(db, postgres=postgres), capture=True)
     if result.returncode != 0:
         raise LocalCommandError(
@@ -5095,6 +5421,7 @@ def recovery_activate(
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
     yaml=None, max_attempts=None, config=None, keyed_child=None, object_store=None,
+    slots=None, run_id=None,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -5146,6 +5473,14 @@ def resume(
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
     """
+    if _engine_requested(slots, run_id):
+        # An execution-engine run continues by name; nothing succeeded reruns.
+        return _engine_report(_native(_run_request(
+            source, db, workers, postgres=postgres, command="resume", yaml=yaml,
+            artifact_root=artifact_root, placement=placement, max_attempts=max_attempts,
+            config=config, keyed_child=keyed_child, object_store=object_store,
+            slots=slots, run_id=run_id,
+        ), capture=True, diagnostic=True), running=True)
     storage = artifact_root if object_store is None else object_store
     return _report(
         _native(

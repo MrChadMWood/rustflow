@@ -392,7 +392,7 @@ class LocalYamlSDK(unittest.TestCase):
             *((lambda r, value=value: r["tasks"][0].update(deadline_at_ms=value), "invalid local YAML")
               for value in (0, -1, 2**63, True, "1", 1.0, None)),
             *((lambda r, value=value: r["tasks"][0].update(after=["root"], trigger_rule=value), "invalid local YAML")
-              for value in ("all_success", "one_done", True, None, ["secret"])),
+              for value in ("any_success", "one_done", True, None, ["secret"])),
             (lambda r: r["tasks"][0].update(trigger_rule="all_done"), "invalid local YAML"),
             (lambda r: r["tasks"][1].update(trigger_rule="all_done"), "invalid local YAML"),
             (lambda r: r["tasks"][0].update(after=["root"], trigger_rule="all_done", retry={"delay_ms": 1}),

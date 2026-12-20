@@ -183,10 +183,14 @@ class PlanRequestRules(unittest.TestCase):
         engine = os.environ.get("RUSTFLOW_LOCAL_ENGINE")
         if not engine:
             self.skipTest("RUSTFLOW_LOCAL_ENGINE names no built flow-local")
-        rules = subprocess.run([engine, "plan", "rules", "--tsv"], capture_output=True, check=True)
+        # Every row, including those that now guard only the frozen old routes.
+        rules = subprocess.run(
+            [engine, "plan", "rules", "--tsv", "--all"], capture_output=True, check=True,
+        )
         phases = {
             line.split("\t")[0]: line.split("\t")[1]
-            for line in rules.stdout.decode().splitlines()[4:]
+            for line in rules.stdout.decode().splitlines()
+            if not line.startswith("#") and not line.startswith("code\t")
         }
         for entry in self.corpus["entries"]:
             if entry["sdk"] != "built":
