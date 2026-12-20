@@ -168,6 +168,46 @@ fn ineligible_never_claims<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(found.groups, Vec::<String>::new());
     assert_eq!(explain(&mut e, &id(&run, "etl")).groups, ["batch"]);
 
+    // A worker that supports only another revision of the task's
+    // definition, or serves another queue, is refused the same way (P35).
+    let other_revision = e
+        .register_worker_with(
+            "old",
+            "h",
+            &serde_json::json!({
+                "capabilities": ["gpu"],
+                "definitions": [blob_digest(b"train-v0")],
+                "queues": ["other"],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        refused(e.claim(&other_revision, &Selector::only(&train), LEASE)),
+        Refusal::Ineligible(vec![
+            Ineligibility::UnsupportedDefinition,
+            Ineligibility::QueueNotServed(plan::DEFAULT_QUEUE.into()),
+        ])
+    );
+    assert_eq!(row(&mut e, &train).epoch, 0);
+    let current = e
+        .register_worker_with(
+            "current",
+            "h",
+            &serde_json::json!({
+                "capabilities": ["gpu"],
+                "definitions": [blob_digest(b"train")],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(
+        explain(&mut e, &train)
+            .workers
+            .iter()
+            .any(|w| w.worker.incarnation == current && w.eligible())
+    );
+
     // The eligible worker takes it.
     let admission = admit(&mut e, &gpu, &train);
     assert_eq!(admission.fence.worker_incarnation, gpu);
