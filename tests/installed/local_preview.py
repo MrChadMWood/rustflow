@@ -50,8 +50,66 @@ def command(label, args, cwd, env, *, code=0, error=None):
     return stdout
 
 
+# Old route `status` words and the execution engine `state` each one names.
+# `blocked` is an upstream failure, or (behind a hold, which settles nothing)
+# a task still waiting in a blocked run; `pending` is any unsettled state.
+ENGINE_STATES = {
+    "succeeded": {"succeeded"},
+    "failed": {"failed"},
+    "blocked": {"upstream_failed", "waiting"},
+    "pending": {"waiting", "ready", "running"},
+    "retry_waiting": {"retry_wait"},
+    "held": {"held"},
+    "cancelled": {"cancelled"},
+}
+ENGINE_REPORT = {
+    "version", "route", "run", "revision", "created_at_ms", "task_count", "sealed",
+    "cancel_requested", "state", "counts", "tasks",
+}
+ENGINE_ROW = {
+    "state", "attempts", "retries_used", "trigger_rule", "failure", "failure_class",
+    "cancel_requested", "value", "eligible_at_ms",
+}
+
+
+def check_engine_report(report, expected):
+    """Check an execution engine run report against old-route expectations."""
+    require(
+        set(report) == ENGINE_REPORT and report["version"] == 1
+        and report["route"] == "engine" and report["sealed"] is True
+        and report["task_count"] == len(report["tasks"]),
+        "invalid engine report shape",
+    )
+    tasks = report["tasks"]
+    require(
+        isinstance(tasks, dict) and tasks.keys() == expected.keys(),
+        "unexpected task names",
+    )
+    for name, (status, value) in expected.items():
+        row = tasks[name]
+        allowed = ENGINE_STATES[status]
+        if status == "blocked" and row.get("state") == "waiting":
+            allowed = allowed if report["state"] == "blocked" else set()
+        require(
+            isinstance(row, dict) and row.get("state") in allowed and row.keys() <= ENGINE_ROW,
+            f"{name}: expected {status} (engine {sorted(allowed)}), got {row}",
+        )
+        if value is NO_VALUE:
+            require("value" not in row, f"{name}: unexpected accepted value")
+        else:
+            require("value" in row, f"{name}: missing accepted value")
+            actual = row["value"]
+            require(
+                type(actual) is type(value) and actual == value,
+                f"{name}: wrong value or scalar type",
+            )
+    return tasks
+
+
 def check_report(stdout, expected):
     report = json.loads(stdout)
+    if isinstance(report, dict) and report.get("route") == "engine":
+        return check_engine_report(report, expected)
     require(
         isinstance(report, dict) and set(report) == {"version", "tasks"},
         "invalid report shape",

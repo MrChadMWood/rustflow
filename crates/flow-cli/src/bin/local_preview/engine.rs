@@ -306,6 +306,37 @@ macro_rules! with_engine {
     };
 }
 
+/// [`with_engine!`] over a read-only store: reads leave a SQLite deployment's
+/// files (including its write-ahead log) unchanged.
+macro_rules! with_reader {
+    ($target:expr, |$engine:ident| $body:expr) => {
+        match $target {
+            Target::Sqlite(path) => (|| -> Result<_> {
+                let store = open_sqlite_read(path)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                Ok($body)
+            })(),
+            Target::Postgres(endpoint) => (|| -> Result<_> {
+                let store = open_postgres(endpoint, false)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                Ok($body)
+            })(),
+        }
+    };
+}
+
+fn open_sqlite_read(path: &Path) -> Result<flow_store::v2::SqliteStore> {
+    if !path.exists() {
+        return Err(Error::Engine(format!(
+            "ENGINE_STORE_MISSING: no execution deployment at {}",
+            path.display()
+        )));
+    }
+    flow_store::v2::SqliteStore::open_read_only(path).map_err(store_error)
+}
+
 pub fn open_sqlite(path: &Path, create: bool) -> Result<flow_store::v2::SqliteStore> {
     if create && !path.exists() {
         match flow_store::v2::SqliteStore::initialize(path, NAMESPACE) {
@@ -450,7 +481,7 @@ fn holds_runs(args: &[OsString]) -> Result<bool> {
         [flag, path] if flag == "--db" && !path.is_empty() && path != "--postgres" => {
             let path = Path::new(path);
             Ok(path.is_file()
-                && flow_store::v2::SqliteStore::open(path)
+                && flow_store::v2::SqliteStore::open_read_only(path)
                     .ok()
                     .and_then(|store| Engine::open(store).ok())
                     .and_then(|mut engine| engine.runs(None, 1).ok())
@@ -781,7 +812,7 @@ pub fn dispatch(
             let options = parse_options(args, &["--db", "--postgres", "--after", "--limit"], None)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
-            let rows = with_engine!(&target, false, |engine| engine
+            let rows = with_reader!(&target, |engine| engine
                 .runs(options.after.as_deref(), limit)
                 .map_err(engine_error)?)?;
             let next = (rows.len() == limit as usize)
@@ -802,7 +833,7 @@ pub fn dispatch(
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let run = match options.run.clone() {
                 Some(run) => run,
-                None => with_engine!(&target, false, |engine| select_run(engine, None)?)?,
+                None => with_reader!(&target, |engine| select_run(engine, None)?)?,
             };
             Ok(Outcome::Reply(report(&target, &run)?.json, 0))
         }
@@ -826,7 +857,7 @@ pub fn dispatch(
                 options.task.clone().ok_or(Error::Usage)?,
             );
             let target = Target::from_backend(options.sqlite, options.postgres)?;
-            let response = with_engine!(&target, false, |engine| explain(
+            let response = with_reader!(&target, |engine| explain(
                 engine,
                 &run,
                 &task,
@@ -1039,7 +1070,7 @@ pub struct Report {
 
 /// The run's whole state, page by page, with each success's inline value.
 pub fn report(target: &Target, run: &str) -> Result<Report> {
-    with_engine!(target, false, |engine| report_with(engine, run))?
+    with_reader!(target, |engine| report_with(engine, run))?
 }
 
 pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report> {
@@ -1127,6 +1158,10 @@ fn task_json<S: Store>(
     }
     if invocation.cancel_requested {
         task["cancel_requested"] = true.into();
+    }
+    // The persisted time a scheduled retry becomes claimable.
+    if invocation.state == InvocationState::RetryWait {
+        task["eligible_at_ms"] = invocation.not_before_ms.into();
     }
     if let Some(attempt) = attempt {
         if let Some(class) = &attempt.failure_class {

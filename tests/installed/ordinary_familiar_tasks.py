@@ -115,15 +115,20 @@ def notify():
 
 
 def rows(report, expected):
+    # Ordinary scalar DAGs run on the execution engine: `state` per task.
+    require(report.get("route") == "engine", f"not an engine report: {report}")
     tasks = report["tasks"]
     require(tasks.keys() == expected.keys(), f"unexpected tasks: {sorted(tasks)}")
-    for name, (status, *value) in expected.items():
-        row = {key: item for key, item in tasks[name].items() if key != "worker"}
-        want = {"status": status, **({"value": value[0]} if value else {})}
+    for name, (state, *value) in expected.items():
+        row = tasks[name]
+        want = {"state": state, **({"value": value[0]} if value else {})}
+        got = {key: row[key] for key in want if key in row}
         require(
-            row == want and (not value or type(row["value"]) is type(value[0])),
+            got == want and (value or "value" not in row)
+            and (not value or type(row["value"]) is type(value[0])),
             f"{name}: expected {want!r}, got {row!r}",
         )
+    return tasks
 
 
 class Sqlite:
@@ -139,6 +144,11 @@ class Sqlite:
     def declared_writes(self, name):
         db = self.root / name / "store.sqlite"
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            tables = {row[0] for row in con.execute(
+                "SELECT name FROM sqlite_schema WHERE type = 'table'")}
+            # The execution engine's deployment declares no asset writes.
+            if "declared_write" not in tables:
+                return 0
             return con.execute("SELECT count(*) FROM declared_write").fetchone()[0]
 
 
@@ -157,6 +167,12 @@ class Postgres:
         )
 
     def declared_writes(self, name):
+        present = self.journey.sql(
+            f"a_{name}", "SELECT to_regclass('flow_native_v1.declared_write') IS NOT NULL"
+        ).strip()
+        # The execution engine's schema (flow_native_v2) declares no asset writes.
+        if present != "t":
+            return 0
         return int(self.journey.sql(
             f"a_{name}", "SELECT count(*) FROM flow_native_v1.declared_write"
         ))
@@ -177,11 +193,13 @@ def check_story(backend):
     report = json.loads(backend.invoke(
         "ordinary success", [flow, "run", "dag.py", *store, "--workers", "2"], "familiar"
     ))
-    rows(report, {
+    tasks = rows(report, {
         "count": ("succeeded", 7), "disabled": ("succeeded", False),
         "empty": ("succeeded", None), "flaky": ("succeeded", 3),
         "compact": ("succeeded", None), "total": ("succeeded", 10),
     })
+    require(report["state"] == "succeeded" and tasks["flaky"]["retries_used"] == 1
+            and tasks["flaky"]["attempts"] == 2, "flaky must succeed on its one retry")
     require(
         (familiar / "flaky.attempts").read_text() == "attempt\n" * 2,
         "the retrying task did not run exactly one retry",

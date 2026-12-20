@@ -627,14 +627,13 @@ def check_preflight(journey, site_packages):
         for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
             refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
                    "--postgres", option, value, env=pg)
-    for label, declaration, code in (
-        ("join with data input", JOIN + ', inputs={"value": "b_parent"}', "TRIGGER_RULE_WITH_INPUTS"),
-        ("join with retry", JOIN + ', retry={"delay_ms": 250}', "TRIGGER_RULE_WITH_RETRY"),
-    ):
-        invalid = DAG.replace(JOIN, declaration)
-        if code == "TRIGGER_RULE_WITH_INPUTS":
-            invalid = invalid.replace("def cleanup():", "def cleanup(value):")
-        refuse(f"old-route {label} run", invalid, "run", source, *storage, error=code)
+    # Plain runs take the execution engine (stage 2): a join with retry is
+    # admitted there, and a required data input from a predecessor the
+    # tolerant rule lets fail is refused by decision D6 before any state.
+    invalid = DAG.replace(JOIN, JOIN + ', inputs={"value": "b_parent"}')
+    invalid = invalid.replace("def cleanup():", "def cleanup(value):")
+    refuse("join with required data input run", invalid, "run", source, *storage,
+           error="REQUIRED_INPUT_FROM_TOLERATED_FAILURE")
 
 
 def check_yaml_preflight(journey):

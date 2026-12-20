@@ -5,10 +5,18 @@ preview. It is not the legacy `flow` executable. Use the installed Python
 preview to validate Python declarations and invoke the companion; the native
 boundary validates the submitted graph, not Python source syntax.
 
+Ordinary scalar plans run on the execution engine: many runs share one
+deployment, the report carries `state` per task, and retries settle inside the
+run. See [Execution engine dispatch](#execution-engine-dispatch) for those
+commands and replies. The sections from Run through Inspect and report
+describe the old, frozen route that a plan with a later-stage facet (artifact
+root, object store, placement, deferral, hooks, ...) still takes: fresh store,
+fixed run, one or two workers and the `status` report.
+
 ## Run
 
 ```text
-flow-local run (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2}
+flow-local run (--db PATH | --postgres) --python ABSOLUTE_PATH --workers N [--run NAME] [--max-attempts N]
 ```
 
 Send one UTF-8 JSON object on stdin, terminated by EOF:
@@ -106,7 +114,7 @@ dependents are blocked and unrelated work can still run.
 ## Resume the exact retained run
 
 ```text
-flow-local resume (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2}
+flow-local resume (--db PATH | --postgres) --python ABSOLUTE_PATH --workers N [--run NAME] [--max-attempts N]
 ```
 
 Use the existing database and supply the same plan as for `run`. No retry policy
@@ -225,31 +233,32 @@ and exits `0` if admitted, `1` if refused (`PLAN_MALFORMED` for an unreadable
 frame), `2` for unusable arguments. `flow-local limits --json` writes the static
 plan, wire and request limits and the effective `max_plan_tasks`.
 
-## Execution engine dispatch (migration stage 2)
+## Execution engine dispatch
 
-`flow-local` sends an ordinary scalar DAG to the execution engine
-(`flow-engine` over the v2 SQLite or PostgreSQL store) when the request names
-the engine and the plan has no legacy facet. `flow-local plan route --json`
+`flow-local` sends every ordinary scalar DAG to the execution engine
+(`flow-engine` over the v2 SQLite or PostgreSQL store) unless the plan has a
+facet that a later migration stage moves. `flow-local plan route --json`
 reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
 "facets":[{"name","stage"}],"executor_linked":BOOL}`; each facet (artifact
 root, object store, managed objects, named outputs, budgets, placement,
 deferral, once, loss policy, keyed children, assets, resources, follow-up
 hooks, plan size above the engine's task limit, ...) names the PLAN.md stage
 that moves it. A plan with any facet behaves exactly as before on its old,
-frozen route.
+frozen route, which still runs one or two workers with at most one attempt per
+stop; `--slots` above 2, `--run` and `--max-attempts` above 1 refuse such a
+plan with `ENGINE_ROUTE_UNAVAILABLE`, listing its facets.
 
 The worker loop (`flow_runtime::exec`) is linked into the build
-(`executor_linked: true`). `run` and `resume` reach the engine when they name
-it with `--slots N` (concurrent task bodies, 0 to 64; `--workers` is accepted
-as its old spelling) or `--run NAME`; plain `run`/`resume` keep the old route
-until the tests and installed journeys written against the old responses are
-rebound (`PLAIN_RUNS_USE_ENGINE` in `engine.rs`). `--slots 0` submits without
-executing; a positive `--slots` executes the run in this process: one worker
-with that many slots claims, runs each task as one
-`python -I -m flow_sdk._local_worker` child, renews leases, and returns when
-the run is settled. `--max-attempts N` stops the worker after N attempts and
-leaves the run resumable. A plan with a facet refuses an explicit engine
-request with `ENGINE_ROUTE_UNAVAILABLE`, listing its facets.
+(`executor_linked: true`). Plain `run` and `resume` reach the engine;
+`--slots N` (concurrent task bodies, 0 to 64) and `--workers N` (its old
+spelling) are equivalent. `--slots 0` submits without executing; a positive
+count executes the run in this process: one worker with that many slots
+claims, runs each task as one `python -I -m flow_sdk._local_worker` child,
+renews leases, and returns when the run is settled, including any retry delay.
+`--max-attempts N` stops the worker after N attempts and leaves the run
+resumable. An unusable child reply is a final `child_protocol` failure; it is
+never retried. A lost attempt (an expired lease) is held under the default
+loss policy `Hold`; there is no release command yet.
 
 On the engine, the fixed run name and fresh-database requirement are gone:
 many runs share one deployment (SQLite `--db PATH`, created on first submit;
@@ -257,7 +266,12 @@ PostgreSQL schema `flow_native_v2` in the `RUSTFLOW_POSTGRES_DSN` database).
 `run` submits (the same `--run` name and plan replay the submission; without
 `--run` the engine names the run), then executes and follows it. `resume
 --run NAME` requires the same plan revision (`ENGINE_RESUME_MISMATCH`) and
-continues the run; nothing succeeded reruns. `--max-attempts N` (any positive
+continues the run; nothing succeeded reruns. Without `--run`, `resume`
+continues the deployment's one run of that revision that is still active, or
+its only run of that revision; `inspect`, `cancel TASK` and `cancel-run` (the
+old command forms) address the deployment's only run. When several runs could
+match, they refuse with `ENGINE_RUN_REQUIRED`, which lists the most recent runs;
+name one with `--run` (`flow runs list` lists them). `--max-attempts N` (any positive
 count) stops dispatching after N attempts. All seven trigger rules
 (`all_success`, `all_done`, `one_success`, `none_failed`,
 `none_failed_min_one_success`) combine with data inputs, `after`, the retry
@@ -270,16 +284,18 @@ Retry maps to the engine's retry policy with the retryable failure class
 older stores are not migrated (D7).
 
 The engine path evaluates only the wire rows of the admission table; rows
-that stages 0-2 removed still guard the old routes (`flow-local plan rules
+that stages 0-2 removed (trigger rule, retry and deadline scope pins) still
+guard the old facet routes (`flow-local plan rules
 --tsv --all`). Engine verbs, all with `--db PATH` or `--postgres`:
 
 | Command | Reply |
 | --- | --- |
-| `run|resume ... --slots N [--run NAME]` | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, cancel_requested?, value?}}}`; exit 1 when executed and not all succeeded |
+| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, cancel_requested?, eligible_at_ms?, value?}}}` (`eligible_at_ms` is the persisted time a `retry_wait` task becomes claimable); exit 1 when executed and not all succeeded |
 | `runs list [--after RUN] [--limit N]` | `{version, route, runs:[{run, revision, created_at_ms, task_count, sealed, cancel_requested}], next}` in run-key order, at most 256 per page |
-| `inspect --run NAME` | the run report |
+| `inspect [--run NAME]` | the run report; exit 0 |
+| `cancel-run [--run NAME]` | the run cancel reply below with `tasks:{T: outcome}`; exit 0 |
 | `explain --run NAME --task T [--worker W]` | the claim guards' verdicts in guard order and the decisive one; guard 1 is `not_evaluated` without a registered worker |
-| `cancel --run NAME [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
+| `cancel [--run NAME] [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
 
 ## Limits
 

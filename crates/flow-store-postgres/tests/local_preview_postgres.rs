@@ -3540,17 +3540,17 @@ fn checkpoint_reentry_holds_first_segment_and_last_epoch() {
     ));
 }
 
-/// A plan at the documented default limit on PostgreSQL: one whole-plan
+/// A 10,000-task plan on PostgreSQL's old route: one whole-plan
 /// submission, paged readiness with at most one page per poll, a linear
 /// number of polls for a reverse-named chain, exact verification and
 /// source-free inspection, and recorded plan budgets.
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
 fn local_preview_ten_thousand_task_plan_pages_and_records_budgets() {
-    use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, PreviewBudgets};
+    use flow_model::preview_submission::PreviewBudgets;
     use std::time::Instant;
     let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_SCALE").expect("fresh fixture");
-    let total = DEFAULT_PLAN_TASKS;
+    let total = 10_000;
     // Root, fan, reverse-named chain behind the fan, joins at 64 upstreams.
     let chain = total / 5;
     let joins = 8;

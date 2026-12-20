@@ -90,7 +90,7 @@ _LIMITS = {
     "plan_assets": 64,
     "plan_source_bytes": 8388608,
     "plan_tasks_ceiling": 100000,
-    "plan_tasks_default": 10000,
+    "plan_tasks_default": 100000,
     "recorded_assets": 16,
     "request_bytes": 67108864,
     "route_tasks": 64,
@@ -3917,8 +3917,14 @@ def run(
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
     object_store=None, slots=None, run_id=None,
 ):
-    """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
+    """Run a trusted UTF-8 source file with a SQLite path or postgres=True.
 
+    A scalar plan without later-stage facets runs on the execution engine:
+    the SQLite file or PostgreSQL schema is a deployment of many runs,
+    ``workers`` (or ``slots``) is 1 to 64 concurrent task bodies, retries
+    settle inside the run, and the result is the engine run report. The
+    rest of this description covers the old route that plans with an
+    artifact root, object store, placement, deferral or other facets keep.
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
     For an unconfigured built-in JSON first run, ``expected_incarnation``

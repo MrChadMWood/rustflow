@@ -14,7 +14,7 @@ use crate::{
 pub const MAX_PLAN_TASKS: usize = 100_000;
 /// Default configured task limit of one ordinary plan. A deployment may set any
 /// limit from 1 to [`MAX_PLAN_TASKS`]; a larger plan is refused at submission.
-pub const DEFAULT_PLAN_TASKS: usize = 10_000;
+pub const DEFAULT_PLAN_TASKS: usize = 100_000;
 
 /// One ordinary invocation and its immutable predecessor and retry declarations.
 #[derive(Debug, Clone, Copy)]
