@@ -275,7 +275,8 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
                 "source path or diagnostics leaked into retained run files",
             )
         if postgres:
-            check_postgres_failure_retention(journey, db, cwd, env, failures, before)
+            check_postgres_failure_retention(journey, db, cwd, env, failures, before,
+                                             source=(SOURCE_SENTINEL,))
         else:
             # The engine run report carries each task's current failure message.
             counts = check_attempt_failures(
@@ -503,7 +504,7 @@ def check_postgres_refused(journey, db, invoke, source, snapshot):
         "refuse linked resume of a PostgreSQL all_done graph",
         "resume-linked", source, "--postgres", code=2, error=UNSUPPORTED,
     ).strip(), "linked resume refusal returned a report")
-    incarnation = journey.sql(db, "SELECT incarnation FROM flow_native_v1.deployment").strip()
+    incarnation = journey.sql(db, "SELECT incarnation FROM flow_native_v2.deployment").strip()
     for command in (("recovery-status",), ("recovery-deactivate", "--expect-incarnation", incarnation)):
         require(not invoke(
             "refuse passive restore of a PostgreSQL all_done graph",

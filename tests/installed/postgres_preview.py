@@ -409,15 +409,20 @@ def check_failure(journey):
     require(not (cwd / "blocked.effect").exists(), "blocked task executed")
 
 
-def check_postgres_failure_retention(journey, db, cwd, env, expected, retained=None):
-    """The exception survives only as the redacted attempt failure message."""
+def check_postgres_failure_retention(journey, db, cwd, env, expected, retained=None, *,
+                                    source=()):
+    """The exception survives only as the redacted attempt failure message.
+
+    `source` names sentinels of the task source itself, which an execution
+    engine plan document retains by design (D8)."""
     from failure_retention import (
         check_attempt_failures, check_postgres_retention, failure_message,
     )
 
     retained = journey.snapshot(db) if retained is None else retained
     # Search bytea values too: pg_dump writes them as hex.
-    tokens = [*journey.sentinels, *(token.encode().hex() for token in journey.sentinels)]
+    kept = [token for token in journey.sentinels if token not in source]
+    tokens = [*kept, *(token.encode().hex() for token in kept)]
     require(
         not any(token in line for line in retained for token in tokens),
         "task output, a secret or credential-shaped exception text was retained",

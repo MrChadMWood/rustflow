@@ -8,13 +8,15 @@ the largest accepted graph (see ordinary_environment_lifecycle.py).
 import argparse
 import json
 import platform
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from local_preview import ROOT, check_report, command, db_snapshot, require
-from ordinary_rerun import check_effects, facts
+from ordinary_rerun import check_effects
 from ordinary_retry import (
     EARLY_DELAY_MS,
     RECOVER,
@@ -215,6 +217,23 @@ def check_retained(context, flow, env, db, *, expected=None):
             )
 
 
+def facts(db):
+    # Execution-engine tables: the deployment, the one run and its accepted
+    # successes, read as an oracle without writing.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        namespace, incarnation = con.execute(
+            "SELECT namespace, incarnation FROM deployment"
+        ).fetchone()
+        [(run, revision)] = con.execute("SELECT run, revision FROM run")
+        receipts = {
+            name: {"commit": commit, "outcome": outcome}
+            for name, commit, outcome in con.execute(
+                "SELECT task, commit_id, outcome FROM acceptance WHERE status = 'succeeded'"
+            )
+        }
+    return {"namespace": namespace, "incarnation": incarnation}, run, revision, receipts
+
+
 def check_untracked_materialization(root, flow, env):
     cwd = root / "untracked"
     cwd.mkdir()
@@ -252,14 +271,19 @@ def check_journey(root, wheel):
     }
     effects = dict.fromkeys((*accepted, "recover"), 1)
     started = now_ms()
+    # The engine follows a retry in-process: stop after the four first
+    # attempts so the retry stays scheduled for the relocated resume.
     baseline = command(
-        "initial run", [flow_a, "run", source, *storage], cwd, env_a, code=1
+        "initial run", [flow_a, "run", source, *storage, "--max-attempts", "4"],
+        cwd, env_a, code=1,
     )
     deadline = pending(baseline, "recover", accepted, started, EARLY_DELAY_MS)
     check_effects(cwd, effects)
     namespace, run, revision, receipts = facts(db)
     require(receipts.keys() == accepted.keys(), "missing baseline acceptance receipts")
-    check_retained("fresh run", flow_a, env_a, db, expected=initial_environment)
+    # An execution-engine deployment retains no launch environment report:
+    # the retained diagnostic is refused (exit 2) and reads nothing.
+    check_retained("fresh run", flow_a, env_a, db)
 
     # The old executable paths are no longer usable. Keep all DAG and SQLite
     # paths fixed to isolate the change in installation path.
@@ -305,7 +329,7 @@ def check_journey(root, wheel):
         "resume replaced a run identity or a committed predecessor result",
     )
     source.unlink()
-    check_retained("source-free after retry", flow_b, env_b, db, expected=initial_environment)
+    check_retained("source-free after retry", flow_b, env_b, db)
     inspect = [flow_b, "inspect", *storage]
     require(
         check_report(command("source-free inspect", inspect, cwd, env_b), expected)
