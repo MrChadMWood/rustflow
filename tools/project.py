@@ -452,6 +452,47 @@ def validate_acceptance_routes(rows: list[dict]) -> dict[str, int]:
     return counts
 
 
+# Mechanical part of PASS criterion (b): a PASS binding names no native-only step.
+NATIVE_ONLY_PART = re.compile(r'(?<![\w-])cargo(?![\w-])|tools\.tests\.|tools/test-[\w-]+\.sh'
+                              r'|orders_merge_operator')
+
+
+def validate_case_result(case: dict) -> None:
+    """PASS is the whole case; an installed subset pass is recorded only beside NOT_RUN."""
+    key = case['acceptance_id']
+    subset = case.get('subset_result')
+    if case['verification_status'] == 'PASS':
+        if case['current_binding'] is None:
+            raise ValueError('PASS requires a current installed binding: ' + key)
+        if subset is not None:
+            raise ValueError('A PASS case has no separate subset result: ' + key)
+        if NATIVE_ONLY_PART.search(case['current_binding']['command']):
+            raise ValueError('A PASS binding cannot include a native-only step: ' + key)
+    if subset is None:
+        return
+    context = key + ' subset result'
+    if case['verification_status'] != 'NOT_RUN' or case['current_binding'] is None:
+        raise ValueError('A subset result needs NOT_RUN and a current binding: ' + key)
+    contract_fields(subset, {'status', 'cut', 'evidence', 'unmet'}, set(), context)
+    if subset['status'] != 'PASS':
+        raise ValueError('Invalid subset result status: ' + key)
+    if not isinstance(subset['cut'], str) or not re.fullmatch(r'[0-9a-f]{8,40}', subset['cut']):
+        raise ValueError('Invalid subset result cut: ' + key)
+    contract_text(subset['evidence'], context + ' evidence')
+    contract_text_list(subset['unmet'], context + ' unmet')
+
+
+def acceptance_status_counts(rows: list[dict]) -> dict[str, int]:
+    """Count whole-case statuses and, separately, recorded installed subset passes."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        status = row['verification_status']
+        if status == 'NOT_RUN' and 'subset_result' in row:
+            status = 'NOT_RUN_WITH_SUBSET_PASS'
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
 def validate_contracts(root: Path):
     """Validate the current plan and reciprocal coverage without reading old authority."""
     items = static_contract(root, WORK_ITEMS, 'STATIC_WORK_ITEM_CONTRACTS')
@@ -523,7 +564,7 @@ def validate_contracts(root: Path):
     for key, case in cases.items():
         contract_fields(case, {'acceptance_id', 'family', 'source_case_id', 'title', 'expected_result',
                               'source', 'task_ids', 'verification_status', 'current_binding'},
-                        {'adjustments'}, key)
+                        {'adjustments', 'subset_result'}, key)
         for field in ('family', 'title', 'expected_result'):
             contract_text(case[field], key + ' ' + field)
         if case['source_case_id'] is not None:
@@ -537,6 +578,7 @@ def validate_contracts(root: Path):
             raise ValueError('Reciprocal acceptance join differs: ' + key)
         if case['verification_status'] not in {'NOT_RUN', 'PASS', 'FAIL', 'BLOCKED'}:
             raise ValueError('Invalid verification status: ' + key)
+        validate_case_result(case)
         contract_source(root, case['source'], key, cache)
     validate_acceptance_routes(acceptance['acceptance_cases'])
     return items, acceptance, tasks, cases
@@ -631,6 +673,7 @@ def main(argv: list[str] | None = None) -> int:
                               'schema_version': 2, 'authority_id': items['authority']['id'],
                               'tasks': len(tasks), 'cases': len(cases),
                               'route_counts': validate_acceptance_routes(acceptance['acceptance_cases']),
+                              'status_counts': acceptance_status_counts(acceptance['acceptance_cases']),
                               'product_qualification': 'NOT_RUN'}, indent=2))
             return 0
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
