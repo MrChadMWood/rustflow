@@ -44,7 +44,13 @@ def check_attempt_failures(report, expected):
     """
     if isinstance(report, str):
         report = json.loads(report)
-    if report.get("route") == "engine":
+    if report.get("schema") == "rustflow.engine-inspect/1":
+        # Engine attempt history (`flow inspect --attempts`): every attempt.
+        report = {"attempts": [
+            {"invocation": {"task": row["task"]}, "report": attempt.get("report")}
+            for row in report["invocations"] for attempt in row["attempts"]
+        ]}
+    elif report.get("route") == "engine":
         # An engine run report carries each task's current-attempt message.
         report = {"attempts": [
             {"invocation": {"task": task}, "report": {"failure_message": row["failure_message"]}}

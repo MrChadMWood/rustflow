@@ -1,6 +1,7 @@
 """Exercise a composed preview wheel on a disposable, socket-only PostgreSQL 16."""
 
 import argparse
+import json
 import os
 import secrets
 import select
@@ -349,17 +350,25 @@ def maximum(low):
                 "WHERE datname=current_database() AND pid<>pg_backend_pid() "
                 "AND backend_type='client backend' AND client_addr IS NULL",
             )
-            # The coordinator retains its session while the two independent
-            # worker sessions are waiting for their task results.
-            require(int(peers) >= 3, "expected coordinator and two worker DB sessions")
+            # The engine's one worker serves both slots over its own
+            # deployment session (the old route held a coordinator session
+            # and one session per worker).
+            require(int(peers) >= 1, "expected the worker's DB session")
         finally:
             gate.touch()
         tasks = check_report(future.result(), expected)
-    workers = [tasks[task].get("worker") for task in ("flag", "empty")]
+    # Two slots of one engine worker ran the two bodies at the same time.
+    rows = json.loads(journey.sql(db, """
+        SELECT json_object_agg(task, json_build_array(worker_incarnation, started_at_ms,
+                                                     ended_at_ms))
+        FROM flow_native_v2.attempt WHERE task IN ('flag', 'empty')
+    """))
     require(
-        all(workers) and workers[0] != workers[1],
-        "different worker identities required",
+        rows["flag"][0] == rows["empty"][0]
+        and rows["flag"][1] < rows["empty"][2] and rows["empty"][1] < rows["flag"][2],
+        f"the two bodies did not overlap on the run's worker: {rows}",
     )
+    del tasks
     require(
         not (cwd / "dsn-inherited.effect").exists(), "DSN reached worker environment"
     )
@@ -389,9 +398,9 @@ def check_failure(journey):
         "independent": ("succeeded", -9),
     }
     env = journey.flow_env(db)
-    check_report(
-        journey.command("failing run", run, cwd=cwd, env=env, code=1), expected
-    )
+    first = journey.command("failing run", run, cwd=cwd, env=env, code=1)
+    check_report(first, expected)
+    first_run = json.loads(first)["run"]
     effects = cwd / "effects.txt"
     initial = effects.read_bytes()
     require(
@@ -400,13 +409,30 @@ def check_failure(journey):
     )
     retained = journey.snapshot(db)
     check_postgres_failure_retention(journey, db, cwd, env, {"fails": "Error"}, retained)
-    # Keep valid source for the refused run; a missing source could mask a bug.
-    journey.command("same database rerun", run, cwd=cwd, env=env, code=2)
-    require(journey.snapshot(db) == retained, "rerun modified an existing database")
     source.unlink()
     journey.inspect(db, cwd, expected, retained)
-    require(effects.read_bytes() == initial, "rerun or inspect repeated task effects")
+    journey.sql("postgres", f"ALTER DATABASE {db} RESET default_transaction_read_only")
+    require(effects.read_bytes() == initial, "inspect repeated task effects")
+    shutil.copyfile(FIXTURES / "failure.py", source)
+    # A deployment holds any number of runs (stage 2): the same plan submitted
+    # again is a second run; the first run's report is unchanged.
+    second = journey.command("same database second run", run, cwd=cwd, env=env, code=1)
+    check_report(second, expected)
+    require(json.loads(second)["run"] != first_run, "the second run reused the first run")
+    require(
+        sorted(effects.read_bytes().splitlines()) == sorted([b"fails:7", b"independent"] * 2),
+        "the second run did not execute each runnable body once",
+    )
     require(not (cwd / "blocked.effect").exists(), "blocked task executed")
+    retained = journey.snapshot(db)
+    journey.command("ambiguous inspect", [journey.flow, "inspect", "--postgres"], cwd=cwd,
+                    env=env, code=2, error="ENGINE_RUN_REQUIRED")
+    stdout = journey.command(
+        "first-run inspect", [journey.flow, "inspect", "--run-id", first_run, "--postgres"],
+        cwd=cwd, env=env,
+    )
+    require(json.loads(stdout) == json.loads(first), "the second run changed the first run")
+    require(journey.snapshot(db) == retained, "inspect modified logical database state")
 
 
 def check_postgres_failure_retention(journey, db, cwd, env, expected, retained=None, *,
@@ -427,12 +453,10 @@ def check_postgres_failure_retention(journey, db, cwd, env, expected, retained=N
         not any(token in line for line in retained for token in tokens),
         "task output, a secret or credential-shaped exception text was retained",
     )
-    # An execution-engine deployment reports each task's current failure
-    # message in its run report; the old schema serves the attempt history.
-    engine = journey.sql(db, "SELECT to_regnamespace('flow_native_v2') IS NOT NULL").strip() == "t"
+    # Both schemas serve the attempt history (the engine's through the
+    # shared v2 reader, for a deployment's only run).
     attempts = journey.command(
-        "attempt inspect",
-        [journey.flow, "inspect", *(() if engine else ("--attempts",)), "--postgres"],
+        "attempt inspect", [journey.flow, "inspect", "--attempts", "--postgres"],
         cwd=cwd, env=env,
     )
     counts = check_attempt_failures(attempts, expected)

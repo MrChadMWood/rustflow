@@ -502,6 +502,70 @@ fn holds_runs(args: &[OsString]) -> Result<bool> {
     }
 }
 
+/// Old-route verbs that read the history of an existing deployment.
+const HISTORY_VERBS: &[&str] = &[
+    "rerun",
+    "resume-linked",
+    "recovery-status",
+    "recovery-validate",
+    "recovery-activate",
+    "recovery-deactivate",
+];
+
+/// Refuse an old-route command whose store is an execution-engine
+/// deployment, before the old route reads or writes it.
+///
+/// A SQLite file holds one format: any old-route command naming an engine
+/// file (`--db`, `--from-db`) is refused. A PostgreSQL database can hold the
+/// old schema beside the engine's, so only the old verbs that read prior
+/// history are refused, and only when the database holds engine runs and no
+/// old schema.
+pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
+    let verb = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .unwrap_or_default();
+    let refusal = || {
+        Err(Error::Engine(format!(
+            "ENGINE_ROUTE_UNAVAILABLE: `{verb}` does not address an execution-engine \
+             deployment yet (linked runs, repair and recovery of engine runs come with \
+             migration stage 5); plans with legacy facets need their own store"
+        )))
+    };
+    for pair in args.windows(2) {
+        if pair[0] == "--db" || pair[0] == "--from-db" {
+            let path = Path::new(&pair[1]);
+            if path.is_file()
+                && flow_store::v2::SqliteStore::open_read_only(path)
+                    .ok()
+                    .and_then(|store| Engine::open(store).ok())
+                    .is_some()
+            {
+                return refusal();
+            }
+        }
+    }
+    if HISTORY_VERBS.contains(&verb) && args.iter().any(|arg| arg == "--postgres") {
+        let Ok(endpoint) = SocketEndpoint::from_env() else {
+            return Ok(());
+        };
+        let Ok(mut client) = endpoint.connect(false) else {
+            return Ok(());
+        };
+        let schemas = client
+            .query_one(
+                "SELECT to_regnamespace($1) IS NOT NULL, \
+                 to_regnamespace('flow_native_v1') IS NOT NULL",
+                &[&SCHEMA],
+            )
+            .map(|row| (row.get::<_, bool>(0), row.get::<_, bool>(1)));
+        if let Ok((true, false)) = schemas {
+            return refusal();
+        }
+    }
+    Ok(())
+}
+
 /// Most runs an `ENGINE_RUN_REQUIRED` refusal names.
 const LISTED_RUNS: usize = 5;
 /// Most runs read to choose the run of an old command form.
@@ -819,12 +883,18 @@ pub fn dispatch(
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
         // Attempt history of an engine run is served by the shared v2 reader,
         // which names its run (`flow inspect --run-id NAME --attempts`).
-        Some("inspect-attempts") => Err(Error::Engine(
-            "ENGINE_RUN_REQUIRED: attempt history of an execution-engine deployment \
-             names its run: use `flow inspect --run-id NAME --attempts` (`flow runs list` \
-             lists runs); `flow inspect` reports each task's current failure_message"
-                .to_owned(),
-        )),
+        // The old command form of attempt history: its deployment's only run,
+        // served by the shared v2 reader (`flow inspect --run-id NAME
+        // --attempts` names the run of a deployment that holds several).
+        Some("inspect-attempts") => {
+            let raw: Vec<OsString> = args.collect();
+            let options = parse_options(raw.clone().into_iter(), &["--db", "--postgres"], None)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let run = with_reader!(&target, |engine| select_run(engine, None)?)?;
+            let history = super::engine_read::inspect_run(&raw, &run)
+                .map_err(|error| Error::Engine(error.to_string()))?;
+            Ok(Outcome::Reply(history, 0))
+        }
         Some("runs") => {
             if args.next().as_deref() != Some(std::ffi::OsStr::new("list")) {
                 return Err(Error::Usage);
@@ -1158,7 +1228,9 @@ fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'
         }
     } else if held {
         "blocked"
-    } else if cancel_requested {
+    } else if cancel_requested && counts.contains_key("cancelled") {
+        // A run cancellation that cancelled nothing (every task had already
+        // settled) does not relabel a succeeded or failed run.
         "cancelled"
     } else if counts.contains_key("failed") || counts.contains_key("upstream_failed") {
         "failed"

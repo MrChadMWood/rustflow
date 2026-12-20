@@ -1484,6 +1484,7 @@ fn command() -> Result<u8> {
             engine::Outcome::Legacy(raw) => planned = Some(raw),
         }
     }
+    engine::refuse_engine_store(&all)?;
     let mut args = all.into_iter().peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("provision-postgres") => {

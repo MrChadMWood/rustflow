@@ -215,7 +215,9 @@ def check_failure(root, flow, env):
         "blocked": ("blocked", NO_VALUE),
         "independent": ("succeeded", -9),
     }
-    check_report(command("failing run", run, cwd, env, code=1), expected)
+    first = command("failing run", run, cwd, env, code=1)
+    check_report(first, expected)
+    first_run = json.loads(first)["run"]
     effects = cwd / "effects.txt"
     initial_effects = effects.read_bytes()
     require(
@@ -223,13 +225,6 @@ def check_failure(root, flow, env):
         "wrong task executions",
     )
     require(not (cwd / "blocked.effect").exists(), "blocked task ran")
-    initial_db = db_snapshot(db)
-
-    # Leave valid source in place so refusal cannot merely be a missing-source error.
-    command("same database rerun", run, cwd, env, code=2)
-    require(db_snapshot(db) == initial_db, "rerun changed the existing database")
-    require(effects.read_bytes() == initial_effects, "rerun executed a task body")
-    require(not (cwd / "blocked.effect").exists(), "rerun executed the blocked task")
 
     # The run command has exited. Inspect from a fresh process without the DAG file.
     durable_db = db_snapshot(db, ignore_empty_wal=True)
@@ -243,6 +238,32 @@ def check_failure(root, flow, env):
     require(effects.read_bytes() == initial_effects, "inspect executed a task body")
     require(not (cwd / "blocked.effect").exists(), "inspect executed the blocked task")
     check_failure_retention(flow, ["--db", db], cwd, env, db)
+    shutil.copyfile(FIXTURES / "failure.py", source)
+
+    # A deployment holds any number of runs (stage 2): running the same plan
+    # again in the same database submits a second run, executes its bodies
+    # once more and leaves the first run's report unchanged.
+    second = command("same database second run", run, cwd, env, code=1)
+    check_report(second, expected)
+    require(json.loads(second)["run"] != first_run, "the second run reused the first run")
+    require(
+        sorted(effects.read_bytes().splitlines())
+        == sorted([b"fails:7", b"independent"] * 2),
+        "the second run did not execute each runnable body once",
+    )
+    require(not (cwd / "blocked.effect").exists(), "the second run executed the blocked task")
+    durable_db = db_snapshot(db, ignore_empty_wal=True)
+    source.unlink()
+    # The old command form no longer chooses among several runs.
+    command("ambiguous inspect", [flow, "inspect", "--db", db], cwd, env, code=2,
+            error="ENGINE_RUN_REQUIRED")
+    stdout = command("first-run inspect",
+                     [flow, "inspect", "--run-id", first_run, "--db", db], cwd, env)
+    require(json.loads(stdout) == json.loads(first), "the second run changed the first run")
+    require(
+        db_snapshot(db, ignore_empty_wal=True) == durable_db,
+        "inspect changed durable database bytes",
+    )
 
 
 def check_failure_retention(flow, storage, cwd, env, db):

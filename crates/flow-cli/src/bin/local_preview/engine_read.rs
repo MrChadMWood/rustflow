@@ -218,6 +218,25 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
     }
 }
 
+/// Rows per table an attempt-history read may hold (as the catalog
+/// source's `engine_source::MAX_ROWS`).
+const INSPECT_ROWS: usize = 1 << 21;
+
+/// The attempt history of one run, for the old command form
+/// `inspect-attempts --db PATH | --postgres` once its run is chosen.
+pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error> {
+    let args = parse(source)?;
+    let [one] = args.sources.as_slice() else {
+        return Err(USAGE);
+    };
+    if args.run.is_some() || args.limit.is_some() || !args.operands.is_empty() {
+        return Err(USAGE);
+    }
+    let mut opened = open(one, false)?;
+    let snapshot = snapshot(&mut opened, Scope::Run(run), INSPECT_ROWS)?;
+    inspect(&snapshot, opened.backend())
+}
+
 fn history(source: &Source, archive: &Path, limit: u32) -> Result<Value, Error> {
     let archive = HistoryArchive::open(archive).map_err(|_| Error("HISTORY_ARCHIVE_FAILED"))?;
     let mut opened = open(source, true)?;

@@ -129,6 +129,15 @@ OUTCOMES = {"held": "held_for_recovery"}
 
 def check_ack(stdout, name, disposition):
     ack = json.loads(stdout)
+    if isinstance(ack, dict) and "route" not in ack:
+        # Facet plans that stay on their old route (legacy_facets) keep its
+        # exact acknowledgement.
+        require(
+            ack == {"version": 1, "task": name, "disposition": disposition}
+            and type(ack["version"]) is int,
+            f"{name}: expected {disposition} acknowledgement: {ack}",
+        )
+        return
     require(
         isinstance(ack, dict)
         and {key: ack.get(key) for key in ("version", "route", "task", "found", "outcome")}
