@@ -502,6 +502,20 @@ fn holds_runs(args: &[OsString]) -> Result<bool> {
     }
 }
 
+/// One run's attempt history from the shared v2 reader (linked into the
+/// installed binary only).
+#[cfg(all(target_os = "linux", not(test)))]
+fn attempt_history(source: &[OsString], run: &str) -> Result<Value> {
+    super::engine_read::inspect_run(source, run).map_err(|error| Error::Engine(error.to_string()))
+}
+
+#[cfg(not(all(target_os = "linux", not(test))))]
+fn attempt_history(_source: &[OsString], _run: &str) -> Result<Value> {
+    Err(Error::Engine(
+        "ENGINE_READ_UNAVAILABLE: the shared reader is not linked into this build".to_owned(),
+    ))
+}
+
 /// Old-route verbs that read the history of an existing deployment.
 const HISTORY_VERBS: &[&str] = &[
     "rerun",
@@ -896,8 +910,7 @@ pub fn dispatch(
             let options = parse_options(raw.clone().into_iter(), &["--db", "--postgres"], None)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let run = with_reader!(&target, |engine| select_run(engine, None)?)?;
-            let history = super::engine_read::inspect_run(&raw, &run)
-                .map_err(|error| Error::Engine(error.to_string()))?;
+            let history = attempt_history(&raw, &run)?;
             Ok(Outcome::Reply(history, 0))
         }
         Some("runs") => {

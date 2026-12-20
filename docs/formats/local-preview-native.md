@@ -283,6 +283,21 @@ Retry maps to the engine's retry policy with the retryable failure class
 (`RetryTask`). A store of another format refuses with `ENGINE_STORE_FORMAT`:
 older stores are not migrated (D7).
 
+The run report's `state` is `active` or `cancelling` while work can still
+start, `blocked` when only a hold keeps it open, and once settled `cancelled`
+(a run cancellation cancelled at least one task), `failed` or `succeeded`: a
+run cancellation that reached only settled tasks leaves the outcome alone.
+`inspect-attempts` (`flow inspect --attempts`) with only `--db PATH` or
+`--postgres` serves the attempt history of the deployment's only run through
+the shared reader (`rustflow.engine-inspect/1`, as `__engine_read inspect`);
+with several runs it refuses with `ENGINE_RUN_REQUIRED`. Old-route commands do
+not address an engine deployment: any other command naming an engine SQLite
+file (`--db`, `--from-db`), and `rerun`, `resume-linked` and the
+`recovery-status|validate|activate|deactivate` verbs on a PostgreSQL database
+that holds engine runs and no old schema, refuse with
+`ENGINE_ROUTE_UNAVAILABLE` before reading or writing it (linked runs, repair
+and recovery of engine runs come with migration stage 5).
+
 The engine path evaluates only the wire rows of the admission table; rows
 that stages 0-2 removed (trigger rule, retry and deadline scope pins) still
 guard the old facet routes (`flow-local plan rules

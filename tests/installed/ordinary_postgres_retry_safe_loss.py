@@ -1,4 +1,12 @@
-"""Exercise opted-in and default Hold runner loss on the installed PostgreSQL preview."""
+"""Exercise opted-in runner loss on the installed PostgreSQL preview.
+
+A plan that declares replay-safe loss keeps its earlier route (a legacy facet
+until migration stage 5). A plan without the declaration now runs on the
+execution engine, whose default Hold of a lost lease is exercised by
+`ordinary_fault_boundaries --backend-loss --postgres` and `--paused-worker`;
+this lane's old-schema default-Hold journey returns with stage 5's engine
+recovery of lost attempts.
+"""
 
 import argparse
 import json
@@ -262,8 +270,7 @@ def main():
         pg = Journey(Path(directory), Path(docker))
         pg.install(wheel)
         with pg.server(args.image, persistent=True) as version:
-            for opted_in in (True, False):
-                loss_journey(pg, opted_in=opted_in, yaml=args.yaml, ready_sweep=args.ready_sweep)
+            loss_journey(pg, opted_in=True, yaml=args.yaml, ready_sweep=args.ready_sweep)
     print(f"PASS installed PostgreSQL {version} {'YAML' if args.yaml else 'Python'} runner loss: {wheel}")
 
 

@@ -608,11 +608,14 @@ class Sqlite:
         with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'acceptance'").fetchone():
                 # Execution engine: attempts and acceptances (succeeded or failed).
+                # The outcome digest covers the attempt's measured worker report
+                # (body times, CPU), so it is attempt-local; accepted values are
+                # compared through the run report.
                 attempts = sorted(conn.execute("SELECT task, epoch, state FROM attempt"))
                 accepted = sorted(conn.execute(
-                    "SELECT task, epoch, status = 'succeeded', outcome FROM acceptance"))
+                    "SELECT task, epoch, status = 'succeeded' FROM acceptance"))
                 return ([list(a) for a in attempts],
-                        [[t, e, bool(ok), o] for t, e, ok, o in accepted])
+                        [[t, e, bool(ok)] for t, e, ok in accepted])
             attempts = sorted(
                 (task, epoch, SQLITE_STATES.get(state, state))
                 for task, epoch, state in conn.execute("SELECT task, epoch, state FROM attempt")
@@ -673,8 +676,8 @@ class Postgres:
                                          ORDER BY task, epoch), '[]')
                 FROM flow_native_v2.attempt""") or "[]")
             accepted = json.loads(self.journey.sql(database, """
-                SELECT coalesce(json_agg(json_build_array(task, epoch, status = 'succeeded',
-                                                          outcome) ORDER BY task, epoch), '[]')
+                SELECT coalesce(json_agg(json_build_array(task, epoch, status = 'succeeded')
+                                         ORDER BY task, epoch), '[]')
                 FROM flow_native_v2.acceptance""") or "[]")
             return attempts, accepted
         if self.journey.sql(database, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t":
@@ -757,8 +760,9 @@ def scenario_retry(store):
     eligible = run["tasks"]["flaky"]["eligible_at_ms"]
     require(started + RETRY_DELAY_MS <= eligible <= now_ms() + RETRY_DELAY_MS, "deadline")
     store.checkpoint("retry waiting")
-    # A resume with no slots verifies the plan and reports without work.
-    early = store.invoke("early resume", store.args("resume", "--slots", "0"), expect=1)
+    # A resume with no slots verifies the plan and reports without work (exit 0:
+    # submitting or verifying without slots is not a settled failure).
+    early = store.invoke("early resume", store.args("resume", "--slots", "0"), expect=0)
     require(tasks(early) == tasks(run), "early resume moved the retry")
     sleep(max(0, eligible - now_ms() + 100) / 1000)
     done = store.invoke("resume", store.args("resume", "--workers", "2"), expect=0)

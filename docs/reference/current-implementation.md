@@ -24,8 +24,13 @@ refusal with the migration stage that removes it. Ordinary scalar DAGs
 without a legacy facet go to the stage 2 execution engine
 (`flow-local plan route --json`; dispatch rules in the native runner protocol format),
 so the ledger omits the rows stages 0-2 removed; they still guard the frozen
-old routes (`--all` lists them). Until the stage 2 worker loop is linked,
-engine execution needs `--slots`/`--run`, and `--slots 0` submits only.
+old routes (`--all` lists them). Plain `flow run` and `flow resume` execute on
+the engine: one database or schema holds any number of runs, `--workers`/`--slots`
+take 1 to 64 concurrent bodies (`--slots 0` submits only), and
+`--max-attempts N` stops after N attempts. Until stage 5, `flow rerun`,
+`resume-linked`, repair and the old recovery verbs do not address an engine
+run (`ENGINE_ROUTE_UNAVAILABLE`); plans with a legacy facet keep their old
+route and its fixed-run, fresh-store rules.
 [Shared deployments](../runbooks/shared-deployments.md) (stage 4a) put one
 engine deployment in one PostgreSQL schema reached over a Unix socket or
 verified TLS: `flow deploy init|status|submit|inspect` operate it and
