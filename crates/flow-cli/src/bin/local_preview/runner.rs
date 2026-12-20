@@ -928,12 +928,11 @@ pub(crate) fn plan_check(
         args.next();
     }
     let args: Vec<OsString> = args.collect();
-    let explicit = engine::requested(&args);
     let mut request = check_request(args.into_iter())?;
     request.yaml = yaml;
     request.config = config;
-    let routes = matches!(request.command, Command::Run | Command::Resume)
-        && (explicit || (engine::PLAIN_RUNS_USE_ENGINE && engine::executor().is_some()));
+    // Every run/resume of a plan without legacy facets goes to the engine.
+    let routes = matches!(request.command, Command::Run | Command::Resume);
     let storage = engine::Storage {
         artifact_root: request.artifact_root,
         object_store: request.object_store,

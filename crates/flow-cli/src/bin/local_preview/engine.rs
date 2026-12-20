@@ -13,8 +13,9 @@
 //!
 //! Executing a submitted run belongs to the worker loop (`flow_runtime`),
 //! reached through the one boundary [`executor`]. `--slots 0` submits
-//! without executing. A plain `run` without engine flags keeps its old route
-//! while [`PLAIN_RUNS_USE_ENGINE`] is `false`.
+//! without executing. A plain `run`/`resume` (no `--slots`/`--run`) of a plan
+//! without legacy facets runs on the engine too; old command forms without
+//! `--run` choose the deployment's one run ([`select_run`]).
 
 use super::wire::{self, Plan};
 use super::{Error, Result, store::SocketEndpoint, write_response};
@@ -413,27 +414,167 @@ pub fn executor() -> Option<&'static dyn Executor> {
     Some(&WorkerLoop)
 }
 
-/// Whether a `run`/`resume` without `--slots`/`--run` goes to the engine
-/// when its plan has no legacy facet. While `false`, such commands keep
-/// their old route and the engine runs only what asks for it. The tests and
-/// installed lanes written against the old routes' responses and command
-/// shapes hold this at `false` until they are rebound (D1, D3).
-pub const PLAIN_RUNS_USE_ENGINE: bool = false;
-
 /// Whether an execution command line asks for the engine explicitly.
 pub fn requested(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == "--slots" || arg == "--run")
 }
 
 /// Commands this module owns outright, before any old-route parsing.
+/// Every `run`/`resume` comes here first: a plan without legacy facets runs
+/// on the engine, and [`Outcome::Legacy`] hands any other plan back to its
+/// old route. An old command form without `--run` (`inspect`, `cancel TASK`,
+/// `cancel-run`) comes here when its backend holds an execution deployment.
 pub fn owns(args: &[OsString]) -> bool {
+    let rest = args.get(1..).unwrap_or_default();
     match args.first().and_then(|arg| arg.to_str()) {
-        Some("runs") => true,
-        Some("run" | "resume") => {
-            requested(&args[1..]) || (PLAIN_RUNS_USE_ENGINE && executor().is_some())
-        }
-        Some("inspect" | "explain" | "cancel") => args[1..].iter().any(|arg| arg == "--run"),
+        Some("runs" | "resume") => true,
+        Some("run") => !rest.iter().any(|arg| arg == "--retained"),
+        Some("inspect" | "explain" | "cancel") if rest.iter().any(|arg| arg == "--run") => true,
+        Some("inspect" | "cancel-run") => old_form_target(rest).is_some(),
+        Some("cancel") => rest.get(1..).and_then(old_form_target).is_some(),
         _ => false,
+    }
+}
+
+/// The engine deployment named by an old command form's only flags
+/// (`--db PATH` or `--postgres`), when one exists there with at least one run.
+fn old_form_target(args: &[OsString]) -> Option<Target> {
+    let target = match args {
+        [flag, path] if flag == "--db" && !path.is_empty() => {
+            let path = PathBuf::from(path);
+            Target::Sqlite(path)
+        }
+        [flag] if flag == "--postgres" => {
+            Target::Postgres(Box::new(SocketEndpoint::from_env().ok()?))
+        }
+        _ => return None,
+    };
+    let held = match &target {
+        Target::Sqlite(path) => {
+            path.is_file()
+                && flow_store::v2::SqliteStore::open(path)
+                    .ok()
+                    .and_then(|store| Engine::open(store).ok())
+                    .and_then(|mut engine| engine.runs(None, 1).ok())
+                    .is_some_and(|runs| !runs.is_empty())
+        }
+        Target::Postgres(endpoint) => endpoint
+            .connect(false)
+            .ok()
+            .and_then(|client| flow_store_postgres::v2::PostgresStore::open(client, SCHEMA).ok())
+            .and_then(|store| Engine::open(store).ok())
+            .and_then(|mut engine| engine.runs(None, 1).ok())
+            .is_some_and(|runs| !runs.is_empty()),
+    };
+    held.then_some(target)
+}
+
+/// Most runs an `ENGINE_RUN_REQUIRED` refusal names.
+const LISTED_RUNS: usize = 5;
+/// Most runs read to choose the run of an old command form.
+const SELECTION_SCAN: usize = 100_000;
+
+/// Every run of the deployment, in run-key order (bounded).
+fn all_runs<S: Store>(engine: &mut Engine<S>) -> Result<Vec<RunRow>> {
+    let mut rows: Vec<RunRow> = Vec::new();
+    loop {
+        let after = rows.last().map(|row| row.run.clone());
+        let page = engine
+            .runs(after.as_deref(), MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+        rows.extend(page);
+        if !full || rows.len() >= SELECTION_SCAN {
+            return Ok(rows);
+        }
+    }
+}
+
+/// The coded refusal of an old command form (no `--run`) against a
+/// deployment whose runs it cannot choose between; lists the recent runs.
+fn ambiguous(rows: &[RunRow], what: &str) -> Error {
+    let rule = wire::rules::run_required();
+    let mut recent: Vec<&RunRow> = rows.iter().collect();
+    recent.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| a.run.cmp(&b.run))
+    });
+    let mut listed = String::new();
+    for row in recent.iter().take(LISTED_RUNS) {
+        if listed.len() + row.run.len() > 280 {
+            break;
+        }
+        if !listed.is_empty() {
+            listed.push_str(", ");
+        }
+        listed.push_str(&row.run);
+    }
+    Error::Engine(format!(
+        "{}: {}: {} runs {what}; recent: {listed}; {}",
+        rule.code,
+        rule.message,
+        rows.len(),
+        rule.hint,
+    ))
+}
+
+/// Whether a run still has work an engine resume can drive.
+fn resumable<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<bool> {
+    Ok(report_with(engine, run)?.json["state"] == "active")
+}
+
+/// The one run an old command form without `--run` addresses: the only run
+/// of the deployment, or for `resume` the only resumable run of this plan
+/// revision (else its only run).
+fn select_run<S: Store>(engine: &mut Engine<S>, revision: Option<&str>) -> Result<String> {
+    let rows = all_runs(engine)?;
+    let Some(revision) = revision else {
+        return match rows.as_slice() {
+            [] => Err(Error::Engine(
+                "ENGINE_RUN_NOT_FOUND: this deployment holds no run".to_owned(),
+            )),
+            [only] => Ok(only.run.clone()),
+            _ => Err(ambiguous(&rows, "in this deployment")),
+        };
+    };
+    let candidates: Vec<&RunRow> = rows.iter().filter(|row| row.revision == revision).collect();
+    if candidates.is_empty() {
+        return Err(Error::Engine(if rows.is_empty() {
+            "ENGINE_RUN_NOT_FOUND: this deployment holds no run; nothing was written".to_owned()
+        } else {
+            "ENGINE_RESUME_MISMATCH: no run of this deployment retains this plan revision; \
+             resume a run with its exact plan, or submit a new run"
+                .to_owned()
+        }));
+    }
+    let mut active = Vec::new();
+    for row in &candidates {
+        if resumable(engine, &row.run)? {
+            active.push(row.run.clone());
+        }
+    }
+    match (active.as_slice(), candidates.as_slice()) {
+        ([only], _) => Ok(only.clone()),
+        ([], [only]) => Ok(only.run.clone()),
+        _ => {
+            let listed: Vec<RunRow> = if active.is_empty() {
+                candidates.into_iter().cloned().collect()
+            } else {
+                rows.iter()
+                    .filter(|row| active.contains(&row.run))
+                    .cloned()
+                    .collect()
+            };
+            Err(ambiguous(
+                &listed,
+                if active.is_empty() {
+                    "of this plan revision"
+                } else {
+                    "of this plan revision are resumable"
+                },
+            ))
+        }
     }
 }
 
@@ -578,6 +719,9 @@ fn parse_options(
     Ok(options)
 }
 
+/// Execution flags that only an old route reads; each takes one value.
+const OLD_ROUTE_FLAGS: &[&str] = &["--expect-incarnation"];
+
 const EXECUTE_FLAGS: &[&str] = &[
     "--db",
     "--postgres",
@@ -639,9 +783,21 @@ pub fn dispatch(
         }
         Some("inspect") => {
             let options = parse_options(args, &["--db", "--postgres", "--run"], None)?;
-            let run = options.run.clone().ok_or(Error::Usage)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let run = match options.run.clone() {
+                Some(run) => run,
+                None => with_engine!(&target, false, |engine| select_run(engine, None)?)?,
+            };
             Ok(Outcome::Reply(report(&target, &run)?.json, 0))
+        }
+        Some("cancel-run") => {
+            let options = parse_options(args, &["--db", "--postgres"], None)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let response = with_engine!(&target, false, |engine| {
+                let run = select_run(engine, None)?;
+                cancel(engine, &run, None)?
+            })?;
+            Ok(Outcome::Reply(response, 0))
         }
         Some("explain") => {
             let options = parse_options(
@@ -665,13 +821,18 @@ pub fn dispatch(
         Some("cancel") => {
             let mut task = None;
             let options = parse_options(args, &["--db", "--postgres", "--run"], Some(&mut task))?;
-            let run = options.run.clone().ok_or(Error::Usage)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
-            let response = with_engine!(&target, false, |engine| cancel(
-                engine,
-                &run,
-                task.as_deref()
-            )?)?;
+            // The old form `cancel TASK` addresses the deployment's one run.
+            if options.run.is_none() && task.is_none() {
+                return Err(Error::Usage);
+            }
+            let response = with_engine!(&target, false, |engine| {
+                let run = match options.run.clone() {
+                    Some(run) => run,
+                    None => select_run(engine, None)?,
+                };
+                cancel(engine, &run, task.as_deref())?
+            })?;
             let found = response["found"].as_bool().unwrap_or(false);
             Ok(Outcome::Reply(response, if found { 0 } else { 1 }))
         }
@@ -687,7 +848,51 @@ fn execute(
 ) -> Result<Outcome> {
     let args: Vec<OsString> = args.collect();
     let explicit = requested(&args);
-    let options = parse_options(args.into_iter(), EXECUTE_FLAGS, None)?;
+    // Flags only an old route reads (`--expect-incarnation ID`) hand a plan
+    // with legacy facets back unchanged; on the engine they are usage errors.
+    let old_route_only = args
+        .iter()
+        .any(|arg| OLD_ROUTE_FLAGS.contains(&arg.to_str().unwrap_or("")));
+    let parsed = parse_options(
+        args.iter()
+            .scan(false, |skip, arg| {
+                let drop = std::mem::take(skip);
+                if OLD_ROUTE_FLAGS.contains(&arg.to_str().unwrap_or("")) {
+                    *skip = true;
+                    return Some(None);
+                }
+                Some((!drop).then(|| arg.clone()))
+            })
+            .flatten(),
+        EXECUTE_FLAGS,
+        None,
+    );
+    let options = match parsed {
+        Ok(options) => options,
+        // An old route parses its own command line (and refuses it).
+        Err(Error::Usage) if !explicit => {
+            let mut raw = Vec::new();
+            stdin
+                .take(wire::MAX_RUN_BYTES as u64 + 1)
+                .read_to_end(&mut raw)
+                .map_err(|_| Error::Contract)?;
+            let mut facets = Vec::new();
+            let _ = Plan::read_ordinary_routed(
+                &raw[..],
+                args.iter().any(|a| a == "--postgres"),
+                |plan| {
+                    facets = legacy_facets(plan, false, Storage::default());
+                    facets.is_empty()
+                },
+            );
+            return if facets.is_empty() {
+                Err(Error::Usage)
+            } else {
+                Ok(Outcome::Legacy(raw))
+            };
+        }
+        Err(error) => return Err(error),
+    };
     let postgres = options.postgres;
     let mut raw = Vec::new();
     stdin
@@ -700,12 +905,17 @@ fn execute(
         facets.is_empty()
     });
     if !facets.is_empty() {
-        if !explicit {
+        let old_bounds = options.slots.is_none_or(|slots| (1..=2).contains(&slots))
+            && options
+                .stop_after_attempts
+                .is_none_or(|attempts| attempts == 1);
+        if !explicit && old_bounds {
             return Ok(Outcome::Legacy(raw));
         }
         return Err(Error::Engine(format!(
             "ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of {}; \
-             --slots and --run apply only to execution-engine plans",
+             --slots, --run, more than 2 workers and --max-attempts above 1 apply only to \
+             execution-engine plans",
             facets
                 .iter()
                 .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
@@ -714,6 +924,9 @@ fn execute(
         )));
     }
     let (plan, _) = routed?;
+    if old_route_only {
+        return Err(Error::Usage);
+    }
     let target = Target::from_backend(options.sqlite, postgres)?;
     let python = options.python.as_deref().ok_or(Error::Usage)?;
     let slots = options.slots.unwrap_or(1);
@@ -733,7 +946,17 @@ fn execute(
             .run
         }
         JobMode::Resume => {
-            let run = options.run.clone().ok_or(Error::Usage)?;
+            let run = match options.run.clone() {
+                Some(run) => run,
+                // The old form: the one resumable run of this plan revision.
+                None => {
+                    let revision = lower(&plan, None)?.plan.revision();
+                    with_engine!(&target, false, |engine| select_run(
+                        engine,
+                        Some(&revision)
+                    )?)?
+                }
+            };
             let lowered = lower(&plan, Some(&run))?;
             let stored = with_engine!(&target, false, |engine| engine
                 .run_page(&run, None, 1)

@@ -683,8 +683,8 @@ def main(argv=None):
         )
         command.add_argument(
             "--max-attempts", type=int,
-            help="stop after this many attempts (old routes: 1, for unconfigured local object "
-            "plans with one worker)",
+            help="stop after this many attempts and leave the run resumable (old routes: 1, "
+            "for unconfigured local object plans with one worker)",
         )
         command.add_argument(
             "--slots", type=int, metavar="N",
@@ -693,11 +693,14 @@ def main(argv=None):
         )
         command.add_argument(
             "--run-id", metavar="RUN",
-            help="execution-engine run name; many runs share one deployment "
-            "(required for resume on the engine)",
+            help="execution-engine run name; many runs share one deployment (without it, "
+            "resume continues the deployment's one resumable run of this plan)",
         )
         worker_selection = command.add_mutually_exclusive_group()
-        worker_selection.add_argument("--workers", type=int, choices=(1, 2))
+        worker_selection.add_argument(
+            "--workers", type=int, metavar="N",
+            help="concurrent task bodies (1 to 64; plans an old route keeps run 1 or 2)",
+        )
         worker_selection.add_argument(
             "--placement",
             metavar="FILE",

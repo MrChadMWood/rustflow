@@ -205,6 +205,14 @@ pub fn check(phase: Phase, input: &Input) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// The engine dispatcher's run-selection refusal (`ENGINE_RUN_REQUIRED`).
+pub fn run_required() -> &'static Rule {
+    RULES
+        .iter()
+        .find(|rule| rule.code == "ENGINE_RUN_REQUIRED")
+        .expect("the ENGINE_RUN_REQUIRED row")
+}
+
 #[cfg(test)]
 pub fn rule(code: &str) -> Option<&'static Rule> {
     RULES.iter().find(|rule| rule.code == code)
@@ -2087,6 +2095,19 @@ pub static RULES: &[Rule] = &[
                 task.trigger_rule.is_some() && task.terminal_rule().is_none()
             })
         },
+    },
+    Rule {
+        code: "ENGINE_RUN_REQUIRED",
+        phase: Phase::Request,
+        kind: Kind::Usage,
+        removal: Removal::Semantic(
+            "a deployment holds many runs; a command without --run names none of them",
+        ),
+        message: "a command without --run cannot choose among this deployment's runs",
+        hint: "name one with --run RUN (`flow runs list` lists them)",
+        // Decided by the engine dispatcher from the deployment's runs
+        // (`engine::select_run`), never from a plan frame.
+        check: |_| None,
     },
     Rule {
         code: "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
