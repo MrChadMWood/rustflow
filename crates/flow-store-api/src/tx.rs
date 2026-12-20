@@ -122,6 +122,30 @@ pub struct ClaimContext {
     /// What guards 10 and 12 read. A backend returns it empty; the engine
     /// fills it from [`Tx::load_scopes`] for an invocation that declares scopes.
     pub scopes: ScopeContext,
+    /// What guards 5 and 6 read. A backend returns it empty; the engine fills
+    /// it from [`Tx::load_capability`], [`Tx::load_policy`] and
+    /// [`Tx::load_domains`] once per claim transaction.
+    pub placement: PlacementContext,
+}
+
+/// The current policy head with its task groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyHead {
+    pub policy: PolicyRow,
+    /// Ordered by name.
+    pub groups: Vec<TaskGroupRow>,
+}
+
+/// The accepted placement rows a claim decides eligibility and ownership with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlacementContext {
+    /// The document of the worker's current capability revision.
+    pub capability: Option<String>,
+    /// `None` when no policy was ever published: the implicit policy that
+    /// covers everything (shared mode).
+    pub policy: Option<PolicyHead>,
+    /// Every owned domain row, ordered by name.
+    pub domains: Vec<DomainRow>,
 }
 
 /// Most once admissions a backend returns for one scope key, ascending by
@@ -318,6 +342,24 @@ pub enum Mutation {
     InsertInvocation(InvocationRow),
     InsertEdge(EdgeRow),
     InsertWorker(WorkerRow),
+    /// No effect when the revision already holds the identical document.
+    InsertCapability(CapabilityRow),
+    /// Expects the worker's stored capability revision.
+    SetWorkerCapability {
+        incarnation: String,
+        expect_revision: String,
+        revision: String,
+    },
+    InsertPolicy(PolicyRow),
+    InsertTaskGroup(TaskGroupRow),
+    /// With `expect_generation` `None` inserts the domain row; otherwise
+    /// replaces it, expecting the stored generation.
+    PutDomain {
+        expect_generation: Option<i64>,
+        row: DomainRow,
+    },
+    /// Appends to the domain's generation history.
+    InsertDomainGeneration(DomainRow),
     /// Sets `drain_requested_at_ms`. Expects the worker without a drain request.
     DrainWorker {
         incarnation: String,
@@ -480,6 +522,19 @@ pub trait Tx {
     /// Up to `limit` worker incarnations with key greater than `after`,
     /// ascending by key. Locks nothing; for listing.
     fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>>;
+
+    /// The document of a capability revision. Rows are immutable; takes no lock.
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>>;
+
+    /// The published policy with the greatest generation and its groups,
+    /// or `None` before the first publication. Takes no lock of its own:
+    /// publications take lock 1 exclusively, so the deployment lock a
+    /// claim already holds orders them.
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>>;
+
+    /// Every owned domain row, ordered by name. Writers take lock 1
+    /// exclusively, like policy publications.
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>>;
 
     /// Oldest `limit` rows of the event outbox, in insertion order.
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>>;

@@ -98,6 +98,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
             })
             .collect(),
         code: None,
+        placement: Default::default(),
     }
 }
 
@@ -143,7 +144,7 @@ fn only_the_v2_format_marker_opens_and_refusal_names_what_was_found() {
             Err(error @ StoreError::Format { .. }) => {
                 let text = error.to_string();
                 assert!(text.contains(expected), "{text}");
-                assert!(text.contains("execution format 201"), "{text}");
+                assert!(text.contains("execution format 202"), "{text}");
             }
             other => panic!("expected a format refusal, got {:?}", other.err()),
         }

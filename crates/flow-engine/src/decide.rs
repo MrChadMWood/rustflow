@@ -2,6 +2,7 @@
 //! the mutations that carry it out. No SQL, no backend names, no clock other
 //! than the `now_ms` a context carries.
 
+use crate::eligibility::{self, Ineligibility};
 use crate::envelope::{BodyStarted, Envelope, Status};
 use crate::plan::SlotContract;
 use crate::protect;
@@ -46,8 +47,9 @@ pub enum Wait {
     },
 }
 
-/// Why this worker may not claim at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why this worker may not claim at all (guard 1), or may not claim this
+/// task (guards 5 and 6; the task stays `ready` for other workers).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     DeploymentInactive,
     WorkerNotRegistered,
@@ -55,6 +57,23 @@ pub enum Refusal {
     /// A drain was requested for this worker incarnation: it admits nothing
     /// new. Attempts it already holds keep their fences.
     WorkerDraining,
+    /// Guard 5: the worker's capability, the task's requirements or the
+    /// current route policy exclude this worker. Nothing is consumed.
+    Ineligible(Vec<Ineligibility>),
+    /// Guard 6: the task belongs to an owned domain whose current owner
+    /// generation is not this worker's. `owner` is `None` while unassigned.
+    NotDomainOwner {
+        domain: String,
+        generation: Option<i64>,
+        owner: Option<String>,
+    },
+}
+
+impl Refusal {
+    /// A refusal of this task only: other workers may still claim it.
+    pub fn is_per_task(&self) -> bool {
+        matches!(self, Self::Ineligible(_) | Self::NotDomainOwner { .. })
+    }
 }
 
 /// A terminal transition decided at claim time; user code does not run.
@@ -75,14 +94,16 @@ pub enum Verdict {
 
 pub type Guard = fn(&ClaimContext) -> Verdict;
 
-/// The fixed guard order. Guards are numbered as in the design; 5, 6, 8, 9
-/// and 11 belong to facets that have not moved to this engine yet. The once
+/// The fixed guard order. Guards are numbered as in the design; 8, 9 and
+/// 11 belong to facets that have not moved to this engine yet. The once
 /// admission is last, so an earlier refusal never consumes it.
 pub const GUARDS: &[(&str, Guard)] = &[
     ("1 deployment and worker", guard_deployment),
     ("2 run and invocation state", guard_state),
     ("3 deadline", guard_deadline),
     ("4 dependencies", guard_dependencies),
+    ("5 eligibility", guard_eligibility),
+    ("6 owned domain", guard_domain),
     ("7 budgets", guard_budget),
     ("10 write scopes", guard_reservation),
     ("12 once admission", guard_once),
@@ -133,6 +154,44 @@ fn guard_dependencies(ctx: &ClaimContext) -> Verdict {
         Readiness::Pending => Verdict::Wait(Wait::Predecessors),
         Readiness::Skip => Verdict::Settle(Settlement::Skipped),
         Readiness::UpstreamFailed => Verdict::Settle(Settlement::UpstreamFailed),
+    }
+}
+
+fn guard_eligibility(ctx: &ClaimContext) -> Verdict {
+    let Some(worker) = &ctx.worker else {
+        return Verdict::Refuse(Refusal::WorkerNotRegistered);
+    };
+    let eligibility = eligibility::evaluate(&ctx.invocation, worker, &ctx.placement);
+    if eligibility.reasons.is_empty() {
+        Verdict::Admit
+    } else {
+        Verdict::Refuse(Refusal::Ineligible(eligibility.reasons))
+    }
+}
+
+/// The owned-domain row this admission is under, or the refusal.
+fn owned_domain(ctx: &ClaimContext) -> Result<Option<&DomainRow>, Refusal> {
+    let Some(worker) = &ctx.worker else {
+        return Err(Refusal::WorkerNotRegistered);
+    };
+    let eligibility = eligibility::evaluate(&ctx.invocation, worker, &ctx.placement);
+    let Some(domain) = eligibility.domain else {
+        return Ok(None);
+    };
+    match eligibility::domain_owner(&domain, &ctx.placement.domains, worker) {
+        None => Ok(ctx.placement.domains.iter().find(|row| row.name == domain)),
+        Some(row) => Err(Refusal::NotDomainOwner {
+            domain,
+            generation: row.map(|row| row.generation),
+            owner: row.and_then(|row| row.owner.clone()),
+        }),
+    }
+}
+
+fn guard_domain(ctx: &ClaimContext) -> Verdict {
+    match owned_domain(ctx) {
+        Ok(_) => Verdict::Admit,
+        Err(refusal) => Verdict::Refuse(refusal),
     }
 }
 
@@ -400,6 +459,14 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                     outcome: None,
                     failure_class: None,
                     report: Vec::new(),
+                    placement: match &ctx.worker {
+                        Some(worker) => eligibility::admission_record(
+                            worker,
+                            &ctx.placement,
+                            owned_domain(ctx).ok().flatten(),
+                        ),
+                        None => return corrupt("admission without a worker"),
+                    },
                 }),
             ];
             mutations.extend(protect::admit(ctx, epoch)?);
