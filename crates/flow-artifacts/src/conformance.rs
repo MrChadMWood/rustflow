@@ -92,6 +92,7 @@ fn task(name: &str, input: Option<&str>) -> TaskSpec {
             .collect(),
         writes: Vec::new(),
         once: false,
+        checkpoint: None,
     }
 }
 

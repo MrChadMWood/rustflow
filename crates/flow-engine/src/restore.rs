@@ -35,6 +35,8 @@ pub struct RestoreReport {
     /// Invocations of linked runs bound to an earlier acceptance.
     pub bindings: u64,
     pub open_holds: u64,
+    /// Invocations waiting in `deferred` with their committed checkpoint.
+    pub checkpoints: u64,
     /// Unsettled invocations with an absolute deadline. Activation refuses
     /// while there is one.
     pub cutoffs: Vec<InvocationId>,
@@ -123,6 +125,35 @@ fn check<T: Tx + ?Sized>(
     }
     if !row.state.is_terminal() && row.deadline_at_ms.is_some() {
         report.cutoffs.push(row.id.clone());
+    }
+    // A waiting or re-entered checkpoint cut: the work still to run needs
+    // the committed checkpoint, so it is checked like an input.
+    if !row.state.is_terminal() && row.checkpoint.is_some() && row.epoch > 0 {
+        let checkpoint = tx.load_checkpoint(&row.id.run, &row.id.task, None)?;
+        if row.state == InvocationState::Deferred {
+            report.checkpoints += 1;
+            let witnessed = attempt.is_some_and(|attempt| {
+                attempt.state == AttemptState::Deferred
+                    && checkpoint.as_ref().is_some_and(|checkpoint| {
+                        checkpoint.epoch == row.epoch
+                            && attempt.commit.as_ref() == Some(&checkpoint.commit)
+                            && checkpoint.wake_at_ms == row.not_before_ms
+                    })
+            });
+            if !witnessed {
+                report.problems.push(format!(
+                    "{at}: deferred without its deferred attempt and checkpoint"
+                ));
+            }
+        }
+        if checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| !checkpoint_intact(checkpoint, artifacts))
+        {
+            report
+                .problems
+                .push(format!("{at}: committed checkpoint missing or damaged"));
+        }
     }
     if row.state != InvocationState::Succeeded {
         return Ok(());
@@ -274,7 +305,8 @@ impl<S: Store> Engine<S> {
             }
             for (id, _) in running {
                 let ctx = tx.load_settle_context(&id)?;
-                let (recovery, mutations) = decide::decide_restore_recover(&ctx)?;
+                let checkpointed = Self::checkpointed(&mut tx, &ctx)?;
+                let (recovery, mutations) = decide::decide_restore_recover(&ctx, checkpointed)?;
                 if mutations.is_empty() {
                     return Err(StoreError::Corrupt(format!(
                         "running attempt of {}/{} not settled by restore",

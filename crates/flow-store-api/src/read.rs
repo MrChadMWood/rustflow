@@ -516,6 +516,7 @@ fn invocation_row(row: Vec<Cell>) -> StoreResult<InvocationRow> {
         writes: c.text()?,
         once: c.bool()?,
         placement: c.text()?,
+        checkpoint: c.opt_text()?,
     })
 }
 

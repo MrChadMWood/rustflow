@@ -176,6 +176,11 @@ pub struct TaskSpec {
     /// dispatched a second time without a recorded resolution.
     #[serde(default, skip_serializing_if = "is_false")]
     pub once: bool,
+    /// The task may defer: end a dispatch cooperatively with a committed
+    /// checkpoint and be re-entered with it at a wake time. The value is the
+    /// codec contract of the checkpoint, an opaque digest here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
 }
 
 /// Tasks strictly ascending by task key.
@@ -267,6 +272,8 @@ pub struct Limits {
     pub propagation_batch: u32,
     /// Invocations one run-cancellation transaction settles.
     pub cancel_page: u32,
+    /// Longest delay one deferral may ask for.
+    pub defer_ms: u32,
 }
 
 impl Default for Limits {
@@ -285,6 +292,7 @@ impl Default for Limits {
             fanout: 64,
             propagation_batch: 256,
             cancel_page: 256,
+            defer_ms: 30 * 24 * 60 * 60 * 1000,
         }
     }
 }
@@ -455,6 +463,22 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 name,
                 "write scopes must be valid keys, unique, ascending and not overlapping",
             ));
+        }
+        if let Some(contract) = &task.checkpoint {
+            if !valid_digest(contract) {
+                found.push(diagnostic(
+                    "INVALID_CHECKPOINT",
+                    name,
+                    "the checkpoint codec contract is not a digest",
+                ));
+            }
+            if task.once {
+                found.push(diagnostic(
+                    "CHECKPOINT_WITH_ONCE",
+                    name,
+                    "a once-only task is dispatched once; a deferral would dispatch it again",
+                ));
+            }
         }
         if task.once {
             if !task

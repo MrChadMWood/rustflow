@@ -88,6 +88,7 @@ fn task(name: &str) -> TaskSpec {
         after: Vec::new(),
         writes: Vec::new(),
         once: false,
+        checkpoint: None,
     }
 }
 

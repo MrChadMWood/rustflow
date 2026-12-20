@@ -201,7 +201,7 @@ pub struct SqliteTx<'a> {
 const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries_used, i.not_before_ms,
     i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs, i.output_contract, i.output_slots,
     i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once,
-    i.placement";
+    i.placement, i.checkpoint";
 const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
     capability_revision, drain_requested_at_ms";
 
@@ -232,7 +232,7 @@ const RUN: &str =
 pub fn claim_candidate_sql() -> String {
     format!(
         "SELECT {INVOCATION} FROM invocation i JOIN run r ON r.run = i.run
-         WHERE i.state IN ('ready', 'retry_wait') AND r.sealed = 1
+         WHERE i.state IN ('ready', 'retry_wait', 'deferred') AND r.sealed = 1
            AND (?1 IS NULL OR (i.not_before_ms, i.run, i.task) > (?1, ?2, ?3))
            AND (?4 = '[]' OR i.queue IN (SELECT value FROM json_each(?4)))
          ORDER BY i.not_before_ms, i.run, i.task LIMIT 1"
@@ -295,6 +295,7 @@ fn invocation(row: &Row<'_>) -> rusqlite::Result<InvocationRow> {
         writes: row.get(19)?,
         once: row.get(20)?,
         placement: row.get(21)?,
+        checkpoint: row.get(22)?,
     })
 }
 
@@ -657,6 +658,7 @@ impl Tx for SqliteTx<'_> {
             scopes: ScopeContext::default(),
             inputs: InputContext::default(),
             placement: PlacementContext::default(),
+            checkpoint: None,
         }))
     }
 
@@ -956,6 +958,41 @@ impl Tx for SqliteTx<'_> {
     fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>> {
         self.deployment()?;
         self.attempt_where("commit_id = ?1", params![commit])
+    }
+
+    fn load_checkpoint(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: Option<i64>,
+    ) -> StoreResult<Option<CheckpointRow>> {
+        self.tx
+            .query_row(
+                "SELECT run, task, epoch, commit_id, codec_contract, representation, store, bytes,
+                        size, digest, delay_ms, wake_at_ms, committed_at_ms
+                 FROM checkpoint WHERE (run, task) = (?1, ?2) AND (?3 IS NULL OR epoch = ?3)
+                 ORDER BY epoch DESC LIMIT 1",
+                params![run, task, epoch],
+                |r| {
+                    Ok(CheckpointRow {
+                        run: r.get(0)?,
+                        task: r.get(1)?,
+                        epoch: r.get(2)?,
+                        commit: r.get(3)?,
+                        codec_contract: r.get(4)?,
+                        representation: word(r, 5, Representation::parse)?,
+                        store: r.get(6)?,
+                        bytes: r.get(7)?,
+                        size: r.get(8)?,
+                        digest: r.get(9)?,
+                        delay_ms: r.get(10)?,
+                        wake_at_ms: r.get(11)?,
+                        committed_at_ms: r.get(12)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db)
     }
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
@@ -1363,9 +1400,9 @@ impl SqliteTx<'_> {
                 "INSERT INTO invocation (run, revision, task, state, epoch, retries_used, not_before_ms,
                     deadline_at_ms, attempt_timeout_ms, definition, inputs, output_contract, output_slots,
                     loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once,
-                    placement)
+                    placement, checkpoint)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                    ?20, ?21, ?22)",
+                    ?20, ?21, ?22, ?23)",
                 params![
                     row.id.run,
                     row.id.revision,
@@ -1388,7 +1425,8 @@ impl SqliteTx<'_> {
                     row.cancel_requested,
                     row.writes,
                     row.once,
-                    row.placement
+                    row.placement,
+                    row.checkpoint
                 ],
             ),
             Mutation::InsertEdge(row) => self.one(
@@ -1592,6 +1630,28 @@ impl SqliteTx<'_> {
                     row.bytes,
                     row.size,
                     row.digest
+                ],
+            ),
+            Mutation::InsertCheckpoint(row) => self.one(
+                "checkpoint",
+                "INSERT INTO checkpoint
+                   (run, task, epoch, commit_id, codec_contract, representation, store, bytes, size,
+                    digest, delay_ms, wake_at_ms, committed_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.commit,
+                    row.codec_contract,
+                    row.representation.as_str(),
+                    row.store,
+                    row.bytes,
+                    row.size,
+                    row.digest,
+                    row.delay_ms,
+                    row.wake_at_ms,
+                    row.committed_at_ms
                 ],
             ),
             Mutation::PutInputUnavailable(row) => self.one(

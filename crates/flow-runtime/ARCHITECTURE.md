@@ -22,7 +22,7 @@ loop (one coordinator thread, owns the engine handle):
 | `src/exec/worker.rs` | The loop: completion, renewal, control work, claim, dispatch, exit conditions |
 | `src/exec/program.rs` | `Program`/`Programs`, `Attempt`, `Outcome`, `Stop` |
 | `src/exec/child.rs` | The one child launch: process group, one request frame, one reply frame |
-| `src/exec/python.rs` | `PythonSource`: the existing `flow_sdk._local_worker` version 1 scalar exchange |
+| `src/exec/python.rs` | `PythonSource`: the existing `flow_sdk._local_worker` version 1 scalar exchange, and `flow_sdk._engine_checkpoint_worker` for a plan with a checkpoint task |
 
 ## Public API
 
@@ -141,7 +141,8 @@ such a plan. Control edges carry no value and are not passed to the function.
 ## Outcome and failure classes
 
 A program returns `Outcome::Succeeded { outputs, report }`,
-`Outcome::Failed { class, body_started, report }` or, when `stop.reason()` made it give
+`Outcome::Failed { class, body_started, report }`,
+`Outcome::Deferred { delay_ms, checkpoint, report }` or, when `stop.reason()` made it give
 up, `Outcome::Stopped(reason)`. The class is what the task's retry policy classifies.
 `report` is a `flow_model::native_lifecycle::AttemptReport` (the child's clock and usage,
 and failure text already passed through `redact_failure`); it is stored as JSON with the
@@ -156,12 +157,41 @@ itself produces:
 | `deadline` | the absolute deadline is about to pass; stopped 200 ms before it so the failure is recorded under a live lease. The kernel never retries this class | Yes |
 | `output_contract`, `output_too_large` | a success without a required slot, with an undeclared slot, or over the inline limit | Yes |
 | `child_protocol` | the child exited without a well-formed reply | Unknown |
-| `input_unavailable`, `program_unavailable`, `launch` | the body never started | No |
+| `input_unavailable`, `program_unavailable`, `launch`, `checkpoint_unavailable` | the body never started | No |
+| `deferral_refused` | the body asked to defer and could not: the task declares no checkpoint, the delay or checkpoint is out of bounds, or the wake would not come before the task's deadline | Yes |
 
 A body stopped because its lease was lost (the fence is stale: cancellation, expiry
 recovery by another worker, a new incarnation) is never completed; the engine already
 settled that invocation. A body stopped by `stop`/`deadline` of the call is abandoned the
 same way a killed worker abandons it: its lease runs out and the loss policy decides.
+
+## Deferral and checkpoints
+
+`Attempt::resumable` says the task declares a checkpoint (`TaskSpec::checkpoint`) and
+`Attempt::checkpoint` holds the latest committed checkpoint of the invocation: `None` on
+a dispatch that no deferral preceded, the exact committed bytes on every later one. The
+slot thread reads an external checkpoint from the artifact store and verifies it before
+the body starts; when that fails the attempt fails with `checkpoint_unavailable` and the
+body does not start (a checkpoint is not an input of the plan, so no unavailability
+record is opened).
+
+A body that returns `Outcome::Deferred` ends its dispatch with `Engine::defer`. The
+checkpoint is placed like an output value, on the slot thread: inline up to
+`Limits::inline_bytes`, otherwise written once to the publication store. The commit id
+is derived from the attempt id, so a deferral whose commit is unknown is simply sent
+again (`WorkerReport::unknown_commits`); `WorkerReport::deferred` counts accepted ones.
+A deferral the deployment refuses leaves the dispatch live, so the worker records the
+attempt as failed with `deferral_refused`. A deferred invocation is active work: a worker
+following the run keeps polling and claims the re-entry when the deployment's clock
+reaches the wake time. Bound the call with `ExecOptions::deadline` when the wake may be
+far away.
+
+For Python, a task authored with `deferral="checkpoint_v1"` receives the keyword
+`checkpoint` and may return `flow_sdk.local.defer(delay_ms=, checkpoint=)` from any
+dispatch. `PythonPrograms` runs a plan that has a checkpoint task through
+`flow_sdk._engine_checkpoint_worker`: the request adds `"checkpoint_hex"` on a re-entry
+and the reply may be `{"version":1,"status":"deferred","delay_ms":...,"checkpoint_hex":...}`.
+That child exchanges checkpoints of at most 1 MiB and writes no report line.
 
 ## Leases, deadlines, cancellation
 

@@ -72,6 +72,21 @@ impl Backend for Sqlite {
             .execute("DELETE FROM output WHERE commit_id = ?1", [commit])
             .unwrap();
     }
+
+    fn lose_checkpoints(&mut self, run: &str, task: &str) {
+        let store = SqliteStore::open(&self.0.database()).unwrap();
+        store
+            .connection()
+            .execute_batch("DROP TRIGGER IF EXISTS checkpoint_no_delete")
+            .unwrap();
+        store
+            .connection()
+            .execute(
+                "DELETE FROM checkpoint WHERE (run, task) = (?1, ?2)",
+                [run, task],
+            )
+            .unwrap();
+    }
 }
 
 #[test]
@@ -162,6 +177,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
                 after: Vec::new(),
                 writes: Vec::new(),
                 once: false,
+                checkpoint: None,
             })
             .collect(),
         code: None,
@@ -211,7 +227,7 @@ fn only_the_v2_format_marker_opens_and_refusal_names_what_was_found() {
             Err(error @ StoreError::Format { .. }) => {
                 let text = error.to_string();
                 assert!(text.contains(expected), "{text}");
-                assert!(text.contains("execution format 204"), "{text}");
+                assert!(text.contains("execution format 205"), "{text}");
             }
             other => panic!("expected a format refusal, got {:?}", other.err()),
         }

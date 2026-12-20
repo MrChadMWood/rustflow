@@ -29,6 +29,7 @@ fn spec(name: &str, rule: TriggerRule, after: Vec<EdgeSpec>) -> TaskSpec {
         after,
         writes: Vec::new(),
         once: false,
+        checkpoint: None,
     }
 }
 

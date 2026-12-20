@@ -220,6 +220,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             after: edges.into_values().collect(),
             writes: Vec::new(),
             once: false,
+            checkpoint: None,
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));

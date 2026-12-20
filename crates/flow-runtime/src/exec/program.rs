@@ -30,6 +30,13 @@ pub mod class {
     /// A returned value could not be made durable in the artifact store.
     /// Nothing was committed.
     pub const ARTIFACT_STORE: &str = "artifact_store";
+    /// The committed checkpoint of a re-entry could not be read. The body
+    /// did not start.
+    pub const CHECKPOINT_UNAVAILABLE: &str = "checkpoint_unavailable";
+    /// The body asked to defer and the deployment refused: the task declares
+    /// no checkpoint, the request is malformed, or the wake would not come
+    /// before the task's deadline.
+    pub const DEFERRAL_REFUSED: &str = "deferral_refused";
     /// The plan's program could not be loaded. The body did not start.
     pub const PROGRAM_UNAVAILABLE: &str = "program_unavailable";
     /// The child process could not be started. The body did not start.
@@ -64,6 +71,13 @@ pub struct Attempt {
     pub inputs: Vec<InputValue>,
     /// The declared output slots.
     pub outputs: Vec<SlotContract>,
+    /// Whether the task declares a checkpoint, and so may return
+    /// [`Outcome::Deferred`].
+    pub resumable: bool,
+    /// The latest committed checkpoint of this invocation, read and
+    /// verified by the worker. `None` on a dispatch that no deferral
+    /// preceded; never `None` after one.
+    pub checkpoint: Option<Vec<u8>>,
 }
 
 impl Attempt {
@@ -91,6 +105,17 @@ pub enum Outcome {
     Failed {
         class: String,
         body_started: BodyStarted,
+        report: AttemptReport,
+    },
+    /// A cooperative end of a task that declares a checkpoint: commit the
+    /// checkpoint and dispatch the body again, with it, no earlier than
+    /// `delay_ms` from the commit on the deployment's clock. The worker
+    /// stores a small checkpoint inline and a large one in its artifact
+    /// store. Not an outcome of the task: nothing is accepted and no retry
+    /// is spent.
+    Deferred {
+        delay_ms: u32,
+        checkpoint: Vec<u8>,
         report: AttemptReport,
     },
     /// The body stopped because [`Stop::reason`] told it to. `Timeout` and

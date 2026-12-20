@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 204;
+pub const FORMAT: i64 = 205;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -191,12 +191,13 @@ pub const TABLES: &[Table] = &[
             col("writes", Text),
             col("once", Bool),
             col("placement", Text),
+            col("checkpoint", Text).null(),
         ],
         primary_key: &["run", "task"],
         indexes: &[
             // Claim discovery: the durable ready projection in claim order.
             index("invocation_claimable", &["not_before_ms", "run", "task"])
-                .where_in("state", &["ready", "retry_wait"]),
+                .where_in("state", &["ready", "retry_wait", "deferred"]),
             // Reconcile sweep.
             index("invocation_waiting", &["run", "task"]).where_in("state", &["waiting"]),
             // Run concurrency budget.
@@ -292,6 +293,36 @@ pub const TABLES: &[Table] = &[
         indexes: &[],
         checks: &[
             "size >= 0",
+            "(representation = 'external') = (store IS NOT NULL)",
+            "representation = 'inline' OR length(bytes) = 0",
+        ],
+        deletable: false,
+    },
+    // The checkpoint a dispatch committed when it deferred. Immutable; one
+    // per dispatch that deferred.
+    Table {
+        name: "checkpoint",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("commit_id", Text),
+            col("codec_contract", Text),
+            col("representation", Text).one_of(Representation::NAMES),
+            col("store", Text).null(),
+            col("bytes", Bytes),
+            col("size", Int),
+            col("digest", Text),
+            col("delay_ms", Int),
+            col("wake_at_ms", Int),
+            col("committed_at_ms", Int),
+        ],
+        primary_key: &["run", "task", "epoch"],
+        indexes: &[index("checkpoint_commit", &["commit_id"]).unique()],
+        checks: &[
+            "epoch > 0",
+            "size >= 0",
+            "delay_ms > 0",
             "(representation = 'external') = (store IS NOT NULL)",
             "representation = 'inline' OR length(bytes) = 0",
         ],

@@ -7,7 +7,7 @@
 use crate::plan::{Limits, SlotContract};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Completion, Fence, OutcomeStatus, valid_digest, valid_key};
-use flow_store_api::{ArtifactRef, OutputRow, Representation};
+use flow_store_api::{ArtifactRef, CheckpointRow, OutputRow, Representation};
 
 /// Whether the task body may have run. Recorded with the outcome; protected
 /// work decides on it once that facet exists.
@@ -38,6 +38,49 @@ pub enum Value {
     External(ArtifactRef),
 }
 
+impl Value {
+    /// Content digest of the encoded value, whatever its representation.
+    pub fn digest(&self) -> String {
+        match self {
+            Self::Inline(bytes) => blob_digest(bytes),
+            Self::External(artifact) => artifact.digest.clone(),
+        }
+    }
+
+    pub fn size(&self) -> i64 {
+        match self {
+            Self::Inline(bytes) => bytes.len() as i64,
+            Self::External(artifact) => artifact.size,
+        }
+    }
+
+    pub fn representation(&self) -> Representation {
+        match self {
+            Self::Inline(_) => Representation::Inline,
+            Self::External(_) => Representation::External,
+        }
+    }
+
+    /// The artifact store of an external value.
+    pub fn store(&self) -> Option<&str> {
+        match self {
+            Self::Inline(_) => None,
+            Self::External(artifact) => Some(&artifact.store),
+        }
+    }
+
+    fn is_well_formed(&self, limits: &Limits) -> bool {
+        match self {
+            Self::Inline(bytes) => bytes.len() <= limits.inline_bytes,
+            Self::External(artifact) => {
+                valid_key(&artifact.store)
+                    && valid_digest(&artifact.digest)
+                    && usize::try_from(artifact.size).is_ok_and(|size| size <= limits.object_bytes)
+            }
+        }
+    }
+}
+
 /// One output value: encoded once, then placed inline or external.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
@@ -65,24 +108,15 @@ impl Output {
 
     /// Content digest of the encoded value, whatever its representation.
     pub fn digest(&self) -> String {
-        match &self.value {
-            Value::Inline(bytes) => blob_digest(bytes),
-            Value::External(artifact) => artifact.digest.clone(),
-        }
+        self.value.digest()
     }
 
     pub fn size(&self) -> i64 {
-        match &self.value {
-            Value::Inline(bytes) => bytes.len() as i64,
-            Value::External(artifact) => artifact.size,
-        }
+        self.value.size()
     }
 
     pub fn representation(&self) -> Representation {
-        match self.value {
-            Value::Inline(_) => Representation::Inline,
-            Value::External(_) => Representation::External,
-        }
+        self.value.representation()
     }
 
     /// The row an accepted success stores for this value.
@@ -106,16 +140,87 @@ impl Output {
     fn is_well_formed(&self, limits: &Limits) -> bool {
         valid_key(&self.slot)
             && valid_digest(&self.codec_contract)
-            && match &self.value {
-                Value::Inline(bytes) => bytes.len() <= limits.inline_bytes,
-                Value::External(artifact) => {
-                    valid_key(&artifact.store)
-                        && valid_digest(&artifact.digest)
-                        && usize::try_from(artifact.size)
-                            .is_ok_and(|size| size <= limits.object_bytes)
-                }
-            }
+            && self.value.is_well_formed(limits)
     }
+}
+
+/// A cooperative end of a dispatch: the body asks to be entered again after
+/// `delay_ms` with `checkpoint`. Prepared and retained by the worker like an
+/// envelope; `commit` is its replay key. The checkpoint is an encoded value
+/// placed like an output: inline up to `Limits::inline_bytes`, otherwise
+/// durable in an artifact store before the deferral is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deferral {
+    pub fence: Fence,
+    pub commit: String,
+    /// Wake time relative to the backend clock at commit.
+    pub delay_ms: u32,
+    pub codec_contract: String,
+    pub checkpoint: Value,
+    /// Bounded diagnostics. Never decides anything.
+    pub report: Vec<u8>,
+}
+
+impl Deferral {
+    /// Digest of the exact prepared deferral, from retained metadata alone.
+    pub fn digest(&self) -> String {
+        blob_digest(
+            format!(
+                "rustflow/deferral/v2\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+                self.delay_ms,
+                self.codec_contract,
+                self.checkpoint.size(),
+                self.checkpoint.digest(),
+                self.checkpoint.representation().as_str(),
+                self.checkpoint.store().unwrap_or_default(),
+                blob_digest(&self.report)
+            )
+            .as_bytes(),
+        )
+    }
+
+    /// Shape checks that need no stored state.
+    pub fn is_well_formed(&self, limits: &Limits) -> bool {
+        valid_fence(&self.fence)
+            && valid_key(&self.commit)
+            && (1..=limits.defer_ms).contains(&self.delay_ms)
+            && valid_digest(&self.codec_contract)
+            && self.checkpoint.is_well_formed(limits)
+            && self.report.len() <= limits.report_bytes
+    }
+
+    /// The immutable row an accepted deferral stores.
+    pub fn row(&self, now_ms: i64) -> CheckpointRow {
+        let id = &self.fence.invocation;
+        CheckpointRow {
+            run: id.run.clone(),
+            task: id.task.clone(),
+            epoch: self.fence.epoch,
+            commit: self.commit.clone(),
+            codec_contract: self.codec_contract.clone(),
+            representation: self.checkpoint.representation(),
+            store: self.checkpoint.store().map(str::to_owned),
+            bytes: match &self.checkpoint {
+                Value::Inline(bytes) => bytes.clone(),
+                Value::External(_) => Vec::new(),
+            },
+            size: self.checkpoint.size(),
+            digest: self.checkpoint.digest(),
+            delay_ms: i64::from(self.delay_ms),
+            wake_at_ms: now_ms + i64::from(self.delay_ms),
+            committed_at_ms: now_ms,
+        }
+    }
+}
+
+/// The acknowledgement of an accepted deferral: the ended fence and the
+/// wake time the backend clock made of the delay. An exact replay returns
+/// the same acknowledgement and grants nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deferred {
+    pub writer: Fence,
+    pub commit: String,
+    pub wake_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

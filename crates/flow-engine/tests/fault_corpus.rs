@@ -45,7 +45,19 @@ fn the_corpus_enumerates_every_crash_point_and_truthful_resolution() {
         matches!(scenario.crash, Crash::DuringBody | Crash::AfterBody)
             && scenario.script.iter().any(|(act, _)| *act == Act::NonStart)
     }));
-    assert_eq!(all.len(), faults::EXPECTED_SCENARIOS);
+    assert_eq!(all.len(), faults::EXPECTED_PROTECTED_SCENARIOS);
+    let checkpoints = faults::checkpoint_scenarios();
+    for crash in faults::DEFER_CRASHES {
+        for retry_safe in [false, true] {
+            assert!(
+                checkpoints
+                    .iter()
+                    .any(|scenario| scenario.crash == *crash && scenario.retry_safe == retry_safe),
+                "{crash:?} {retry_safe}"
+            );
+        }
+    }
+    assert_eq!(checkpoints.len(), faults::EXPECTED_CHECKPOINT_SCENARIOS);
 }
 
 #[test]

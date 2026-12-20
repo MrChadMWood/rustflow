@@ -172,6 +172,15 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_attempt_by_commit(commit)
     }
 
+    fn load_checkpoint(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: Option<i64>,
+    ) -> StoreResult<Option<CheckpointRow>> {
+        self.inner.load_checkpoint(run, task, epoch)
+    }
+
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
         self.inner.load_outputs(commit)
     }

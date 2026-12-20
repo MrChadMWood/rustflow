@@ -52,6 +52,10 @@ mod db_host_registration;
 mod deployment;
 #[path = "engine.rs"]
 mod engine;
+// Not wired yet: see the module.
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "engine_checkpoint.rs"]
+mod engine_checkpoint;
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "engine_read.rs"]
 pub(crate) mod engine_read;

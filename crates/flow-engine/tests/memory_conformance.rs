@@ -19,6 +19,10 @@ impl Backend for Memory {
     fn lose_outputs(&mut self, commit: &str) {
         self.0.lose_outputs(commit);
     }
+
+    fn lose_checkpoints(&mut self, run: &str, task: &str) {
+        self.0.lose_checkpoints(run, task);
+    }
 }
 
 #[test]
