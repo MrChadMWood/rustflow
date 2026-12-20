@@ -391,8 +391,17 @@ impl PostgresStore {
                 });
             }
         }
-        let prepared = Prepared::new(&mut client, schema).map_err(|error| StoreError::Format {
-            found: format!("incomplete execution schema {schema} ({error})"),
+        let prepared = Prepared::new(&mut client, schema).map_err(|error| match error.code() {
+            Some(code)
+                if *code == SqlState::UNDEFINED_TABLE
+                    || *code == SqlState::UNDEFINED_COLUMN
+                    || *code == SqlState::UNDEFINED_FUNCTION =>
+            {
+                StoreError::Format {
+                    found: format!("incomplete execution schema {schema} ({error})"),
+                }
+            }
+            _ => db(error),
         })?;
         let backend_pid = client
             .query_one("SELECT pg_backend_pid()", &[])
