@@ -249,7 +249,9 @@ def exercise(root, flow, env, *, baseline):
     call(*arguments("resume-all", same_graph_later_cut, original_graph, db, same_members_new_cut),
          error=MISMATCH)
     call(*arguments("resume-all", later, changed_graph, db, later_pin), error=MISMATCH)
-    call("resume", original_graph, "--db", db, error=MISMATCH)
+    # A plain resume takes the execution engine, which refuses this store's
+    # mapped-run format before reading it (D7).
+    call("resume", original_graph, "--db", db, error="ENGINE_STORE_FORMAT")
     require(db_snapshot(db, ignore_empty_wal=True) == stopped_bytes and not effects.exists(), db)
     require(bind(original, original_graph) == original_pin, "pin drifted after reintroduction")
 

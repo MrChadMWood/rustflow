@@ -463,7 +463,7 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
         Some("runs" | "resume") => true,
         Some("run") => !rest.iter().any(|arg| arg == "--retained"),
         Some("inspect" | "explain" | "cancel") if rest.iter().any(|arg| arg == "--run") => true,
-        Some("inspect" | "cancel-run") => holds_runs(rest)?,
+        Some("inspect" | "inspect-attempts" | "cancel-run") => holds_runs(rest)?,
         Some("cancel") => match rest.split_first() {
             Some((task, flags)) if task.to_str().is_some_and(wire::identifier) => {
                 holds_runs(flags)?
@@ -787,7 +787,15 @@ const EXECUTE_FLAGS: &[&str] = &[
 pub fn command(args: Vec<OsString>, stdin: impl Read) -> Result<Outcome> {
     match dispatch(args, stdin, executor())? {
         Outcome::Reply(response, code) => {
-            write_response(&response)?;
+            // The store operation has committed: an undelivered reply is not
+            // a rollback, so direct the operator to the retained state.
+            write_response(&response).map_err(|_| {
+                Error::Engine(
+                    "ENGINE_REPLY_UNDELIVERED: the reply could not be written after the \
+                     operation committed; inspect the run for its retained state"
+                        .to_owned(),
+                )
+            })?;
             Ok(Outcome::Exit(code))
         }
         other => Ok(other),
@@ -805,6 +813,14 @@ pub fn dispatch(
     match verb.as_deref() {
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
+        // Attempt history over the execution schema comes with its reader
+        // (PLAN stage 8); the run report carries each current failure.
+        Some("inspect-attempts") => Err(Error::Engine(
+            "ENGINE_ATTEMPT_HISTORY_UNAVAILABLE: attempt history of an execution-engine \
+             deployment is not served yet; `flow inspect` reports each task's current \
+             failure_class and failure_message"
+                .to_owned(),
+        )),
         Some("runs") => {
             if args.next().as_deref() != Some(std::ffi::OsStr::new("list")) {
                 return Err(Error::Usage);
@@ -1164,6 +1180,13 @@ fn task_json<S: Store>(
     if let Some(attempt) = attempt {
         if let Some(class) = &attempt.failure_class {
             task["failure_class"] = class.clone().into();
+        }
+        // The current attempt's retained, redacted failure message (D5).
+        if invocation.state != InvocationState::Succeeded
+            && let Ok(report) = serde_json::from_slice::<Value>(&attempt.report)
+            && let Some(message) = report.get("failure_message").and_then(Value::as_str)
+        {
+            task["failure_message"] = message.into();
         }
         if invocation.state == InvocationState::Succeeded
             && let Some(commit) = &attempt.commit

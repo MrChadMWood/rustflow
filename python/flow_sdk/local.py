@@ -2836,9 +2836,13 @@ def _engine_report(result, *, running):
                 or task.get("state") not in _ENGINE_TASK_STATES
                 or not {"state", "attempts", "retries_used", "trigger_rule"} <= task.keys() <= {
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
-                    "failure_class", "cancel_requested", "value",
+                    "failure_class", "failure_message", "cancel_requested", "value",
+                    "eligible_at_ms",
                 }
                 or ("value" in task) is not (task["state"] == "succeeded")
+                or ("eligible_at_ms" in task) is not (task["state"] == "retry_wait")
+                or ("eligible_at_ms" in task and type(task["eligible_at_ms"]) is not int)
+                or ("failure_message" in task and type(task["failure_message"]) is not str)
                 or ("value" in task and not (
                     task["value"] is None or type(task["value"]) in (bool, int)
                 ))

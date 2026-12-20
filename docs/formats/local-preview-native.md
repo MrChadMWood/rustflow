@@ -290,7 +290,7 @@ guard the old facet routes (`flow-local plan rules
 
 | Command | Reply |
 | --- | --- |
-| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, cancel_requested?, eligible_at_ms?, value?}}}` (`eligible_at_ms` is the persisted time a `retry_wait` task becomes claimable); exit 1 when executed and not all succeeded |
+| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, failure_message?, cancel_requested?, eligible_at_ms?, value?}}}` (`eligible_at_ms` is the persisted time a `retry_wait` task becomes claimable; `failure_message` is the current attempt's bounded, redacted failure message, as in [attempt lifecycle](attempt-lifecycle.md)); exit 1 when executed and not all succeeded |
 | `runs list [--after RUN] [--limit N]` | `{version, route, runs:[{run, revision, created_at_ms, task_count, sealed, cancel_requested}], next}` in run-key order, at most 256 per page |
 | `inspect [--run NAME]` | the run report; exit 0 |
 | `cancel-run [--run NAME]` | the run cancel reply below with `tasks:{T: outcome}`; exit 0 |

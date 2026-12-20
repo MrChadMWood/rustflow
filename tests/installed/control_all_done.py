@@ -42,8 +42,9 @@ import json
 import sys
 from flow_sdk import local
 
+options = {"max_attempts": int(sys.argv[3])} if len(sys.argv) > 3 else {}
 try:
-    report = getattr(local, sys.argv[1])(sys.argv[2], postgres=True)
+    report = getattr(local, sys.argv[1])(sys.argv[2], postgres=True, **options)
 except local.LocalRunIncomplete as incomplete:
     print(json.dumps(incomplete.report))
     raise SystemExit(1)
@@ -141,24 +142,24 @@ CANCELLED = ("cancelled", NO_VALUE)
 def receipts(db):
     # Retained native receipts are not exposed by the report. Do not create or
     # patch scheduler state, and verify a failure never carries a result bundle.
+    # Execution-engine tables: the acceptance and its return-slot output.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         rows = conn.execute(
-            "SELECT task, commit_id, digest, succeeded, bundle FROM accepted"
+            "SELECT a.task, a.commit_id, a.outcome, a.status = 'succeeded', o.bytes,"
+            " a.run, a.attempt, a.epoch FROM acceptance a"
+            " LEFT JOIN output o ON o.commit_id = a.commit_id AND o.slot = 'return'"
         )
-        return {
-            name: (commit, digest, succeeded, bundle)
-            for name, commit, digest, succeeded, bundle in rows
-        }
+        return {name: tuple(row) for name, *row in rows}
 
 
 def postgres_receipts(journey, db):
     return dict(json.loads(journey.sql(db, """
         SELECT coalesce(json_agg(json_build_array(a.task, json_build_array(
-            a.commit_id, a.outcome, a.succeeded, encode(a.bundle, 'hex'),
-            a.run, a.revision, a.attempt, t.epoch, t.worker, w.deployment))), '[]')
-        FROM flow_native_v1.acceptance a
-        JOIN flow_native_v1.attempt t ON t.id = a.attempt
-        JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+            a.commit_id, a.outcome, a.status = 'succeeded', encode(o.bytes, 'hex'),
+            a.run, a.attempt, a.epoch, t.worker_incarnation, t.deployment_incarnation))), '[]')
+        FROM flow_native_v2.acceptance a
+        JOIN flow_native_v2.attempt t ON t.id = a.attempt
+        LEFT JOIN flow_native_v2.output o ON o.commit_id = a.commit_id AND o.slot = 'return'
     """)))
 
 
@@ -225,6 +226,8 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         else:
             dag = dag.replace(FAIL, RETRY)
     elif held:
+        # A body that exits without a reply: the engine records a
+        # non-retryable child_protocol failure (no hold), so the join runs.
         dag = dag.replace(FAIL, "os._exit(23)")
     if cancelled:
         # Cancel a never-dispatched parent while its dependency waits to retry.
@@ -244,8 +247,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
     source.write_text(dag, encoding="utf-8")
 
     def invoke(label, *argv, code=0, error=None):
-        if sdk and argv[0] in ("run", "resume") and code in (0, 1):
-            command = [journey.flow.with_name("python"), "-I", "-c", SDK, *argv[:2]]
+        if sdk and argv[0] in ("run", "resume") and code in (0, 1) and "--slots" not in argv:
+            stop = argv[argv.index("--max-attempts") + 1:][:1] if "--max-attempts" in argv else []
+            command = [journey.flow.with_name("python"), "-I", "-c", SDK, *argv[:2], *stop]
         else:
             command = [journey.flow, *argv]
         return journey.command(
@@ -268,8 +272,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         if postgres:
             check_postgres_failure_retention(journey, db, cwd, env, failures, before)
         else:
+            # The engine run report carries each task's current failure message.
             counts = check_attempt_failures(
-                invoke("attempt inspect", "inspect", "--attempts", *storage), failures
+                invoke("failure inspect", "inspect", *storage), failures
             )
             require(
                 check_sqlite_retention(db, {failure_message("ValueError")})
@@ -310,16 +315,19 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
     expected = {
         "a_independent": ("succeeded", -9),
         "a_parent": FAILED if a_fails else ("succeeded", False),
-        "required_success": BLOCKED if a_fails or held else PENDING,
-        "data_consumer": BLOCKED if a_fails or held else PENDING,
-        "cleanup": BLOCKED if held else PENDING,
+        "required_success": BLOCKED if a_fails else PENDING,
+        "data_consumer": BLOCKED if a_fails else PENDING,
+        "cleanup": PENDING,
     }
     if cancelled:
         expected["cancel_parent"] = PENDING
     accepted = {"a_independent": True, "a_parent": not a_fails}
     started = now_ms()
     concurrency = ("--workers", "2") if postgres and name == "definitive_failure" else ()
-    first = invoke("initial DAG", "run", *source_args, *storage, *concurrency, code=2 if held else 1)
+    # The engine follows retries in-process; stop after the first attempts so
+    # the retry stays scheduled across processes, as before.
+    stop = ("--max-attempts", "1") if retry else ()
+    first = invoke("initial DAG", "run", *source_args, *storage, *concurrency, *stop, code=1)
     resume = ("resume", *source_args, *storage)
     if retry:
         deadline = pending(first, "b_parent", expected, started, delay_ms)
@@ -327,7 +335,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         check_effects(cwd, 1, joined=False)
         reopen(first)
         require(now_ms() < deadline, "inspection already consumed the retry window")
-        early = invoke("resume before retry eligibility", *resume, code=1)
+        # A resume that executes waits out the delay in-process; one with no
+        # worker slots verifies the exact plan and reports without work.
+        early = invoke("resume before retry eligibility", *resume, "--slots", "0")
         require(now_ms() < deadline, "early resume did not exit before eligibility")
         require(
             json.loads(early) == json.loads(first), "early resume changed the report"
@@ -358,7 +368,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             "refuse eligible resume with edited source",
             *resume,
             code=2,
-            error="resume plan does not match the retained ordinary DAG",
+            error="ENGINE_RESUME_MISMATCH",
         )
         require(not refused.strip(), "edited source unexpectedly returned a report")
         require(snapshot() == before, "changed-source refusal mutated the store")
@@ -378,7 +388,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             )
             require(not invoke(
                 "refuse eligible resume with edited rule", *resume, code=2,
-                error="resume plan does not match the retained ordinary DAG",
+                error="ENGINE_RESUME_MISMATCH",
             ).strip(), "edited rule unexpectedly returned a report")
             require(snapshot() == before, "changed-rule refusal mutated the store")
             check_effects(cwd, 1, joined=False)
@@ -395,31 +405,24 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             )
             require(not invoke(
                 "refuse eligible PostgreSQL resume with a success-only join",
-                *resume, code=2, error="resume plan does not match the retained ordinary DAG",
+                *resume, code=2, error="ENGINE_RESUME_MISMATCH",
             ).strip(), "changed-rule refusal returned a report")
             require(snapshot() == before, "changed-rule refusal mutated the store")
             check_effects(cwd, 1, joined=False)
             source.write_text(dag, encoding="utf-8")
         finished = invoke("resume with exact source after eligibility", *resume, code=1)
-    elif postgres and held:
-        # As on SQLite, a lost body whose renewals were acknowledged leaves its
-        # fence to expiry (Hold) and the run reports durable state with exit 2.
-        check_report(first, {**expected, "b_parent": HELD})
-        retained = check_receipts(read_receipts, accepted)
-        finished = invoke("resume lost Hold attempt", *resume, code=1)
     else:
         retained = {}
         finished = first
 
-    joined = not held and not cancelled
+    joined = not cancelled
     expected.update(
-        b_parent=HELD if held else ("succeeded", False) if b_succeeds else FAILED,
+        b_parent=("succeeded", False) if b_succeeds else FAILED,
         cleanup=("succeeded", None) if joined else BLOCKED,
         required_success=("succeeded", None) if cancelled else BLOCKED,
         data_consumer=("succeeded", None) if cancelled else BLOCKED,
     )
-    if not held:
-        accepted["b_parent"] = b_succeeds
+    accepted["b_parent"] = b_succeeds
     if joined:
         accepted["cleanup"] = True
     if cancelled:
@@ -432,6 +435,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         "resume replaced a receipt",
     )
     check_report(finished, expected)
+    if held:
+        require(json.loads(finished)["tasks"]["b_parent"].get("failure") == "child_protocol",
+                "a body without a reply was not a child_protocol failure")
     check_effects(cwd, 2 if retry else 1, joined=joined, cancelled=cancelled)
     require(
         json.loads(invoke("resume after the final report", *resume, code=1))
@@ -446,23 +452,23 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
 
     if postgres:
         states = json.loads(journey.sql(db, """
-            SELECT json_object_agg(i.task, json_build_array(i.state, i.epoch, j.task IS NOT NULL))
-            FROM flow_native_v1.invocation i
-            LEFT JOIN flow_native_v1.preview_all_done j USING (run, revision, task)
+            SELECT json_object_agg(task, json_build_array(state, epoch, trigger_rule))
+            FROM flow_native_v2.invocation
         """))
-        require(states["cleanup"] == (["complete", 1, True] if joined else ["ready", 0, True]),
-                "join used the wrong rule or dispatch epoch")
+        require(states["cleanup"][1:] == [1 if joined else 0, "all_done"]
+                and (states["cleanup"][0] == "succeeded") == joined,
+                f"join used the wrong rule or dispatch epoch: {states}")
         if not cancelled:
-            require(states["required_success"] == ["ready", 0, False],
+            require(states["required_success"] == ["upstream_failed", 0, "all_success"],
                     "default control consumer was dispatched")
-            require(states["data_consumer"] == ["ready", 0, False],
+            require(states["data_consumer"] == ["upstream_failed", 0, "all_success"],
                     "success-only data consumer was dispatched")
         else:
-            require(states["cancel_parent"] == ["cancelled", 0, False],
+            require(states["cancel_parent"][:2] == ["cancelled", 0],
                     "cancelled parent had a dispatch")
         if held:
-            require(states["b_parent"] == ["held", 1, False],
-                    "lost attempt did not retain its original hold")
+            require(states["b_parent"][:2] == ["failed", 1],
+                    "a body without a reply was retried or not settled")
         if name == "definitive_failure":
             check_postgres_refused(journey, db, invoke, source, snapshot)
     elif name == "definitive_failure":
@@ -687,7 +693,10 @@ def check_yaml_preflight(journey):
         DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
     }
     for verb in ("run", "resume"):
-        refuse(f"PostgreSQL {verb}", verb, "--postgres", env=pg, error=UNSUPPORTED)
+        # The engine admits an all_done join on PostgreSQL (the old scope
+        # refusal is withdrawn); an unreachable server still leaves no state.
+        refuse(f"PostgreSQL {verb}", verb, "--postgres", env=pg,
+               error="local PostgreSQL configuration, connection or native store failed")
         cfg = {"profiles": {"worker": {"capabilities": []}}}
         if verb == "resume":
             cfg["expected_revision"] = 1

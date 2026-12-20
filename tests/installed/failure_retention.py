@@ -27,6 +27,8 @@ FAILURE_TEXT = "G1_FAILURE_MESSAGE_81C2E9"
 FAILURE_EXCEPTION = f"{FAILURE_TEXT} password={SENTINELS[2]} key {SENTINELS[3]}"
 REDACTED_TEXT = f"{FAILURE_TEXT} password=[REDACTED] key [REDACTED]"
 LIFECYCLE = ("attempt_lifecycle", "failure_message")
+# The execution engine keeps the message in the attempt's diagnostic report.
+ENGINE_REPORT = ("attempt", "report")
 
 
 def failure_message(kind="RuntimeError"):
@@ -42,6 +44,12 @@ def check_attempt_failures(report, expected):
     """
     if isinstance(report, str):
         report = json.loads(report)
+    if report.get("route") == "engine":
+        # An engine run report carries each task's current-attempt message.
+        report = {"attempts": [
+            {"invocation": {"task": task}, "report": {"failure_message": row["failure_message"]}}
+            for task, row in report["tasks"].items() if "failure_message" in row
+        ]}
     seen = {}
     for attempt in report["attempts"]:
         task = attempt["invocation"]["task"]
@@ -63,6 +71,15 @@ def check_attempt_failures(report, expected):
 def _check_value(where, value, messages):
     if where == LIFECYCLE:
         require(value in messages, f"unexpected retained failure message {value!r}")
+    elif where == ENGINE_REPORT:
+        if isinstance(value, str) and value.startswith("\\\\x"):
+            value = bytes.fromhex(value[3:])  # a PostgreSQL COPY bytea value
+        report = json.loads(value)
+        message = report.pop("failure_message", None)
+        require(
+            message in messages and FAILURE_TEXT not in json.dumps(report),
+            f"unexpected retained failure message {message!r}",
+        )
     else:
         require(False, f"exception text retained outside failure_message: {where}")
 

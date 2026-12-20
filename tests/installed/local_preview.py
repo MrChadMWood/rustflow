@@ -68,7 +68,7 @@ ENGINE_REPORT = {
 }
 ENGINE_ROW = {
     "state", "attempts", "retries_used", "trigger_rule", "failure", "failure_class",
-    "cancel_requested", "value", "eligible_at_ms",
+    "failure_message", "cancel_requested", "value", "eligible_at_ms",
 }
 
 

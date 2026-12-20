@@ -422,8 +422,12 @@ def check_postgres_failure_retention(journey, db, cwd, env, expected, retained=N
         not any(token in line for line in retained for token in tokens),
         "task output, a secret or credential-shaped exception text was retained",
     )
+    # An execution-engine deployment reports each task's current failure
+    # message in its run report; the old schema serves the attempt history.
+    engine = journey.sql(db, "SELECT to_regnamespace('flow_native_v2') IS NOT NULL").strip() == "t"
     attempts = journey.command(
-        "attempt inspect", [journey.flow, "inspect", "--attempts", "--postgres"],
+        "attempt inspect",
+        [journey.flow, "inspect", *(() if engine else ("--attempts",)), "--postgres"],
         cwd=cwd, env=env,
     )
     counts = check_attempt_failures(attempts, expected)
