@@ -32,6 +32,7 @@ PYTHON_MODULES = (
     "_local_repair.py", "_local_object.py", "_local_keyed.py", "_local_deferral_worker.py",
     "observations.py",
     "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
+    "_dependency.py", "py.typed",
 )
 NATIVE = "flow_sdk/_bin/flow-local"
 SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"

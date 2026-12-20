@@ -22,7 +22,11 @@ import sys
 import tokenize
 from types import CodeType
 import warnings
+from collections.abc import Callable
+from typing import Any, overload
 
+from ._dependency import attach as _attach_markers
+from ._dependency import P as _P, R as _R, TaskFunction
 from ._local_object import descriptor as _codec_descriptor
 from ._local_object import MAX_BYTES as _OBJECT_BYTES
 
@@ -351,6 +355,16 @@ def resource(factory):
     return factory
 
 
+@overload
+def task(function: Callable[_P, _R], /) -> TaskFunction[_P, _R]: ...
+
+
+@overload
+def task(
+    function: None = None, /, **options: Any,
+) -> Callable[[Callable[_P, _R]], TaskFunction[_P, _R]]: ...
+
+
 def task(
     function=None,
     *,
@@ -484,6 +498,14 @@ def task(
     instead use a trusted custom codec from an installed pure-Python wheel. Each of up to
     two scalar consumers binds its one keyword as
     ``inputs={"value": {"task": "producer", "output": "slot"}}``.
+
+    A parameter default can declare the same data binding:
+    ``def consumer(rows: list[dict] = producer.output)`` is
+    ``inputs={"rows": producer}``, and ``producer.named_output("slot")`` selects
+    one named output. Define the producer above the consumer; use ``inputs``
+    for a forward reference. Type checkers see ``producer.output`` as the
+    producer's return type; at runtime it is a marker that refuses any use as
+    a value, so call the plain function with that argument supplied.
     """
     if infer_inputs is not None and type(infer_inputs) is not bool:
         raise ValueError("infer_inputs must be Boolean")
@@ -522,12 +544,12 @@ def task(
 
         def declare(function):
             function.__rustflow_resources__ = dict(resources)
-            return function
+            return _attach_markers(function)
 
         return declare if function is None else declare(function)
     if function is None:
-        return lambda function: function
-    return function
+        return _attach_markers
+    return _attach_markers(function)
 
 
 def _identifier(value):
@@ -595,9 +617,14 @@ def _declaration_error(node, message):
     return ValueError(f"line {node.lineno}: {message}")
 
 
-def _task_options(node, direct_references, *, allow_deferral=False, allow_semantic_yield=False):
+def _task_options(
+    node, direct_references, *, allow_deferral=False, allow_semantic_yield=False,
+    function=None, defined=(),
+):
     options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
+        if function is not None:
+            _merge_dependency_defaults(options, function, defined, set())
         return options
     if not (
         isinstance(node, ast.Call)
@@ -721,6 +748,8 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
             options["named_outputs"] = _named_outputs(value)
         else:
             options["retry"] = _task_retry(value)
+    if function is not None:
+        _merge_dependency_defaults(options, function, defined, seen)
     if {"loss_policy", "retry"} <= seen:
         raise _declaration_error(node, "loss_policy and retry cannot be declared on the same task")
     if "once" in seen and not seen.isdisjoint(
@@ -999,22 +1028,117 @@ def _literal_retry_policy(fields):
     return policy
 
 
+def _dependency_default(default):
+    """``(producer, output)`` for ``producer.output`` or ``producer.named_output("slot")``."""
+    if (
+        isinstance(default, ast.Attribute) and default.attr == "output"
+        and isinstance(default.value, ast.Name)
+    ):
+        return default.value.id, None
+    if (
+        isinstance(default, ast.Call) and isinstance(default.func, ast.Attribute)
+        and default.func.attr == "named_output" and isinstance(default.func.value, ast.Name)
+        and not default.keywords and len(default.args) == 1
+        and isinstance(default.args[0], ast.Constant) and _identifier(default.args[0].value)
+    ):
+        return default.func.value.id, default.args[0].value
+    return None
+
+
+def _parameter_defaults(node):
+    args = node.args
+    positional = args.posonlyargs + args.args
+    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+    return (*zip(positional, defaults), *zip(args.kwonlyargs, args.kw_defaults))
+
+
+def _dependency_defaults(node):
+    """Task parameters whose default names an upstream output (a data binding)."""
+    found = {}
+    for argument, default in _parameter_defaults(node):
+        if default is not None and (dependency := _dependency_default(default)) is not None:
+            found[argument.arg] = (*dependency, default)
+    return found
+
+
+def _merge_dependency_defaults(options, function, defined, seen):
+    dependencies = _dependency_defaults(function)
+    for parameter, (producer, output, default) in dependencies.items():
+        if parameter in options["inputs"]:
+            raise _declaration_error(
+                default, f"parameter {parameter} has both a dependency default and an inputs binding",
+            )
+        if producer not in defined:
+            raise _declaration_error(
+                default,
+                f"dependency default {producer} must name a @task function defined above "
+                "this task; use inputs for a forward reference",
+            )
+        options["inputs"][parameter] = producer
+        if output is not None and output != "result":
+            options.setdefault("input_slots", {})[parameter] = output
+    if dependencies:
+        if len(options["inputs"]) > _INPUT_LIMIT:
+            raise _declaration_error(function, "at most 64 inputs per task are supported")
+        seen.add("inputs")
+
+
+def _passive_annotation(node):
+    """A type expression that only names types: no calls, lambdas or operators but ``|``."""
+    try:
+        if isinstance(node, ast.Name):
+            return True
+        if isinstance(node, ast.Attribute):
+            return _passive_annotation(node.value)
+        if isinstance(node, ast.Constant):
+            return node.value is None or node.value is Ellipsis or type(node.value) is str
+        if isinstance(node, ast.Subscript):
+            return _passive_annotation(node.value) and _passive_annotation(node.slice)
+        if isinstance(node, (ast.Tuple, ast.List)):
+            return all(_passive_annotation(element) for element in node.elts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return _passive_annotation(node.left) and _passive_annotation(node.right)
+    except RecursionError:
+        pass
+    return False
+
+
+def _is_task_function(node):
+    return len(node.decorator_list) == 1 and (
+        (isinstance(decorator := node.decorator_list[0], ast.Name) and decorator.id == "task")
+        or (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name)
+            and decorator.func.id == "task")
+    )
+
+
 def _parameters(node, *, typed_defaults=()):
     args = node.args
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
-    # The one admitted annotation marks an optional input (D6): ``x: T | None = None``.
+    # Admitted annotations: an optional input (D6) ``x: T | None = None``, and
+    # on a task, passive type expressions on a dependency-default parameter
+    # (``rows: list[dict] = producer.output``) and on the return.
+    is_task = _is_task_function(node)
+    dependencies = _dependency_defaults(node)
+    if dependencies and not is_task:
+        raise _declaration_error(
+            next(iter(dependencies.values()))[2], "dependency defaults are valid only on @task parameters"
+        )
     typed_defaults = {*typed_defaults, *_optional_parameters(node)}
     if (
-        node.returns is not None
-        or any(arg.annotation is not None and arg.arg not in typed_defaults for arg in parameters)
+        (node.returns is not None and not (is_task and _passive_annotation(node.returns)))
+        or any(
+            arg.annotation is not None and arg.arg not in typed_defaults
+            and not (arg.arg in dependencies and _passive_annotation(arg.annotation))
+            for arg in parameters
+        )
         or getattr(node, "type_params", ())
     ):
         raise _declaration_error(
             node, "annotations and type parameters are unsupported"
         )
-    for default in (*args.defaults, *args.kw_defaults):
-        if default is None:
+    for argument, default in _parameter_defaults(node):
+        if default is None or argument.arg in dependencies:
             continue
         try:
             if any(isinstance(part, ast.Call) for part in ast.walk(default)):
@@ -1030,10 +1154,11 @@ def _parameters(node, *, typed_defaults=()):
 
 
 def _required_parameters(node):
-    args = node.args
-    return {argument.arg for argument in args.args[:len(args.args) - len(args.defaults)]} | {
-        argument.arg for argument, default in zip(args.kwonlyargs, args.kw_defaults)
-        if default is None
+    # A dependency default is a data binding, not a default value.
+    return {
+        argument.arg for argument, default in _parameter_defaults(node)
+        if argument in node.args.args + node.args.kwonlyargs
+        and (default is None or _dependency_default(default) is not None)
     }
 
 
@@ -1053,14 +1178,18 @@ def _optional_annotation(annotation):
 
 
 def _optional_parameters(node):
-    """Parameters declared ``x: T | None = None`` (or ``Optional[T] = None``)."""
-    args = node.args
-    positional = args.posonlyargs + args.args
-    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+    """Parameters declared ``x: T | None = None`` (or ``Optional[T] = None``).
+
+    A dependency default with an optional annotation, ``x: T | None =
+    producer.output``, is optional in the same way.
+    """
     return {
         argument.arg
-        for argument, default in (*zip(positional, defaults), *zip(args.kwonlyargs, args.kw_defaults))
-        if isinstance(default, ast.Constant) and default.value is None
+        for argument, default in _parameter_defaults(node)
+        if (
+            (isinstance(default, ast.Constant) and default.value is None)
+            or (default is not None and _dependency_default(default) is not None)
+        )
         and _optional_annotation(argument.annotation)
     }
 
@@ -1206,7 +1335,7 @@ def _plan(
 
     bindings = {"__builtins__", "__name__", "__doc__"}
     functions = []
-    tasks = {}
+    tasks: dict[str, Any] = {}
     factories = {}
     resource_imported = False
     direct_references = []
@@ -1268,7 +1397,7 @@ def _plan(
                     raise _declaration_error(node, "only one decorator is supported")
                 options = _task_options(
                     node.decorator_list[0], direct_references, allow_deferral=allow_deferral,
-                    allow_semantic_yield=allow_semantic_yield,
+                    allow_semantic_yield=allow_semantic_yield, function=node, defined=tasks,
                 )
                 if "task" not in bindings:
                     raise _declaration_error(
