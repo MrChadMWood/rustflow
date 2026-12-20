@@ -116,7 +116,7 @@ def pre_endpoint_controls(journey, native, python, source, cas):
         for label, options, error in (
             ("asset", '"json", assets=["ns:out"]', "cannot share"),
             ("cutoff-retry", '"json", retry={"delay_ms": 1}, deadline_at_ms=1',
-             "cannot be declared on the same task"),
+             "POSTGRES_DEADLINE_WITH_RETRY"),
         ):
             edited = source.with_name(label + ".py")
             edited.write_text(SOURCE.replace(
@@ -138,31 +138,36 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ],
         }
         execution = ["--python", python, "--workers", "1"]
-        for cmd, args, fields, update in (
-            ("run", ["--postgres"], {}, {}),
-            ("resume", ["--postgres"], {}, {}),
+        # Admission-table refusals report their diagnostic code; the linked
+        # repair preflight keeps the contract message.
+        contract = "invalid version-1 ordinary DAG request"
+        for cmd, args, fields, update, error in (
+            ("run", ["--postgres"], {}, {}, "OBJECTS_WITHOUT_STORAGE"),
+            ("resume", ["--postgres"], {}, {}, "OBJECTS_WITHOUT_STORAGE"),
             ("resume-linked", storage, {"repair_source": SOURCE},
-             {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),
+             {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}, contract),
             ("rerun-postgres", [*storage[1:], "--task", "consumer", "--task", "producer", "--dry-run",
                                 "--repair-task", "consumer", "--repair-task", "producer"],
-             {"repair_source": SOURCE}, {}),
-            ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {}),
+             {"repair_source": SOURCE}, {}, contract),
+            ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {},
+             "MAX_ATTEMPTS_SCOPE"),
             ("resume", [*storage, "--max-attempts", "1"],
-             {"placement": {**placement, "expected_revision": 1}}, {}),
+             {"placement": {**placement, "expected_revision": 1}}, {}, "MAX_ATTEMPTS_SCOPE"),
             # As on the scalar route, one task does not both retry and carry
             # a cutoff.
             ("run", [*storage, "--max-attempts", "1"], {},
-             {"retry": {"delay_ms": 1}, "deadline_at_ms": 1}),
-            ("resume", storage, {}, {"retry": {"delay_ms": 1}, "deadline_at_ms": 1}),
+             {"retry": {"delay_ms": 1}, "deadline_at_ms": 1}, "POSTGRES_DEADLINE_RETRY_TASK"),
+            ("resume", storage, {}, {"retry": {"delay_ms": 1}, "deadline_at_ms": 1},
+             "POSTGRES_DEADLINE_RETRY_TASK"),
         ):
             frame = {**plan, **fields, "tasks": [{**plan["tasks"][0], **update}, plan["tasks"][1]]}
             result = subprocess.run(
                 [native, cmd, *args, *execution], input=json.dumps(frame), text=True,
                 cwd=journey.root, env=env, capture_output=True, timeout=15, check=False,
             )
-            require(result.returncode == 2 and not result.stdout
-                    and "invalid version-1 ordinary DAG request" in result.stderr,
-                    f"native pre-endpoint refusal missed contract gate: {cmd}, {fields}, {update}")
+            require(result.returncode == 2 and not result.stdout and error in result.stderr,
+                    f"native pre-endpoint refusal missed {error}: {cmd}, {fields}, {update}: "
+                    f"{result.stderr}")
         listener.setblocking(False)
         try:
             conn, _ = listener.accept()

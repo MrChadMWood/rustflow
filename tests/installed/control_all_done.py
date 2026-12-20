@@ -583,41 +583,44 @@ def check_preflight(journey, site_packages):
             refuse(label + " plan", invalid, "plan", source, error=reason)
             refuse(label + " run", invalid, "run", source, *storage, error=reason)
 
-        pg = {
-            **env,
-            DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
-        }
-        for verb in ("run", "resume"):
-            cfg = {"profiles": {"worker": {"capabilities": []}}}
-            if verb == "resume":
-                cfg["expected_revision"] = 1
-            placement.write_text(json.dumps(cfg), encoding="utf-8")
-            refuse(
-                f"configured placement {verb}",
-                DAG,
-                verb,
-                source,
-                *storage,
-                "--placement",
-                placement,
-            )
-            refuse(
-                f"artifact-backed {verb}",
-                DAG,
-                verb,
-                source,
-                *storage,
-                "--artifact-root",
-                artifact_root,
-            )
-            for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
-                refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
-                       "--postgres", option, value, env=pg)
         for args in (
             [*storage, "--artifact-root", artifact_root],
             ["--dry-run", "--asset", "example:result"],
         ):
             refuse("materialize", MATERIALIZE, "materialize", source, *args)
+
+    # Route refusals are native admission-table rows: the real engine checks
+    # the request before launch and leaves no state.
+    pg = {
+        **env,
+        DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
+    }
+    for verb in ("run", "resume"):
+        cfg = {"profiles": {"worker": {"capabilities": []}}}
+        if verb == "resume":
+            cfg["expected_revision"] = 1
+        placement.write_text(json.dumps(cfg), encoding="utf-8")
+        refuse(
+            f"configured placement {verb}",
+            DAG,
+            verb,
+            source,
+            *storage,
+            "--placement",
+            placement,
+        )
+        refuse(
+            f"artifact-backed {verb}",
+            DAG,
+            verb,
+            source,
+            *storage,
+            "--artifact-root",
+            artifact_root,
+        )
+        for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
+            refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
+                   "--postgres", option, value, env=pg)
 
 
 def check_yaml_preflight(journey):

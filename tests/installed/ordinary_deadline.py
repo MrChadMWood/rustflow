@@ -475,7 +475,7 @@ def check_preflight(journey, site_packages, parent):
         '@task(after=["work"])', '@task(after=["work"], trigger_rule="all_done")', 1
     )
 
-    def refuse(label, dag, verb, *args, environ=env):
+    def refuse(label, dag, verb, *args, environ=env, error="deadline_at_ms"):
         source.write_text(with_import_probe(PREAMBLE + dag), encoding="utf-8")
         stdout = journey.command(
             label,
@@ -483,7 +483,7 @@ def check_preflight(journey, site_packages, parent):
             cwd=cwd,
             env=environ,
             code=2,
-            error="deadline_at_ms",
+            error=error,
         )
         require(not stdout.strip(), f"{label}: refusal returned a report")
         require(
@@ -495,48 +495,26 @@ def check_preflight(journey, site_packages, parent):
             f"{label}: created or changed SQLite state",
         )
 
+    pg = {
+        **env,
+        DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
+    }
     with native_probe(site_packages):
+        # Declaration refusals happen while authoring, before any native call.
         for literal in ("0", "-1", "True", "1.0", "'1'", "None", "1 + 1", str(2**63)):
             refuse(
                 f"invalid deadline {literal}",
                 ROOT_TASK.replace("=1)", f"={literal})"),
                 "plan",
             )
-        pg = {
-            **env,
-            DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
-        }
         for verb in ("run", "resume"):
-            config = {"profiles": {"worker": {"capabilities": []}}}
-            if verb == "resume":
-                config["expected_revision"] = 1
-            placement.write_text(json.dumps(config))
-            for option in ('retry={"delay_ms": 1}', 'loss_policy="retry_safe"'):
-                refuse(
-                    f"PostgreSQL {verb} with {option}",
-                    ROOT_TASK.replace("deadline_at_ms=1", f"deadline_at_ms=1, {option}"),
-                    verb, "--postgres", environ=pg,
-                )
             refuse(
-                f"artifact {verb}", ROOT_TASK, verb, *storage, "--artifact-root", cas
-            )
-            refuse(
-                f"placement {verb}", ROOT_TASK, verb, *storage, "--placement", placement
+                f"PostgreSQL {verb} with loss_policy",
+                ROOT_TASK.replace("deadline_at_ms=1", 'deadline_at_ms=1, loss_policy="retry_safe"'),
+                verb, "--postgres", environ=pg,
             )
             refuse(f"all_done co-plan {verb}", all_done, verb, *storage)
             refuse(f"asset declaration {verb}", assets, verb, *storage)
-        refuse("linked resume", ROOT_TASK, "resume-linked", *storage)
-        for target in (["--dry-run"], storage):
-            refuse(
-                "rerun",
-                PAST,
-                "rerun",
-                "--from-db",
-                parent.db,
-                "--task",
-                "work",
-                *target,
-            )
         refuse(
             "materialize", materialize, "materialize", *storage, "--artifact-root", cas
         )
@@ -547,6 +525,39 @@ def check_preflight(journey, site_packages, parent):
             "--dry-run",
             "--asset",
             "example:result",
+        )
+    # Route refusals are native admission-table rows: the bundled engine checks
+    # the request before launch, reports the code and leaves no state.
+    for verb in ("run", "resume"):
+        config = {"profiles": {"worker": {"capabilities": []}}}
+        if verb == "resume":
+            config["expected_revision"] = 1
+        placement.write_text(json.dumps(config))
+        refuse(
+            f"PostgreSQL {verb} with retry",
+            ROOT_TASK.replace("deadline_at_ms=1", 'deadline_at_ms=1, retry={"delay_ms": 1}'),
+            verb, "--postgres", environ=pg, error="POSTGRES_DEADLINE_WITH_RETRY",
+        )
+        refuse(
+            f"artifact {verb}", ROOT_TASK, verb, *storage, "--artifact-root", cas,
+            error="DEADLINE_REQUEST_SCOPE",
+        )
+        refuse(
+            f"placement {verb}", ROOT_TASK, verb, *storage, "--placement", placement,
+            error="DEADLINE_REQUEST_SCOPE",
+        )
+    refuse("linked resume", ROOT_TASK, "resume-linked", *storage, error="DEADLINE_REQUEST_SCOPE")
+    for target in (["--dry-run"], storage):
+        refuse(
+            "rerun",
+            PAST,
+            "rerun",
+            "--from-db",
+            parent.db,
+            "--task",
+            "work",
+            *target,
+            error="DEADLINE_REQUEST_SCOPE",
         )
 
     # A direct native frame may not omit or extend the cutoff in source.
