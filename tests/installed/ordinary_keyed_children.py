@@ -34,6 +34,15 @@ def replacement(text, *, tag, payload):
     raise AssertionError("replacement must not run")
 '''
 
+YAML_MANIFEST = """\
+schema_version: 1
+dag_id: keyed
+producers:
+  discover:
+    callable: tasks.discover
+    output_codec: {id: json, max_bytes: 1048576}
+"""
+
 SDK = """
 from flow_sdk import local
 import json, sys
@@ -190,7 +199,22 @@ def journey(root, flow, python, env):
 
     refused = prepare(root, "bad-declaration", [small])
     execute(refused, "run", code=2, error="plain Python leaf", template="not-a-leaf")
-    execute(refused, "run", "--yaml", "unused.yaml", code=2, error="unconfigured Python SQLite")
+    # The YAML route reaches the native request row only from a readable
+    # manifest over unadorned functions; the row then refuses keyed children.
+    (refused / "tasks.py").write_text(
+        SOURCE.replace("from flow_sdk.local import task\n", "").replace(
+            '@task(output_codec={"id": "json", "max_bytes": 1048576})\n', ""),
+        encoding="utf-8",
+    )
+    (refused / "dag.yaml").write_text(YAML_MANIFEST, encoding="utf-8")
+    assert not command(
+        "yaml run",
+        [flow, "run", "tasks.py", "--yaml", "dag.yaml", "--db", "run.sqlite",
+         "--artifact-root", "cas", "--keyed-child", "leaf"],
+        refused, env, code=2,
+        error="flow: plan: KEYED_CHILD_REQUEST_SCOPE: keyed_child requires unconfigured "
+              "Python SQLite with an artifact root;",
+    )
     assert not (refused / "run.sqlite").exists() and not (refused / "discovery.log").exists()
 
 

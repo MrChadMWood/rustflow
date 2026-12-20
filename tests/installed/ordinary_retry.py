@@ -528,10 +528,16 @@ def check_native_policy_preflight(root, flow, env):
         f"@task(retry={policy!r})\ndef work():\n"
         "    Path('executed').touch()\n    return True\n"
     )
-    for name, task in (
-        ("omitted", {}),
-        ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}),
-        ("artifact", {"retry": policy}),
+    # A frame whose retry does not match the source decorator is a malformed
+    # request; an exact extended budget on the artifact route is refused by
+    # its native admission-table row.
+    contract = "invalid version-1 ordinary DAG request"
+    for name, task, error in (
+        ("omitted", {}, contract),
+        ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}, contract),
+        ("artifact", {"retry": policy},
+         "EXTENDED_RETRY_SCOPE: an extended scalar retry budget runs unconfigured "
+         "without artifacts (task work)"),
     ):
         cwd = root / f"preflight-{name}"
         cwd.mkdir()
@@ -548,8 +554,8 @@ def check_native_policy_preflight(root, flow, env):
         )
         require(
             result.returncode == 2 and not result.stdout
-            and result.stderr == "flow-local: invalid version-1 ordinary DAG request\n",
-            f"{name}: expected native contract refusal: {result!r}",
+            and result.stderr == f"flow-local: {error}\n",
+            f"{name}: expected native refusal {error!r}: {result!r}",
         )
         require(not list(cwd.iterdir()), f"{name}: refusal left effects")
 
