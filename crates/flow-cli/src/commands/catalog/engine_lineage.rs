@@ -204,7 +204,14 @@ pub(crate) fn events(
                         )
                     }
                     (AttemptState::Failed, _) => {
-                        let message = a.failure_class.clone().unwrap_or_else(|| "failed".into());
+                        // The worker's redacted failure text, else the class.
+                        let message = serde_json::from_slice::<
+                            flow_model::native_lifecycle::AttemptReport,
+                        >(&a.report)
+                        .ok()
+                        .and_then(|r| r.failure_message)
+                        .or_else(|| a.failure_class.clone())
+                        .unwrap_or_else(|| "failed".into());
                         (
                             "FAIL",
                             Some((

@@ -3587,6 +3587,23 @@ the repository's `web/catalog/README.md` (section `export-a-multi-run-workspace-
 Dedicated PostgreSQL databases use
 `flow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`.
 
+Runs of the execution engine (`flow run --slots N --run-id NAME`) are read by
+one shared reader over its store, on SQLite or PostgreSQL, and export into the
+same read model and web app:
+
+```sh
+mkdir "$SNAPSHOT" "$HISTORY"
+flow catalog export-engine "$SNAPSHOT" --db engine.db      # or --postgres
+flow history export-engine "$HISTORY" --db engine.db       # Parquet batches
+flow catalog openlineage-engine --db engine.db --run-id etl > etl.openlineage.json
+flow inspect --run-id etl --attempts --db engine.db
+```
+
+`history export-engine` resumes a batch whose acknowledgement was lost and
+can run while engines commit; OpenLineage events replay byte-identically.
+Commands and replies are in
+[the native format reference](../formats/local-preview-native.md).
+
 ### Browse native metadata and observed lineage with the engine stopped
 
 Use an owner-private native SQLite database and a dedicated, existing

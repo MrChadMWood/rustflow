@@ -22,6 +22,12 @@ missing mutation, and belongs in this crate.
 | `src/schema.rs` | The table description, its SQLite and PostgreSQL renderings, the format marker |
 | `src/memory.rs` | The reference implementation: serial, deterministic clock and identifiers |
 | `src/testkit.rs` | `Controlled<S>`: clock offset, commit faults and lost hints over any store |
+| `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, and history reservations over `event_outbox` |
+
+Readers (catalog export, history, OpenLineage, inspect) do not go through `Store`: a
+backend also implements `read::Sessions`, a plain SQL session that executes the
+statements `read.rs` renders once per dialect from the same table description. A
+backend adds no read queries of its own.
 
 Implementations: `memory::MemoryStore` here, `flow_store::v2::SqliteStore` and
 `flow_store_postgres::v2::PostgresStore` (one deployment per PostgreSQL schema, over any

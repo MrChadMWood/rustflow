@@ -319,6 +319,14 @@ fn an_engine_run_replays_as_identical_standard_openlineage_events() {
     );
     assert_eq!(count("etl.audit", "COMPLETE"), 1);
     assert_eq!(count("etl.report", "FAIL"), 1);
+    let failed = events
+        .iter()
+        .find(|e| e["job"]["name"] == "etl.report" && e["eventType"] == "FAIL")
+        .unwrap();
+    assert_eq!(
+        failed["run"]["facets"]["errorMessage"]["message"],
+        "ValueError: bad rows"
+    );
     assert_eq!(count("etl.notify", "START"), 0);
     let clean = events
         .iter()
