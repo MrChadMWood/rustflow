@@ -1000,6 +1000,9 @@ fn execute(
                 .to_owned(),
         ));
     }
+    // A resume of a settled or blocked run has no work: it reports without
+    // registering a worker, so it leaves the deployment unchanged.
+    let mut settled = false;
     let run = match mode {
         JobMode::Execute => {
             let lowered = lower(&plan, options.run.as_deref())?;
@@ -1046,10 +1049,14 @@ fn execute(
                     )));
                 }
             }
+            settled = !with_reader!(&target, |engine| {
+                let state = report_with(engine, &run)?.json["state"].clone();
+                state == "active" || state == "cancelling"
+            })?;
             run
         }
     };
-    if let (Some(executor), true) = (linked, slots > 0) {
+    if let (Some(executor), true, false) = (linked, slots > 0, settled) {
         executor
             .run(&Job {
                 target: &target,

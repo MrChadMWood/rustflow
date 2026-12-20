@@ -33,7 +33,9 @@ from postgres_preview import DSN, Journey, check_postgres_failure_retention
 
 JOIN = 'after=["b_parent", "a_parent"], trigger_rule="all_done"'
 # Only its redacted form may be retained, as the attempt failure message.
-FAIL = f'raise ValueError("{FAILURE_EXCEPTION}")'
+# The engine keeps the source in its plan document (D8), so the text is built
+# at run time: only the raised exception, not the source, may carry it.
+FAIL = f'raise ValueError(bytes.fromhex("{FAILURE_EXCEPTION.encode().hex()}").decode())'
 RETRY = "raise RetryTask()"
 # Execution route refusals report the native admission-table code.
 UNSUPPORTED = "TRIGGER_RULE_REQUEST_SCOPE"
@@ -165,7 +167,8 @@ def postgres_receipts(journey, db):
 
 def check_receipts(read_receipts, expected):
     rows = read_receipts()
-    require(rows.keys() == expected.keys(), "unexpected accepted native tasks")
+    require(rows.keys() == expected.keys(),
+            f"unexpected accepted native tasks: {sorted(rows)} not {sorted(expected)}")
     for name, accepted in expected.items():
         commit, digest, succeeded, bundle, *fence = rows[name]
         require(
@@ -231,7 +234,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         dag = dag.replace(FAIL, "os._exit(23)")
     if cancelled:
         # Cancel a never-dispatched parent while its dependency waits to retry.
-        # The retry then succeeds, isolating cancellation as cleanup's blocker.
+        # The retry then succeeds; the all_done join runs after the cancelled parent.
         declaration = declaration.replace("after: [b_parent, a_parent]", "after: [cancel_parent, a_parent]")
         declaration += "  cancel_parent: {callable: tasks.cancel_parent, after: [b_parent]}\n"
         dag = dag.replace(JOIN, JOIN.replace('"b_parent"', '"cancel_parent"'))
@@ -264,10 +267,12 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
     def reopen(report):
         before = snapshot()
         data = "\n".join(before).encode() if postgres else b"".join(before.values())
+        # The plan document retains the source by design (D8); its path and
+        # every diagnostic must still be absent.
         for token in journey.sentinels:
             require(
-                token.encode() not in data,
-                "source or diagnostics leaked into retained run files",
+                token == SOURCE_SENTINEL or token.encode() not in data,
+                "source path or diagnostics leaked into retained run files",
             )
         if postgres:
             check_postgres_failure_retention(journey, db, cwd, env, failures, before)
@@ -324,9 +329,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
     accepted = {"a_independent": True, "a_parent": not a_fails}
     started = now_ms()
     concurrency = ("--workers", "2") if postgres and name == "definitive_failure" else ()
-    # The engine follows retries in-process; stop after the first attempts so
-    # the retry stays scheduled across processes, as before.
-    stop = ("--max-attempts", "1") if retry else ()
+    # The engine follows retries in-process; stop after the three roots'
+    # first attempts so the retry stays scheduled across processes, as before.
+    stop = ("--max-attempts", "3") if retry else ()
     first = invoke("initial DAG", "run", *source_args, *storage, *concurrency, *stop, code=1)
     resume = ("resume", *source_args, *storage)
     if retry:
@@ -415,7 +420,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         retained = {}
         finished = first
 
-    joined = not cancelled
+    # A cancelled predecessor is done: the engine's all_done join runs after it
+    # (the old route kept the join blocked).
+    joined = True
     expected.update(
         b_parent=("succeeded", False) if b_succeeds else FAILED,
         cleanup=("succeeded", None) if joined else BLOCKED,

@@ -167,12 +167,12 @@ def db_snapshot(db, *, ignore_empty_wal=False):
             # for locking. Any WAL bytes or rollback journal still count.
             if data or suffix != "-wal" or not ignore_empty_wal:
                 snapshot[sidecar.name] = data
-    require(
-        not any(
-            token.encode() in data for token in SENTINELS for data in snapshot.values()
-        ),
-        "task output or exception text leaked into durable run files",
+    leaked = sorted(
+        f"sentinel {index} in {name}"
+        for index, token in enumerate(SENTINELS)
+        for name, data in snapshot.items() if token.encode() in data
     )
+    require(not leaked, f"task output or exception text leaked into durable run files: {leaked}")
     return snapshot
 
 
