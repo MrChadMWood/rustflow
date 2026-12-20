@@ -51,6 +51,27 @@ impl Backend for Sqlite {
     fn connect(&mut self) -> SqliteStore {
         SqliteStore::open(&self.0.database()).unwrap()
     }
+
+    fn restore_copy(&mut self) -> Self {
+        let copy = Scratch::new("restored");
+        SqliteStore::open(&self.0.database())
+            .unwrap()
+            .restore_copy(&copy.database())
+            .unwrap();
+        Self(copy)
+    }
+
+    fn lose_outputs(&mut self, commit: &str) {
+        let store = SqliteStore::open(&self.0.database()).unwrap();
+        store
+            .connection()
+            .execute_batch("DROP TRIGGER IF EXISTS output_no_delete")
+            .unwrap();
+        store
+            .connection()
+            .execute("DELETE FROM output WHERE commit_id = ?1", [commit])
+            .unwrap();
+    }
 }
 
 #[test]
@@ -144,7 +165,7 @@ fn only_the_v2_format_marker_opens_and_refusal_names_what_was_found() {
             Err(error @ StoreError::Format { .. }) => {
                 let text = error.to_string();
                 assert!(text.contains(expected), "{text}");
-                assert!(text.contains("execution format 202"), "{text}");
+                assert!(text.contains("execution format 203"), "{text}");
             }
             other => panic!("expected a format refusal, got {:?}", other.err()),
         }

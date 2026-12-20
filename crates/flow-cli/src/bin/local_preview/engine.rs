@@ -440,6 +440,7 @@ pub fn owns(args: &[OsString]) -> bool {
         }
         Some("inspect" | "explain" | "cancel") => args[1..].iter().any(|arg| arg == "--run"),
         Some("recovery") => recovery::owns(&args[1..]),
+        Some("rerun" | "restore") => rerun::owns(args),
         _ => false,
     }
 }
@@ -620,6 +621,7 @@ pub fn dispatch(
     let verb = args.next().and_then(|verb| verb.into_string().ok());
     match verb.as_deref() {
         Some("recovery") => recovery::dispatch(args.collect()),
+        Some(verb @ ("rerun" | "restore")) => rerun::dispatch(verb, args.collect(), stdin, linked),
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
         Some("runs") => {
@@ -883,22 +885,29 @@ fn task_json<S: Store>(
     if invocation.cancel_requested {
         task["cancel_requested"] = true.into();
     }
-    if let Some(attempt) = attempt {
-        if let Some(class) = &attempt.failure_class {
-            task["failure_class"] = class.clone().into();
+    // A linked run's bound success has no attempt of its own.
+    let bound = match attempt {
+        None if invocation.state == InvocationState::Succeeded => {
+            rerun::bound_commit(engine, invocation)?
         }
-        if invocation.state == InvocationState::Succeeded
-            && let Some(commit) = &attempt.commit
-        {
-            let outputs = engine.outputs(commit).map_err(engine_error)?;
-            if let Some(output) = outputs.iter().find(|output| output.slot == RETURN_SLOT) {
-                task["value"] = serde_json::from_slice(&output.bytes).map_err(|_| {
-                    Error::Engine(format!(
-                        "ENGINE_VALUE: the stored value of {} is not inline scalar JSON",
-                        invocation.id.task
-                    ))
-                })?;
-            }
+        _ => None,
+    };
+    if let Some(class) = attempt.and_then(|attempt| attempt.failure_class.as_ref()) {
+        task["failure_class"] = class.clone().into();
+    }
+    if invocation.state == InvocationState::Succeeded
+        && let Some(commit) = attempt
+            .and_then(|attempt| attempt.commit.as_ref())
+            .or(bound.as_ref())
+    {
+        let outputs = engine.outputs(commit).map_err(engine_error)?;
+        if let Some(output) = outputs.iter().find(|output| output.slot == RETURN_SLOT) {
+            task["value"] = serde_json::from_slice(&output.bytes).map_err(|_| {
+                Error::Engine(format!(
+                    "ENGINE_VALUE: the stored value of {} is not inline scalar JSON",
+                    invocation.id.task
+                ))
+            })?;
         }
     }
     Ok(task)
@@ -1054,6 +1063,8 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
 
 #[path = "engine_recovery.rs"]
 mod recovery;
+#[path = "engine_rerun.rs"]
+mod rerun;
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]
