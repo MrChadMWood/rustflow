@@ -38,6 +38,9 @@ with `Rejection::Inactive`.
 | `claim(worker, selector, lease)` | `Option<Admission>` | Walks candidates in `(not_before_ms, run, task)` order, at most `Limits::claim_scan`, and stops at the first one not yet due. |
 | `renew(fence, lease)` | new lease end | Never beyond the absolute deadline. |
 | `complete(envelope)` | `Receipt` | Fence check, contract check, attempt outcome, acceptance, outputs, event, dependants: one transaction. |
+| `return_unavailable(fence, reports)` | | A worker hands back an admitted attempt whose body did not start because committed input bytes were missing or corrupt. See "Outputs and input availability". Idempotent per fence. |
+| `restore_input(commit, slot)` | whether an open record was cleared | Records that the caller verified the bytes present again. |
+| `unavailable_inputs(after, limit)`, `output_heads(commit)` | open unavailability records in key order; output rows without values | Read-only. |
 | `recover_expired(id)` | `Recovery` | `RetrySafe` returns to `ready` and releases its scopes; otherwise `held`, with a `hold` row and its reservations kept as `held`. |
 | `holds(after, limit)`, `hold(id, epoch)` | open holds in key order; one hold with its reservations, resolutions and the protection rows overlapping its scopes | Read-only. |
 | `resolve(request)` | `Resolved { record, replayed }` | Records one operator action on one hold. See "Holds and resolution". |
@@ -45,7 +48,9 @@ with `Rejection::Inactive`.
 | `propagate(steps)`, `reconcile(after)` | | Bounded control work. |
 | `lookup`, `outputs`, `expired`, `explain`, `events`, `now_ms` | | Read-only. |
 | `plan_document(revision)`, `run_summary(run)` | stored plan bytes; run row and invocations per state | Read-only, no locks. What a worker needs to load a revision's code and to know a run is settled. |
-| `deactivate`, `activate` | | Activation assigns a fresh incarnation. Restore validation is a later stage. |
+| `rerun(plan, request, rerun)`, `preview_rerun(plan, rerun)`, `run_link(run)`, `binding(run, task)` | `(Submitted, RerunDecision)`; the decision without writing; the stored link and decision; one bound invocation | A linked run: see "Linked runs". |
+| `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
+| `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
 `Error::CommitUnknown` means the backend could not tell whether the commit took effect.
 For a completion, call `lookup(commit)`; for the idempotent commands, call them again.
@@ -54,18 +59,64 @@ For a completion, call `lookup(commit)`; for the idempotent commands, call them 
 
 `decide::GUARDS` is the fixed order; `claim` acts on the first answer that is not `Admit`
 and `explain` reports every answer from the same functions. Present now: 1 deployment and
-worker, 2 run and invocation state, 3 deadline, 4 dependencies, 7 budgets (the run's
-`max_running`), 10 write scopes, 12 once admission. Guards 5, 6, 8, 9 and 11 arrive with
-their facets and slot into the same table. A guard is `fn(&ClaimContext) -> Verdict`; what
-it needs must be in the context.
+worker, 2 run and invocation state, 3 deadline, 4 dependencies, 5 hard eligibility, 6 owned
+domain, 7 budgets (the run's `max_running`), 8 input availability, 10 write scopes, 12 once
+admission. Guards 9 and 11 arrive with their facets and slot into the same table. A guard is
+`fn(&ClaimContext) -> Verdict`; what it needs must be in the context.
+
+Guards 5 and 6 read `ClaimContext.placement`: the worker's capability document (by the
+revision on its row), the current `route_policy` generation with its `task_group` rows, and
+the `domain` rows. The engine loads them once per claim transaction, after the backend took
+the deployment lock shared; policy publication, domain assignment and capability changes
+take that lock exclusively, so each claim sees one generation of each (`P36`). Their refusals
+(`Refusal::Ineligible`, `Refusal::NotDomainOwner`) are per task, as is guard 8's
+`Refusal::InputUnreachable`, which reads the same capability document: an untargeted claim passes
+the candidate over (bounded by `Limits::eligibility_scan`) and a targeted claim returns
+`Error::Refused` with nothing written. `eligibility::evaluate` is the only implementation;
+`explain`, `explain_task` and `inspect_worker` call it too. The attempt row records what
+admitted it (`attempt.placement`).
 
 Guards 10 and 12 read `ClaimContext.scopes`. The backend returns it empty; for an
 invocation that declares scopes the engine fills it with `Tx::load_scopes`, which also
 takes the scope locks. A claim never waits for a scope lock: a scope another transaction
 holds is `Wait::ScopeBusy` and the candidate is passed over.
 
+Guard 8 reads `ClaimContext.inputs`, filled the same way with `Tx::load_inputs` for the
+commits of succeeded data predecessors: output rows without their values and the
+unavailability records of those outputs.
+
 A `Wait` writes nothing. A `Settle` (deadline passed, trigger rule can no longer be met)
-commits a terminal state without running user code. A `Refuse` is `Rejection::Stale`.
+commits a terminal state without running user code. A `Refuse` is `Rejection::Stale`,
+except `Refusal::InputUnreachable`, which only passes the candidate over for this worker.
+
+## Outputs and input availability
+
+A task declares any number of output slots. An envelope carries one `Output` per produced
+slot, each `Value::Inline(bytes)` or `Value::External(ArtifactRef)`. The worker encodes a
+value once and decides the placement (`flow_artifacts::place`): at most
+`Limits::inline_bytes` stays in the `output` row; a larger value, up to
+`Limits::object_bytes`, is made durable in an artifact store first and the row carries
+only `store`, `size` and `digest`. The engine never touches an artifact store. All
+outputs of a success commit with its acceptance or not at all, and the outcome digest
+covers each slot's contract, size, digest and placement, so a replay is decided from
+retained metadata.
+
+Guard 8 looks at the accepted output each data edge binds:
+
+- an open `input_unavailable` record for that output is `Wait::InputUnavailable` for every
+  worker;
+- an external value in a store the asking worker did not register (capability key
+  `artifact_stores`) is `Refusal::InputUnreachable` for that worker only; the invocation
+  stays `ready` for a worker that can read it.
+
+A worker that was admitted and then finds the bytes missing or corrupt calls
+`return_unavailable`. In one transaction the engine opens (or reopens) the record keyed by
+`(commit, slot)`, ends the attempt as `failed` with class `input_unavailable` and no
+commit, returns the invocation to `ready`, writes one `input_unavailable` event and
+settles the attempt's scopes as a failure whose body provably did not start. No outcome is
+accepted, no retry budget is used, and the producer's acceptance and rows are untouched.
+The invocation is then dispatched to no one until `restore_input` records a verification.
+A store that merely does not answer is not a fault and is never recorded.
 
 ## States
 
@@ -135,6 +186,62 @@ and so does each resolution that returns a held invocation to `ready`. A later h
 same invocation therefore has its own key and its own events; the epoch is not a count of
 dispatches.
 
+## Linked runs
+
+`rerun` is `submit` with a parent run (same deployment) and a selection: seed tasks, a
+downstream closure flag and an upstream closure flag (`link::Rerun`). The first submission
+page loads the parent (run, stored plan, every invocation with its accepted success and
+that success's outputs) and decides per task of the new plan (`link::decide`, pure):
+
+- **run**: seeds; with `downstream`, every dependant of a seed; every task whose
+  `(definition, inputs, output_contract)` or edge list differs from the parent's, or that
+  the parent lacks, and every dependant of such a task, selected or not; with `upstream`,
+  each unselected predecessor of a re-executed task that cannot be bound, transitively.
+- **bind**: an unchanged task with no re-executed ancestor whose parent outcome is an
+  accepted success with every declared output present, of the declared contract and intact
+  (size and content digest equal the recorded ones; an external value is read back in its
+  artifact store through the `ArtifactCheck` given to `Engine::verify_artifacts_with`, and
+  is not intact when the engine has none or the store cannot confirm it). The invocation is written
+  `succeeded` with a `binding` row naming that acceptance's commit; for a parent that bound
+  the task itself, the original commit and run. Claim contexts read a bound predecessor's
+  acceptance as the invocation's own, so dependants receive the exact retained receipt as
+  input evidence and read its outputs by commit. Nothing is copied.
+- **skip**: everything else (`skipped`, failure `not_selected`).
+
+Refusals, all before anything is written: `RERUN_UNKNOWN_PARENT`, `RERUN_PARENT_UNSEALED`,
+`RERUN_EMPTY_SELECTION`, `RERUN_UNKNOWN_TASK`; `RERUN_UNCERTAIN` for a re-executed task
+whose parent invocation is not terminal (live, waiting or held work); `RERUN_ONCE_ONLY` for
+a re-executed once-only task that the parent admitted; `RERUN_MISSING_PREREQUISITE` for a
+re-executed task with an unselected predecessor that cannot be bound, unless `upstream`
+approves the expansion. The decision is stored with the run (`run_link`, immutable): every
+continuation page, a continuation after a crash and a replay use it, so a parent that
+changes meanwhile does not change a submission in progress. The run key and the canonical
+request are the idempotency key; a different request or plan under the key is `Conflict`.
+The parent's rows are never written.
+
+## Restore
+
+A restore is a copy of an inactive deployment (`SqliteStore::restore_copy` is `VACUUM
+INTO` a new file; `PostgresStore::restore_copy` copies every table into a new schema in one
+snapshot; a database dump restored elsewhere is the same thing). The copy keeps the
+inactive incarnation, so every write is `Inactive` until activation.
+`validate_restore` reads every run and checks references: each succeeded invocation has its
+accepted success (its own attempt's, or the bound one, whose `binding` row must agree with
+the link decision) with complete outputs that are intact by the same check as binding
+(inline rows by their bytes, external ones in their store); each running invocation has its running
+attempt; each linked run's parent exists. It reports unsettled invocations with an
+absolute deadline as cutoffs. `activate_restored` repeats the scan in its write
+transaction and refuses on any problem (`RESTORE_REFERENCE`) or cutoff
+(`RESTORE_ABSOLUTE_CUTOFF`: a restore never renews a deadline on another clock), then
+records a fresh incarnation and settles every attempt that was running in the copy with
+`decide::decide_restore_recover`, the ordinary recovery rule with the lease treated as
+over (its fence belongs to an earlier incarnation and can never be presented again):
+`RetrySafe` work returns to `ready`, everything else is `held` with a hold row. Holds, once
+admissions, reservations, retry budgets and deadlines carry over unchanged. Both commands
+need the handle's pinned incarnation (`Stale` otherwise) and an inactive deployment
+(`RESTORE_ACTIVE`). On `CommitUnknown`, reopen: an active, different incarnation means the
+activation committed.
+
 ## Rules worth knowing before changing anything
 
 - **Completion needs a live lease.** An expired lease is stale even before recovery ran,
@@ -158,12 +265,17 @@ dispatches.
   terminal state reached outside a completion, it writes one `propagation` row. A
   settlement produced while evaluating dependants also writes one, so cascades are
   drained by `propagate`, never inside the completion.
+- **A returned attempt is not a failure of the task.** `return_unavailable` leaves
+  `retries_used` alone and schedules nothing; guard 8 is what keeps the invocation from
+  being dispatched again. Cancelling it afterwards follows the dispatched rule above.
 - **Attempt ids are derived** from the deployment incarnation, invocation and epoch. The
   engine uses no randomness; `Tx::fresh_id` supplies worker, run and incarnation ids.
 
 ## Tests
 
-- `tests/memory_conformance.rs`: the conformance cases on the memory store.
+- `tests/memory_conformance.rs`: the conformance cases on the memory store. The linked-run
+  and restore cases (`conformance/linked.rs`) need `Backend::restore_copy` and
+  `Backend::lose_outputs`.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a
   controller on a two-task run, with the protocol invariants checked after each step.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.

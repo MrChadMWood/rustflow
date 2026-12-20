@@ -99,6 +99,39 @@ vocabulary! {
         Cancelled => "cancelled",
         Held => "held",
         Recovered => "recovered",
+        // A dispatch was returned before its body started because the
+        // bytes of a committed input were not available to its worker.
+        InputUnavailable => "input_unavailable",
+    }
+}
+
+vocabulary! {
+    /// Where the bytes of an output value are. A representation, not a route:
+    /// both are the same accepted value to every command.
+    Representation {
+        // In the `output` row itself.
+        Inline => "inline",
+        // In an artifact store, addressed by the row's content digest.
+        External => "external",
+    }
+}
+
+vocabulary! {
+    /// What a worker found when it read the bytes of a committed output.
+    InputFault {
+        // The store answered that it holds no object for the digest.
+        Missing => "missing",
+        // The store returned bytes of another size or digest.
+        Corrupt => "corrupt",
+    }
+}
+
+vocabulary! {
+    InputFaultState {
+        // Consumers of the output are not dispatched.
+        Open => "open",
+        // The bytes were verified present again.
+        Cleared => "cleared",
     }
 }
 
@@ -207,12 +240,10 @@ pub struct WorkerRow {
     pub logical_id: String,
     pub host: String,
     pub registered_at_ms: i64,
-    /// Digest of `capability`: equal documents have equal revisions.
+    /// The worker's current accepted capability: a `capability` row. A
+    /// capability change is a new revision; claims read the current one and
+    /// attempts record the one they were admitted under.
     pub capability_revision: String,
-    /// The capability document the worker measured at registration:
-    /// canonical JSON, bounded by the engine. Never decides admission here;
-    /// eligibility (guard 5) reads it.
-    pub capability: String,
     /// Backend time at which a drain was requested. A draining worker
     /// admits nothing new; attempts it holds keep their fences.
     pub drain_requested_at_ms: Option<i64>,
@@ -264,6 +295,10 @@ pub struct InvocationRow {
     pub writes: String,
     /// Every asset scope of `writes` is a once-only target.
     pub once: bool,
+    /// Canonical eligibility declarations of the task (`{}` when none):
+    /// required capability facts and plan-declared task groups. Fixed at
+    /// submission; guards 5 and 6 read it with the current policy.
+    pub placement: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,6 +332,10 @@ pub struct AttemptRow {
     pub failure_class: Option<String>,
     /// Bounded worker diagnostics. Never decides an outcome.
     pub report: Vec<u8>,
+    /// Canonical record of what admitted this dispatch: the worker's
+    /// capability revision, the policy generation and revision, and the
+    /// owned domain with its generation. Policy edits never revoke it.
+    pub placement: String,
 }
 
 impl AttemptRow {
@@ -326,15 +365,95 @@ pub struct AcceptanceRow {
     pub accepted_at_ms: i64,
 }
 
-/// An inline output value of an accepted success.
+/// Bytes in an artifact store: which store, and the content address there.
+/// The store is named by its identity, never by a path or an endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ArtifactRef {
+    /// Identity of the artifact store (`ArtifactStore::identity`).
+    pub store: String,
+    /// `sha256:<hex>` of the bytes; the address in the store.
+    pub digest: String,
+    pub size: i64,
+}
+
+/// One output value of an accepted success.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputRow {
     pub commit: String,
     pub slot: String,
     pub codec_contract: String,
+    pub representation: Representation,
+    /// The artifact store holding an external value; absent when inline.
+    pub store: Option<String>,
+    /// The value itself when inline; empty when external.
     pub bytes: Vec<u8>,
+    /// Size and content digest of the encoded value, whatever its representation.
     pub size: i64,
     pub digest: String,
+}
+
+impl OutputRow {
+    /// The reference of an external value.
+    pub fn artifact(&self) -> Option<ArtifactRef> {
+        self.head().artifact()
+    }
+
+    pub fn head(&self) -> OutputHead {
+        OutputHead {
+            commit: self.commit.clone(),
+            slot: self.slot.clone(),
+            codec_contract: self.codec_contract.clone(),
+            representation: self.representation,
+            store: self.store.clone(),
+            size: self.size,
+            digest: self.digest.clone(),
+        }
+    }
+}
+
+/// An output row without its value: what a decision or a passive reader needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputHead {
+    pub commit: String,
+    pub slot: String,
+    pub codec_contract: String,
+    pub representation: Representation,
+    pub store: Option<String>,
+    pub size: i64,
+    pub digest: String,
+}
+
+impl OutputHead {
+    pub fn artifact(&self) -> Option<ArtifactRef> {
+        match (self.representation, &self.store) {
+            (Representation::External, Some(store)) => Some(ArtifactRef {
+                store: store.clone(),
+                digest: self.digest.clone(),
+                size: self.size,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The recorded condition "the bytes of this committed output were found
+/// unavailable". One row per output; it is opened by a fenced worker that
+/// could not read the bytes and cleared only by a recorded verification.
+/// It never changes the output or its acceptance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputUnavailableRow {
+    pub commit: String,
+    pub slot: String,
+    pub state: InputFaultState,
+    pub fault: InputFault,
+    /// The consumer dispatch that last reported it.
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    pub reported_at_ms: i64,
+    /// Number of reports so far.
+    pub reports: i64,
+    pub cleared_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,4 +552,77 @@ pub struct ResolutionRow {
     /// Digest of the canonical audit record; identifies an exact replay.
     pub digest: String,
     pub at_ms: i64,
+}
+
+/// One accepted capability document. Content-addressed: the revision is the
+/// digest of the document, so the row never changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityRow {
+    pub revision: String,
+    /// Canonical JSON, bounded by the engine.
+    pub document: String,
+}
+
+/// One published routing policy. The current policy is the one with the
+/// greatest generation; publications never change an earlier row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyRow {
+    pub generation: i64,
+    /// Digest of the whole policy, groups included.
+    pub revision: String,
+    /// Canonical JSON of routes, requirements, strictness and domains.
+    pub document: String,
+    pub published_at_ms: i64,
+}
+
+/// One task group of a published policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskGroupRow {
+    /// The policy generation this membership belongs to.
+    pub policy: i64,
+    pub name: String,
+    /// Canonical JSON array of member task names, ascending.
+    pub tasks: String,
+    /// Canonical JSON array of child group names, ascending.
+    pub children: String,
+}
+
+/// The current owner of an owned scheduling domain. Also the shape of one
+/// `domain_generation` history row. `owner` is `None` while unassigned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainRow {
+    pub name: String,
+    /// Strictly increases with every assignment or release.
+    pub generation: i64,
+    /// Worker incarnation that admits the domain's tasks.
+    pub owner: Option<String>,
+    pub changed_at_ms: i64,
+}
+
+/// The link of a run to the run it re-executes (a linked rerun). Written in
+/// the first page of the linked run's submission and never changed: the
+/// decision stored here is the one every later page of that submission uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLinkRow {
+    pub run: String,
+    /// The parent run, in the same deployment.
+    pub parent: String,
+    /// Canonical JSON of the request: seeds and closure flags.
+    pub request: String,
+    /// Canonical JSON of the per-task decision the engine took.
+    pub decision: Vec<u8>,
+}
+
+/// An invocation of a linked run that binds the accepted outcome of its
+/// parent's invocation instead of running: `commit` names that acceptance.
+/// Readers of the run's predecessors see the bound acceptance as the
+/// invocation's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingRow {
+    pub run: String,
+    pub task: String,
+    /// The run whose acceptance is bound (the parent, or an earlier ancestor
+    /// when the parent itself bound it).
+    pub source_run: String,
+    pub commit: String,
 }

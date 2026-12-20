@@ -112,7 +112,7 @@ queries! {
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
         /*lock*/ FOR UPDATE";
     // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
@@ -120,7 +120,7 @@ queries! {
     DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait')
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
@@ -129,7 +129,7 @@ queries! {
     DISCOVER_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait')
           AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
@@ -138,34 +138,37 @@ queries! {
         ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
     // Lock 3, with the run's running count read after lock 2 is held.
     WORKER = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id, w.host,
-        w.registered_at_ms, w.capability_revision, w.capability, w.drain_requested_at_ms,
+        w.registered_at_ms, w.capability_revision, w.drain_requested_at_ms,
         (SELECT count(*) FROM @invocation c WHERE c.run = $2 AND c.state = 'running')
         FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
     CLAIM_PREDECESSORS = "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional,
         p.state, a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms
         FROM @edge e JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
-        LEFT JOIN @acceptance a ON a.run = e.run AND a.task = e.predecessor
+        LEFT JOIN @binding b ON b.run = e.run AND b.task = e.predecessor
+        LEFT JOIN @acceptance a ON a.commit_id = coalesce(b.commit_id,
+            (SELECT own.commit_id FROM @acceptance own
+             WHERE own.run = e.run AND own.task = e.predecessor))
         WHERE e.run = $1 AND e.task = $2 ORDER BY e.predecessor";
     // Lock 5: the fence's attempt, when it belongs to the fence's invocation.
     ATTEMPT_OF = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.id = $1 AND a.run = $2 AND a.task = $3 /*lock*/ FOR UPDATE OF a";
     ATTEMPT_BY_ID = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.id = $1";
     ATTEMPT_BY_COMMIT = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.commit_id = $1";
     ATTEMPT_AT = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.run = $1 AND a.task = $2 AND a.epoch = $3 /*lock*/ FOR UPDATE OF a";
     SUCCESSORS = "SELECT task FROM @edge WHERE run = $1 AND predecessor = $2
@@ -176,7 +179,7 @@ queries! {
     WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
@@ -189,17 +192,17 @@ queries! {
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i WHERE i.run = $1 ORDER BY i.task LIMIT $2 /*lock*/ FOR UPDATE";
     RUN_PAGE_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement
         FROM @invocation i WHERE i.run = $1 AND i.task > $3 ORDER BY i.task LIMIT $2
         /*lock*/ FOR UPDATE";
     RUN_PAGE_ATTEMPTS = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
-        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision
+        a.commit_id, a.status, a.outcome, a.failure_class, a.report, i.revision, a.placement
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         JOIN unnest($2::text[], $3::bigint[]) AS k(task, epoch)
           ON a.task = k.task AND a.epoch = k.epoch
@@ -214,8 +217,29 @@ queries! {
     WAITING_SCAN_AFTER = "SELECT i.run, i.task FROM @invocation i JOIN @run r ON r.run = i.run
         WHERE i.state = 'waiting' AND r.sealed AND (i.run, i.task) > ($2, $3)
         ORDER BY i.run, i.task LIMIT $1";
-    OUTPUTS = "SELECT commit_id, slot, codec_contract, bytes, size, digest FROM @output
-        WHERE commit_id = $1 ORDER BY slot";
+    OUTPUTS = "SELECT commit_id, slot, codec_contract, representation, store, bytes, size,
+        digest FROM @output WHERE commit_id = $1 ORDER BY slot";
+    // Guard 8, one exchange each: the output rows without their values and
+    // the unavailability records of a set of commits.
+    OUTPUT_HEADS = "SELECT commit_id, slot, codec_contract, representation, store, size, digest
+        FROM @output WHERE commit_id = ANY($1) ORDER BY commit_id, slot";
+    UNAVAILABLE_OF = "SELECT commit_id, slot, state, fault, run, task, epoch, reported_at_ms,
+        reports, cleared_at_ms FROM @input_unavailable WHERE commit_id = ANY($1)
+        ORDER BY commit_id, slot";
+    UNAVAILABLE_OPEN = "SELECT commit_id, slot, state, fault, run, task, epoch, reported_at_ms,
+        reports, cleared_at_ms FROM @input_unavailable WHERE state = 'open'
+        ORDER BY commit_id, slot LIMIT $1";
+    UNAVAILABLE_OPEN_AFTER = "SELECT commit_id, slot, state, fault, run, task, epoch,
+        reported_at_ms, reports, cleared_at_ms FROM @input_unavailable
+        WHERE state = 'open' AND (commit_id, slot) > ($2, $3)
+        ORDER BY commit_id, slot LIMIT $1";
+    PUT_UNAVAILABLE = "INSERT INTO @input_unavailable (commit_id, slot, state, fault, run, task,
+        epoch, reported_at_ms, reports, cleared_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        ON CONFLICT (commit_id, slot) DO UPDATE SET state = excluded.state,
+        fault = excluded.fault, run = excluded.run, task = excluded.task,
+        epoch = excluded.epoch, reported_at_ms = excluded.reported_at_ms,
+        reports = excluded.reports, cleared_at_ms = excluded.cleared_at_ms";
     EXPIRING = "SELECT a.run, i.revision, a.task, a.lease_until_ms
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.state = 'running' ORDER BY a.lease_until_ms, a.run, a.task LIMIT $1";
@@ -246,42 +270,62 @@ queries! {
     INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
         retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
         output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
-        cancel_requested, writes, once)
+        cancel_requested, writes, once, placement)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
         $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
         $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
-        $18::text[], $19::boolean[], $20::text[], $21::boolean[])";
+        $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[])";
     INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::boolean[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
-        host, registered_at_ms, capability_revision, capability, drain_requested_at_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+        host, registered_at_ms, capability_revision, drain_requested_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)";
+    INSERT_CAPABILITY = "INSERT INTO @capability (revision, document) VALUES ($1, $2)
+        ON CONFLICT (revision) DO NOTHING";
+    CAPABILITY = "SELECT document FROM @capability WHERE revision = $1";
+    SET_WORKER_CAPABILITY = "UPDATE @worker SET capability_revision = $3
+        WHERE incarnation = $1 AND capability_revision = $2";
+    INSERT_POLICY = "INSERT INTO @route_policy (generation, revision, document, published_at_ms)
+        VALUES ($1, $2, $3, $4)";
+    POLICY_HEAD = "SELECT generation, revision, document, published_at_ms FROM @route_policy
+        ORDER BY generation DESC LIMIT 1";
+    INSERT_TASK_GROUP = "INSERT INTO @task_group (policy, name, tasks, children)
+        VALUES ($1, $2, $3, $4)";
+    TASK_GROUPS = "SELECT policy, name, tasks, children FROM @task_group WHERE policy = $1
+        ORDER BY name";
+    INSERT_DOMAIN = "INSERT INTO @domain (name, generation, owner, changed_at_ms)
+        VALUES ($1, $2, $3, $4)";
+    UPDATE_DOMAIN = "UPDATE @domain SET generation = $3, owner = $4, changed_at_ms = $5
+        WHERE name = $1 AND generation = $2";
+    INSERT_DOMAIN_GENERATION = "INSERT INTO @domain_generation (name, generation, owner,
+        changed_at_ms) VALUES ($1, $2, $3, $4)";
+    DOMAINS = "SELECT name, generation, owner, changed_at_ms FROM @domain ORDER BY name";
     DRAIN_WORKER = "UPDATE @worker SET drain_requested_at_ms = $2
         WHERE incarnation = $1 AND drain_requested_at_ms IS NULL";
     WORKER_ROW = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms
         FROM @worker WHERE incarnation = $1";
     WORKERS = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms
         FROM @worker ORDER BY incarnation LIMIT $1";
     WORKERS_AFTER = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, capability, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms
         FROM @worker WHERE incarnation > $2 ORDER BY incarnation LIMIT $1";
     UPDATE_INVOCATION = "UPDATE @invocation SET state = $6, epoch = $7, retries_used = $8,
         not_before_ms = $9, failure = $10, cancel_requested = $11
         WHERE run = $1 AND task = $2 AND revision = $3 AND state = $4 AND epoch = $5";
     INSERT_ATTEMPT = "INSERT INTO @attempt (id, run, task, epoch, worker_incarnation,
         deployment_incarnation, state, lease_until_ms, started_at_ms, ended_at_ms, commit_id,
-        status, outcome, failure_class, report)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
+        status, outcome, failure_class, report, placement)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
     UPDATE_ATTEMPT = "UPDATE @attempt SET state = $3, lease_until_ms = $4, ended_at_ms = $5,
         commit_id = $6, status = $7, outcome = $8, failure_class = $9, report = $10
         WHERE id = $1 AND state = $2";
     INSERT_ACCEPTANCE = "INSERT INTO @acceptance (commit_id, run, task, epoch, attempt,
         status, outcome, accepted_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
-    INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, bytes, size, digest)
-        VALUES ($1, $2, $3, $4, $5, $6)";
+    INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, representation,
+        store, bytes, size, digest) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
     INSERT_EVENT = "INSERT INTO @event_outbox (run, task, epoch, kind, commit_id, at_ms,
         exported) VALUES ($1, $2, $3, $4, $5, $6, false)";
     PUT_PROPAGATION = "INSERT INTO @propagation (run, task, after_task) VALUES ($1, $2, $3)
@@ -335,6 +379,12 @@ queries! {
     INSERT_RESOLUTION = "INSERT INTO @resolution (run, task, epoch, action, actor, explanation,
         evidence, commit_id, scopes, digest, at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+    INSERT_RUN_LINK = "INSERT INTO @run_link (run, parent, request, decision)
+        VALUES ($1, $2, $3, $4)";
+    RUN_LINK = "SELECT run, parent, request, decision FROM @run_link WHERE run = $1";
+    BINDING = "SELECT run, task, source_run, commit_id FROM @binding WHERE run = $1 AND task = $2";
+    INSERT_BINDING = "INSERT INTO @binding (run, task, source_run, commit_id)
+        VALUES ($1, $2, $3, $4)";
 }
 
 const LOCK_MARK: &str = "/*lock*/";
@@ -448,6 +498,82 @@ impl PostgresStore {
         .map_err(db)?;
         tx.commit().map_err(db)?;
         Self::open(client, schema)
+    }
+
+    /// Copy this inactive deployment, as a restore source, into the new
+    /// schema `target` of the same database from one snapshot. The copy
+    /// keeps every row and the inactive incarnation; it is validated and
+    /// activated on its own under a new incarnation. An active source and
+    /// an existing target are refused.
+    pub fn restore_copy(&mut self, target: &str) -> StoreResult<()> {
+        let statements = valid_schema(target)?;
+        let source = self.schema.clone();
+        let mut tx = self
+            .client
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .map_err(db)?;
+        let exists: bool = tx
+            .query_one(
+                "SELECT to_regnamespace(quote_ident($1)) IS NOT NULL",
+                &[&target],
+            )
+            .map_err(db)?
+            .get(0);
+        if exists {
+            return Err(StoreError::Conflict(format!(
+                "schema {target} already exists; an existing schema is never adopted"
+            )));
+        }
+        let active: bool = tx
+            .query_one(
+                &format!("SELECT active FROM \"{source}\".deployment WHERE singleton = 1"),
+                &[],
+            )
+            .map_err(db)?
+            .get(0);
+        if active {
+            return Err(StoreError::Conflict(
+                "restore source is active; deactivate it first".into(),
+            ));
+        }
+        for statement in statements {
+            tx.batch_execute(&statement).map_err(db)?;
+        }
+        for table in flow_store_api::schema::TABLES {
+            let columns = table
+                .columns
+                .iter()
+                .map(|column| format!("\"{}\"", column.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let serial = table
+                .columns
+                .iter()
+                .find(|column| column.ty == flow_store_api::schema::Type::Serial);
+            let overriding = if serial.is_some() {
+                " OVERRIDING SYSTEM VALUE"
+            } else {
+                ""
+            };
+            tx.batch_execute(&format!(
+                "INSERT INTO \"{target}\".\"{name}\" ({columns}){overriding} \
+                 SELECT {columns} FROM \"{source}\".\"{name}\"",
+                name = table.name
+            ))
+            .map_err(db)?;
+            if let Some(serial) = serial {
+                tx.batch_execute(&format!(
+                    "SELECT setval(pg_get_serial_sequence('\"{target}\".\"{name}\"', '{column}'), \
+                     coalesce((SELECT max(\"{column}\") FROM \"{target}\".\"{name}\"), 0) + 1, false)",
+                    name = table.name,
+                    column = serial.name
+                ))
+                .map_err(db)?;
+            }
+        }
+        tx.commit().map_err(db)
     }
 
     /// Open the v2 deployment in schema `schema`. Refuses anything else by
@@ -664,6 +790,21 @@ impl Drop for PostgresTx<'_> {
     }
 }
 
+fn unavailable_row(r: &Row) -> StoreResult<InputUnavailableRow> {
+    Ok(InputUnavailableRow {
+        commit: get(r, 0)?,
+        slot: get(r, 1)?,
+        state: word(r, 2, InputFaultState::parse)?,
+        fault: word(r, 3, InputFault::parse)?,
+        run: get(r, 4)?,
+        task: get(r, 5)?,
+        epoch: get(r, 6)?,
+        reported_at_ms: get(r, 7)?,
+        reports: get(r, 8)?,
+        cleared_at_ms: get(r, 9)?,
+    })
+}
+
 fn word<T>(row: &Row, column: usize, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
     let text: String = get(row, column)?;
     parse(&text).ok_or_else(|| corrupt(format!("unknown stored word {text:?}")))
@@ -699,6 +840,7 @@ fn invocation(row: &Row) -> StoreResult<InvocationRow> {
         cancel_requested: get(row, 18)?,
         writes: get(row, 19)?,
         once: get(row, 20)?,
+        placement: get(row, 21)?,
     })
 }
 
@@ -753,6 +895,7 @@ fn attempt(row: &Row) -> StoreResult<AttemptRow> {
         outcome: get(row, 12)?,
         failure_class: get(row, 13)?,
         report: get(row, 14)?,
+        placement: get(row, 16)?,
     })
 }
 
@@ -778,8 +921,7 @@ fn worker_row(row: &Row) -> StoreResult<WorkerRow> {
         host: get(row, 3)?,
         registered_at_ms: get(row, 4)?,
         capability_revision: get(row, 5)?,
-        capability: get(row, 6)?,
-        drain_requested_at_ms: get(row, 7)?,
+        drain_requested_at_ms: get(row, 6)?,
     })
 }
 
@@ -1020,7 +1162,7 @@ impl Tx for PostgresTx<'_> {
         let id = candidate.id.clone();
         let (worker, run_running) =
             match self.query_opt(Q::WORKER, &[&selector.worker_incarnation, &id.run])? {
-                Some(row) => (Some(worker_row(&row)?), get(&row, 8)?),
+                Some(row) => (Some(worker_row(&row)?), get(&row, 7)?),
                 None => {
                     let row = self.query_opt(Q::RUNNING, &[&id.run])?;
                     (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -1071,6 +1213,8 @@ impl Tx for PostgresTx<'_> {
             predecessors,
             run_running,
             scopes: ScopeContext::default(),
+            inputs: InputContext::default(),
+            placement: PlacementContext::default(),
         }))
     }
 
@@ -1399,12 +1543,56 @@ impl Tx for PostgresTx<'_> {
                     commit: get(r, 0)?,
                     slot: get(r, 1)?,
                     codec_contract: get(r, 2)?,
-                    bytes: get(r, 3)?,
-                    size: get(r, 4)?,
-                    digest: get(r, 5)?,
+                    representation: word(r, 3, Representation::parse)?,
+                    store: get(r, 4)?,
+                    bytes: get(r, 5)?,
+                    size: get(r, 6)?,
+                    digest: get(r, 7)?,
                 })
             })
             .collect()
+    }
+
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        let outputs = self
+            .query(Q::OUTPUT_HEADS, &[&commits])?
+            .iter()
+            .map(|r| {
+                Ok(OutputHead {
+                    commit: get(r, 0)?,
+                    slot: get(r, 1)?,
+                    codec_contract: get(r, 2)?,
+                    representation: word(r, 3, Representation::parse)?,
+                    store: get(r, 4)?,
+                    size: get(r, 5)?,
+                    digest: get(r, 6)?,
+                })
+            })
+            .collect::<StoreResult<_>>()?;
+        let unavailable = self
+            .query(Q::UNAVAILABLE_OF, &[&commits])?
+            .iter()
+            .map(unavailable_row)
+            .collect::<StoreResult<_>>()?;
+        Ok(InputContext {
+            outputs,
+            unavailable,
+        })
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        let limit = i64::from(limit);
+        let rows = match after {
+            None => self.query(Q::UNAVAILABLE_OPEN, &[&limit])?,
+            Some((commit, slot)) => {
+                self.query(Q::UNAVAILABLE_OPEN_AFTER, &[&limit, commit, slot])?
+            }
+        };
+        rows.iter().map(unavailable_row).collect()
     }
 
     fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
@@ -1463,6 +1651,86 @@ impl Tx for PostgresTx<'_> {
                 })
             })
             .collect()
+    }
+
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        self.query(Q::CAPABILITY, &[&revision])?
+            .first()
+            .map(|r| get(r, 0))
+            .transpose()
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        let Some(policy) = self
+            .query(Q::POLICY_HEAD, &[])?
+            .first()
+            .map(|r| {
+                Ok::<_, StoreError>(PolicyRow {
+                    generation: get(r, 0)?,
+                    revision: get(r, 1)?,
+                    document: get(r, 2)?,
+                    published_at_ms: get(r, 3)?,
+                })
+            })
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        let groups = self
+            .query(Q::TASK_GROUPS, &[&policy.generation])?
+            .iter()
+            .map(|r| {
+                Ok(TaskGroupRow {
+                    policy: get(r, 0)?,
+                    name: get(r, 1)?,
+                    tasks: get(r, 2)?,
+                    children: get(r, 3)?,
+                })
+            })
+            .collect::<StoreResult<_>>()?;
+        Ok(Some(PolicyHead { policy, groups }))
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        self.query(Q::DOMAINS, &[])?
+            .iter()
+            .map(|r| {
+                Ok(DomainRow {
+                    name: get(r, 0)?,
+                    generation: get(r, 1)?,
+                    owner: get(r, 2)?,
+                    changed_at_ms: get(r, 3)?,
+                })
+            })
+            .collect()
+    }
+
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        self.query(Q::BINDING, &[&run, &task])?
+            .first()
+            .map(|r| {
+                Ok(BindingRow {
+                    run: get(r, 0)?,
+                    task: get(r, 1)?,
+                    source_run: get(r, 2)?,
+                    commit: get(r, 3)?,
+                })
+            })
+            .transpose()
+    }
+
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        self.query(Q::RUN_LINK, &[&run])?
+            .first()
+            .map(|r| {
+                Ok(RunLinkRow {
+                    run: get(r, 0)?,
+                    parent: get(r, 1)?,
+                    request: get(r, 2)?,
+                    decision: get(r, 3)?,
+                })
+            })
+            .transpose()
     }
 
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
@@ -1603,6 +1871,7 @@ impl PostgresTx<'_> {
                 &rows.iter().map(|r| r.cancel_requested).collect::<Vec<_>>(),
                 &text(|r| &r.writes),
                 &rows.iter().map(|r| r.once).collect::<Vec<_>>(),
+                &text(|r| &r.placement),
             ],
         )
     }
@@ -1693,9 +1962,74 @@ impl PostgresTx<'_> {
                     &row.host,
                     &row.registered_at_ms,
                     &row.capability_revision,
-                    &row.capability,
                     &row.drain_requested_at_ms,
                 ],
+            ),
+            Mutation::InsertCapability(row) => {
+                if self.execute(Q::INSERT_CAPABILITY, &[&row.revision, &row.document])? == 1 {
+                    return Ok(());
+                }
+                let stored = self.query_opt(Q::CAPABILITY, &[&row.revision])?;
+                match stored.map(|stored| get::<String>(&stored, 0)).transpose()? {
+                    Some(stored) if stored == row.document => Ok(()),
+                    _ => {
+                        self.poisoned = true;
+                        Err(StoreError::Conflict(
+                            "capability revision holds another document".into(),
+                        ))
+                    }
+                }
+            }
+            Mutation::SetWorkerCapability {
+                incarnation,
+                expect_revision,
+                revision,
+            } => self.one(
+                "worker capability changed",
+                Q::SET_WORKER_CAPABILITY,
+                &[&incarnation, &expect_revision, &revision],
+            ),
+            Mutation::InsertPolicy(row) => self.one(
+                "route policy generation",
+                Q::INSERT_POLICY,
+                &[
+                    &row.generation,
+                    &row.revision,
+                    &row.document,
+                    &row.published_at_ms,
+                ],
+            ),
+            Mutation::InsertTaskGroup(row) => self.one(
+                "task group",
+                Q::INSERT_TASK_GROUP,
+                &[&row.policy, &row.name, &row.tasks, &row.children],
+            ),
+            Mutation::PutDomain {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "domain",
+                Q::INSERT_DOMAIN,
+                &[&row.name, &row.generation, &row.owner, &row.changed_at_ms],
+            ),
+            Mutation::PutDomain {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "domain generation changed",
+                Q::UPDATE_DOMAIN,
+                &[
+                    &row.name,
+                    &expected,
+                    &row.generation,
+                    &row.owner,
+                    &row.changed_at_ms,
+                ],
+            ),
+            Mutation::InsertDomainGeneration(row) => self.one(
+                "domain generation",
+                Q::INSERT_DOMAIN_GENERATION,
+                &[&row.name, &row.generation, &row.owner, &row.changed_at_ms],
             ),
             Mutation::DrainWorker { incarnation, at_ms } => self.one(
                 "worker missing or already draining",
@@ -1743,6 +2077,7 @@ impl PostgresTx<'_> {
                     &row.outcome,
                     &row.failure_class,
                     &row.report,
+                    &row.placement,
                 ],
             ),
             Mutation::UpdateAttempt {
@@ -1786,9 +2121,27 @@ impl PostgresTx<'_> {
                     &row.commit,
                     &row.slot,
                     &row.codec_contract,
+                    &row.representation.as_str(),
+                    &row.store,
                     &row.bytes,
                     &row.size,
                     &row.digest,
+                ],
+            ),
+            Mutation::PutInputUnavailable(row) => self.one(
+                "unavailability record",
+                Q::PUT_UNAVAILABLE,
+                &[
+                    &row.commit,
+                    &row.slot,
+                    &row.state.as_str(),
+                    &row.fault.as_str(),
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.reported_at_ms,
+                    &row.reports,
+                    &row.cleared_at_ms,
                 ],
             ),
             Mutation::InsertEvent(row) => self.one(
@@ -1888,6 +2241,16 @@ impl PostgresTx<'_> {
                     &row.digest,
                     &row.at_ms,
                 ],
+            ),
+            Mutation::InsertRunLink(row) => self.one(
+                "run_link",
+                Q::INSERT_RUN_LINK,
+                &[&row.run, &row.parent, &row.request, &row.decision],
+            ),
+            Mutation::InsertBinding(row) => self.one(
+                "binding",
+                Q::INSERT_BINDING,
+                &[&row.run, &row.task, &row.source_run, &row.commit],
             ),
         }
     }

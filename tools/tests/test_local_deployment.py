@@ -1,10 +1,12 @@
-"""`flow deploy`, `flow worker` and `flow workers` (shared deployments).
+"""`flow deploy`, `flow worker`, `flow workers`, `flow tasks`, `flow policy`
+and `flow domains` (shared deployments).
 
 Argument handling is checked without a native build. With
 ``RUSTFLOW_LOCAL_ENGINE`` naming a built ``flow-local``, a SQLite profile is
 initialized, refused a second time, given a run, inspected and listed, and
 insecure or malformed profiles are refused before anything is written. The
-TLS and multi-node journeys are ``tests/installed/shared_deployment_workers.py``.
+TLS and multi-node journeys are ``tests/installed/shared_deployment_workers.py``
+and ``tests/installed/shared_deployment_eligibility.py``.
 """
 
 import contextlib
@@ -26,6 +28,48 @@ def a(): return 1
 def b(x): return x + 1
 """
 
+_PLACED = """\
+from flow_sdk.local import task
+@task(requires=["gpu", "os:linux"], groups=["train"])
+def fit(): return 1
+@task(groups=("etl",))
+def extract(): return 2
+@task()
+def plain(): return 3
+"""
+
+
+class Eligibility(unittest.TestCase):
+    def test_declarations_travel_beside_the_plan_only_for_deploy_submit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "dag.py"
+            source.write_text(_PLACED, encoding="utf-8")
+            plan = local._execution_plan(str(source), eligibility=True)
+            self.assertEqual(plan["eligibility"], {
+                "fit": {"requires": ["gpu", "os:linux"], "groups": ["train"]},
+                "extract": {"groups": ["etl"]},
+            })
+            self.assertTrue(all(
+                "requires" not in entry and "groups" not in entry for entry in plan["tasks"]
+            ))
+            # Every other route refuses them instead of ignoring them.
+            with self.assertRaisesRegex(ValueError, "flow deploy submit"):
+                local._execution_plan(str(source))
+        # The worker child accepts the source it is given.
+        _, tasks = local._plan(_PLACED, eligibility_out={})
+        self.assertNotIn("requires", tasks["fit"])
+
+    def test_malformed_declarations_are_refused(self):
+        for bad in ('requires="gpu"', 'requires=[1]', 'groups=["a b"]', 'requires=[x]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "requires and groups"):
+                local._plan(
+                    f"from flow_sdk.local import task\n@task({bad})\ndef a(): return 1\n",
+                    eligibility_out={},
+                )
+        with self.assertRaisesRegex(ValueError, "requires and groups"):
+            local.task(requires="gpu")
+        self.assertTrue(callable(local.task(requires=["gpu"], groups=["etl"])))
+
 
 class Arguments(unittest.TestCase):
     def test_profile_paths_become_absolute_and_run_id_is_native(self):
@@ -42,6 +86,9 @@ class Arguments(unittest.TestCase):
             self.assertEqual(_local_cli.main(["deploy", "--help"]), 0)
             self.assertEqual(_local_cli.main(["workers"]), 2)
         self.assertIn("flow worker (--backend NAME | --profile FILE)", out.getvalue())
+        for command in ("flow tasks explain", "flow policy publish", "flow domains assign",
+                        "flow workers inspect", "--allow-group"):
+            self.assertIn(command, out.getvalue())
 
 
 @unittest.skipUnless(os.environ.get("RUSTFLOW_LOCAL_ENGINE"), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
@@ -123,6 +170,53 @@ class SqliteProfile(unittest.TestCase):
         self.assertEqual(self.flow("deploy", "init", "--backend", "loose")[0], 2)
         self.assertFalse((self.directory / "loose.db").exists())
         self.assertEqual(self.flow("deploy", "init", "--backend", "absent")[0], 2)
+
+    def test_policy_explain_inspect_and_domains(self):
+        self.assertEqual(self.flow("deploy", "init", "--backend", "team")[0], 0)
+        source = self.directory / "placed.py"
+        source.write_text(_PLACED, encoding="utf-8")
+        policy = self.directory / "policy.json"
+        policy.write_text(json.dumps({
+            "groups": {"etl": {"tasks": ["extract"]}},
+            "domains": {"ledger": {"members": {"tasks": ["plain"]}}},
+        }))
+        code, published = self.flow("policy", "publish", str(policy), "--backend", "team")
+        self.assertEqual((code, published["generation"], published["replayed"]), (0, 1, False))
+        code, again = self.flow("policy", "publish", str(policy), "--backend", "team",
+                                "--expect-generation", "0")
+        self.assertEqual((code, again["generation"], again["replayed"]), (0, 1, True))
+        code, shown = self.flow("policy", "show", "--backend", "team")
+        self.assertEqual(shown["document"]["groups"], {"etl": {"tasks": ["extract"]}})
+        overlap = self.directory / "overlap.json"
+        overlap.write_text(json.dumps({"domains": {
+            "a": {"members": {"tasks": ["t"]}}, "b": {"members": {"tasks": ["t"]}},
+        }}))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.flow("policy", "publish", str(overlap), "--backend", "team")[0], 2)
+        code, report = self.flow("deploy", "submit", str(source), "--run-id", "placed",
+                                 "--backend", "team")
+        self.assertEqual(code, 0)
+        code, explained = self.flow("tasks", "explain", "--run-id", "placed", "--task", "fit",
+                                    "--backend", "team")
+        self.assertEqual(code, 0)
+        self.assertEqual(explained["declared"], {"requires": ["gpu", "os:linux"],
+                                                 "groups": ["train"]})
+        self.assertEqual((explained["groups"], explained["workers"]), (["train"], []))
+        self.assertEqual(explained["admitting_workers"], 0)
+        code, plain = self.flow("tasks", "explain", "--run-id", "placed", "--task", "plain",
+                                "--backend", "team")
+        self.assertEqual(plain["domain"], {"name": "ledger", "generation": None, "owner": None})
+        code, domains = self.flow("domains", "list", "--backend", "team")
+        self.assertEqual((code, domains["domains"]), (0, []))
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.flow("domains", "assign", "ledger", "--owner", "nobody",
+                                       "--backend", "team")[0], 2)
+            self.assertEqual(self.flow("workers", "inspect", "nobody", "--backend", "team")[0], 2)
+            self.assertEqual(self.flow("tasks", "explain", "--run-id", "placed", "--task",
+                                       "missing", "--backend", "team")[0], 2)
+        code, released = self.flow("domains", "release", "ledger", "--backend", "team")
+        self.assertEqual((code, released["generation"], released["owner"]), (0, 1, None))
 
 
 if __name__ == "__main__":

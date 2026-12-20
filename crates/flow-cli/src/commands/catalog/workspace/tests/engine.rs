@@ -67,11 +67,11 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
                 }
             },
             outputs: if ok {
-                vec![Output {
-                    slot: "return".into(),
-                    codec_contract: identity::blob_digest(b"codec"),
-                    bytes: b"[1,2]".to_vec(),
-                }]
+                vec![Output::inline(
+                    "return",
+                    &identity::blob_digest(b"codec"),
+                    *b"[1,2]",
+                )]
             } else {
                 Vec::new()
             },

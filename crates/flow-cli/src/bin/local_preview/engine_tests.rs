@@ -342,11 +342,11 @@ fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
             Status::Succeeded
         };
         let outputs = match status {
-            Status::Succeeded => vec![Output {
-                slot: RETURN_SLOT.into(),
-                codec_contract: inline_scalar_contract(),
-                bytes: value.to_string().into_bytes(),
-            }],
+            Status::Succeeded => vec![Output::inline(
+                RETURN_SLOT,
+                &inline_scalar_contract(),
+                value.to_string().into_bytes(),
+            )],
             Status::Failed { .. } => Vec::new(),
         };
         engine

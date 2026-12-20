@@ -19,6 +19,7 @@ parquet = { version = "=60.2.0", default-features = false }
 
 [dev-dependencies]
 flow-engine = { path = "../flow-engine", features = ["conformance"] }
+flow-artifacts = { path = "../flow-artifacts", features = ["conformance"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["mount", "net"] }

@@ -56,7 +56,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (201). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (204). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -140,6 +140,14 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   admission overlapping any given key, each row once, and the generation of each
   `(kind, name)` (0 when none is stored). Under `Intent::Read` it locks nothing.
   `load_claim_context` leaves `ClaimContext.scopes` empty.
+
+- `load_inputs(commits)` returns the `output` rows of those commits without their value
+  bytes, ordered by `(commit, slot)`, and every `input_unavailable` row of those commits,
+  whatever its state. It takes no locks. `load_claim_context` leaves
+  `ClaimContext.inputs` empty. `load_unavailable(after, limit)` pages the `open` records
+  in `(commit, slot)` order. `PutInputUnavailable` inserts or replaces the row of its key;
+  it is applied after the invocation and attempt rows of its transaction, so it adds no
+  lock ahead of the order above.
 - `load_hold(run, task, epoch)` returns the hold with every reservation of that dispatch
   in any state and every resolution of the hold; `load_holds` pages open holds in
   `(run, task, epoch)` order.
@@ -168,7 +176,8 @@ guards reject updates of immutable columns and deletes from every table except
 | `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
 | `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |
-| `output` | `(commit_id, slot)` | inline value bytes with codec contract, size and digest |
+| `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes |
+| `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt: state `open` or `cleared`, fault, the reporting run, task and epoch, report count and times |
 | `worker` | `incarnation` | append-only registrations |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |

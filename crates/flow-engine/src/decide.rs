@@ -2,6 +2,7 @@
 //! the mutations that carry it out. No SQL, no backend names, no clock other
 //! than the `now_ms` a context carries.
 
+use crate::eligibility::{self, Ineligibility};
 use crate::envelope::{BodyStarted, Envelope, Status};
 use crate::plan::SlotContract;
 use crate::protect;
@@ -44,10 +45,19 @@ pub enum Wait {
         run: String,
         task: String,
     },
+    /// The bytes of a committed input were found unavailable and that is
+    /// recorded. Nothing is dispatched until a verification clears the record.
+    InputUnavailable {
+        predecessor: String,
+        slot: String,
+        commit: String,
+        fault: InputFault,
+    },
 }
 
-/// Why this worker may not claim at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why this worker may not claim at all (guard 1), or may not claim this
+/// task (guards 5 and 6; the task stays `ready` for other workers).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     DeploymentInactive,
     WorkerNotRegistered,
@@ -55,6 +65,30 @@ pub enum Refusal {
     /// A drain was requested for this worker incarnation: it admits nothing
     /// new. Attempts it already holds keep their fences.
     WorkerDraining,
+    /// Guard 5: the worker's capability, the task's requirements or the
+    /// current route policy exclude this worker. Nothing is consumed.
+    Ineligible(Vec<Ineligibility>),
+    /// Guard 6: the task belongs to an owned domain whose current owner
+    /// generation is not this worker's. `owner` is `None` while unassigned.
+    NotDomainOwner {
+        domain: String,
+        generation: Option<i64>,
+        owner: Option<String>,
+    },
+    /// Guard 8: an input is in an artifact store this worker's capability
+    /// does not register. The invocation stays ready for a worker that can
+    /// read it.
+    InputUnreachable,
+}
+
+impl Refusal {
+    /// A refusal of this task only: other workers may still claim it.
+    pub fn is_per_task(&self) -> bool {
+        matches!(
+            self,
+            Self::Ineligible(_) | Self::NotDomainOwner { .. } | Self::InputUnreachable
+        )
+    }
 }
 
 /// A terminal transition decided at claim time; user code does not run.
@@ -75,15 +109,18 @@ pub enum Verdict {
 
 pub type Guard = fn(&ClaimContext) -> Verdict;
 
-/// The fixed guard order. Guards are numbered as in the design; 5, 6, 8, 9
-/// and 11 belong to facets that have not moved to this engine yet. The once
+/// The fixed guard order. Guards are numbered as in the design; 9 and 11
+/// belong to facets that have not moved to this engine yet. The once
 /// admission is last, so an earlier refusal never consumes it.
 pub const GUARDS: &[(&str, Guard)] = &[
     ("1 deployment and worker", guard_deployment),
     ("2 run and invocation state", guard_state),
     ("3 deadline", guard_deadline),
     ("4 dependencies", guard_dependencies),
+    ("5 eligibility", guard_eligibility),
+    ("6 owned domain", guard_domain),
     ("7 budgets", guard_budget),
+    ("8 input availability", guard_inputs),
     ("10 write scopes", guard_reservation),
     ("12 once admission", guard_once),
 ];
@@ -136,6 +173,44 @@ fn guard_dependencies(ctx: &ClaimContext) -> Verdict {
     }
 }
 
+fn guard_eligibility(ctx: &ClaimContext) -> Verdict {
+    let Some(worker) = &ctx.worker else {
+        return Verdict::Refuse(Refusal::WorkerNotRegistered);
+    };
+    let eligibility = eligibility::evaluate(&ctx.invocation, worker, &ctx.placement);
+    if eligibility.reasons.is_empty() {
+        Verdict::Admit
+    } else {
+        Verdict::Refuse(Refusal::Ineligible(eligibility.reasons))
+    }
+}
+
+/// The owned-domain row this admission is under, or the refusal.
+fn owned_domain(ctx: &ClaimContext) -> Result<Option<&DomainRow>, Refusal> {
+    let Some(worker) = &ctx.worker else {
+        return Err(Refusal::WorkerNotRegistered);
+    };
+    let eligibility = eligibility::evaluate(&ctx.invocation, worker, &ctx.placement);
+    let Some(domain) = eligibility.domain else {
+        return Ok(None);
+    };
+    match eligibility::domain_owner(&domain, &ctx.placement.domains, worker) {
+        None => Ok(ctx.placement.domains.iter().find(|row| row.name == domain)),
+        Some(row) => Err(Refusal::NotDomainOwner {
+            domain,
+            generation: row.map(|row| row.generation),
+            owner: row.and_then(|row| row.owner.clone()),
+        }),
+    }
+}
+
+fn guard_domain(ctx: &ClaimContext) -> Verdict {
+    match owned_domain(ctx) {
+        Ok(_) => Verdict::Admit,
+        Err(refusal) => Verdict::Refuse(refusal),
+    }
+}
+
 fn guard_budget(ctx: &ClaimContext) -> Verdict {
     match ctx.run.max_running {
         Some(limit) if ctx.run_running >= limit => Verdict::Wait(Wait::RunBudget {
@@ -143,6 +218,80 @@ fn guard_budget(ctx: &ClaimContext) -> Verdict {
             limit,
         }),
         _ => Verdict::Admit,
+    }
+}
+
+/// The capability key under which a worker registers the identities of the
+/// artifact stores it can read: `{"artifact_stores": ["<identity>", ...]}`.
+pub const CAPABILITY_ARTIFACT_STORES: &str = "artifact_stores";
+
+/// The artifact stores a registered capability document names.
+pub fn reachable_stores(capability: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(capability)
+        .ok()
+        .and_then(|document| {
+            document
+                .get(CAPABILITY_ARTIFACT_STORES)?
+                .as_array()
+                .map(|stores| {
+                    stores
+                        .iter()
+                        .filter_map(|store| store.as_str().map(str::to_owned))
+                        .collect()
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// The accepted output a data edge binds, when its predecessor succeeded
+/// and produced the slot.
+fn bound_output<'a>(inputs: &'a InputContext, predecessor: &Predecessor) -> Option<&'a OutputHead> {
+    let edge = &predecessor.edge;
+    match (&predecessor.acceptance, predecessor.state, &edge.slot) {
+        (Some(accepted), InvocationState::Succeeded, Some(slot)) if edge.kind == EdgeKind::Data => {
+            inputs.output(&accepted.commit, slot)
+        }
+        _ => None,
+    }
+}
+
+/// Guard 8. An input is the accepted output a data edge binds. Whether a
+/// predecessor's outcome lets the task run at all is guard 4's decision;
+/// this guard only looks at values that exist. A recorded unavailability
+/// makes every consumer wait, whichever worker asks; a value in a store the
+/// asking worker cannot read refuses that worker only.
+fn guard_inputs(ctx: &ClaimContext) -> Verdict {
+    let mut reachable: Option<Vec<String>> = None;
+    let mut unreachable = false;
+    for predecessor in &ctx.predecessors {
+        let Some(output) = bound_output(&ctx.inputs, predecessor) else {
+            continue;
+        };
+        if let Some(record) = ctx.inputs.open(&output.commit, &output.slot) {
+            return Verdict::Wait(Wait::InputUnavailable {
+                predecessor: predecessor.edge.predecessor.clone(),
+                slot: output.slot.clone(),
+                commit: output.commit.clone(),
+                fault: record.fault,
+            });
+        }
+        if let Some(store) = &output.store {
+            // The worker's current accepted capability revision, as
+            // guard 5 reads it.
+            let reachable = reachable.get_or_insert_with(|| {
+                ctx.placement
+                    .capability
+                    .as_deref()
+                    .map(reachable_stores)
+                    .unwrap_or_default()
+            });
+            unreachable |= !reachable.contains(store);
+        }
+    }
+    if unreachable {
+        Verdict::Refuse(Refusal::InputUnreachable)
+    } else {
+        Verdict::Admit
     }
 }
 
@@ -400,6 +549,14 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                     outcome: None,
                     failure_class: None,
                     report: Vec::new(),
+                    placement: match &ctx.worker {
+                        Some(worker) => eligibility::admission_record(
+                            worker,
+                            &ctx.placement,
+                            owned_domain(ctx).ok().flatten(),
+                        ),
+                        None => return corrupt("admission without a worker"),
+                    },
                 }),
             ];
             mutations.extend(protect::admit(ctx, epoch)?);
@@ -633,16 +790,12 @@ pub fn decide_complete(
         Next::Succeeded => {
             mutations.push(update(row, |set| set.state = InvocationState::Succeeded));
             mutations.push(accept());
-            mutations.extend(envelope.outputs.iter().map(|output| {
-                Mutation::InsertOutput(OutputRow {
-                    commit: completion.commit.clone(),
-                    slot: output.slot.clone(),
-                    codec_contract: output.codec_contract.clone(),
-                    size: output.bytes.len() as i64,
-                    digest: output.digest(),
-                    bytes: output.bytes.clone(),
-                })
-            }));
+            mutations.extend(
+                envelope
+                    .outputs
+                    .iter()
+                    .map(|output| Mutation::InsertOutput(output.row(&completion.commit))),
+            );
             mutations.push(event(
                 &row.id,
                 row.epoch,
@@ -712,15 +865,136 @@ pub fn decide_complete(
     Ok(CompleteDecision::Accept(Receipt { completion }, mutations))
 }
 
+/// `failure_class` of an attempt its worker returned before the body
+/// started because it could not read a committed input.
+pub const FAILURE_INPUT_UNAVAILABLE: &str = "input_unavailable";
+
+/// What a worker found for one data edge of its attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputReport {
+    /// The predecessor task of the data edge.
+    pub predecessor: String,
+    pub fault: InputFault,
+}
+
+pub enum ReturnDecision {
+    /// This fence already returned the attempt. Nothing is written.
+    Replay,
+    Record(Vec<Mutation>),
+}
+
+/// A worker hands back an admitted attempt whose body did not start because
+/// committed input bytes were missing or corrupt. The condition is recorded
+/// against each output, the attempt ends, and the invocation is ready again
+/// behind guard 8. No retry budget is used and no outcome is accepted: the
+/// producer's acceptance and the output rows are untouched.
+pub fn decide_return(
+    claim: &ClaimContext,
+    ctx: &CompletionContext,
+    pinned: &Deployment,
+    fence: &Fence,
+    reports: &[InputReport],
+) -> Result<ReturnDecision, Rejection> {
+    if let Some(attempt) = &ctx.attempt
+        && attempt.fence(&pinned.namespace) == *fence
+        && attempt.state == AttemptState::Failed
+        && attempt.commit.is_none()
+        && attempt.failure_class.as_deref() == Some(FAILURE_INPUT_UNAVAILABLE)
+    {
+        return Ok(ReturnDecision::Replay);
+    }
+    let (row, attempt) = live(ctx, pinned, fence)?;
+    if reports.is_empty() || claim.invocation.id != row.id {
+        return Err(Rejection::Invalid);
+    }
+    let now_ms = ctx.now_ms;
+    let mut mutations = Vec::new();
+    for (position, report) in reports.iter().enumerate() {
+        let duplicate = reports[..position]
+            .iter()
+            .any(|earlier| earlier.predecessor == report.predecessor);
+        let predecessor = claim
+            .predecessors
+            .iter()
+            .find(|known| known.edge.predecessor == report.predecessor);
+        // Only bytes in an artifact store can be unavailable: an inline
+        // value is in its row.
+        let output = predecessor
+            .and_then(|predecessor| bound_output(&claim.inputs, predecessor))
+            .filter(|output| output.representation == Representation::External && !duplicate);
+        let Some(output) = output else {
+            return Err(Rejection::Conflict);
+        };
+        let reports = claim
+            .inputs
+            .unavailable
+            .iter()
+            .find(|known| known.commit == output.commit && known.slot == output.slot)
+            .map_or(0, |known| known.reports);
+        mutations.push(Mutation::PutInputUnavailable(InputUnavailableRow {
+            commit: output.commit.clone(),
+            slot: output.slot.clone(),
+            state: InputFaultState::Open,
+            fault: report.fault,
+            run: row.id.run.clone(),
+            task: row.id.task.clone(),
+            epoch: row.epoch,
+            reported_at_ms: now_ms,
+            reports: reports + 1,
+            cleared_at_ms: None,
+        }));
+    }
+    mutations.push(update_attempt(attempt, |set| {
+        set.state = AttemptState::Failed;
+        set.ended_at_ms = Some(now_ms);
+        set.failure_class = Some(FAILURE_INPUT_UNAVAILABLE.to_owned());
+    }));
+    mutations.push(update(row, |set| {
+        set.state = InvocationState::Ready;
+        set.not_before_ms = now_ms;
+    }));
+    mutations.push(event(
+        &row.id,
+        row.epoch,
+        EventKind::InputUnavailable,
+        None,
+        now_ms,
+    ));
+    // The fenced worker itself establishes that the body never started.
+    let unstarted = Status::Failed {
+        class: FAILURE_INPUT_UNAVAILABLE.to_owned(),
+        body_started: BodyStarted::No,
+    };
+    mutations.extend(
+        protect::settle_outcome(row, attempt.started_at_ms, &unstarted)
+            .map_err(|_| Rejection::Conflict)?,
+    );
+    Ok(ReturnDecision::Record(mutations))
+}
+
 /// Lease expiry never proves that work stopped: the loss policy decides.
 pub fn decide_recover(ctx: &SettleContext) -> Result<(Recovery, Vec<Mutation>), StoreError> {
+    recover(ctx, false)
+}
+
+/// Recovery of a running attempt admitted under an earlier deployment
+/// incarnation, decided while a restored copy is activated: its lease is
+/// over whatever it says, because its fence can never be presented again.
+/// The loss policy decides as for any lost lease.
+pub fn decide_restore_recover(
+    ctx: &SettleContext,
+) -> Result<(Recovery, Vec<Mutation>), StoreError> {
+    recover(ctx, true)
+}
+
+fn recover(ctx: &SettleContext, fenced: bool) -> Result<(Recovery, Vec<Mutation>), StoreError> {
     let Some(row) = &ctx.invocation else {
         return Ok((Recovery::NotExpired, Vec::new()));
     };
     match (row.state, &ctx.attempt) {
         (InvocationState::Held, _) => Ok((Recovery::Held, Vec::new())),
         (InvocationState::Running, Some(attempt)) if attempt.state == AttemptState::Running => {
-            if attempt.lease_until_ms > ctx.now_ms {
+            if attempt.lease_until_ms > ctx.now_ms && !fenced {
                 return Ok((Recovery::NotExpired, Vec::new()));
             }
             let cancelled = row.cancel_requested

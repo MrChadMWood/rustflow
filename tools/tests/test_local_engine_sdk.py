@@ -70,7 +70,10 @@ class EngineRequests(unittest.TestCase):
         self.assertNotIn("--run", args)
 
     def test_only_optional_annotations_are_admitted(self):
-        for signature in ("def c(x: int, y=None)", "def c(x: int = None, y=None)", "def c(x, y) -> int"):
+        # A task's passive return annotation is admitted; parameter
+        # annotations remain the optional (D6) and dependency-default forms.
+        for signature in ("def c(x: int, y=None)", "def c(x: int = None, y=None)",
+                          "def c(x, y: int) -> int", "def c(x, y) -> f()"):
             with self.subTest(signature=signature):
                 self.source.write_text(
                     _DAG.replace("def c(x: int | None = None, y: int | None = None)", signature),

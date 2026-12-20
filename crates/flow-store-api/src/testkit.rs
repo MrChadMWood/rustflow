@@ -176,6 +176,18 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_outputs(commit)
     }
 
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        self.inner.load_inputs(commits)
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        self.inner.load_unavailable(after, limit)
+    }
+
     fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
         self.inner.load_expiring(limit)
     }
@@ -192,6 +204,18 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_workers(after, limit)
     }
 
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        self.inner.load_capability(revision)
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        self.inner.load_policy()
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        self.inner.load_domains()
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.inner.load_events(limit)
     }
@@ -202,6 +226,14 @@ impl<T: Tx> Tx for ControlledTx<T> {
 
     fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>> {
         self.inner.load_run_summary(run)
+    }
+
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        self.inner.load_run_link(run)
+    }
+
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        self.inner.load_binding(run, task)
     }
 
     fn apply(&mut self, mut mutations: Vec<Mutation>) -> StoreResult<()> {

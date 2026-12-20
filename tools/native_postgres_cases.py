@@ -274,6 +274,9 @@ SOCKET = (
             "postgres_store_never_duplicates_an_effect_across_the_fault_corpus",
             "overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope",
             "resolutions_serialize_with_claims_and_with_each_other",
+            "claims_and_placement_writes_have_one_transactional_order",
+            "postgres_store_passes_every_publication_fault_case",
+            "postgres_runs_the_artifact_journey_on_local_and_s3_stores",
         )
     ),
     # The shared v2 reader and history export over event_outbox.
@@ -357,6 +360,9 @@ CHILD_ENTRIES = {
 
 # Read with an absent-is-supported fallback; the gate leaves them unset.
 OPTIONAL_ENV = {
+    # An S3 store configuration adds the S3 half of the artifact journey; the
+    # local content-addressed half always runs.
+    "RUSTFLOW_TEST_S3": "crates/flow-artifacts (conformance::s3_fixture)",
     # The restore-operator driver supplies an installed `flow` and profile.
     "RUSTFLOW_TEST_RESTORE_COMMAND": "tools/test-native-postgres-restore-operator.sh",
     "RUSTFLOW_TEST_RESTORE_PROFILE": "tools/test-native-postgres-restore-operator.sh",

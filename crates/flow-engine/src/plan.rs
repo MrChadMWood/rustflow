@@ -4,6 +4,7 @@
 //! core facets. The authored plan document lowers to it. Its canonical JSON
 //! is stored once per revision and its digest is the revision.
 
+use crate::eligibility::TaskPlacement;
 use crate::retry::RetryPolicy;
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{LossPolicy, valid_digest, valid_key};
@@ -188,11 +189,24 @@ pub struct PlanSpec {
     /// replace it when tasks name importable or bundled code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Eligibility declarations by task: required capabilities and task
+    /// groups (guards 5 and 6). A task without an entry declares none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placement: BTreeMap<String, TaskPlacement>,
 }
 
 impl PlanSpec {
     pub fn new(tasks: Vec<TaskSpec>) -> Self {
-        Self { tasks, code: None }
+        Self {
+            tasks,
+            code: None,
+            placement: BTreeMap::new(),
+        }
+    }
+
+    /// The stored `invocation.placement` of a task.
+    pub fn placement_text(&self, task: &str) -> String {
+        self.placement.get(task).cloned().unwrap_or_default().text()
     }
 
     /// Parse a stored plan document.
@@ -232,8 +246,11 @@ pub struct Limits {
     pub max_plan_tasks: usize,
     pub max_edges_per_task: usize,
     pub max_output_slots: usize,
-    /// Largest inline output value.
+    /// Largest output value stored inline in its `output` row. A larger
+    /// value is external: its bytes are in an artifact store.
     pub inline_bytes: usize,
+    /// Largest external output value.
+    pub object_bytes: usize,
     pub report_bytes: usize,
     /// Largest `PlanSpec::code`.
     pub code_bytes: usize,
@@ -241,6 +258,9 @@ pub struct Limits {
     pub submit_page: usize,
     /// Candidates one claim examines before giving up.
     pub claim_scan: u32,
+    /// Further candidates one claim may skip because guard 5 or 6 refuses
+    /// them for this worker. They stay `ready` for eligible workers.
+    pub eligibility_scan: u32,
     /// Direct successors a completion evaluates itself; more become a propagation row.
     pub fanout: u32,
     /// Successors one propagation step or reconcile page examines.
@@ -256,10 +276,12 @@ impl Default for Limits {
             max_edges_per_task: 10_000,
             max_output_slots: 64,
             inline_bytes: 16 * 1024,
+            object_bytes: 64 * 1024 * 1024,
             report_bytes: 4096,
             code_bytes: 8 * 1024 * 1024,
             submit_page: 256,
             claim_scan: 32,
+            eligibility_scan: 512,
             fanout: 64,
             propagation_batch: 256,
             cancel_page: 256,
@@ -530,6 +552,16 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 ));
             }
         }
+    }
+    for (task, placement) in &plan.placement {
+        if !index.contains_key(task.as_str()) {
+            found.push(diagnostic(
+                "INVALID_PLACEMENT",
+                Some(task),
+                "placement names a task that is not in this plan",
+            ));
+        }
+        found.extend(placement.diagnostics(task));
     }
     if found.is_empty() && has_cycle(plan, &index) {
         found.push(diagnostic(

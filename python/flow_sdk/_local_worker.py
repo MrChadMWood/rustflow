@@ -538,10 +538,13 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     # Inline input bytes have their own limit, independent of the output batch.
     inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
     parameter = "requested_assets" if pair else "requested_asset" if singular else None
+    # Requirements and groups were enforced when this attempt was admitted
+    # (claim guards 5 and 6); the body ignores them.
     code, tasks = _plan(
         message["source"], subset_parameter=parameter,
         allow_deferral=object_io is not _NO_OBJECT_IO,
         allow_semantic_yield=not mapped_batch and parameter is None and object_io is _NO_OBJECT_IO,
+        eligibility_out={},
     )
     collect_yields = False
     if any("semantic_yield" in options for options in tasks.values()):

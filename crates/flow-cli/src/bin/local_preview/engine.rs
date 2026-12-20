@@ -231,6 +231,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         plan: PlanSpec {
             tasks,
             code: Some(code.clone()),
+            placement: Default::default(),
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -283,6 +284,9 @@ fn engine_error(error: flow_engine::Error) -> Error {
         flow_engine::Error::Rejected(reason) => {
             Error::Engine(format!("ENGINE_REJECTED: {reason:?}; nothing was written"))
         }
+        flow_engine::Error::Refused(refusal) => Error::Engine(format!(
+            "ENGINE_CLAIM_REFUSED: {refusal:?}; nothing was written"
+        )),
         flow_engine::Error::CommitUnknown => Error::Engine(
             "ENGINE_COMMIT_UNKNOWN: the outcome is unknown; repeat the same command (it is idempotent) or inspect the run".to_owned(),
         ),
@@ -475,6 +479,7 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
             _ => false,
         },
         Some("recovery") => recovery::owns(rest),
+        Some("rerun" | "restore") => rerun::owns(args),
         _ => false,
     })
 }
@@ -518,10 +523,11 @@ fn attempt_history(_source: &[OsString], _run: &str) -> Result<Value> {
     ))
 }
 
-/// Old-route verbs that read the history of an existing deployment.
+/// Old-route verbs that read the history of an existing PostgreSQL
+/// deployment and take no plan frame. (`resume-linked` and `rerun-postgres`
+/// are checked by plan admission before they may reach the endpoint, so
+/// they are not probed here.)
 const HISTORY_VERBS: &[&str] = &[
-    "rerun",
-    "resume-linked",
     "recovery-status",
     "recovery-validate",
     "recovery-activate",
@@ -548,9 +554,10 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
     }
     let refusal = || {
         Err(Error::Engine(format!(
-            "ENGINE_ROUTE_UNAVAILABLE: `{verb}` does not address an execution-engine \
-             deployment yet (linked runs, repair and recovery of engine runs come with \
-             migration stage 5); plans with legacy facets need their own store"
+            "ENGINE_ROUTE_UNAVAILABLE: the old-route `{verb}` does not address an \
+             execution-engine deployment (rerun an engine run with `rerun --parent RUN`, \
+             restore it with `restore`, resolve its holds with `recovery`); plans with \
+             legacy facets need their own store"
         )))
     };
     for pair in args.windows(2) {
@@ -900,6 +907,7 @@ pub fn dispatch(
     let verb = args.next().and_then(|verb| verb.into_string().ok());
     match verb.as_deref() {
         Some("recovery") => recovery::dispatch(args.collect()),
+        Some(verb @ ("rerun" | "restore")) => rerun::dispatch(verb, args.collect(), stdin, linked),
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
         // Attempt history of an engine run is served by the shared v2 reader,
@@ -1280,29 +1288,37 @@ fn task_json<S: Store>(
     if invocation.state == InvocationState::RetryWait {
         task["eligible_at_ms"] = invocation.not_before_ms.into();
     }
-    if let Some(attempt) = attempt {
-        if let Some(class) = &attempt.failure_class {
-            task["failure_class"] = class.clone().into();
+    // A linked run's bound success has no attempt of its own.
+    let bound = match attempt {
+        None if invocation.state == InvocationState::Succeeded => {
+            rerun::bound_commit(engine, invocation)?
         }
-        // The current attempt's retained, redacted failure message (D5).
-        if invocation.state != InvocationState::Succeeded
-            && let Ok(report) = serde_json::from_slice::<Value>(&attempt.report)
-            && let Some(message) = report.get("failure_message").and_then(Value::as_str)
-        {
-            task["failure_message"] = message.into();
-        }
-        if invocation.state == InvocationState::Succeeded
-            && let Some(commit) = &attempt.commit
-        {
-            let outputs = engine.outputs(commit).map_err(engine_error)?;
-            if let Some(output) = outputs.iter().find(|output| output.slot == RETURN_SLOT) {
-                task["value"] = serde_json::from_slice(&output.bytes).map_err(|_| {
-                    Error::Engine(format!(
-                        "ENGINE_VALUE: the stored value of {} is not inline scalar JSON",
-                        invocation.id.task
-                    ))
-                })?;
-            }
+        _ => None,
+    };
+    if let Some(class) = attempt.and_then(|attempt| attempt.failure_class.as_ref()) {
+        task["failure_class"] = class.clone().into();
+    }
+    // The current attempt's retained, redacted failure message (D5).
+    if invocation.state != InvocationState::Succeeded
+        && let Some(attempt) = attempt
+        && let Ok(report) = serde_json::from_slice::<Value>(&attempt.report)
+        && let Some(message) = report.get("failure_message").and_then(Value::as_str)
+    {
+        task["failure_message"] = message.into();
+    }
+    if invocation.state == InvocationState::Succeeded
+        && let Some(commit) = attempt
+            .and_then(|attempt| attempt.commit.as_ref())
+            .or(bound.as_ref())
+    {
+        let outputs = engine.outputs(commit).map_err(engine_error)?;
+        if let Some(output) = outputs.iter().find(|output| output.slot == RETURN_SLOT) {
+            task["value"] = serde_json::from_slice(&output.bytes).map_err(|_| {
+                Error::Engine(format!(
+                    "ENGINE_VALUE: the stored value of {} is not inline scalar JSON",
+                    invocation.id.task
+                ))
+            })?;
         }
     }
     Ok(task)
@@ -1458,6 +1474,8 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
 
 #[path = "engine_recovery.rs"]
 mod recovery;
+#[path = "engine_rerun.rs"]
+mod rerun;
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]

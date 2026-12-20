@@ -127,6 +127,17 @@ arguments can still supply explicit values and concrete output, configuration
 or context references. A decorator input and an invocation argument for the
 same parameter are a duplicate declaration.
 
+On both surfaces a parameter default can declare the data input instead of
+`inputs`: `def consumer(rows: list[dict] = producer.output)` is
+`inputs={"rows": producer}`, and `producer.named_output("slot")` selects one
+declared output. A graph `Task` is `Task[P, R]` and `producer.output` is typed
+`R`; on `flow_sdk.local` the decorated function is typed as a `TaskFunction`
+protocol with the same `output`. At runtime the default is a dependency marker
+that refuses any use as a value. A default with an `inputs` entry for the same
+parameter is refused. Define the producer first, or use `inputs` for a forward
+reference. The marker form, `named_output(name)`, is separate from an
+invocation's `call.output("name")` selection.
+
 Discovery happens before finalizing dependency requests. Defaults and
 injected parameters retain their existing behavior; no annotation is used
 for inference. Output types and ordinary successful values, including false,

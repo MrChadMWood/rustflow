@@ -11,6 +11,7 @@ license.workspace = true
 conformance = []
 
 [dependencies]
+flow-core = { path = "../flow-core" }
 flow-model = { path = "../flow-model" }
 flow-store-api = { path = "../flow-store-api" }
 serde = { workspace = true, features = ["derive"] }

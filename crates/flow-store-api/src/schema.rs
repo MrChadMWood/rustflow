@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 201;
+pub const FORMAT: i64 = 204;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -109,7 +109,7 @@ pub struct Table {
     pub columns: &'static [Column],
     pub primary_key: &'static [&'static str],
     pub indexes: &'static [Index],
-    /// Dialect-neutral integer comparisons over this table's columns.
+    /// Dialect-neutral comparisons over this table's columns.
     pub checks: &'static [&'static str],
     /// Rows may be deleted. False for everything except rebuildable hints.
     pub deletable: bool,
@@ -190,6 +190,7 @@ pub const TABLES: &[Table] = &[
             col("cancel_requested", Bool).mutable(),
             col("writes", Text),
             col("once", Bool),
+            col("placement", Text),
         ],
         primary_key: &["run", "task"],
         indexes: &[
@@ -241,6 +242,7 @@ pub const TABLES: &[Table] = &[
             col("outcome", Text).null().mutable(),
             col("failure_class", Text).null().mutable(),
             col("report", Bytes).mutable(),
+            col("placement", Text),
         ],
         primary_key: &["id"],
         indexes: &[
@@ -278,13 +280,45 @@ pub const TABLES: &[Table] = &[
             col("commit_id", Text),
             col("slot", Text),
             col("codec_contract", Text),
+            col("representation", Text).one_of(Representation::NAMES),
+            // Identity of the artifact store of an external value.
+            col("store", Text).null(),
+            // The value when inline; empty when external.
             col("bytes", Bytes),
             col("size", Int),
             col("digest", Text),
         ],
         primary_key: &["commit_id", "slot"],
         indexes: &[],
-        checks: &["size >= 0"],
+        checks: &[
+            "size >= 0",
+            "(representation = 'external') = (store IS NOT NULL)",
+            "representation = 'inline' OR length(bytes) = 0",
+        ],
+        deletable: false,
+    },
+    // Guard 8's memory: a committed output whose bytes a worker could not
+    // read. Keyed by the output alone, so every consumer sees it.
+    Table {
+        name: "input_unavailable",
+        columns: &[
+            col("commit_id", Text),
+            col("slot", Text),
+            col("state", Text).mutable().one_of(InputFaultState::NAMES),
+            col("fault", Text).mutable().one_of(InputFault::NAMES),
+            col("run", Text).mutable(),
+            col("task", Text).mutable(),
+            col("epoch", Int).mutable(),
+            col("reported_at_ms", Int).mutable(),
+            col("reports", Int).mutable(),
+            col("cleared_at_ms", Int).null().mutable(),
+        ],
+        primary_key: &["commit_id", "slot"],
+        // Listing of what blocks consumers now.
+        indexes: &[
+            index("input_unavailable_open", &["commit_id", "slot"]).where_in("state", &["open"])
+        ],
+        checks: &["epoch > 0", "reports > 0"],
         deletable: false,
     },
     Table {
@@ -295,8 +329,7 @@ pub const TABLES: &[Table] = &[
             col("logical_id", Text),
             col("host", Text),
             col("registered_at_ms", Int),
-            col("capability_revision", Text),
-            col("capability", Text),
+            col("capability_revision", Text).mutable(),
             col("drain_requested_at_ms", Int).null().mutable(),
         ],
         primary_key: &["incarnation"],
@@ -443,6 +476,99 @@ pub const TABLES: &[Table] = &[
             col("at_ms", Int),
         ],
         primary_key: &["run", "task", "epoch", "action"],
+        indexes: &[],
+        checks: &[],
+        deletable: false,
+    },
+    // Accepted capability documents, content-addressed by revision.
+    Table {
+        name: "capability",
+        columns: &[col("revision", Text), col("document", Text)],
+        primary_key: &["revision"],
+        indexes: &[],
+        checks: &[],
+        deletable: false,
+    },
+    // Published routing policies; the greatest generation is current.
+    Table {
+        name: "route_policy",
+        columns: &[
+            col("generation", Int),
+            col("revision", Text),
+            col("document", Text),
+            col("published_at_ms", Int),
+        ],
+        primary_key: &["generation"],
+        indexes: &[],
+        checks: &["generation > 0"],
+        deletable: false,
+    },
+    Table {
+        name: "task_group",
+        columns: &[
+            col("policy", Int),
+            col("name", Text),
+            col("tasks", Text),
+            col("children", Text),
+        ],
+        primary_key: &["policy", "name"],
+        indexes: &[],
+        checks: &["policy > 0"],
+        deletable: false,
+    },
+    // Current owner generation of each owned scheduling domain (guard 6).
+    Table {
+        name: "domain",
+        columns: &[
+            col("name", Text),
+            col("generation", Int).mutable(),
+            col("owner", Text).null().mutable(),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[],
+        checks: &["generation > 0"],
+        deletable: false,
+    },
+    Table {
+        name: "domain_generation",
+        columns: &[
+            col("name", Text),
+            col("generation", Int),
+            col("owner", Text).null(),
+            col("changed_at_ms", Int),
+        ],
+        primary_key: &["name", "generation"],
+        indexes: &[],
+        checks: &["generation > 0"],
+        deletable: false,
+    },
+    // The link of a linked rerun to its parent run, with the decision its
+    // submission took. Immutable.
+    Table {
+        name: "run_link",
+        columns: &[
+            col("run", Text),
+            col("parent", Text),
+            col("request", Text),
+            col("decision", Bytes),
+        ],
+        primary_key: &["run"],
+        indexes: &[index("run_link_parent", &["parent", "run"])],
+        checks: &[],
+        deletable: false,
+    },
+    // An invocation of a linked run bound to an accepted outcome of another
+    // run instead of running. Immutable.
+    Table {
+        name: "binding",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("source_run", Text),
+            col("commit_id", Text),
+        ],
+        primary_key: &["run", "task"],
         indexes: &[],
         checks: &[],
         deletable: false,

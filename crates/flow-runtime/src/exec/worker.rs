@@ -5,16 +5,17 @@
 
 use super::program::{Attempt, InputValue, Outcome, Program, Programs, Stop, StopReason, class};
 use super::{ExecError, ExecOptions, Exit, RunState, RunStatus, WorkerReport, worker_note};
+use flow_artifacts::{ArtifactError, Stores, input_report, place};
 use flow_engine::{
-    Admission, BodyStarted, Engine, Envelope, Error, Output, PlanSpec, Selector, SlotContract,
-    Status,
+    Admission, BodyStarted, Engine, Envelope, Error, InputReport, Limits, Output, PlanSpec,
+    Selector, SlotContract, Status,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{
     Fence, InvocationId, MAX_LEASE_MS, OutcomeStatus, Recovery, Rejection, valid_key,
 };
-use flow_store_api::{EdgeKind, OutputRow, Store, StoreError};
+use flow_store_api::{EdgeKind, OutputRow, Representation, Store, StoreError};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
@@ -49,6 +50,131 @@ struct Job {
     attempt: Attempt,
     program: Arc<dyn Program>,
     stop: Stop,
+    /// External inputs, by position in `attempt.inputs`: read and verified
+    /// on the slot thread before the body starts.
+    fetch: Vec<(usize, OutputRow)>,
+    artifacts: Stores,
+    limits: Limits,
+}
+
+/// The encoded outputs of a successful body, placed inline or made durable
+/// in the artifact store. Placement happens once, on the slot thread; the
+/// coordinator only builds and retains the envelope.
+enum Placed {
+    Outputs(Vec<Output>),
+    Undeclared,
+    TooLarge,
+    StoreFailed,
+}
+
+/// What a slot thread hands back for one job.
+struct Done {
+    attempt: String,
+    outcome: Outcome,
+    placed: Option<Placed>,
+    /// Committed inputs whose bytes are missing or corrupt. Not empty means
+    /// the body did not start and the attempt is returned, not failed.
+    unavailable: Vec<InputReport>,
+}
+
+/// Writes that fail because the store did not answer are tried this often.
+const PUT_TRIES: u32 = 3;
+
+fn place_outputs(
+    artifacts: &Stores,
+    limits: &Limits,
+    declared: &[SlotContract],
+    outputs: Vec<(String, Vec<u8>)>,
+) -> Placed {
+    let mut placed = Vec::with_capacity(outputs.len());
+    for (slot, bytes) in outputs {
+        let Some(declared) = declared.iter().find(|known| known.slot == slot) else {
+            return Placed::Undeclared;
+        };
+        if bytes.len() > limits.object_bytes {
+            return Placed::TooLarge;
+        }
+        let mut tries = 0;
+        // `place` takes the bytes; they are kept only while a retry is possible.
+        let output = loop {
+            tries += 1;
+            match place(
+                artifacts.publication(),
+                limits.inline_bytes,
+                &slot,
+                &declared.codec_contract,
+                bytes.clone(),
+            ) {
+                Ok(output) => break output,
+                Err(ArtifactError::Invalid(_)) => return Placed::TooLarge,
+                Err(ArtifactError::Unreachable(_)) if tries < PUT_TRIES => {
+                    thread::sleep(Duration::from_millis(200 * u64::from(tries)));
+                }
+                Err(_) => return Placed::StoreFailed,
+            }
+        };
+        placed.push(output);
+    }
+    Placed::Outputs(placed)
+}
+
+fn run_job(mut job: Job) -> Done {
+    let attempt = job.attempt.fence.attempt.clone();
+    let mut unavailable = Vec::new();
+    let mut unreadable = false;
+    for (index, row) in &job.fetch {
+        match job.artifacts.value(row) {
+            Ok(bytes) => job.attempt.inputs[*index].value = Some(bytes),
+            Err(error) => match input_report(&job.attempt.inputs[*index].predecessor, &error) {
+                Some(report) => unavailable.push(report),
+                None => unreadable = true,
+            },
+        }
+    }
+    if !unavailable.is_empty() || unreadable {
+        // Established before any task code. A proven fault of committed
+        // bytes is returned and recorded; a store that did not answer
+        // proves nothing and is an ordinary failure that did not start.
+        return Done {
+            attempt,
+            outcome: Outcome::not_started(
+                class::INPUT_UNAVAILABLE,
+                "the bytes of an input could not be read from its artifact store",
+            ),
+            placed: None,
+            unavailable,
+        };
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        job.program.run(&job.attempt, &job.stop)
+    }))
+    .unwrap_or_else(|_| Outcome::Failed {
+        class: class::TASK.to_owned(),
+        body_started: BodyStarted::Yes,
+        report: worker_note("the task body panicked"),
+    });
+    match outcome {
+        Outcome::Succeeded { outputs, report } => Done {
+            attempt,
+            placed: Some(place_outputs(
+                &job.artifacts,
+                &job.limits,
+                &job.attempt.outputs,
+                outputs,
+            )),
+            outcome: Outcome::Succeeded {
+                outputs: Vec::new(),
+                report,
+            },
+            unavailable,
+        },
+        outcome => Done {
+            attempt,
+            outcome,
+            placed: None,
+            unavailable,
+        },
+    }
 }
 
 struct Running {
@@ -75,7 +201,7 @@ struct Worker<'a, S: Store> {
     selector: Selector,
     renew_every: Duration,
     jobs: Option<mpsc::Sender<Job>>,
-    done: mpsc::Receiver<(String, Outcome)>,
+    done: mpsc::Receiver<Done>,
     running: HashMap<String, Running>,
     /// Envelopes whose commit is not decided yet.
     pending: Vec<Envelope>,
@@ -130,10 +256,16 @@ pub(super) fn run<S: Store>(
     if !options.queues.iter().all(|queue| valid_key(queue)) {
         return Err(ExecError::Options("queues must be valid keys"));
     }
+    // The stores this worker can read are part of what it registers: guard
+    // 8 dispatches an external input only to a worker that named its store.
     let capability = options
         .capability
         .as_deref()
         .unwrap_or(flow_engine::EMPTY_CAPABILITY);
+    let Some(capability) = options.artifacts.capability(capability) else {
+        return Err(ExecError::Options("capability must be a JSON object"));
+    };
+    let capability = capability.as_str();
     if capability.is_empty() || capability.len() > flow_engine::MAX_CAPABILITY_BYTES {
         return Err(ExecError::Options("capability must be a bounded document"));
     }
@@ -166,15 +298,7 @@ pub(super) fn run<S: Store>(
                         .unwrap_or_else(|poison| poison.into_inner())
                         .recv();
                     let Ok(job) = next else { return };
-                    let outcome = catch_unwind(AssertUnwindSafe(|| {
-                        job.program.run(&job.attempt, &job.stop)
-                    }))
-                    .unwrap_or_else(|_| Outcome::Failed {
-                        class: class::TASK.to_owned(),
-                        body_started: BodyStarted::Yes,
-                        report: worker_note("the task body panicked"),
-                    });
-                    if finished.send((job.attempt.fence.attempt, outcome)).is_err() {
+                    if finished.send(run_job(job)).is_err() {
                         return;
                     }
                 }
@@ -246,8 +370,8 @@ impl<S: Store> Worker<'_, S> {
                 }
             }
             let mut progressed = false;
-            while let Ok((attempt, outcome)) = self.done.try_recv() {
-                self.finish(&attempt, outcome)?;
+            while let Ok(done) = self.done.try_recv() {
+                self.finished(done)?;
                 progressed = true;
             }
             progressed |= self.resolve_pending()?;
@@ -373,8 +497,8 @@ impl<S: Store> Worker<'_, S> {
             if !self.pending.is_empty() {
                 wait = wait.min(Duration::from_millis(10));
             }
-            if let Ok((attempt, outcome)) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
-                self.finish(&attempt, outcome)?;
+            if let Ok(done) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
+                self.finished(done)?;
                 idle_wait = MIN_IDLE;
             }
         }
@@ -575,10 +699,10 @@ impl<S: Store> Worker<'_, S> {
         if let Some((class, why)) = refusal {
             // Established before any task code: recorded as a failure that
             // did not start, never left to expire.
-            self.finish(&attempt, Outcome::not_started(class, why))?;
+            self.finish(&attempt, Outcome::not_started(class, why), None)?;
             return Ok(true);
         }
-        let (Ok(program), Ok(inputs)) = (program, inputs) else {
+        let (Ok(program), Ok((inputs, fetch))) = (program, inputs) else {
             unreachable!("refusals returned above");
         };
         let job = Job {
@@ -590,6 +714,9 @@ impl<S: Store> Worker<'_, S> {
             },
             program,
             stop,
+            fetch,
+            artifacts: self.options.artifacts.clone(),
+            limits: self.engine.limits().clone(),
         };
         if self
             .jobs
@@ -641,16 +768,20 @@ impl<S: Store> Worker<'_, S> {
         Ok(loaded)
     }
 
-    /// The pinned inputs with their values. `Err` names a required input
-    /// that has no accepted value.
+    /// The pinned inputs with their inline values, and the rows of the
+    /// external ones for the slot thread to read. `Err` names a required
+    /// input that has no accepted value.
+    #[allow(clippy::type_complexity)]
     fn inputs(
         &mut self,
         admission: &Admission,
-    ) -> Result<Result<Vec<InputValue>, &'static str>, ExecError> {
+    ) -> Result<Result<(Vec<InputValue>, Vec<(usize, OutputRow)>), &'static str>, ExecError> {
         let mut inputs = Vec::with_capacity(admission.inputs.len());
+        let mut fetch = Vec::new();
         for input in &admission.inputs {
             let edge = &input.edge;
             let mut value = None;
+            let mut external = false;
             if edge.kind == EdgeKind::Data {
                 if let Some(evidence) = &input.evidence {
                     let rows = match self.values.get(&evidence.commit) {
@@ -664,12 +795,19 @@ impl<S: Store> Worker<'_, S> {
                             rows
                         }
                     };
-                    value = rows
+                    match rows
                         .iter()
                         .find(|row| Some(&row.slot) == edge.slot.as_ref())
-                        .map(|row| row.bytes.clone());
+                    {
+                        Some(row) if row.representation == Representation::External => {
+                            external = true;
+                            fetch.push((inputs.len(), row.clone()));
+                        }
+                        Some(row) => value = Some(row.bytes.clone()),
+                        None => {}
+                    }
                 }
-                if value.is_none() && !edge.optional {
+                if value.is_none() && !external && !edge.optional {
                     return Ok(Err("a required input has no accepted value"));
                 }
             }
@@ -683,11 +821,49 @@ impl<S: Store> Worker<'_, S> {
                 value,
             });
         }
-        Ok(Ok(inputs))
+        Ok(Ok((inputs, fetch)))
+    }
+
+    fn finished(&mut self, done: Done) -> Result<(), ExecError> {
+        if done.unavailable.is_empty() {
+            return self.finish(&done.attempt, done.outcome, done.placed);
+        }
+        let Some(running) = self.running.remove(&done.attempt) else {
+            return Ok(());
+        };
+        // Recorded against the outputs, the attempt ended and the
+        // invocation ready again behind guard 8. The command is idempotent
+        // per fence, so an unknown commit is simply repeated.
+        loop {
+            match self
+                .engine
+                .return_unavailable(&running.fence, &done.unavailable)
+            {
+                Ok(()) => {
+                    self.report.inputs_unavailable += 1;
+                    return Ok(());
+                }
+                Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                    thread::sleep(MIN_IDLE);
+                }
+                Err(Error::Rejected(Rejection::Inactive)) => return Err(ExecError::Inactive),
+                // The fence is no longer current: the loss policy decides.
+                Err(Error::Rejected(_)) => {
+                    self.report.lost += 1;
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// A body returned: build the envelope, retain it and complete.
-    fn finish(&mut self, attempt: &str, outcome: Outcome) -> Result<(), ExecError> {
+    fn finish(
+        &mut self,
+        attempt: &str,
+        outcome: Outcome,
+        placed: Option<Placed>,
+    ) -> Result<(), ExecError> {
         let Some(running) = self.running.remove(attempt) else {
             return Ok(());
         };
@@ -701,7 +877,7 @@ impl<S: Store> Worker<'_, S> {
                 report,
             )
         };
-        let limits = self.engine.limits();
+        let limits = self.engine.limits().clone();
         let (status, outputs, report) = match outcome {
             Outcome::Stopped(StopReason::LeaseLost) => {
                 self.report.lost += 1;
@@ -732,34 +908,31 @@ impl<S: Store> Worker<'_, S> {
                 worker_note("the program reported a malformed failure class"),
             ),
             Outcome::Succeeded { outputs, report } => {
-                let outputs: Option<Vec<Output>> = outputs
-                    .into_iter()
-                    .map(|(slot, bytes)| {
-                        let declared = running.outputs.iter().find(|known| known.slot == slot)?;
-                        Some(Output {
-                            slot,
-                            codec_contract: declared.codec_contract.clone(),
-                            bytes,
-                        })
-                    })
-                    .collect();
-                match outputs {
-                    Some(outputs)
-                        if outputs
-                            .iter()
-                            .any(|output| output.bytes.len() > limits.inline_bytes) =>
-                    {
-                        failed(
-                            "output_too_large",
-                            BodyStarted::Yes,
-                            worker_note("an output exceeds the inline value limit"),
-                        )
-                    }
-                    Some(outputs) => (Status::Succeeded, outputs, report),
-                    None => failed(
+                let placed = placed.unwrap_or_else(|| {
+                    place_outputs(&self.options.artifacts, &limits, &running.outputs, outputs)
+                });
+                match placed {
+                    Placed::Outputs(outputs) => (Status::Succeeded, outputs, report),
+                    Placed::TooLarge => failed(
+                        "output_too_large",
+                        BodyStarted::Yes,
+                        worker_note(if self.options.artifacts.is_empty() {
+                            "an output exceeds the inline value limit and no artifact store is configured"
+                        } else {
+                            "an output exceeds the largest storable value"
+                        }),
+                    ),
+                    Placed::Undeclared => failed(
                         "output_contract",
                         BodyStarted::Yes,
                         worker_note("the body returned an undeclared output slot"),
+                    ),
+                    // Nothing was committed: bytes that may have been
+                    // written are an orphan, never an output.
+                    Placed::StoreFailed => failed(
+                        class::ARTIFACT_STORE,
+                        BodyStarted::Yes,
+                        worker_note("an output could not be made durable in the artifact store"),
                     ),
                 }
             }
@@ -864,8 +1037,8 @@ impl<S: Store> Worker<'_, S> {
         while !self.running.is_empty() {
             let left = until.saturating_duration_since(Instant::now());
             match self.done.recv_timeout(left) {
-                Ok((attempt, _)) => {
-                    if self.running.remove(&attempt).is_some() {
+                Ok(done) => {
+                    if self.running.remove(&done.attempt).is_some() {
                         self.report.abandoned += 1;
                     }
                 }

@@ -51,6 +51,27 @@ impl Backend for Sqlite {
     fn connect(&mut self) -> SqliteStore {
         SqliteStore::open(&self.0.database()).unwrap()
     }
+
+    fn restore_copy(&mut self) -> Self {
+        let copy = Scratch::new("restored");
+        SqliteStore::open(&self.0.database())
+            .unwrap()
+            .restore_copy(&copy.database())
+            .unwrap();
+        Self(copy)
+    }
+
+    fn lose_outputs(&mut self, commit: &str) {
+        let store = SqliteStore::open(&self.0.database()).unwrap();
+        store
+            .connection()
+            .execute_batch("DROP TRIGGER IF EXISTS output_no_delete")
+            .unwrap();
+        store
+            .connection()
+            .execute("DELETE FROM output WHERE commit_id = ?1", [commit])
+            .unwrap();
+    }
 }
 
 #[test]
@@ -61,6 +82,52 @@ fn sqlite_store_passes_every_conformance_case() {
         drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
         case(&mut Harness::new(Sqlite(scratch)));
     }
+}
+
+/// Publication ordering under faults: no committed output names missing
+/// bytes and no orphan is published, with the same cases as the other stores.
+#[test]
+fn sqlite_store_passes_every_publication_fault_case() {
+    let all = flow_artifacts::conformance::cases::<Sqlite>();
+    assert_eq!(all.len(), 6);
+    for (name, case) in all {
+        eprintln!("artifact case: {name}");
+        let scratch = Scratch::new("artifacts");
+        drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
+        case(&mut Harness::new(Sqlite(scratch)));
+    }
+}
+
+#[test]
+fn sqlite_runs_the_artifact_journey_on_a_local_store() {
+    use flow_artifacts::conformance::{damage_local, journey};
+    let scratch = Scratch::new("journey");
+    drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
+    let store = flow_artifacts::LocalCas::open(&scratch.0.join("objects")).unwrap();
+    let mut damage = damage_local(&store);
+    journey(
+        &mut Harness::new(Sqlite(scratch)),
+        std::sync::Arc::new(store),
+        &mut damage,
+    );
+}
+
+/// SQLite with an S3 bucket: `RUSTFLOW_TEST_S3` names a store configuration.
+#[test]
+#[ignore = "requires an S3-compatible endpoint"]
+fn sqlite_runs_the_artifact_journey_on_s3() {
+    use flow_artifacts::conformance::{journey, s3_fixture};
+    let store = std::sync::Arc::new(
+        s3_fixture(std::env::var_os("RUSTFLOW_TEST_S3")).expect("RUSTFLOW_TEST_S3 is required"),
+    );
+    let scratch = Scratch::new("journey-s3");
+    drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
+    let damaged = store.clone();
+    journey(
+        &mut Harness::new(Sqlite(scratch)),
+        store,
+        &mut |artifact, fault| damaged.damage(artifact, fault),
+    );
 }
 
 /// The protected-path fault corpus: the same list as the in-memory run.
@@ -98,6 +165,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
             })
             .collect(),
         code: None,
+        placement: Default::default(),
     }
 }
 
@@ -143,7 +211,7 @@ fn only_the_v2_format_marker_opens_and_refusal_names_what_was_found() {
             Err(error @ StoreError::Format { .. }) => {
                 let text = error.to_string();
                 assert!(text.contains(expected), "{text}");
-                assert!(text.contains("execution format 201"), "{text}");
+                assert!(text.contains("execution format 204"), "{text}");
             }
             other => panic!("expected a format refusal, got {:?}", other.err()),
         }

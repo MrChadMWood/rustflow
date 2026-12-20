@@ -1,0 +1,1114 @@
+//! An S3-compatible bucket as an artifact store.
+//!
+//! One object per digest under `<prefix>/sha256/<aa>/<62 hex>`. The key is
+//! the content, so a write is idempotent, concurrent writers agree, and no
+//! bucket versioning is needed: there is never a second version of a key
+//! with different bytes. A `put` verifies the bytes against the digest
+//! before it sends them, signs the payload hash, and confirms the object
+//! with a `HEAD` before it returns. Every read verifies size and digest.
+//!
+//! Transport: HTTP/1.1 path-style requests signed with AWS Signature Version
+//! 4 (header form, signed payload hash), one connection per request, bounded
+//! by a deadline around every socket operation. HTTPS uses rustls with the
+//! configured CA bundle (or the system bundle). The process holds the
+//! credentials (an owner-private configuration file; never argv or logs).
+
+use crate::{ArtifactError, ArtifactRef, ArtifactStore, Result, copy_verified, expect};
+use flow_model::identity::{hex, sha256_bytes};
+use flow_model::native_task::valid_key;
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const MAX_CONFIG_BYTES: u64 = 16 * 1024;
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_SMALL_BODY: usize = 64 * 1024;
+const CHUNK: usize = 64 * 1024;
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+const SYSTEM_CA_BUNDLES: [&str; 3] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/cert.pem",
+];
+const CONFIG: ArtifactError = ArtifactError::Invalid("the S3 store configuration is not usable");
+
+fn unavailable() -> ArtifactError {
+    ArtifactError::Unreachable("the endpoint did not answer in time".into())
+}
+
+fn protocol() -> ArtifactError {
+    ArtifactError::Unreachable("the endpoint answered with a malformed response".into())
+}
+
+fn unexpected(status: u16) -> ArtifactError {
+    match status {
+        401 | 403 => ArtifactError::Denied,
+        _ => ArtifactError::Unreachable(format!("the endpoint answered with status {status}")),
+    }
+}
+
+/// Where the objects are and how to reach them.
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct S3Config {
+    /// `http://host[:port]` or `https://host[:port]`.
+    pub endpoint: String,
+    pub bucket: String,
+    /// Key prefix inside the bucket, without leading or trailing `/`.
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub region: Option<String>,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    /// Absolute path of a PEM CA bundle for an HTTPS endpoint.
+    #[serde(default)]
+    pub ca_file: Option<String>,
+    /// The store identity. Set it when processes reach the same bucket
+    /// through different endpoint names; otherwise it is derived from the
+    /// endpoint, bucket and prefix.
+    #[serde(default)]
+    pub identity: Option<String>,
+    /// Bound on each request, in seconds.
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+}
+
+/// Secret material; never formatted.
+struct Secret(String);
+
+#[derive(Debug)]
+struct Endpoint {
+    tls: bool,
+    host: String,
+    port: u16,
+    /// Exact `Host` header value, which is also signed.
+    authority: String,
+}
+
+pub struct S3Store {
+    identity: String,
+    endpoint: Endpoint,
+    region: String,
+    bucket: String,
+    prefix: String,
+    access_key: String,
+    secret: Secret,
+    timeout: Duration,
+    tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+impl std::fmt::Debug for S3Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Store")
+            .field("identity", &self.identity)
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("prefix", &self.prefix)
+            .finish_non_exhaustive()
+    }
+}
+
+fn valid_bucket(bucket: &str) -> bool {
+    let edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    (3..=63).contains(&bucket.len())
+        && bucket.bytes().all(|b| edge(b) || b == b'-' || b == b'.')
+        && edge(bucket.as_bytes()[0])
+        && edge(bucket.as_bytes()[bucket.len() - 1])
+}
+
+fn valid_prefix(prefix: &str) -> bool {
+    prefix.is_empty()
+        || prefix.len() <= 256
+            && prefix.split('/').all(|part| {
+                !part.is_empty()
+                    && part != "."
+                    && part != ".."
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+}
+
+impl S3Store {
+    /// Read one owner-private JSON configuration file (mode 0600 or 0400,
+    /// owned by this user, not a symlink).
+    pub fn from_file(path: &Path) -> Result<Self> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(path)
+            .map_err(|_| CONFIG)?;
+        let meta = file.metadata().map_err(|_| CONFIG)?;
+        if !meta.is_file()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+            || meta.len() > MAX_CONFIG_BYTES
+        {
+            return Err(CONFIG);
+        }
+        let mut raw = Vec::new();
+        file.take(MAX_CONFIG_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| CONFIG)?;
+        Self::new(serde_json::from_slice(&raw).map_err(|_| CONFIG)?)
+    }
+
+    pub fn new(config: S3Config) -> Result<Self> {
+        let endpoint = parse_endpoint(&config.endpoint).ok_or(CONFIG)?;
+        let region = config.region.unwrap_or_else(|| "us-east-1".into());
+        let token = |value: &str, max: usize| {
+            (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
+        };
+        if !valid_bucket(&config.bucket)
+            || !valid_prefix(&config.prefix)
+            || !token(&config.access_key_id, 256)
+            || !token(&config.secret_access_key, 256)
+            || !(1..=32).contains(&region.len())
+            || !region
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || config.timeout_seconds == Some(0)
+            || config.identity.as_deref().is_some_and(|id| !valid_key(id))
+        {
+            return Err(CONFIG);
+        }
+        let tls = if endpoint.tls {
+            Some(tls_config(config.ca_file.as_deref())?)
+        } else if config.ca_file.is_some() {
+            return Err(CONFIG);
+        } else {
+            None
+        };
+        let identity = config.identity.unwrap_or_else(|| {
+            let name = format!(
+                "rustflow/artifact-store/s3\0{}\0{}\0{}",
+                endpoint.authority, config.bucket, config.prefix
+            );
+            format!("s3-{}", &hex(&sha256_bytes(name.as_bytes()))[..32])
+        });
+        Ok(Self {
+            identity,
+            endpoint,
+            region,
+            bucket: config.bucket,
+            prefix: config.prefix,
+            access_key: config.access_key_id,
+            secret: Secret(config.secret_access_key),
+            timeout: config
+                .timeout_seconds
+                .map_or(DEFAULT_TIMEOUT, Duration::from_secs),
+            tls,
+        })
+    }
+
+    pub fn bucket(&self) -> &str {
+        &self.bucket
+    }
+
+    /// Create the configured bucket if it does not exist. For provisioning
+    /// and fixtures; the store itself never needs it.
+    pub fn create_bucket(&self) -> Result<()> {
+        let deadline = Instant::now() + self.timeout;
+        let path = format!("/{}", self.bucket);
+        let mut response = self.send("PUT", &path, None, deadline)?;
+        let status = response.status;
+        let body = response.small_body(deadline).unwrap_or_default();
+        match status {
+            200 => Ok(()),
+            409 if String::from_utf8_lossy(&body).contains("BucketAlreadyOwnedByYou") => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn path(&self, hex: &str) -> String {
+        let prefix = if self.prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.prefix)
+        };
+        format!(
+            "/{}/{prefix}sha256/{}/{}",
+            self.bucket,
+            &hex[..2],
+            &hex[2..]
+        )
+    }
+
+    /// `GET` the object: a 200 response positioned at its body, or the
+    /// classified refusal. Only an authenticated `NoSuchKey` is `Missing`.
+    fn open(&self, hex: &str, deadline: Instant) -> Result<Response> {
+        let mut response = self.send("GET", &self.path(hex), None, deadline)?;
+        match response.status {
+            200 => Ok(response),
+            404 => {
+                let body = response.small_body(deadline)?;
+                if String::from_utf8_lossy(&body).contains("<Code>NoSuchKey</Code>") {
+                    Err(ArtifactError::Missing)
+                } else {
+                    Err(unexpected(404))
+                }
+            }
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(&str, u64, &mut dyn Read)>,
+        deadline: Instant,
+    ) -> Result<Response> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| unavailable())?;
+        let (payload_hash, length) = match &body {
+            Some((hash, size, _)) => (*hash, *size),
+            None => (EMPTY_SHA256, 0),
+        };
+        let authorization = self.authorization(method, path, "", payload_hash, now);
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nx-amz-date: {}\r\nx-amz-content-sha256: {payload_hash}\r\nAuthorization: {authorization}\r\nConnection: close\r\n",
+            self.endpoint.authority,
+            amz_date(now.as_secs()),
+        );
+        if body.is_some() {
+            head.push_str(&format!("Content-Length: {length}\r\n"));
+        }
+        head.push_str("\r\n");
+        let mut connection = self.connect(deadline)?;
+        connection.write_all_by(head.as_bytes(), deadline)?;
+        if let Some((_, size, reader)) = body {
+            let mut buffer = vec![0; CHUNK];
+            let mut remaining = size;
+            while remaining > 0 {
+                let want = remaining.min(CHUNK as u64) as usize;
+                let read = match reader.read(&mut buffer[..want]) {
+                    Ok(0) => return Err(ArtifactError::Corrupt),
+                    Ok(read) => read,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        return Err(ArtifactError::Unreachable(format!("source: {error}")));
+                    }
+                };
+                connection.write_all_by(&buffer[..read], deadline)?;
+                remaining -= read as u64;
+            }
+        }
+        connection.flush_by(deadline)?;
+        Response::read(connection, deadline)
+    }
+
+    fn authorization(
+        &self,
+        method: &str,
+        path: &str,
+        canonical_query: &str,
+        payload_hash: &str,
+        now: Duration,
+    ) -> String {
+        let date_time = amz_date(now.as_secs());
+        let date = &date_time[..8];
+        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let signed = "host;x-amz-content-sha256;x-amz-date";
+        let canonical = format!(
+            "{method}\n{}\n{canonical_query}\nhost:{}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{date_time}\n\n{signed}\n{payload_hash}",
+            canonical_uri(path),
+            self.endpoint.authority,
+        );
+        let string_to_sign = format!(
+            "AWS4-HMAC-SHA256\n{date_time}\n{scope}\n{}",
+            hex(&sha256_bytes(canonical.as_bytes()))
+        );
+        let mut key = hmac(format!("AWS4{}", self.secret.0).as_bytes(), date.as_bytes());
+        key = hmac(&key, self.region.as_bytes());
+        key = hmac(&key, b"s3");
+        key = hmac(&key, b"aws4_request");
+        let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
+        format!(
+            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
+            self.access_key
+        )
+    }
+
+    fn connect(&self, deadline: Instant) -> Result<Connection> {
+        let addresses = (self.endpoint.host.as_str(), self.endpoint.port)
+            .to_socket_addrs()
+            .map_err(|_| unavailable())?;
+        let mut stream = None;
+        for address in addresses {
+            let remaining = remaining(deadline)?;
+            if let Ok(connected) = TcpStream::connect_timeout(&address, remaining) {
+                stream = Some(connected);
+                break;
+            }
+        }
+        let stream = stream.ok_or_else(unavailable)?;
+        let _ = stream.set_nodelay(true);
+        match &self.tls {
+            None => Ok(Connection::Plain(stream)),
+            Some(config) => {
+                let name = rustls::pki_types::ServerName::try_from(self.endpoint.host.clone())
+                    .map_err(|_| CONFIG)?;
+                let client =
+                    rustls::ClientConnection::new(config.clone(), name).map_err(|_| CONFIG)?;
+                Ok(Connection::Tls(Box::new(rustls::StreamOwned::new(
+                    client, stream,
+                ))))
+            }
+        }
+    }
+}
+
+/// Fixture seams for the fault cases; never part of a shipped command.
+#[cfg(feature = "conformance")]
+impl S3Store {
+    /// Lose the object of `artifact`, or replace it with other bytes of the
+    /// same length, the way an operator mistake or a lifecycle rule would.
+    pub fn damage(&self, artifact: &ArtifactRef, fault: flow_store_api::InputFault) {
+        let (hash, _) = expect(&self.identity, artifact).unwrap();
+        let deadline = Instant::now() + self.timeout;
+        let path = self.path(&hash);
+        let mut response = match fault {
+            flow_store_api::InputFault::Missing => {
+                self.send("DELETE", &path, None, deadline).unwrap()
+            }
+            flow_store_api::InputFault::Corrupt => {
+                let mut bytes = self.get(artifact).unwrap();
+                bytes[0] ^= 0xff;
+                let other = hex(&sha256_bytes(&bytes));
+                let mut source = bytes.as_slice();
+                self.send(
+                    "PUT",
+                    &path,
+                    Some((&other, bytes.len() as u64, &mut source)),
+                    deadline,
+                )
+                .unwrap()
+            }
+        };
+        assert!(matches!(response.status, 200 | 204), "{}", response.status);
+        let _ = response.small_body(deadline);
+    }
+}
+
+impl ArtifactStore for S3Store {
+    fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    fn put(&self, digest: &str, size: u64, source: &mut dyn Read) -> Result<ArtifactRef> {
+        let artifact = ArtifactRef {
+            store: self.identity.clone(),
+            digest: digest.to_owned(),
+            size: i64::try_from(size)
+                .map_err(|_| ArtifactError::Invalid("the size is too large"))?,
+        };
+        let (hash, _) = expect(&self.identity, &artifact)?;
+        // Verified here before a byte is sent: the key is the content, so
+        // wrong bytes must never reach it, and not every provider checks the
+        // signed payload hash. The object is held in memory for that.
+        let mut bytes = Vec::new();
+        let verified = copy_verified(source, &mut bytes, digest, size)
+            .map_err(|error| ArtifactError::Unreachable(format!("source: {error}")))?;
+        if !verified {
+            return Err(ArtifactError::Corrupt);
+        }
+        let deadline = Instant::now() + self.timeout;
+        let path = self.path(&hash);
+        let mut source = bytes.as_slice();
+        let mut response = self.send("PUT", &path, Some((&hash, size, &mut source)), deadline)?;
+        let status = response.status;
+        let body = response.small_body(deadline).unwrap_or_default();
+        match status {
+            200 => {}
+            // The provider hashed the payload and it is not the digest's.
+            400 if String::from_utf8_lossy(&body).contains("XAmzContentSHA256Mismatch") => {
+                return Err(ArtifactError::Corrupt);
+            }
+            other => return Err(unexpected(other)),
+        }
+        // The acknowledgement is not the evidence: the object is.
+        self.probe(&artifact)?;
+        Ok(artifact)
+    }
+
+    fn read(&self, artifact: &ArtifactRef, sink: &mut dyn Write) -> Result<()> {
+        let (hash, size) = expect(&self.identity, artifact)?;
+        let deadline = Instant::now() + self.timeout;
+        let response = self.open(&hash, deadline)?;
+        let length = response
+            .header("content-length")
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|_| response.header("transfer-encoding").is_none())
+            .ok_or_else(protocol)?;
+        if length != size {
+            return Err(ArtifactError::Corrupt);
+        }
+        let mut body = Body {
+            response,
+            remaining: length,
+            deadline,
+        };
+        match copy_verified(&mut body, sink, &artifact.digest, size) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ArtifactError::Corrupt),
+            Err(error) => Err(ArtifactError::Unreachable(format!("read: {error}"))),
+        }
+    }
+
+    fn probe(&self, artifact: &ArtifactRef) -> Result<()> {
+        let (hash, size) = expect(&self.identity, artifact)?;
+        let deadline = Instant::now() + self.timeout;
+        let response = self.send("HEAD", &self.path(&hash), None, deadline)?;
+        let response = match response.status {
+            200 => response,
+            // A HEAD carries no error code; ask again with one that does.
+            404 => self.open(&hash, deadline)?,
+            other => return Err(unexpected(other)),
+        };
+        let length = response
+            .header("content-length")
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(protocol)?;
+        if length == size {
+            Ok(())
+        } else {
+            Err(ArtifactError::Corrupt)
+        }
+    }
+}
+
+struct Body {
+    response: Response,
+    remaining: u64,
+    deadline: Instant,
+}
+
+impl Read for Body {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let want = self.remaining.min(buf.len() as u64) as usize;
+        let count = self.response.read_body(&mut buf[..want], self.deadline)?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.remaining -= count as u64;
+        Ok(count)
+    }
+}
+
+enum Connection {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Connection {
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Self::Plain(stream) => stream,
+            Self::Tls(stream) => &stream.sock,
+        }
+    }
+
+    fn arm(&self, deadline: Instant) -> Result<()> {
+        let remaining = remaining(deadline)?;
+        let tcp = self.tcp();
+        tcp.set_read_timeout(Some(remaining))
+            .and_then(|()| tcp.set_write_timeout(Some(remaining)))
+            .map_err(|_| unavailable())
+    }
+
+    fn write_all_by(&mut self, mut bytes: &[u8], deadline: Instant) -> Result<()> {
+        while !bytes.is_empty() {
+            self.arm(deadline)?;
+            let written = match self {
+                Self::Plain(stream) => stream.write(bytes),
+                Self::Tls(stream) => stream.write(bytes),
+            };
+            match written {
+                Ok(0) => return Err(unavailable()),
+                Ok(count) => bytes = &bytes[count..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return Err(unavailable()),
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_by(&mut self, deadline: Instant) -> Result<()> {
+        self.arm(deadline)?;
+        match self {
+            Self::Plain(stream) => stream.flush(),
+            Self::Tls(stream) => stream.flush(),
+        }
+        .map_err(|_| unavailable())
+    }
+
+    fn read_by(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        self.arm(deadline)
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
+        loop {
+            let read = match self {
+                Self::Plain(stream) => stream.read(buf),
+                Self::Tls(stream) => stream.read(buf),
+            };
+            match read {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+}
+
+struct Response {
+    status: u16,
+    headers: Vec<(String, String)>,
+    connection: Connection,
+    buffered: Vec<u8>,
+}
+
+impl Response {
+    fn read(mut connection: Connection, deadline: Instant) -> Result<Self> {
+        let mut raw = Vec::new();
+        let mut chunk = [0; 4096];
+        let end = loop {
+            if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break end;
+            }
+            if raw.len() > MAX_HEADER_BYTES {
+                return Err(protocol());
+            }
+            let count = connection
+                .read_by(&mut chunk, deadline)
+                .map_err(|_| unavailable())?;
+            if count == 0 {
+                return Err(unavailable());
+            }
+            raw.extend_from_slice(&chunk[..count]);
+        };
+        let head = std::str::from_utf8(&raw[..end]).map_err(|_| protocol())?;
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .and_then(|line| {
+                let mut parts = line.split(' ');
+                (parts.next()?.starts_with("HTTP/1."))
+                    .then(|| parts.next()?.parse::<u16>().ok())
+                    .flatten()
+            })
+            .ok_or_else(protocol)?;
+        let headers = lines
+            .map(|line| {
+                line.split_once(':')
+                    .map(|(name, value)| {
+                        (name.trim().to_ascii_lowercase(), value.trim().to_owned())
+                    })
+                    .ok_or_else(protocol)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            status,
+            headers,
+            connection,
+            buffered: raw[end + 4..].to_vec(),
+        })
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        let mut values = self.headers.iter().filter(|(key, _)| key == name);
+        let first = values.next()?;
+        // A repeated identity header is ambiguous evidence.
+        values.next().is_none().then_some(first.1.as_str())
+    }
+
+    fn read_body(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        if !self.buffered.is_empty() {
+            let count = self.buffered.len().min(buf.len());
+            buf[..count].copy_from_slice(&self.buffered[..count]);
+            self.buffered.drain(..count);
+            return Ok(count);
+        }
+        self.connection.read_by(buf, deadline)
+    }
+
+    /// A bounded diagnostic or metadata body (identity or chunked framing).
+    fn small_body(&mut self, deadline: Instant) -> Result<Vec<u8>> {
+        let chunked = self
+            .header("transfer-encoding")
+            .is_some_and(|value| value.eq_ignore_ascii_case("chunked"));
+        let length = self
+            .header("content-length")
+            .and_then(|value| value.parse::<usize>().ok());
+        let mut raw = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            if length.is_some_and(|length| raw.len() >= length) || raw.len() > MAX_SMALL_BODY {
+                break;
+            }
+            if chunked && chunked_complete(&raw) {
+                break;
+            }
+            let count = self
+                .read_body(&mut chunk, deadline)
+                .map_err(|_| unavailable())?;
+            if count == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..count]);
+        }
+        if raw.len() > MAX_SMALL_BODY {
+            return Err(protocol());
+        }
+        if chunked {
+            return dechunk(&raw).ok_or_else(protocol);
+        }
+        if let Some(length) = length {
+            if raw.len() < length {
+                return Err(unavailable());
+            }
+            raw.truncate(length);
+        }
+        Ok(raw)
+    }
+}
+
+fn chunked_complete(raw: &[u8]) -> bool {
+    raw.ends_with(b"0\r\n\r\n") && dechunk(raw).is_some()
+}
+
+fn dechunk(mut raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line = raw.windows(2).position(|w| w == b"\r\n")?;
+        let size_text = std::str::from_utf8(&raw[..line]).ok()?;
+        let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
+        raw = &raw[line + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        out.extend_from_slice(raw.get(..size)?);
+        raw = raw.get(size..)?.strip_prefix(b"\r\n")?;
+    }
+}
+
+fn remaining(deadline: Instant) -> Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(unavailable)
+}
+
+fn parse_endpoint(text: &str) -> Option<Endpoint> {
+    let (tls, rest) = if let Some(rest) = text.strip_prefix("https://") {
+        (true, rest)
+    } else {
+        (false, text.strip_prefix("http://")?)
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty()
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
+    {
+        return None;
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']')?;
+        let port = match after {
+            "" => None,
+            port => Some(port.strip_prefix(':')?),
+        };
+        (host, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() || host.contains(':') && !authority.starts_with('[') {
+        return None;
+    }
+    let port = match port {
+        Some(port) => port.parse::<u16>().ok().filter(|port| *port != 0)?,
+        None if tls => 443,
+        None => 80,
+    };
+    Some(Endpoint {
+        tls,
+        host: host.to_owned(),
+        port,
+        authority: authority.to_owned(),
+    })
+}
+
+fn tls_config(ca_file: Option<&str>) -> Result<Arc<rustls::ClientConfig>> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    let path = match ca_file {
+        Some(path) if Path::new(path).is_absolute() => path,
+        Some(_) => return Err(CONFIG),
+        None => SYSTEM_CA_BUNDLES
+            .into_iter()
+            .find(|path| Path::new(path).is_file())
+            .ok_or(CONFIG)?,
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in CertificateDer::pem_file_iter(path).map_err(|_| CONFIG)? {
+        roots
+            .add(certificate.map_err(|_| CONFIG)?)
+            .map_err(|_| CONFIG)?;
+    }
+    if roots.is_empty() {
+        return Err(CONFIG);
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| CONFIG)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&sha256_bytes(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend(block.iter().map(|b| b ^ 0x36));
+    inner.extend_from_slice(data);
+    let mut outer = Vec::with_capacity(96);
+    outer.extend(block.iter().map(|b| b ^ 0x5c));
+    outer.extend_from_slice(&sha256_bytes(&inner));
+    sha256_bytes(&outer)
+}
+
+fn uri_encode(value: &str, keep_slash: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) || (keep_slash && byte == b'/') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn canonical_uri(path: &str) -> String {
+    uri_encode(path, true)
+}
+
+#[cfg(test)]
+fn canonical_query(query: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<_> = query
+        .iter()
+        .map(|(key, value)| (uri_encode(key, false), uri_encode(value, false)))
+        .collect();
+    pairs.sort();
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn amz_date(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rem = seconds % 86_400;
+    // Civil date from days since 1970-01-01 (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_model::identity::blob_digest;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+
+    fn config(endpoint: &str) -> S3Config {
+        S3Config {
+            endpoint: endpoint.into(),
+            bucket: "examplebucket".into(),
+            prefix: String::new(),
+            region: None,
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            ca_file: None,
+            identity: None,
+            timeout_seconds: Some(10),
+        }
+    }
+
+    fn store(endpoint: &str) -> S3Store {
+        S3Store::new(config(endpoint)).unwrap()
+    }
+
+    #[test]
+    fn signature_v4_matches_the_published_get_bucket_lifecycle_example() {
+        // AWS S3 API reference, "Signature Calculations for the Authorization
+        // Header", example GET Bucket Lifecycle (virtual-hosted request).
+        let store = store("http://examplebucket.s3.amazonaws.com");
+        let when = Duration::from_secs(1_369_353_600); // 2013-05-24T00:00:00Z
+        assert_eq!(amz_date(when.as_secs()), "20130524T000000Z");
+        let header = store.authorization(
+            "GET",
+            "/",
+            &canonical_query(&[("lifecycle", "")]),
+            EMPTY_SHA256,
+            when,
+        );
+        assert_eq!(
+            header,
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+             SignedHeaders=host;x-amz-content-sha256;x-amz-date, \
+             Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+        );
+        assert!(!format!("{store:?}").contains("EXAMPLEKEY"));
+    }
+
+    #[test]
+    fn hmac_matches_rfc_4231_case_2() {
+        assert_eq!(
+            hex(&hmac(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
+    fn configuration_is_strict_and_identity_is_stable() {
+        let a = store("http://127.0.0.1:9000");
+        assert_eq!(a.identity(), store("http://127.0.0.1:9000/").identity());
+        assert!(valid_key(a.identity()));
+        assert_ne!(a.identity(), store("http://127.0.0.1:9001").identity());
+        let with = |change: &dyn Fn(&mut S3Config)| {
+            let mut config = config("http://127.0.0.1:9000");
+            change(&mut config);
+            S3Store::new(config)
+        };
+        assert_ne!(
+            with(&|c| c.prefix = "team/a".into()).unwrap().identity(),
+            a.identity()
+        );
+        assert_eq!(
+            with(&|c| c.identity = Some("shared".into()))
+                .unwrap()
+                .identity(),
+            "shared"
+        );
+        for refused in [
+            with(&|c| c.endpoint = "ftp://host".into()),
+            with(&|c| c.bucket = "Upper".into()),
+            with(&|c| c.prefix = "/lead".into()),
+            with(&|c| c.prefix = "a/../b".into()),
+            with(&|c| c.secret_access_key = "has space".into()),
+            with(&|c| c.ca_file = Some("/etc/ssl/cert.pem".into())),
+            with(&|c| c.identity = Some("not a key".into())),
+            with(&|c| c.timeout_seconds = Some(0)),
+        ] {
+            assert_eq!(refused.unwrap_err(), CONFIG);
+        }
+        assert!(
+            serde_json::from_str::<S3Config>(
+                r#"{"endpoint":"http://h","bucket":"abc","access_key_id":"a","secret_access_key":"s","other":1}"#
+            )
+            .is_err()
+        );
+    }
+
+    /// One-shot fake provider: answers each accepted request with the next
+    /// canned response and reports the request head it received.
+    fn serve(responses: Vec<Vec<u8>>) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0; 4096];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let head = String::from_utf8_lossy(&raw).into_owned();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .map(|v| v.trim().parse::<usize>().unwrap())
+                    .unwrap_or(0);
+                let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                while raw.len() < end + length {
+                    let n = stream.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                send.send(head).unwrap();
+                stream.write_all(&response).unwrap();
+            }
+        });
+        (endpoint, receive)
+    }
+
+    fn reply(status: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
+        for header in headers {
+            out.push_str(header);
+            out.push_str("\r\n");
+        }
+        out.push_str("\r\n");
+        let mut out = out.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn head_reply(status: &str, length: usize) -> Vec<u8> {
+        format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n").into_bytes()
+    }
+
+    const NO_KEY: &[u8] = b"<Error><Code>NoSuchKey</Code></Error>";
+
+    #[test]
+    fn a_put_is_confirmed_by_the_object_and_never_sends_the_secret() {
+        let value = b"the value";
+        let digest = blob_digest(value);
+        let hash = &digest[7..];
+        let (endpoint, heads) = serve(vec![
+            reply("200 OK", &[], b""),
+            head_reply("200 OK", value.len()),
+            // Acknowledged, but the object is not there: not durable.
+            reply("200 OK", &[], b""),
+            head_reply("404 Not Found", 0),
+            reply("404 Not Found", &[], NO_KEY),
+            reply(
+                "400 Bad Request",
+                &[],
+                b"<Error><Code>XAmzContentSHA256Mismatch</Code></Error>",
+            ),
+            reply(
+                "403 Forbidden",
+                &[],
+                b"<Error><Code>AccessDenied</Code></Error>",
+            ),
+            reply("503 Slow Down", &[], b""),
+        ]);
+        let store = store(&endpoint);
+        let artifact = store.put_bytes(value).unwrap();
+        assert_eq!(
+            (artifact.store.as_str(), artifact.size, &artifact.digest),
+            (store.identity(), 9, &digest)
+        );
+        let put = heads.recv().unwrap();
+        let key = format!("/examplebucket/sha256/{}/{}", &hash[..2], &hash[2..]);
+        assert!(put.starts_with(&format!("PUT {key} HTTP/1.1\r\n")), "{put}");
+        assert!(put.contains(&format!("x-amz-content-sha256: {hash}\r\n")));
+        assert!(put.contains("Content-Length: 9\r\n"));
+        assert!(!put.contains("EXAMPLEKEY"));
+        assert!(
+            heads
+                .recv()
+                .unwrap()
+                .starts_with(&format!("HEAD {key} HTTP/1.1\r\n"))
+        );
+        assert_eq!(store.put_bytes(value), Err(ArtifactError::Missing));
+        for _ in 0..3 {
+            heads.recv().unwrap();
+        }
+        assert_eq!(store.put_bytes(value), Err(ArtifactError::Corrupt));
+        assert_eq!(store.put_bytes(value), Err(ArtifactError::Denied));
+        assert!(matches!(
+            store.put_bytes(value),
+            Err(ArtifactError::Unreachable(_))
+        ));
+        // A source shorter than the declared size never completes a request.
+        let unreachable = S3Store::new(config("http://127.0.0.1:1")).unwrap();
+        assert!(matches!(
+            unreachable.put_bytes(value),
+            Err(ArtifactError::Unreachable(_))
+        ));
+    }
+
+    #[test]
+    fn reads_verify_size_and_digest_and_classify_every_refusal() {
+        let value = b"the value";
+        let (endpoint, _heads) = serve(vec![
+            reply("200 OK", &[], value),
+            reply("200 OK", &[], b"THE value"),
+            reply("200 OK", &[], b"the value and more"),
+            reply("404 Not Found", &[], NO_KEY),
+            reply(
+                "404 Not Found",
+                &[],
+                b"<Error><Code>NoSuchBucket</Code></Error>",
+            ),
+            reply("403 Forbidden", &[], b""),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nthe".to_vec(),
+            head_reply("200 OK", 9),
+            head_reply("200 OK", 8),
+        ]);
+        let store = store(&endpoint);
+        let artifact = ArtifactRef {
+            store: store.identity().to_owned(),
+            digest: blob_digest(value),
+            size: 9,
+        };
+        assert_eq!(store.get(&artifact).unwrap(), value);
+        assert_eq!(store.get(&artifact), Err(ArtifactError::Corrupt));
+        assert_eq!(store.get(&artifact), Err(ArtifactError::Corrupt));
+        assert_eq!(store.get(&artifact), Err(ArtifactError::Missing));
+        // Only an authenticated NoSuchKey proves the object is gone.
+        assert!(matches!(
+            store.get(&artifact),
+            Err(ArtifactError::Unreachable(_))
+        ));
+        assert_eq!(store.get(&artifact), Err(ArtifactError::Denied));
+        assert!(matches!(
+            store.get(&artifact),
+            Err(ArtifactError::Unreachable(_))
+        ));
+        assert_eq!(store.probe(&artifact), Ok(()));
+        assert_eq!(store.probe(&artifact), Err(ArtifactError::Corrupt));
+        let other = ArtifactRef {
+            store: "elsewhere".into(),
+            ..artifact
+        };
+        assert_eq!(store.get(&other), Err(ArtifactError::WrongStore));
+    }
+
+    #[test]
+    fn chunked_diagnostic_bodies_are_decoded() {
+        assert_eq!(
+            dechunk(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").unwrap(),
+            b"hello world"
+        );
+        assert!(dechunk(b"5\r\nhel").is_none());
+    }
+}

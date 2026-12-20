@@ -33,7 +33,16 @@ struct State {
     /// `(run, task)` -> commit id.
     accepted: BTreeMap<Key2, String>,
     outputs: BTreeMap<Key2, OutputRow>,
+    /// `(commit, slot)` of the output.
+    unavailable: BTreeMap<Key2, InputUnavailableRow>,
     workers: BTreeMap<String, WorkerRow>,
+    capabilities: BTreeMap<String, String>,
+    policies: BTreeMap<i64, PolicyRow>,
+    /// `(policy, name)`.
+    groups: BTreeMap<(i64, String), TaskGroupRow>,
+    domains: BTreeMap<String, DomainRow>,
+    /// `(name, generation)`.
+    domain_history: BTreeMap<(String, i64), DomainRow>,
     events: Vec<EventRow>,
     event_keys: BTreeSet<(String, String, i64, EventKind)>,
     propagation: BTreeMap<Key2, PropagationRow>,
@@ -44,6 +53,9 @@ struct State {
     once: BTreeMap<Key2, OnceRow>,
     holds: BTreeMap<(String, String, i64), HoldRow>,
     resolutions: BTreeMap<(String, String, i64, ResolutionAction), ResolutionRow>,
+    run_links: BTreeMap<String, RunLinkRow>,
+    /// `(run, task)` of the bound invocation.
+    bindings: BTreeMap<Key2, BindingRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -85,6 +97,12 @@ impl MemoryStore {
         Self {
             state: Arc::new(Mutex::new(self.lock().clone())),
         }
+    }
+
+    /// Fault injection: lose the stored outputs of `commit`, as a damaged
+    /// or partially restored store would. Nothing else changes.
+    pub fn lose_outputs(&self, commit: &str) {
+        self.lock().outputs.retain(|(owner, _), _| owner != commit);
     }
 
     /// Move the store clock forward.
@@ -294,6 +312,7 @@ impl Tx for MemoryTx<'_> {
                     acceptance: state
                         .accepted
                         .get(&pair)
+                        .or_else(|| state.bindings.get(&pair).map(|bound| &bound.commit))
                         .and_then(|commit| state.acceptances.get(commit))
                         .cloned(),
                     edge: edge.clone(),
@@ -314,6 +333,8 @@ impl Tx for MemoryTx<'_> {
             predecessors,
             invocation,
             scopes: ScopeContext::default(),
+            inputs: InputContext::default(),
+            placement: PlacementContext::default(),
         }))
     }
 
@@ -526,6 +547,49 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        let state = &*self.state;
+        let of = |commit: &String| (commit.clone(), String::new())..;
+        let mut context = InputContext::default();
+        let mut commits: Vec<&String> = commits.iter().collect();
+        commits.sort();
+        commits.dedup();
+        for commit in commits {
+            context.outputs.extend(
+                state
+                    .outputs
+                    .range(of(commit))
+                    .take_while(|((c, _), _)| c == commit)
+                    .map(|(_, row)| row.head()),
+            );
+            context.unavailable.extend(
+                state
+                    .unavailable
+                    .range(of(commit))
+                    .take_while(|((c, _), _)| c == commit)
+                    .map(|(_, row)| row.clone()),
+            );
+        }
+        Ok(context)
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        Ok(self
+            .state
+            .unavailable
+            .iter()
+            .filter(|(key, row)| {
+                row.state == InputFaultState::Open && after.is_none_or(|after| *key > after)
+            })
+            .take(limit as usize)
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
     fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
         let mut running: Vec<_> = self
             .state
@@ -569,6 +633,31 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        Ok(self.state.capabilities.get(revision).cloned())
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        let state = &*self.state;
+        Ok(state
+            .policies
+            .values()
+            .next_back()
+            .map(|policy| PolicyHead {
+                groups: state
+                    .groups
+                    .range((policy.generation, String::new())..)
+                    .take_while(|((owner, _), _)| *owner == policy.generation)
+                    .map(|(_, row)| row.clone())
+                    .collect(),
+                policy: policy.clone(),
+            }))
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        Ok(self.state.domains.values().cloned().collect())
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         Ok(self
             .state
@@ -577,6 +666,18 @@ impl Tx for MemoryTx<'_> {
             .take(limit as usize)
             .cloned()
             .collect())
+    }
+
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        Ok(self.state.run_links.get(run).cloned())
+    }
+
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        Ok(self
+            .state
+            .bindings
+            .get(&(run.to_owned(), task.to_owned()))
+            .cloned())
     }
 
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
@@ -671,6 +772,52 @@ impl Tx for MemoryTx<'_> {
                         return conflict("worker exists");
                     }
                 }
+                Mutation::InsertCapability(row) => match state.capabilities.get(&row.revision) {
+                    Some(stored) if stored == &row.document => {}
+                    Some(_) => return conflict("capability revision holds another document"),
+                    None => {
+                        state.capabilities.insert(row.revision, row.document);
+                    }
+                },
+                Mutation::SetWorkerCapability {
+                    incarnation,
+                    expect_revision,
+                    revision,
+                } => match state.workers.get_mut(&incarnation) {
+                    Some(row) if row.capability_revision == expect_revision => {
+                        row.capability_revision = revision;
+                    }
+                    _ => return conflict("worker missing or capability changed"),
+                },
+                Mutation::InsertPolicy(row) => {
+                    if state.policies.insert(row.generation, row).is_some() {
+                        return conflict("policy generation exists");
+                    }
+                }
+                Mutation::InsertTaskGroup(row) => {
+                    let position = (row.policy, row.name.clone());
+                    if state.groups.insert(position, row).is_some() {
+                        return conflict("task group exists");
+                    }
+                }
+                Mutation::PutDomain {
+                    expect_generation,
+                    row,
+                } => match (expect_generation, state.domains.get(&row.name)) {
+                    (None, None) => {
+                        state.domains.insert(row.name.clone(), row);
+                    }
+                    (Some(expected), Some(stored)) if stored.generation == expected => {
+                        state.domains.insert(row.name.clone(), row);
+                    }
+                    _ => return conflict("domain generation changed"),
+                },
+                Mutation::InsertDomainGeneration(row) => {
+                    let position = (row.name.clone(), row.generation);
+                    if state.domain_history.insert(position, row).is_some() {
+                        return conflict("domain generation exists");
+                    }
+                }
                 Mutation::DrainWorker { incarnation, at_ms } => {
                     match state.workers.get_mut(&incarnation) {
                         Some(row) if row.drain_requested_at_ms.is_none() => {
@@ -754,10 +901,26 @@ impl Tx for MemoryTx<'_> {
                     state.acceptances.insert(row.commit.clone(), row);
                 }
                 Mutation::InsertOutput(row) => {
+                    // The schema's own checks.
+                    let external = row.representation == Representation::External;
+                    if row.size < 0
+                        || external != row.store.is_some()
+                        || (external && !row.bytes.is_empty())
+                    {
+                        return conflict("output representation");
+                    }
                     let position = (row.commit.clone(), row.slot.clone());
                     if state.outputs.insert(position, row).is_some() {
                         return conflict("output exists");
                     }
+                }
+                Mutation::PutInputUnavailable(row) => {
+                    if row.epoch <= 0 || row.reports <= 0 {
+                        return conflict("unavailability record");
+                    }
+                    state
+                        .unavailable
+                        .insert((row.commit.clone(), row.slot.clone()), row);
                 }
                 Mutation::InsertEvent(row) => {
                     let position = (row.run.clone(), row.task.clone(), row.epoch, row.kind);
@@ -829,6 +992,19 @@ impl Tx for MemoryTx<'_> {
                         return conflict("resolution exists");
                     }
                 }
+                Mutation::InsertRunLink(row) => {
+                    if !state.runs.contains_key(&row.run)
+                        || state.run_links.insert(row.run.clone(), row).is_some()
+                    {
+                        return conflict("run link exists or run missing");
+                    }
+                }
+                Mutation::InsertBinding(row) => {
+                    let position = (row.run.clone(), row.task.clone());
+                    if state.bindings.insert(position, row).is_some() {
+                        return conflict("binding exists");
+                    }
+                }
             }
         }
         Ok(())
@@ -852,7 +1028,6 @@ mod tests {
             host: "h".into(),
             registered_at_ms: 0,
             capability_revision: "c".into(),
-            capability: "{}".into(),
             drain_requested_at_ms: None,
         })
     }
@@ -907,7 +1082,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 201"
+            "unsupported store format: found execution format 106, this build reads only execution format 204"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

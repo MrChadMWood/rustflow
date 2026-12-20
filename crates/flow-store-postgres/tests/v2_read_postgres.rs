@@ -124,11 +124,7 @@ fn success(engine: &mut Engine<PostgresStore>, worker: &str, id: &InvocationId) 
         fence: admission.fence.clone(),
         commit: format!("{}-{}", id.run, id.task),
         status: Status::Succeeded,
-        outputs: vec![Output {
-            slot: "return".into(),
-            codec_contract: blob_digest(b"codec"),
-            bytes: b"1".to_vec(),
-        }],
+        outputs: vec![Output::inline("return", &blob_digest(b"codec"), *b"1")],
         report: Vec::new(),
     }
 }

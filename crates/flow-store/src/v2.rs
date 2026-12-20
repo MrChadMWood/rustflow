@@ -135,6 +135,47 @@ impl SqliteStore {
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+
+    /// Copy this inactive deployment, as a restore source, into a new file
+    /// at `target` from one read snapshot. The copy keeps every row and the
+    /// inactive incarnation; it is validated and activated on its own under
+    /// a new incarnation. An active source is refused: a copy of a live
+    /// deployment would carry fences that are still being presented.
+    pub fn restore_copy(&self, target: &Path) -> StoreResult<()> {
+        if target.exists() {
+            return Err(StoreError::Conflict(
+                "restore target exists; an existing file is never adopted".into(),
+            ));
+        }
+        let text = target
+            .to_str()
+            .ok_or_else(|| corrupt("target path is not text"))?;
+        // VACUUM INTO reads one snapshot; the copy's own row decides.
+        self.conn.execute("VACUUM INTO ?1", [text]).map_err(db)?;
+        let copy = connect(target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mode: String = copy
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .map_err(db)?;
+        let active: bool = copy
+            .query_row(
+                "SELECT active FROM deployment WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        drop(copy);
+        if active || mode != "wal" {
+            let _ = std::fs::remove_file(target);
+            return Err(if active {
+                StoreError::Conflict("restore source is active; deactivate it first".into())
+            } else {
+                StoreError::Format {
+                    found: format!("SQLite journal mode {mode}"),
+                }
+            });
+        }
+        Self::open(target).map(drop)
+    }
 }
 
 /// A read-only connection that sets nothing on the file.
@@ -186,9 +227,10 @@ pub struct SqliteTx<'a> {
 
 const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries_used, i.not_before_ms,
     i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs, i.output_contract, i.output_slots,
-    i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once";
+    i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once,
+    i.placement";
 const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
-    capability_revision, capability, drain_requested_at_ms";
+    capability_revision, drain_requested_at_ms";
 
 fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
     Ok(WorkerRow {
@@ -198,15 +240,15 @@ fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
         host: r.get(3)?,
         registered_at_ms: r.get(4)?,
         capability_revision: r.get(5)?,
-        capability: r.get(6)?,
-        drain_requested_at_ms: r.get(7)?,
+        drain_requested_at_ms: r.get(6)?,
     })
 }
 const RESERVATION: &str = "run, task, epoch, kind, name, slice, generation, state";
 const ONCE: &str = "name, slice, run, task, epoch, state, repeat_authorised, admitted_at_ms";
 const HOLD: &str = "run, task, epoch, reason, commit_id, opened_at_ms, state";
 const ATTEMPT: &str = "id, run, task, epoch, worker_incarnation, deployment_incarnation, state,
-    lease_until_ms, started_at_ms, ended_at_ms, commit_id, status, outcome, failure_class, report";
+    lease_until_ms, started_at_ms, ended_at_ms, commit_id, status, outcome, failure_class, report,
+    placement";
 const RUN: &str =
     "run, revision, parameters, created_at_ms, deadline_at_ms, max_running, tasks, sealed,
     cancel_requested_at_ms";
@@ -225,6 +267,24 @@ pub fn claim_candidate_sql() -> String {
 }
 
 /// Decode a stored vocabulary word; an unknown word is corruption, not a default.
+const UNAVAILABLE: &str =
+    "commit_id, slot, state, fault, run, task, epoch, reported_at_ms, reports, cleared_at_ms";
+
+fn unavailable_row(r: &Row<'_>) -> rusqlite::Result<InputUnavailableRow> {
+    Ok(InputUnavailableRow {
+        commit: r.get(0)?,
+        slot: r.get(1)?,
+        state: word(r, 2, InputFaultState::parse)?,
+        fault: word(r, 3, InputFault::parse)?,
+        run: r.get(4)?,
+        task: r.get(5)?,
+        epoch: r.get(6)?,
+        reported_at_ms: r.get(7)?,
+        reports: r.get(8)?,
+        cleared_at_ms: r.get(9)?,
+    })
+}
+
 fn word<T>(row: &Row<'_>, column: usize, parse: fn(&str) -> Option<T>) -> rusqlite::Result<T> {
     let text: String = row.get(column)?;
     parse(&text).ok_or_else(|| {
@@ -261,6 +321,7 @@ fn invocation(row: &Row<'_>) -> rusqlite::Result<InvocationRow> {
         cancel_requested: row.get(18)?,
         writes: row.get(19)?,
         once: row.get(20)?,
+        placement: row.get(21)?,
     })
 }
 
@@ -331,6 +392,7 @@ fn attempt(row: &Row<'_>, revision: &str) -> rusqlite::Result<AttemptRow> {
         outcome: row.get(12)?,
         failure_class: row.get(13)?,
         report: row.get(14)?,
+        placement: row.get(15)?,
     })
 }
 
@@ -407,7 +469,7 @@ impl SqliteTx<'_> {
             .prepare(&sql)
             .and_then(|mut query| {
                 query
-                    .query_row(values, |row| attempt(row, &row.get::<_, String>(15)?))
+                    .query_row(values, |row| attempt(row, &row.get::<_, String>(16)?))
                     .optional()
             })
             .map_err(db)
@@ -562,7 +624,10 @@ impl Tx for SqliteTx<'_> {
                 "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional, p.state,
                         a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms
                  FROM edge e JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
-                 LEFT JOIN acceptance a ON (a.run, a.task) = (e.run, e.predecessor)
+                 LEFT JOIN binding b ON (b.run, b.task) = (e.run, e.predecessor)
+                 LEFT JOIN acceptance a ON a.commit_id = coalesce(b.commit_id,
+                     (SELECT own.commit_id FROM acceptance own
+                      WHERE (own.run, own.task) = (e.run, e.predecessor)))
                  WHERE (e.run, e.task) = (?1, ?2) ORDER BY e.predecessor",
             )
             .and_then(|mut query| {
@@ -617,6 +682,8 @@ impl Tx for SqliteTx<'_> {
             predecessors,
             invocation: candidate,
             scopes: ScopeContext::default(),
+            inputs: InputContext::default(),
+            placement: PlacementContext::default(),
         }))
     }
 
@@ -921,8 +988,8 @@ impl Tx for SqliteTx<'_> {
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
         self.tx
             .prepare(
-                "SELECT commit_id, slot, codec_contract, bytes, size, digest FROM output
-                 WHERE commit_id = ?1 ORDER BY slot",
+                "SELECT commit_id, slot, codec_contract, representation, store, bytes, size, digest
+                 FROM output WHERE commit_id = ?1 ORDER BY slot",
             )
             .and_then(|mut query| {
                 query
@@ -931,11 +998,79 @@ impl Tx for SqliteTx<'_> {
                             commit: r.get(0)?,
                             slot: r.get(1)?,
                             codec_contract: r.get(2)?,
-                            bytes: r.get(3)?,
-                            size: r.get(4)?,
-                            digest: r.get(5)?,
+                            representation: word(r, 3, Representation::parse)?,
+                            store: r.get(4)?,
+                            bytes: r.get(5)?,
+                            size: r.get(6)?,
+                            digest: r.get(7)?,
                         })
                     })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
+        let mut commits: Vec<&String> = commits.iter().collect();
+        commits.sort();
+        commits.dedup();
+        let mut context = InputContext::default();
+        let mut heads = self
+            .tx
+            .prepare(
+                "SELECT commit_id, slot, codec_contract, representation, store, size, digest
+                 FROM output WHERE commit_id = ?1 ORDER BY slot",
+            )
+            .map_err(db)?;
+        let mut records = self
+            .tx
+            .prepare(&format!(
+                "SELECT {UNAVAILABLE} FROM input_unavailable WHERE commit_id = ?1 ORDER BY slot"
+            ))
+            .map_err(db)?;
+        for commit in commits {
+            let rows = heads
+                .query_map([commit], |r| {
+                    Ok(OutputHead {
+                        commit: r.get(0)?,
+                        slot: r.get(1)?,
+                        codec_contract: r.get(2)?,
+                        representation: word(r, 3, Representation::parse)?,
+                        store: r.get(4)?,
+                        size: r.get(5)?,
+                        digest: r.get(6)?,
+                    })
+                })
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(db)?;
+            context.outputs.extend(rows);
+            let rows = records
+                .query_map([commit], unavailable_row)
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(db)?;
+            context.unavailable.extend(rows);
+        }
+        Ok(context)
+    }
+
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>> {
+        let (commit, slot) = match after {
+            Some((commit, slot)) => (Some(commit), Some(slot)),
+            None => (None, None),
+        };
+        self.tx
+            .prepare(&format!(
+                "SELECT {UNAVAILABLE} FROM input_unavailable
+                 WHERE state IN ('open') AND (?1 IS NULL OR (commit_id, slot) > (?1, ?2))
+                 ORDER BY commit_id, slot LIMIT ?3"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![commit, slot, limit], unavailable_row)
                     .and_then(Iterator::collect)
             })
             .map_err(db)
@@ -1021,6 +1156,111 @@ impl Tx for SqliteTx<'_> {
                     })
                     .and_then(Iterator::collect)
             })
+            .map_err(db)
+    }
+
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
+        self.tx
+            .query_row(
+                "SELECT document FROM capability WHERE revision = ?1",
+                [revision],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>> {
+        let policy = self
+            .tx
+            .query_row(
+                "SELECT generation, revision, document, published_at_ms FROM route_policy
+                 ORDER BY generation DESC LIMIT 1",
+                [],
+                |r| {
+                    Ok(PolicyRow {
+                        generation: r.get(0)?,
+                        revision: r.get(1)?,
+                        document: r.get(2)?,
+                        published_at_ms: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db)?;
+        let Some(policy) = policy else {
+            return Ok(None);
+        };
+        let groups = self
+            .tx
+            .prepare("SELECT policy, name, tasks, children FROM task_group WHERE policy = ?1 ORDER BY name")
+            .and_then(|mut query| {
+                query
+                    .query_map([policy.generation], |r| {
+                        Ok(TaskGroupRow {
+                            policy: r.get(0)?,
+                            name: r.get(1)?,
+                            tasks: r.get(2)?,
+                            children: r.get(3)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        Ok(Some(PolicyHead { policy, groups }))
+    }
+
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>> {
+        self.tx
+            .prepare("SELECT name, generation, owner, changed_at_ms FROM domain ORDER BY name")
+            .and_then(|mut query| {
+                query
+                    .query_map([], |r| {
+                        Ok(DomainRow {
+                            name: r.get(0)?,
+                            generation: r.get(1)?,
+                            owner: r.get(2)?,
+                            changed_at_ms: r.get(3)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
+        self.tx
+            .query_row(
+                "SELECT run, task, source_run, commit_id FROM binding WHERE run = ?1 AND task = ?2",
+                [run, task],
+                |r| {
+                    Ok(BindingRow {
+                        run: r.get(0)?,
+                        task: r.get(1)?,
+                        source_run: r.get(2)?,
+                        commit: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
+        self.tx
+            .query_row(
+                "SELECT run, parent, request, decision FROM run_link WHERE run = ?1",
+                [run],
+                |r| {
+                    Ok(RunLinkRow {
+                        run: r.get(0)?,
+                        parent: r.get(1)?,
+                        request: r.get(2)?,
+                        decision: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
             .map_err(db)
     }
 
@@ -1149,9 +1389,10 @@ impl SqliteTx<'_> {
                 "invocation",
                 "INSERT INTO invocation (run, revision, task, state, epoch, retries_used, not_before_ms,
                     deadline_at_ms, attempt_timeout_ms, definition, inputs, output_contract, output_slots,
-                    loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once)
+                    loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once,
+                    placement)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                    ?20, ?21)",
+                    ?20, ?21, ?22)",
                 params![
                     row.id.run,
                     row.id.revision,
@@ -1173,7 +1414,8 @@ impl SqliteTx<'_> {
                     row.failure,
                     row.cancel_requested,
                     row.writes,
-                    row.once
+                    row.once,
+                    row.placement
                 ],
             ),
             Mutation::InsertEdge(row) => self.one(
@@ -1193,8 +1435,8 @@ impl SqliteTx<'_> {
             Mutation::InsertWorker(row) => self.one(
                 "worker",
                 "INSERT INTO worker (incarnation, deployment_incarnation, logical_id, host,
-                    registered_at_ms, capability_revision, capability, drain_requested_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    registered_at_ms, capability_revision, drain_requested_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     row.incarnation,
                     row.deployment_incarnation,
@@ -1202,9 +1444,74 @@ impl SqliteTx<'_> {
                     row.host,
                     row.registered_at_ms,
                     row.capability_revision,
-                    row.capability,
                     row.drain_requested_at_ms
                 ],
+            ),
+            Mutation::InsertCapability(row) => {
+                let stored: Option<String> = self
+                    .tx
+                    .query_row(
+                        "SELECT document FROM capability WHERE revision = ?1",
+                        [&row.revision],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                match stored {
+                    Some(stored) if stored == row.document => Ok(()),
+                    Some(_) => Err(StoreError::Conflict(
+                        "capability revision holds another document".into(),
+                    )),
+                    None => self.one(
+                        "capability",
+                        "INSERT INTO capability (revision, document) VALUES (?1, ?2)",
+                        params![row.revision, row.document],
+                    ),
+                }
+            }
+            Mutation::SetWorkerCapability {
+                incarnation,
+                expect_revision,
+                revision,
+            } => self.one(
+                "worker capability changed",
+                "UPDATE worker SET capability_revision = ?3
+                 WHERE incarnation = ?1 AND capability_revision = ?2",
+                params![incarnation, expect_revision, revision],
+            ),
+            Mutation::InsertPolicy(row) => self.one(
+                "route policy generation",
+                "INSERT INTO route_policy (generation, revision, document, published_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![row.generation, row.revision, row.document, row.published_at_ms],
+            ),
+            Mutation::InsertTaskGroup(row) => self.one(
+                "task group",
+                "INSERT INTO task_group (policy, name, tasks, children) VALUES (?1, ?2, ?3, ?4)",
+                params![row.policy, row.name, row.tasks, row.children],
+            ),
+            Mutation::PutDomain {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "domain",
+                "INSERT INTO domain (name, generation, owner, changed_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![row.name, row.generation, row.owner, row.changed_at_ms],
+            ),
+            Mutation::PutDomain {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "domain generation changed",
+                "UPDATE domain SET generation = ?3, owner = ?4, changed_at_ms = ?5
+                 WHERE name = ?1 AND generation = ?2",
+                params![row.name, expected, row.generation, row.owner, row.changed_at_ms],
+            ),
+            Mutation::InsertDomainGeneration(row) => self.one(
+                "domain generation",
+                "INSERT INTO domain_generation (name, generation, owner, changed_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![row.name, row.generation, row.owner, row.changed_at_ms],
             ),
             Mutation::DrainWorker { incarnation, at_ms } => self.one(
                 "worker missing or already draining",
@@ -1240,7 +1547,7 @@ impl SqliteTx<'_> {
                 "attempt",
                 &format!(
                     "INSERT INTO attempt ({ATTEMPT})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
                 ),
                 params![
                     row.id,
@@ -1257,7 +1564,8 @@ impl SqliteTx<'_> {
                     row.status.map(outcome_status_str),
                     row.outcome,
                     row.failure_class,
-                    row.report
+                    row.report,
+                    row.placement
                 ],
             ),
             Mutation::UpdateAttempt {
@@ -1299,9 +1607,43 @@ impl SqliteTx<'_> {
             ),
             Mutation::InsertOutput(row) => self.one(
                 "output",
-                "INSERT INTO output (commit_id, slot, codec_contract, bytes, size, digest)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![row.commit, row.slot, row.codec_contract, row.bytes, row.size, row.digest],
+                "INSERT INTO output
+                   (commit_id, slot, codec_contract, representation, store, bytes, size, digest)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    row.commit,
+                    row.slot,
+                    row.codec_contract,
+                    row.representation.as_str(),
+                    row.store,
+                    row.bytes,
+                    row.size,
+                    row.digest
+                ],
+            ),
+            Mutation::PutInputUnavailable(row) => self.one(
+                "unavailability record",
+                "INSERT INTO input_unavailable
+                   (commit_id, slot, state, fault, run, task, epoch, reported_at_ms, reports,
+                    cleared_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (commit_id, slot) DO UPDATE SET
+                   state = excluded.state, fault = excluded.fault, run = excluded.run,
+                   task = excluded.task, epoch = excluded.epoch,
+                   reported_at_ms = excluded.reported_at_ms, reports = excluded.reports,
+                   cleared_at_ms = excluded.cleared_at_ms",
+                params![
+                    row.commit,
+                    row.slot,
+                    row.state.as_str(),
+                    row.fault.as_str(),
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.reported_at_ms,
+                    row.reports,
+                    row.cleared_at_ms
+                ],
             ),
             Mutation::InsertEvent(row) => self.one(
                 "event",
@@ -1417,6 +1759,16 @@ impl SqliteTx<'_> {
                     row.digest,
                     row.at_ms
                 ],
+            ),
+            Mutation::InsertRunLink(row) => self.one(
+                "run_link",
+                "INSERT INTO run_link (run, parent, request, decision) VALUES (?1, ?2, ?3, ?4)",
+                params![row.run, row.parent, row.request, row.decision],
+            ),
+            Mutation::InsertBinding(row) => self.one(
+                "binding",
+                "INSERT INTO binding (run, task, source_run, commit_id) VALUES (?1, ?2, ?3, ?4)",
+                params![row.run, row.task, row.source_run, row.commit],
             ),
         }
     }

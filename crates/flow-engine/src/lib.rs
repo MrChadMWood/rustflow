@@ -9,19 +9,29 @@
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod decide;
+pub mod eligibility;
 pub mod envelope;
+pub mod link;
 pub mod plan;
 pub mod protect;
+mod restore;
 pub mod retry;
 pub mod trigger;
+mod workers;
 
-pub use decide::{Admission, Input, Refusal, Settlement, Verdict, Wait};
-pub use envelope::{BodyStarted, Envelope, Output, Status};
+pub use decide::{
+    Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
+    Settlement, Verdict, Wait, reachable_stores,
+};
+pub use envelope::{BodyStarted, Envelope, Output, Status, Value};
+pub use link::{Rerun, RerunDecision};
 pub use plan::{
     Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
 };
 pub use protect::{REPEAT_RISK, Resolve, ResolveRequest, Resolved};
+pub use restore::RestoreReport;
 pub use retry::{Backoff, RetryOn, RetryPolicy};
+pub use workers::{Published, TaskExplanation, TaskView, WorkerInspection, WorkerVerdict};
 
 use decide::{ClaimDecision, CompleteDecision};
 use flow_model::native_task::{
@@ -40,6 +50,9 @@ pub enum Error {
     /// The commit's fate is unknown. Resolve by identity (`lookup` for a
     /// completion, a repeated idempotent call otherwise); never assume rollback.
     CommitUnknown,
+    /// A targeted claim that guard 5 or 6 refuses for this worker. Nothing
+    /// was written; the task stays `ready` for an eligible worker.
+    Refused(Refusal),
     Store(StoreError),
 }
 
@@ -54,6 +67,7 @@ impl fmt::Display for Error {
                     .try_for_each(|d| write!(f, " [{}] {}", d.code, d.message))
             }
             Self::CommitUnknown => f.write_str("commit outcome unknown; resolve by lookup"),
+            Self::Refused(refusal) => write!(f, "claim refused for this worker: {refusal:?}"),
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -91,6 +105,14 @@ fn require(ok: bool) -> Result<()> {
     } else {
         Err(Rejection::Invalid.into())
     }
+}
+
+fn unknown_parent(rerun: &Rerun) -> Error {
+    Error::Invalid(vec![Diagnostic {
+        code: "RERUN_UNKNOWN_PARENT",
+        task: None,
+        message: format!("parent run {} is not in this deployment", rerun.parent),
+    }])
 }
 
 fn committed<T: Tx>(tx: T) -> Result<()> {
@@ -161,6 +183,30 @@ pub struct Engine<S> {
     store: S,
     deployment: Deployment,
     limits: Limits,
+    artifacts: Option<ArtifactCheck>,
+}
+
+/// Verifies an external value where it lives: `true` only when the store
+/// named by the reference holds bytes of exactly that size and digest. The
+/// engine has no artifact store of its own; `flow_artifacts::Stores::check`
+/// is the implementation.
+pub type ArtifactCheck = std::sync::Arc<dyn Fn(&ArtifactRef) -> bool + Send + Sync>;
+
+/// Whether a stored output still has the bytes its row records. An inline
+/// value is checked against the row itself; an external one only through
+/// `check`, and is not intact when there is none to ask.
+pub(crate) fn output_intact(output: &OutputRow, check: Option<&ArtifactCheck>) -> bool {
+    match output.representation {
+        Representation::Inline => {
+            output.store.is_none()
+                && output.size == output.bytes.len() as i64
+                && output.digest == flow_model::identity::blob_digest(&output.bytes)
+        }
+        Representation::External => match (output.artifact(), check) {
+            (Some(artifact), Some(check)) => output.bytes.is_empty() && check(&artifact),
+            _ => false,
+        },
+    }
 }
 
 impl<S: Store> Engine<S> {
@@ -181,7 +227,15 @@ impl<S: Store> Engine<S> {
                 incarnation: row.incarnation,
             },
             limits,
+            artifacts: None,
         })
+    }
+
+    /// Give the engine the means to verify external values. Linked runs
+    /// bind, and restore accepts, an external output only when this check
+    /// confirms it; without one every external output counts as damaged.
+    pub fn verify_artifacts_with(&mut self, check: ArtifactCheck) {
+        self.artifacts = Some(check);
     }
 
     pub fn deployment(&self) -> &Deployment {
@@ -236,16 +290,22 @@ impl<S: Store> Engine<S> {
         let (row, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &row)?;
         let incarnation = tx.fresh_id()?;
-        tx.apply(vec![Mutation::InsertWorker(WorkerRow {
-            incarnation: incarnation.clone(),
-            deployment_incarnation: row.incarnation,
-            logical_id: logical_id.to_owned(),
-            host: host.to_owned(),
-            registered_at_ms: now_ms,
-            capability_revision: capability_revision(capability),
-            capability: capability.to_owned(),
-            drain_requested_at_ms: None,
-        })])?;
+        let revision = capability_revision(capability);
+        tx.apply(vec![
+            Mutation::InsertCapability(CapabilityRow {
+                revision: revision.clone(),
+                document: capability.to_owned(),
+            }),
+            Mutation::InsertWorker(WorkerRow {
+                incarnation: incarnation.clone(),
+                deployment_incarnation: row.incarnation,
+                logical_id: logical_id.to_owned(),
+                host: host.to_owned(),
+                registered_at_ms: now_ms,
+                capability_revision: revision,
+                drain_requested_at_ms: None,
+            }),
+        ])?;
         committed(tx)?;
         Ok(incarnation)
     }
@@ -292,10 +352,77 @@ impl<S: Store> Engine<S> {
     /// claimable only once its last page has committed, and a repeated call
     /// continues an interrupted submission.
     pub fn submit(&mut self, plan: &PlanSpec, request: &RunRequest) -> Result<Submitted> {
+        self.submit_linked(plan, request, None)
+            .map(|(submitted, _)| submitted)
+    }
+
+    /// Admit a linked run of `plan` that re-executes the selection of
+    /// `rerun` and binds the parent's retained successes for the rest (see
+    /// [`link`]). Idempotent like [`Engine::submit`], by run key, plan and
+    /// the canonical rerun request; the decision taken by the first page is
+    /// stored with the run and every continuation and replay returns it.
+    /// The run key is required. The parent run is never changed.
+    pub fn rerun(
+        &mut self,
+        plan: &PlanSpec,
+        request: &RunRequest,
+        rerun: &Rerun,
+    ) -> Result<(Submitted, RerunDecision)> {
+        require(request.run.as_ref().is_some_and(|run| *run != rerun.parent))?;
+        self.submit_linked(plan, request, Some(rerun))
+            .map(|(submitted, decision)| (submitted, decision.expect("linked runs decide")))
+    }
+
+    /// The decision [`Engine::rerun`] would take now, without writing.
+    pub fn preview_rerun(&mut self, plan: &PlanSpec, rerun: &Rerun) -> Result<RerunDecision> {
+        let request = RunRequest {
+            run: None,
+            parameters: flow_model::identity::blob_digest(b"preview"),
+            deadline_at_ms: None,
+            max_running: None,
+        };
+        let diagnostics = plan::validate(plan, &request, &self.limits);
+        if !diagnostics.is_empty() {
+            return Err(Error::Invalid(diagnostics));
+        }
+        require(valid_key(&rerun.parent))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let parent = link::load(&mut tx, &rerun.parent, self.artifacts.as_ref())?
+            .ok_or_else(|| unknown_parent(rerun))?;
+        link::decide(plan, rerun, &parent).map_err(Error::Invalid)
+    }
+
+    /// The binding of a linked run's invocation to an earlier acceptance,
+    /// if it is bound. Its outputs are read with [`Engine::outputs`].
+    pub fn binding(&mut self, run: &str, task: &str) -> Result<Option<BindingRow>> {
+        require(valid_key(run) && valid_key(task))?;
+        Ok(self.store.begin(Intent::Read)?.load_binding(run, task)?)
+    }
+
+    /// The link of a linked run and its stored decision.
+    pub fn run_link(&mut self, run: &str) -> Result<Option<(RunLinkRow, RerunDecision)>> {
+        require(valid_key(run))?;
+        let Some(row) = self.store.begin(Intent::Read)?.load_run_link(run)? else {
+            return Ok(None);
+        };
+        let decision = RerunDecision::parse(&row.decision)
+            .ok_or_else(|| StoreError::Corrupt(format!("link decision of run {run}")))?;
+        Ok(Some((row, decision)))
+    }
+
+    fn submit_linked(
+        &mut self,
+        plan: &PlanSpec,
+        request: &RunRequest,
+        rerun: Option<&Rerun>,
+    ) -> Result<(Submitted, Option<RerunDecision>)> {
         let diagnostics = plan::validate(plan, request, &self.limits);
         if !diagnostics.is_empty() {
             return Err(Error::Invalid(diagnostics));
         }
+        require(rerun.is_none_or(|rerun| valid_key(&rerun.parent)))?;
+        let link_request = rerun.map(Rerun::request);
+        let mut decision: Option<RerunDecision> = None;
         let revision = plan.revision();
         let mut run = request.run.clone();
         let mut wrote = false;
@@ -319,15 +446,37 @@ impl<S: Store> Engine<S> {
                     {
                         return Err(Rejection::Conflict.into());
                     }
+                    let stored = tx.load_run_link(&name)?;
+                    if stored.as_ref().map(|link| &link.request) != link_request.as_ref() {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    if let Some(stored) = stored {
+                        decision =
+                            Some(RerunDecision::parse(&stored.decision).ok_or_else(|| {
+                                StoreError::Corrupt(format!("link decision of run {name}"))
+                            })?);
+                    }
                     if row.sealed {
-                        return Ok(Submitted {
-                            run: name,
-                            revision,
-                            replayed: !wrote,
-                        });
+                        return Ok((
+                            Submitted {
+                                run: name,
+                                revision,
+                                replayed: !wrote,
+                            },
+                            decision,
+                        ));
                     }
                 }
                 None => {
+                    let linked = match rerun {
+                        Some(rerun) => {
+                            let parent =
+                                link::load(&mut tx, &rerun.parent, self.artifacts.as_ref())?
+                                    .ok_or_else(|| unknown_parent(rerun))?;
+                            Some(link::decide(plan, rerun, &parent).map_err(Error::Invalid)?)
+                        }
+                        None => None,
+                    };
                     mutations.push(Mutation::InsertPlan {
                         revision: revision.clone(),
                         document: plan.document(),
@@ -343,6 +492,15 @@ impl<S: Store> Engine<S> {
                         sealed: false,
                         cancel_requested_at_ms: None,
                     }));
+                    if let (Some(rerun), Some(linked)) = (rerun, &linked) {
+                        mutations.push(Mutation::InsertRunLink(RunLinkRow {
+                            run: name.clone(),
+                            parent: rerun.parent.clone(),
+                            request: rerun.request(),
+                            decision: linked.document(),
+                        }));
+                    }
+                    decision = linked;
                 }
             }
             let start = usize::try_from(ctx.submitted).unwrap_or(usize::MAX);
@@ -369,11 +527,12 @@ impl<S: Store> Engine<S> {
                         task: task.task.clone(),
                     },
                     // Nothing can complete before the run seals, so only a
-                    // task without predecessors starts out ready.
-                    state: if task.after.is_empty() {
-                        InvocationState::Ready
-                    } else {
-                        InvocationState::Waiting
+                    // task without predecessors starts out ready; in a
+                    // linked run, also one whose predecessors are all bound.
+                    state: match &decision {
+                        Some(decision) => link::initial_state(decision, task),
+                        None if task.after.is_empty() => InvocationState::Ready,
+                        None => InvocationState::Waiting,
                     },
                     epoch: 0,
                     retries_used: 0,
@@ -388,10 +547,15 @@ impl<S: Store> Engine<S> {
                     queue: task.queue.clone(),
                     trigger_rule: task.trigger_rule,
                     retry,
-                    failure: None,
+                    failure: decision
+                        .as_ref()
+                        .and_then(|decision| decision.task(&task.task))
+                        .filter(|decided| decided.action == link::Action::Skip)
+                        .map(|_| link::NOT_SELECTED.to_owned()),
                     cancel_requested: false,
                     writes: plan::writes_text(&task.writes),
                     once: task.once,
+                    placement: plan.placement_text(&task.task),
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {
@@ -404,6 +568,18 @@ impl<S: Store> Engine<S> {
                         optional: edge.optional,
                     })
                 }));
+                if let Some(bound) = decision
+                    .as_ref()
+                    .and_then(|decision| decision.task(&task.task))
+                    .filter(|decided| decided.action == link::Action::Bind)
+                {
+                    mutations.push(Mutation::InsertBinding(BindingRow {
+                        run: name.clone(),
+                        task: task.task.clone(),
+                        source_run: bound.source_run.clone().unwrap_or_default(),
+                        commit: bound.commit.clone().unwrap_or_default(),
+                    }));
+                }
             }
             if end == plan.tasks.len() {
                 mutations.push(Mutation::SealRun { run: name.clone() });
@@ -438,15 +614,39 @@ impl<S: Store> Engine<S> {
             after: None,
         };
         let mut wrote = false;
-        for _ in 0..self.limits.claim_scan {
+        let (mut examined, mut skipped) = (0, 0);
+        let mut placement: Option<PlacementContext> = None;
+        while examined < self.limits.claim_scan && skipped <= self.limits.eligibility_scan {
             let Some(mut ctx) = tx.load_claim_context(&selector)? else {
                 break;
             };
             Self::active(&self.deployment, &ctx.deployment)?;
+            Self::load_inputs(&mut tx, &mut ctx)?;
             Self::load_scopes(&mut tx, &mut ctx)?;
+            // The accepted placement rows are read once, under the
+            // deployment lock this transaction holds, so a concurrent policy
+            // publication or capability change is ordered before or after
+            // the whole claim.
+            if placement.is_none() {
+                placement = Some(Self::load_placement(&mut tx, ctx.worker.as_ref())?);
+            }
+            ctx.placement = placement.clone().unwrap_or_default();
             match decide::decide_claim(&ctx, lease_ms)? {
                 // Nothing written: a draining worker simply finds no work.
                 ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
+                // Not for this worker; the task stays ready for an eligible one.
+                ClaimDecision::Refuse(refusal) if refusal.is_per_task() => {
+                    if selector.only.is_some() {
+                        return Err(Error::Refused(refusal));
+                    }
+                    skipped += 1;
+                    selector.after = Some(ClaimCursor {
+                        not_before_ms: ctx.invocation.not_before_ms,
+                        run: ctx.invocation.id.run,
+                        task: ctx.invocation.id.task,
+                    });
+                    continue;
+                }
                 ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
                 ClaimDecision::Admit(admission, mutations) => {
                     tx.apply(mutations)?;
@@ -461,6 +661,7 @@ impl<S: Store> Engine<S> {
                 ClaimDecision::Wait(Wait::NotBefore(_)) => break,
                 ClaimDecision::Wait(_) => {}
             }
+            examined += 1;
             if selector.only.is_some() {
                 break;
             }
@@ -474,6 +675,35 @@ impl<S: Store> Engine<S> {
             committed(tx)?;
         }
         Ok(None)
+    }
+
+    /// Fill what guard 8 reads: the output rows, without values, and the
+    /// unavailability records of every succeeded data predecessor.
+    fn load_inputs(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext) -> Result<()> {
+        let commits: Vec<String> = ctx
+            .predecessors
+            .iter()
+            .filter(|predecessor| predecessor.edge.kind == EdgeKind::Data)
+            .filter_map(|predecessor| predecessor.acceptance.as_ref())
+            .map(|accepted| accepted.commit.clone())
+            .collect();
+        if !commits.is_empty() {
+            ctx.inputs = tx.load_inputs(&commits)?;
+        }
+        Ok(())
+    }
+
+    /// What guards 5 and 6 read: the worker's current capability document,
+    /// the policy head and the owned domains.
+    fn load_placement(tx: &mut S::Tx<'_>, worker: Option<&WorkerRow>) -> Result<PlacementContext> {
+        Ok(PlacementContext {
+            capability: match worker {
+                Some(worker) => tx.load_capability(&worker.capability_revision)?,
+                None => None,
+            },
+            policy: tx.load_policy()?,
+            domains: tx.load_domains()?,
+        })
     }
 
     /// Fill what guards 10 and 12 read. Never waits for another
@@ -531,7 +761,91 @@ impl<S: Store> Engine<S> {
             .transpose()?)
     }
 
-    /// Inline output values of an accepted success, ordered by slot.
+    /// Hand back an admitted attempt whose body did not start because the
+    /// bytes of committed inputs were missing or corrupt in their artifact
+    /// store. Each named input gets an open unavailability record, the
+    /// attempt ends without an outcome, and the invocation is `ready` again
+    /// but is not dispatched to any worker until [`Engine::restore_input`]
+    /// clears the record. No retry budget is used. Repeating the call with
+    /// the same fence is a no-op, so an unknown commit is resolved by
+    /// calling it again.
+    pub fn return_unavailable(&mut self, fence: &Fence, reports: &[InputReport]) -> Result<()> {
+        require(
+            envelope::valid_fence(fence)
+                && reports.iter().all(|report| valid_key(&report.predecessor)),
+        )?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let claim = tx.load_claim_context(&ClaimSelector {
+            worker_incarnation: fence.worker_incarnation.clone(),
+            queues: Vec::new(),
+            only: Some(fence.invocation.clone()),
+            after: None,
+        })?;
+        let Some(mut claim) = claim else {
+            return Err(Rejection::Stale.into());
+        };
+        Self::active(&self.deployment, &claim.deployment)?;
+        Self::load_inputs(&mut tx, &mut claim)?;
+        let ctx = tx.load_completion_context(fence, None, 0)?;
+        match decide::decide_return(&claim, &ctx, &self.deployment, fence, reports)? {
+            decide::ReturnDecision::Replay => Ok(()),
+            decide::ReturnDecision::Record(mutations) => {
+                tx.apply(mutations)?;
+                committed(tx)
+            }
+        }
+    }
+
+    /// Record that the bytes of an output were verified present again, so
+    /// its consumers may be dispatched. The caller verifies first (read the
+    /// bytes back from the artifact store against the row's size and
+    /// digest); this command only records it. Returns whether an open
+    /// record was cleared.
+    pub fn restore_input(&mut self, commit: &str, slot: &str) -> Result<bool> {
+        require(valid_key(commit) && valid_key(slot))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let inputs = tx.load_inputs(&[commit.to_owned()])?;
+        let Some(open) = inputs.open(commit, slot) else {
+            return Ok(false);
+        };
+        tx.apply(vec![Mutation::PutInputUnavailable(InputUnavailableRow {
+            state: InputFaultState::Cleared,
+            cleared_at_ms: Some(now_ms),
+            ..open.clone()
+        })])?;
+        committed(tx)?;
+        Ok(true)
+    }
+
+    /// Up to `limit` open unavailability records after `after`, in
+    /// `(commit, slot)` order.
+    pub fn unavailable_inputs(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> Result<Vec<InputUnavailableRow>> {
+        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_unavailable(after, limit)?)
+    }
+
+    /// The output rows of a commit without their values: what a passive
+    /// command reads. Never touches an artifact store.
+    pub fn output_heads(&mut self, commit: &str) -> Result<Vec<OutputHead>> {
+        require(valid_key(commit))?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_inputs(&[commit.to_owned()])?
+            .outputs)
+    }
+
+    /// Output rows of an accepted success, ordered by slot. An inline row
+    /// carries its value; an external row carries its artifact reference.
     pub fn outputs(&mut self, commit: &str) -> Result<Vec<OutputRow>> {
         require(valid_key(commit))?;
         Ok(self.store.begin(Intent::Read)?.load_outputs(commit)?)
@@ -781,7 +1095,9 @@ impl<S: Store> Engine<S> {
             after: None,
         })?;
         if let Some(ctx) = &mut ctx {
+            Self::load_inputs(&mut tx, ctx)?;
             Self::load_scopes(&mut tx, ctx)?;
+            ctx.placement = Self::load_placement(&mut tx, ctx.worker.as_ref())?;
         }
         Ok(ctx.map(|ctx| Explanation {
             guards: decide::verdicts(&ctx),

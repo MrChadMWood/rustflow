@@ -941,11 +941,11 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         fence: root.fence.clone(),
         commit: format!("c-{}", root.fence.attempt),
         status: Status::Succeeded,
-        outputs: vec![Output {
-            slot: "return".into(),
-            codec_contract: blob_digest(b"rustflow/codec/inline-scalar-json/v1"),
-            bytes: b"false".to_vec(),
-        }],
+        outputs: vec![Output::inline(
+            "return",
+            &blob_digest(b"rustflow/codec/inline-scalar-json/v1"),
+            b"false".to_vec(),
+        )],
         report: Vec::new(),
     };
     let accepted = engine.complete(&success).unwrap();

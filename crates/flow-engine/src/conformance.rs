@@ -11,7 +11,10 @@
 //! (`flow-store/src/native_task/tests*`, `preview_retry/tests.rs`). Real
 //! races between connections are backend-specific and live with each backend.
 
+mod artifacts;
+mod eligibility;
 pub mod faults;
+mod linked;
 mod protected;
 
 use crate::*;
@@ -30,6 +33,24 @@ pub trait Backend {
     /// Another handle on this case's deployment, like a new connection or a
     /// restarted process. The deployment's namespace is `"deployment"`.
     fn connect(&mut self) -> Self::Store;
+
+    /// A physical copy of this case's deployment, which the case has
+    /// deactivated, as another backend: the restore of a backup. The copy
+    /// shares nothing with the source afterwards.
+    /// Required by the linked-run and restore cases.
+    fn restore_copy(&mut self) -> Self
+    where
+        Self: Sized,
+    {
+        unimplemented!("this backend does not run the restore cases")
+    }
+
+    /// Fault injection: lose the stored outputs of `commit` (a damaged or
+    /// incomplete store), bypassing every guard of the schema.
+    fn lose_outputs(&mut self, commit: &str) {
+        let _ = commit;
+        unimplemented!("this backend does not run the restore cases")
+    }
 }
 
 pub struct Harness<B: Backend> {
@@ -45,6 +66,15 @@ impl<B: Backend> Harness<B> {
             backend,
             controls: Controls::default(),
         }
+    }
+
+    /// A harness on a restored copy of this (deactivated) deployment.
+    pub fn restore_copy(&mut self) -> Self {
+        Self::new(self.backend.restore_copy())
+    }
+
+    pub fn lose_outputs(&mut self, commit: &str) {
+        self.backend.lose_outputs(commit);
     }
 
     /// Another plain handle on this case's deployment.
@@ -70,6 +100,9 @@ pub type Case<B> = (&'static str, fn(&mut Harness<B>));
 pub fn cases<B: Backend>() -> Vec<Case<B>> {
     let mut cases = core_cases::<B>();
     cases.extend(protected::cases::<B>());
+    cases.extend(artifacts::cases::<B>());
+    cases.extend(eligibility::cases::<B>());
+    cases.extend(linked::cases::<B>());
     cases
 }
 
@@ -214,11 +247,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         fence: admission.fence.clone(),
         commit: commit.into(),
         status: Status::Succeeded,
-        outputs: vec![Output {
-            slot: "return".into(),
-            codec_contract: codec(),
-            bytes: b"null".to_vec(),
-        }],
+        outputs: vec![Output::inline("return", &codec(), *b"null")],
         report: Vec::new(),
     }
 }
@@ -504,7 +533,7 @@ fn atomic_replay<B: Backend>(h: &mut Harness<B>) {
     );
     // Same commit id, different content: a conflict, never a second outcome.
     let mut changed = envelope.clone();
-    changed.outputs[0].bytes = b"false".to_vec();
+    changed.outputs[0].value = Value::Inline(b"false".to_vec());
     rejected(reader.complete(&changed), Rejection::Conflict);
     let mut failed = fail(&admitted, "commit-a", "error");
     rejected(reader.complete(&failed), Rejection::Conflict);
@@ -1593,11 +1622,7 @@ fn output_contract<B: Backend>(h: &mut Harness<B>) {
     let worker = e.register_worker("worker", "host").unwrap();
     let admitted = admit(&mut e, &worker, &id(&run, "a"));
     let good = succeed(&admitted, "a");
-    let output = |slot: &str, bytes: &[u8]| Output {
-        slot: slot.into(),
-        codec_contract: codec(),
-        bytes: bytes.to_vec(),
-    };
+    let output = |slot: &str, bytes: &[u8]| Output::inline(slot, &codec(), bytes);
 
     let mut missing = good.clone();
     missing.outputs = vec![output("extra", b"1")];
@@ -1612,7 +1637,7 @@ fn output_contract<B: Backend>(h: &mut Harness<B>) {
         rejected(e.complete(refused), Rejection::Conflict);
     }
     let mut oversize = good.clone();
-    oversize.outputs[0].bytes = vec![0; e.limits().inline_bytes + 1];
+    oversize.outputs[0].value = Value::Inline(vec![0; e.limits().inline_bytes + 1]);
     let mut duplicate = good.clone();
     duplicate.outputs.push(output("return", b"null"));
     let mut long_report = good.clone();
@@ -1788,13 +1813,19 @@ fn drained_worker<B: Backend>(h: &mut Harness<B>) {
         .register_worker_with("node", "host-a", capability)
         .unwrap();
     let stored = e.worker(&old).unwrap().expect("registered");
-    assert_eq!(stored.capability, capability);
     assert_eq!(stored.capability_revision, capability_revision(capability));
+    assert_eq!(
+        e.capability(&stored.capability_revision)
+            .unwrap()
+            .as_deref(),
+        Some(capability)
+    );
     assert_eq!(stored.drain_requested_at_ms, None);
     let plain = e.register_worker("node", "host-b").unwrap();
+    let plain_revision = e.worker(&plain).unwrap().unwrap().capability_revision;
     assert_eq!(
-        e.worker(&plain).unwrap().unwrap().capability,
-        EMPTY_CAPABILITY
+        e.capability(&plain_revision).unwrap().as_deref(),
+        Some(EMPTY_CAPABILITY)
     );
     assert_eq!(e.worker("unknown").unwrap(), None);
     let mut listed: Vec<String> = e

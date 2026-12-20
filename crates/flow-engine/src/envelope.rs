@@ -7,6 +7,7 @@
 use crate::plan::{Limits, SlotContract};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Completion, Fence, OutcomeStatus, valid_digest, valid_key};
+use flow_store_api::{ArtifactRef, OutputRow, Representation};
 
 /// Whether the task body may have run. Recorded with the outcome; protected
 /// work decides on it once that facet exists.
@@ -27,17 +28,93 @@ pub enum Status {
     },
 }
 
-/// An inline output value.
+/// The encoded bytes of one output value, or where they durably are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    /// Carried in the envelope and stored in the `output` row.
+    Inline(Vec<u8>),
+    /// Already durable in an artifact store. The worker writes and verifies
+    /// the bytes before it builds the envelope; the engine never sees them.
+    External(ArtifactRef),
+}
+
+/// One output value: encoded once, then placed inline or external.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     pub slot: String,
     pub codec_contract: String,
-    pub bytes: Vec<u8>,
+    pub value: Value,
 }
 
 impl Output {
+    pub fn inline(slot: &str, codec_contract: &str, bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            slot: slot.to_owned(),
+            codec_contract: codec_contract.to_owned(),
+            value: Value::Inline(bytes.into()),
+        }
+    }
+
+    pub fn external(slot: &str, codec_contract: &str, artifact: ArtifactRef) -> Self {
+        Self {
+            slot: slot.to_owned(),
+            codec_contract: codec_contract.to_owned(),
+            value: Value::External(artifact),
+        }
+    }
+
+    /// Content digest of the encoded value, whatever its representation.
     pub fn digest(&self) -> String {
-        blob_digest(&self.bytes)
+        match &self.value {
+            Value::Inline(bytes) => blob_digest(bytes),
+            Value::External(artifact) => artifact.digest.clone(),
+        }
+    }
+
+    pub fn size(&self) -> i64 {
+        match &self.value {
+            Value::Inline(bytes) => bytes.len() as i64,
+            Value::External(artifact) => artifact.size,
+        }
+    }
+
+    pub fn representation(&self) -> Representation {
+        match self.value {
+            Value::Inline(_) => Representation::Inline,
+            Value::External(_) => Representation::External,
+        }
+    }
+
+    /// The row an accepted success stores for this value.
+    pub fn row(&self, commit: &str) -> OutputRow {
+        let (store, bytes) = match &self.value {
+            Value::Inline(bytes) => (None, bytes.clone()),
+            Value::External(artifact) => (Some(artifact.store.clone()), Vec::new()),
+        };
+        OutputRow {
+            commit: commit.to_owned(),
+            slot: self.slot.clone(),
+            codec_contract: self.codec_contract.clone(),
+            representation: self.representation(),
+            store,
+            bytes,
+            size: self.size(),
+            digest: self.digest(),
+        }
+    }
+
+    fn is_well_formed(&self, limits: &Limits) -> bool {
+        valid_key(&self.slot)
+            && valid_digest(&self.codec_contract)
+            && match &self.value {
+                Value::Inline(bytes) => bytes.len() <= limits.inline_bytes,
+                Value::External(artifact) => {
+                    valid_key(&artifact.store)
+                        && valid_digest(&artifact.digest)
+                        && usize::try_from(artifact.size)
+                            .is_ok_and(|size| size <= limits.object_bytes)
+                }
+            }
     }
 }
 
@@ -68,7 +145,9 @@ impl Envelope {
     }
 
     /// Digest of the exact prepared outcome: status, class, every output's
-    /// slot, contract, size and content digest, and the report.
+    /// slot, contract, size, content digest and placement, and the report.
+    /// It is computed from retained metadata alone: a replay never reads,
+    /// encodes or writes a value again.
     pub fn outcome_digest(&self) -> String {
         let mut text = String::from("rustflow/outcome-envelope/v2\0");
         match &self.status {
@@ -84,11 +163,16 @@ impl Envelope {
         outputs.sort_by(|a, b| a.slot.cmp(&b.slot));
         for output in outputs {
             text.push_str(&format!(
-                "{}\0{}\0{}\0{}\0",
+                "{}\0{}\0{}\0{}\0{}\0{}\0",
                 output.slot,
                 output.codec_contract,
-                output.bytes.len(),
-                output.digest()
+                output.size(),
+                output.digest(),
+                output.representation().as_str(),
+                match &output.value {
+                    Value::Inline(_) => "",
+                    Value::External(artifact) => &artifact.store,
+                }
             ));
         }
         text.push_str(&blob_digest(&self.report));
@@ -118,11 +202,10 @@ impl Envelope {
             && self.failure_class().is_none_or(valid_key)
             && self.report.len() <= limits.report_bytes
             && slots.windows(2).all(|pair| pair[0] != pair[1])
-            && self.outputs.iter().all(|output| {
-                valid_key(&output.slot)
-                    && valid_digest(&output.codec_contract)
-                    && output.bytes.len() <= limits.inline_bytes
-            })
+            && self
+                .outputs
+                .iter()
+                .all(|output| output.is_well_formed(limits))
     }
 
     /// The contract check of the completion transaction: a failure publishes

@@ -29,6 +29,7 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
         [
             "flow_sdk/__init__.py",
             "flow_sdk/_bundle.py",
+            "flow_sdk/_dependency.py",
             "flow_sdk/_inbox_resolution.py",
             "flow_sdk/_locations.py",
             "flow_sdk/_manifest.py",

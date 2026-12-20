@@ -678,7 +678,7 @@ fn reconcile_completion<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(recorded.record.commit.as_deref(), Some("export-1"));
     assert!(e.resolve(&reconcile(&retained)).unwrap().replayed);
     let mut different = retained.clone();
-    different.outputs[0].bytes = b"1".to_vec();
+    different.outputs[0].value = Value::Inline(b"1".to_vec());
     rejected(e.resolve(&reconcile(&different)), Rejection::Conflict);
     // Accepted exactly as a live completion would have been, without a
     // second dispatch.

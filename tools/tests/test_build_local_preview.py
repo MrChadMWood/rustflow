@@ -244,11 +244,14 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "python/flow_sdk/_local_object.py": "fixture = 'object'\n",
             "python/flow_sdk/_local_keyed.py": "fixture = 'keyed leaf'\n",
             "python/flow_sdk/_local_deployment.py": "fixture = 'shared deployments'\n",
+            "python/flow_sdk/_local_engine_rerun.py": "fixture = 'linked engine runs'\n",
             "python/flow_sdk/observations.py": "fixture = 'observations'\n",
             "python/flow_sdk/schedule_timer.py": "fixture = 'schedule timer'\n",
             "python/flow_sdk/capture.py": "fixture = 'ordinary capture declaration'\n",
             "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
             "python/flow_sdk/_inbox_resolution.py": INBOX_CLIENT.read_text(),
+            "python/flow_sdk/_dependency.py": "fixture = 'dependency markers'\n",
+            "python/flow_sdk/py.typed": "",
             "python/flow_sdk/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
@@ -372,9 +375,10 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         normal = (
             "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
             "_local_repair.py", "_local_object.py", "_local_keyed.py", "_local_deferral_worker.py",
-            "_local_deployment.py",
+            "_local_deployment.py", "_local_engine_rerun.py",
             "observations.py",
             "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
+            "_dependency.py", "py.typed",
         )
         native = "flow_sdk/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'

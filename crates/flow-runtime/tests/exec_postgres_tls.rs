@@ -128,11 +128,7 @@ fn a_recovered_worker_is_fenced_over_tls_and_the_run_completes_on_another() {
         fence: held.fence.clone(),
         commit: "late-a".into(),
         status: Status::Succeeded,
-        outputs: vec![Output {
-            slot: RETURN_SLOT.into(),
-            codec_contract: blob_digest(b"codec"),
-            bytes: b"2".to_vec(),
-        }],
+        outputs: vec![Output::inline(RETURN_SLOT, &blob_digest(b"codec"), *b"2")],
         report: Vec::new(),
     };
     assert!(matches!(
@@ -151,11 +147,17 @@ fn a_recovered_worker_is_fenced_over_tls_and_the_run_completes_on_another() {
     let workers = operator.workers(None, 10).unwrap();
     let mut hosts: Vec<_> = workers
         .iter()
-        .map(|w| (w.host.as_str(), w.capability.as_str()))
+        .map(|w| {
+            let document = operator.capability(&w.capability_revision).unwrap();
+            (w.host.clone(), document.expect("stored capability"))
+        })
         .collect();
     hosts.sort_unstable();
     assert_eq!(
         hosts,
-        [("host-a", r#"{"cpus":1}"#), ("host-b", r#"{"cpus":2}"#)]
+        [
+            ("host-a".to_owned(), r#"{"cpus":1}"#.to_owned()),
+            ("host-b".to_owned(), r#"{"cpus":2}"#.to_owned())
+        ]
     );
 }

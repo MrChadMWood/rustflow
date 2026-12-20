@@ -7,9 +7,9 @@ that should execute tasks. Workers register with what they measured about
 themselves, take ready tasks under leases measured on the database's clock, and
 can be drained and replaced while runs continue.
 
-This is migration stage 4 (part a) of the execution design. Eligibility,
-worker groups and owned domains (stage 4b) are not here yet: every worker of a
-deployment may run every task of the queues it serves. The older placement
+This is migration stage 4 of the execution design: profiles, workers, drain
+and replacement (part a), and worker eligibility, task groups and owned
+domains (part b, [below](#which-worker-runs-which-task)). The older placement
 routes (`--placement`, configured workers) are unchanged and separate.
 
 ## Backend profiles
@@ -122,6 +122,10 @@ one `exited` event with its counts (`claimed`, `succeeded`, `failed`, `lost`,
 | `--lease-ms MS` | attempt lease (1 000–600 000 ms) |
 | `--idle-exit SECONDS` | exit after this long with nothing to do |
 | `--replace INCARNATION` | register, then drain the named incarnation |
+| `--capability FACT` | declare a capability fact, such as `gpu` (repeatable) |
+| `--pool P` | join a worker pool that policy routes name (repeatable) |
+| `--allow-task T`, `--allow-group G` | run only these tasks and groups (repeatable; default: every task) |
+| `--exclude-task T`, `--exclude-group G` | never run these tasks or groups (repeatable) |
 
 Each process registers a fresh incarnation; a restarted logical worker is a
 new incarnation with the same `--logical-id`. Task bodies run in the worker's
@@ -157,6 +161,108 @@ retries with backoff and publishes nothing. A completion whose commit reply was
 lost is decided by looking up its commit identity on a new session, never by
 guessing. If the outage outlasts the lease, the attempt is fenced as above.
 
+## Which worker runs which task
+
+A worker claims a task only if it is **eligible** for it (claim guard 5) and,
+for a task of an owned domain, it is the domain's **current owner** (guard 6).
+A refusal writes nothing: the task stays `ready` for an eligible worker, and
+no attempt, epoch or once admission is consumed. There is no worker-to-asset
+ownership: eligibility and groups govern tasks.
+
+A worker is eligible for a task when all of these hold:
+
+- it has every **required capability**: the task's
+  `@task(requires=["gpu"])` plus the policy's `requires` for the task. A
+  worker's facts are its `--capability` values and the measured `os:linux`,
+  `arch:x86_64` and `python:3.14`;
+- its **allow** list (if any) selects the task and its **exclude** list does
+  not. Lists name tasks and **task groups**; a group selects its own tasks
+  and, recursively, its child groups' tasks;
+- the policy's **route** for the task (its own, else one inherited from a
+  group) names the worker's `--logical-id` or one of its `--pool`s;
+- it serves the task's queue.
+
+Tasks join groups in the plan (`@task(groups=["etl"])`) or in the policy.
+Declarations go with `flow deploy submit` (not with `--yaml`); other routes
+refuse `requires` and `groups` rather than ignore them.
+
+### The deployment policy
+
+```json
+{
+  "version": 1,
+  "groups": {"etl": {"tasks": ["extract", "load"], "children": ["reports"]},
+             "reports": {"tasks": ["report"]}},
+  "group_routes": {"reports": {"pools": ["reporting"]}},
+  "task_routes": {"train": {"workers": ["gpu-1", "gpu-2"]}},
+  "strict_routes": false,
+  "requires": {"train": ["gpu"]},
+  "domains": {"ledger": {"members": {"tasks": ["post", "close"], "groups": []}}}
+}
+```
+
+```console
+$ flow policy publish policy.json --backend team --expect-generation 0
+{"generation":1,"revision":"sha256:…","replayed":false,"undefined_groups":[],…}
+$ flow policy show --backend team
+```
+
+Each publication is a new **generation**; publishing the same document again
+replays. `--expect-generation N` refuses the publication if another one came
+first. A route lists `pools` and/or `workers`; with `strict_routes` a task
+without any route is refused for every worker. Publication is refused, with
+nothing written, for `AMBIGUOUS_HARD_ROUTE` (a group cycle, or a task
+inheriting two different routes without its own), `DOMAIN_OVERLAP` (a task in
+two domains), `INVALID_POLICY` and `LIMIT_EXCEEDED`. Groups the policy names
+but does not define may be filled by plans.
+
+Policy publication and domain assignment lock the deployment exclusively; a
+claim holds it shared while it reads the policy, the domains and the worker's
+capability. Every claim therefore sees one policy generation and one domain
+generation, wholly before or after each change. Each attempt records what
+admitted it (`capability` revision, `policy` generation and revision,
+`domain` name and generation).
+
+### Owned domains
+
+A domain's tasks are admitted only by its owner incarnation:
+
+```console
+$ flow domains assign ledger --owner INCARNATION --backend team
+{"name":"ledger","generation":1,"owner":"…",…}
+$ flow domains release ledger --backend team
+$ flow domains list --backend team
+```
+
+Until a domain is assigned its tasks wait. Each assignment is a new
+generation: from its commit the previous owner admits none of the domain's
+tasks; attempts it already holds keep their fences and complete or expire as
+usual. The owner must be a registered, non-draining worker that is eligible
+for every task the policy places in the domain (`DOMAIN_WITHOUT_COMMON_PROFILE`
+otherwise). When you replace an owner, assign the domain to the replacement.
+
+### Explain and inspect
+
+```console
+$ flow tasks explain --run-id nightly --task train --backend team
+$ flow workers inspect INCARNATION --run-id nightly --backend team
+```
+
+`tasks explain` lists every worker of the deployment with `eligible`,
+`admitting` (not draining), the stable reason codes that exclude it
+(`missing_capability`, `outside_allow_list`, `explicitly_excluded`,
+`worker_not_routed`, `pool_not_routed`, `queue_not_served`,
+`unsupported_definition`, `policy`, `capability`) and every claim guard's
+verdict; `admitting_workers: 0` explains a task that waits, for example when
+its only eligible worker is draining. `workers inspect` shows the worker's
+accepted capability, the policy generation it is judged by, the domains it
+owns and, with `--run-id`, which of the run's tasks it can claim. Both are
+computed by the same guard functions as the claim.
+
+A capability is stored by revision; a worker that declares something else is
+a new incarnation with a new revision, and attempts keep the revision that
+admitted them.
+
 ## Roles and permissions for a network-reachable control database
 
 The control database decides who runs what. Treat its credentials as
@@ -165,7 +271,9 @@ authority over the whole deployment.
 - **Placement is not isolation.** Any process that holds a deployment's
   credentials can register as a worker, claim any task of the deployment, read
   its plans (which include task source) and inputs, and request drains. Queues
-  and (later) eligibility route work; they do not confine a compromised node.
+  and eligibility route work; they do not confine a compromised node: a
+  process with the credentials can register with any capability, publish a
+  policy or assign a domain.
   Put workloads that must not see each other in separate deployments with
   separate roles, or separate databases.
 - **One login role per deployment** (for example `rf_team`). It owns its
@@ -197,8 +305,11 @@ authority over the whole deployment.
 
 ## What is not here yet
 
-- Eligibility, worker groups and owned object domains (stage 4b): every
-  worker may run every task of the queues it serves.
+- Worker liveness: a worker that disappears without draining stays listed
+  (and eligible in `tasks explain`) until it is drained; its attempts are
+  recovered when their leases end.
+- `requires` and `groups` with `--yaml` plans, and an operator command to
+  change a running worker's capability (restart it with new flags instead).
 - `flow run` on a profile: submit with `flow deploy submit` and execute with
   workers.
 - Older v2 deployments created before worker capabilities were recorded are

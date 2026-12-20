@@ -60,6 +60,11 @@ pub struct ExecOptions {
     /// runs and returns [`Exit::Drained`]. A drain requested in the
     /// deployment (`Engine::drain_worker`) has the same effect.
     pub drain: Option<Arc<AtomicBool>>,
+    /// The artifact stores this worker can read; it publishes to the first.
+    /// Their identities are registered with the capability document. Empty
+    /// means every value must fit inline and no external input is dispatched
+    /// to this worker.
+    pub artifacts: flow_artifacts::Stores,
 }
 
 impl Default for ExecOptions {
@@ -78,6 +83,7 @@ impl Default for ExecOptions {
             capability: None,
             incarnation: None,
             drain: None,
+            artifacts: flow_artifacts::Stores::default(),
         }
     }
 }
@@ -246,6 +252,9 @@ pub struct WorkerReport {
     /// Claims whose commit was unknown. A claim that did take effect runs out
     /// its lease and follows the loss policy.
     pub unknown_claims: u64,
+    /// Attempts returned before their body started because committed input
+    /// bytes were missing or corrupt in their artifact store.
+    pub inputs_unavailable: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

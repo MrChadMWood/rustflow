@@ -104,6 +104,8 @@ pub struct ClaimSelector {
 pub struct Predecessor {
     pub edge: EdgeRow,
     pub state: InvocationState,
+    /// The predecessor's accepted outcome: its own, or, for an invocation
+    /// of a linked run bound by a `binding` row, the bound one.
     pub acceptance: Option<AcceptanceRow>,
 }
 
@@ -122,6 +124,59 @@ pub struct ClaimContext {
     /// What guards 10 and 12 read. A backend returns it empty; the engine
     /// fills it from [`Tx::load_scopes`] for an invocation that declares scopes.
     pub scopes: ScopeContext,
+    /// What guard 8 reads. A backend returns it empty; the engine fills it
+    /// from [`Tx::load_inputs`] for an invocation with data edges.
+    pub inputs: InputContext,
+    /// What guards 5 and 6 read. A backend returns it empty; the engine fills
+    /// it from [`Tx::load_capability`], [`Tx::load_policy`] and
+    /// [`Tx::load_domains`] once per claim transaction.
+    pub placement: PlacementContext,
+}
+
+/// The output rows, without their values, and the unavailability records of
+/// a set of accepted commits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputContext {
+    /// Every output of the commits, ordered by `(commit, slot)`.
+    pub outputs: Vec<OutputHead>,
+    /// Every unavailability record of those outputs, in any state, ordered
+    /// by `(commit, slot)`.
+    pub unavailable: Vec<InputUnavailableRow>,
+}
+
+impl InputContext {
+    pub fn output(&self, commit: &str, slot: &str) -> Option<&OutputHead> {
+        self.outputs
+            .iter()
+            .find(|head| head.commit == commit && head.slot == slot)
+    }
+
+    /// The open unavailability record of an output.
+    pub fn open(&self, commit: &str, slot: &str) -> Option<&InputUnavailableRow> {
+        self.unavailable.iter().find(|row| {
+            row.commit == commit && row.slot == slot && row.state == InputFaultState::Open
+        })
+    }
+}
+
+/// The current policy head with its task groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyHead {
+    pub policy: PolicyRow,
+    /// Ordered by name.
+    pub groups: Vec<TaskGroupRow>,
+}
+
+/// The accepted placement rows a claim decides eligibility and ownership with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlacementContext {
+    /// The document of the worker's current capability revision.
+    pub capability: Option<String>,
+    /// `None` when no policy was ever published: the implicit policy that
+    /// covers everything (shared mode).
+    pub policy: Option<PolicyHead>,
+    /// Every owned domain row, ordered by name.
+    pub domains: Vec<DomainRow>,
 }
 
 /// Most once admissions a backend returns for one scope key, ascending by
@@ -318,6 +373,24 @@ pub enum Mutation {
     InsertInvocation(InvocationRow),
     InsertEdge(EdgeRow),
     InsertWorker(WorkerRow),
+    /// No effect when the revision already holds the identical document.
+    InsertCapability(CapabilityRow),
+    /// Expects the worker's stored capability revision.
+    SetWorkerCapability {
+        incarnation: String,
+        expect_revision: String,
+        revision: String,
+    },
+    InsertPolicy(PolicyRow),
+    InsertTaskGroup(TaskGroupRow),
+    /// With `expect_generation` `None` inserts the domain row; otherwise
+    /// replaces it, expecting the stored generation.
+    PutDomain {
+        expect_generation: Option<i64>,
+        row: DomainRow,
+    },
+    /// Appends to the domain's generation history.
+    InsertDomainGeneration(DomainRow),
     /// Sets `drain_requested_at_ms`. Expects the worker without a drain request.
     DrainWorker {
         incarnation: String,
@@ -337,6 +410,9 @@ pub enum Mutation {
     },
     InsertAcceptance(AcceptanceRow),
     InsertOutput(OutputRow),
+    /// Insert, or replace every mutable column of, the unavailability
+    /// record of an output.
+    PutInputUnavailable(InputUnavailableRow),
     InsertEvent(EventRow),
     /// Insert, or replace the cursor of, the propagation row of `(run, task)`.
     PutPropagation(PropagationRow),
@@ -370,6 +446,10 @@ pub enum Mutation {
         epoch: i64,
     },
     InsertResolution(ResolutionRow),
+    /// The link of a linked run; written with its first submission page.
+    InsertRunLink(RunLinkRow),
+    /// One bound invocation of a linked run.
+    InsertBinding(BindingRow),
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -462,6 +542,20 @@ pub trait Tx {
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>>;
 
+    /// The output rows of `commits`, without their values, and the
+    /// unavailability records of those outputs. Takes no lock: output rows
+    /// are immutable, and an unavailability record that opens after this
+    /// read is met by the consumer's own verified read of the bytes.
+    fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext>;
+
+    /// Up to `limit` `open` unavailability records after `after`, in
+    /// `(commit, slot)` order. Locks nothing; for listing.
+    fn load_unavailable(
+        &mut self,
+        after: Option<&(String, String)>,
+        limit: u32,
+    ) -> StoreResult<Vec<InputUnavailableRow>>;
+
     /// Up to `limit` invocations with a `running` attempt and that attempt's
     /// lease end, earliest lease first, whether or not the lease has ended.
     /// Discovery only: the engine compares with the clock and recovery
@@ -481,6 +575,19 @@ pub trait Tx {
     /// ascending by key. Locks nothing; for listing.
     fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>>;
 
+    /// The document of a capability revision. Rows are immutable; takes no lock.
+    fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>>;
+
+    /// The published policy with the greatest generation and its groups,
+    /// or `None` before the first publication. Takes no lock of its own:
+    /// publications take lock 1 exclusively, so the deployment lock a
+    /// claim already holds orders them.
+    fn load_policy(&mut self) -> StoreResult<Option<PolicyHead>>;
+
+    /// Every owned domain row, ordered by name. Writers take lock 1
+    /// exclusively, like policy publications.
+    fn load_domains(&mut self) -> StoreResult<Vec<DomainRow>>;
+
     /// Oldest `limit` rows of the event outbox, in insertion order.
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>>;
 
@@ -491,6 +598,14 @@ pub trait Tx {
     /// run does not exist. Takes no lock: a summary for following and
     /// listing, never an input to a decision.
     fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>>;
+
+    /// The link of a linked run, or `None` for a run submitted without one.
+    /// Takes no lock: the row is immutable once written.
+    fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>>;
+
+    /// The binding of one invocation of a linked run, if it is bound.
+    /// Takes no lock: the row is immutable once written.
+    fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;
