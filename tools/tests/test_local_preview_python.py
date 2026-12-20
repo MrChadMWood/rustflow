@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_cli, local
+from local_plan_check import admit_checks, assert_cli_refused, assert_refused
 
 _PYTHON = Path(__file__).resolve().parents[2] / "python"
 _IMPORT = "from flow_sdk.local import task\n"
@@ -274,6 +275,7 @@ class LocalPlanning(unittest.TestCase):
 
 class LocalPlacement(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         folder = Path(temp.name)
@@ -406,21 +408,24 @@ class LocalPlacement(unittest.TestCase):
                     )
             with self.assertRaisesRegex(ValueError, "expected_revision"):
                 local.resume(self.source, self.db, placement=self.placement)
-            for backend in ({"db": self.db}, {"postgres": True}):
-                for method in (local.run, local.resume):
-                    with self.assertRaisesRegex(ValueError, "artifact-root"):
-                        method(
-                            self.source, artifact_root="cas", max_attempts=1,
-                            placement=self.placement,
-                            **backend,
-                        )
-            with self.assertRaisesRegex(ValueError, "workers"):
-                local.resume(self.source, self.db, workers=2, placement=self.placement)
             for command in (local.rerun, local.resume_linked):
                 with self.assertRaises(TypeError):
                     command(self.source, placement=self.placement)
             read.assert_not_called()
             native.assert_not_called()
+        # Placement combinations are native admission-table rows.
+        resumed = {**self.placement, "expected_revision": 1}
+        for backend in ({"db": self.db}, {"postgres": True}):
+            for method, placement in ((local.run, self.placement), (local.resume, resumed)):
+                assert_refused(
+                    self, ["PLACEMENT_WITH_MAX_ATTEMPTS"], method,
+                    self.source, artifact_root="cas", max_attempts=1,
+                    placement=placement, **backend,
+                )
+        assert_refused(
+            self, ["PLACEMENT_WITH_WORKERS"], local.resume,
+            self.source, self.db, workers=2, placement=resumed,
+        )
         self.assertFalse(self.db.exists())
 
     def test_cli_rejects_invalid_placement_files_and_conflicting_options(self):
@@ -452,19 +457,6 @@ class LocalPlacement(unittest.TestCase):
             os.mkfifo(self.config)
             self.assertEqual(_local_cli.main(argv), 2)
             with patch("flow_sdk.local._read_placement", return_value=self.placement):
-                self.assertEqual(
-                    _local_cli.main([*argv, "--artifact-root", "cas", "--max-attempts", "1"]),
-                    2,
-                )
-                self.assertEqual(
-                    _local_cli.main(
-                        [
-                            "resume", str(self.source), "--postgres", *argv[4:],
-                            "--artifact-root", "cas", "--max-attempts", "1",
-                        ]
-                    ),
-                    2,
-                )
                 for command in (
                     [*argv, "--workers", "1"],
                     ["resume-linked", *argv[1:]],
@@ -486,6 +478,23 @@ class LocalPlacement(unittest.TestCase):
             read.assert_not_called()
             native.assert_not_called()
         self.assertNotIn("do-not-echo-secret", stderr.getvalue())
+        # Placement combinations are native admission-table rows.
+        with patch("flow_sdk.local._read_placement", return_value=self.placement):
+            assert_cli_refused(
+                self, ["PLACEMENT_WITH_MAX_ATTEMPTS"],
+                [*argv, "--artifact-root", "cas", "--max-attempts", "1"],
+            )
+        with patch(
+            "flow_sdk.local._read_placement",
+            return_value={**self.placement, "expected_revision": 1},
+        ):
+            assert_cli_refused(
+                self, ["PLACEMENT_WITH_MAX_ATTEMPTS"],
+                [
+                    "resume", str(self.source), "--postgres", *argv[4:],
+                    "--artifact-root", "cas", "--max-attempts", "1",
+                ],
+            )
         self.assertFalse(self.db.exists())
 
     def test_inspect_placement_revision_is_optional_bounded_and_exclusive(self):
@@ -543,6 +552,9 @@ class LocalPlacement(unittest.TestCase):
 
 
 class LocalCommands(unittest.TestCase):
+    def setUp(self):
+        admit_checks(self)
+
     def test_postgres_rerun_refuses_invalid_options_before_source_or_native(self):
         secret = "postgres://host/do-not-echo-secret"
         with (
@@ -957,6 +969,7 @@ class LocalCommands(unittest.TestCase):
 
 class LocalArtifacts(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = folder / "dag.py"
         self.source.write_text(_VALID, encoding="utf-8")
@@ -1356,6 +1369,7 @@ class LocalArtifacts(unittest.TestCase):
 
 class LocalRerun(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.source = Path(folder) / "dag.py"
         self.repair_source = Path(folder) / "repaired.py"
@@ -2077,11 +2091,12 @@ class LocalRerun(unittest.TestCase):
             read_source.assert_not_called()
             # A bounded continuation needs a linked object plan and one worker.
             read_source.return_value = self.source.read_text(encoding="utf-8")
-            for options in ({"max_attempts": 2}, {"max_attempts": 1}):
-                with self.subTest(options=options), self.assertRaisesRegex(
-                    ValueError, "max_attempts must be 1"
-                ):
-                    local.resume_linked(self.source, self.target, **options)
+            with self.assertRaisesRegex(ValueError, "max_attempts must be 1"):
+                local.resume_linked(self.source, self.target, max_attempts=2)
+            assert_refused(
+                self, ["MAX_ATTEMPTS_REQUEST_SCOPE"], local.resume_linked,
+                self.source, self.target, max_attempts=1,
+            )
             native.assert_not_called()
 
         with patch("flow_sdk.local.subprocess.run") as native:

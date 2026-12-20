@@ -96,16 +96,16 @@ def pre_endpoint_controls(journey, native, python, source, cas):
         storage = ["--postgres", "--artifact-root", cas]
         cli = [journey.flow, "run", source, *storage]
         for args, error in (
-            (cli + ["--max-attempts", "1", "--workers", "2"], "requires output_codec with one worker"),
-            ([journey.flow, "run", source, "--postgres"], "output_codec requires"),
-            ([journey.flow, "resume", source, "--postgres"], "output_codec requires"),
+            (cli + ["--max-attempts", "1", "--workers", "2"], "MAX_ATTEMPTS_REQUEST_SCOPE"),
+            ([journey.flow, "run", source, "--postgres"], "OBJECTS_REQUEST_SCOPE"),
+            ([journey.flow, "resume", source, "--postgres"], "OBJECTS_REQUEST_SCOPE"),
             ([journey.flow, "resume", source, *storage, "--max-attempts", "1", "--workers", "2"],
-             "requires output_codec with one worker"),
+             "MAX_ATTEMPTS_REQUEST_SCOPE"),
             ([journey.flow, "rerun", source, *storage, "--task", "consumer", "--dry-run",
               "--task", "producer", "--repair-task", "consumer", "--repair-task", "producer",
-              "--repair-source", source], "at most one repair task"),
+              "--repair-source", source], "LINKED_OBJECTS_REQUEST_SCOPE"),
             (cli + ["--placement", placement_file, "--max-attempts", "1"],
-             "no --max-attempts"),
+             "PLACEMENT_WITH_MAX_ATTEMPTS"),
         ):
             journey.command("SDK selector refusal", args, env=env, code=2, error=error)
         # Unconfigured PostgreSQL object graphs accept trusted pickle v1 and

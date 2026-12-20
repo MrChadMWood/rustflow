@@ -73,6 +73,30 @@ A refused declaration or invalid backend selection raises `ValueError`. A native
 command that cannot provide a usable result raises `LocalCommandError`. Neither
 case causes an automatic retry.
 
+### Plan admission diagnostics
+
+The SDK checks argument values (`workers`, `max_attempts`, path and placement
+document shape) but holds no backend, storage or route combination rules. Before
+`run`, `resume`, `resume_linked` or `rerun` launches anything, it sends the exact
+request to the native admission table (`flow-local plan check --json`). A refusal
+raises `PlanRefused`, a subclass of both `ValueError` and `LocalCommandError`.
+Its `diagnostics` list holds the native `{code, task, path, message, hint}`
+objects in table order and `codes` their stable codes. The message renders each
+diagnostic at the author's source: `Python line N` (the task's first decorator)
+or `YAML line L, column C` (the task key), then the code, message, task and hint.
+Assert on codes, not message text.
+
+`flow run|resume|resume-linked|rerun ... --check` prints the same
+`{"version":1,"ok":...,"diagnostics":[...]}` report and exits `0` if admitted or
+`1` if refused, without running. `flow limits` and `flow_sdk.local.limits()`
+return the native plan, wire and request limits; the SDK's own bounds are a
+generated copy that a flow-cli test keeps equal to that table.
+
+`docs/reference/refusals.tsv` is generated from the native table
+(`flow-local plan rules --tsv`): one row per feature-combination refusal, its
+phase, and the migration stage that removes it (or `semantic:` with the reason
+it stays).
+
 ## Resume a submitted DAG
 
 The native engine submits the entire DAG atomically before dispatching tasks.

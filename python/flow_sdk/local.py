@@ -31,6 +31,7 @@ __all__ = [
     "COMPLETED_EMPTY",
     "LocalCommandError",
     "LocalRunIncomplete",
+    "PlanRefused",
     "RetryTask",
     "approve_run",
     "approved_runs",
@@ -47,6 +48,7 @@ __all__ = [
     "inspect_materialization",
     "inspect_placement",
     "inspect_placement_domain",
+    "limits",
     "list_tasks",
     "materialize",
     "plan",
@@ -57,10 +59,10 @@ __all__ = [
     "recovery_status",
     "recovery_validate",
     "rerun",
-    "resume",
-    "resume_linked",
     "restore_artifact",
     "restore_materialization_artifact",
+    "resume",
+    "resume_linked",
     "revoke_run",
     "run",
     "submit_run",
@@ -68,30 +70,52 @@ __all__ = [
     "work_approved_runs",
 ]
 
-_SOURCE_LIMIT = 64 * 1024
-# Ordinary plan sources and the host/native frames that carry a whole plan or
-# its report. Specialized routes keep _SOURCE_LIMIT natively.
-_PLAN_SOURCE_LIMIT = 8 * 1024 * 1024
-_FRAME_LIMIT = 64 * 1024 * 1024
-# Tasks per ordinary plan: RUSTFLOW_MAX_PLAN_TASKS (decimal, 1..100000) or
-# 10,000. The native runner applies the same limit and refuses, not truncates.
+# BEGIN native limits: generated from `flow-local limits --json`; a flow-cli test
+# checks this block against the native limits table. Do not edit by hand.
+_LIMITS = {
+    "artifact_bytes": 2048,
+    "asset_checks": 16,
+    "assets_per_task": 16,
+    "keyed_child_bytes": 1048576,
+    "materialization_assets": 4,
+    "once_scopes": 8,
+    "placed_codec_source_files": 4096,
+    "placement_facts": 32,
+    "placement_groups": 64,
+    "placement_profiles": 32,
+    "plan_assets": 64,
+    "plan_source_bytes": 8388608,
+    "plan_tasks_ceiling": 100000,
+    "plan_tasks_default": 10000,
+    "recorded_assets": 16,
+    "request_bytes": 67108864,
+    "route_tasks": 64,
+    "source_bytes": 65536,
+    "task_inputs": 64,
+    "task_resources": 16,
+    "wire_bytes": 524288,
+}
+# END native limits
+# Every plan, wire and request bound comes from the native limits table.
+_SOURCE_LIMIT = _LIMITS["source_bytes"]
+_PLAN_SOURCE_LIMIT = _LIMITS["plan_source_bytes"]
+_FRAME_LIMIT = _LIMITS["request_bytes"]
+# Tasks per ordinary plan: RUSTFLOW_MAX_PLAN_TASKS or the native default.
 _PLAN_TASKS_ENV = "RUSTFLOW_MAX_PLAN_TASKS"
-_PLAN_TASK_DEFAULT = 10_000
-_PLAN_TASK_CEILING = 100_000
-# Specialized routes (placement, named, repair selections, mappings) and
-# per-task bounds stay at 64.
-_TASK_LIMIT = 64
-_ASSETS_PER_TASK_LIMIT = 16
-_ASSET_LIMIT = 64
-_INPUT_LIMIT = 64
-_RESOURCE_LIMIT = 16
-_WIRE_LIMIT = 512 * 1024
-_ARTIFACT_LIMIT = 2 * 1024
-_MATERIALIZATION_ASSET_LIMIT = 4
+_PLAN_TASK_DEFAULT = _LIMITS["plan_tasks_default"]
+_PLAN_TASK_CEILING = _LIMITS["plan_tasks_ceiling"]
+_TASK_LIMIT = _LIMITS["route_tasks"]
+_ASSETS_PER_TASK_LIMIT = _LIMITS["assets_per_task"]
+_ASSET_LIMIT = _LIMITS["plan_assets"]
+_INPUT_LIMIT = _LIMITS["task_inputs"]
+_RESOURCE_LIMIT = _LIMITS["task_resources"]
+_WIRE_LIMIT = _LIMITS["wire_bytes"]
+_ARTIFACT_LIMIT = _LIMITS["artifact_bytes"]
+_MATERIALIZATION_ASSET_LIMIT = _LIMITS["materialization_assets"]
 _SEMANTIC_YIELD_BYTES = "bytes_v1"
-_PLACEMENT_GROUP_LIMIT = 64
-_PLACEMENT_PROFILE_LIMIT = 32
-_PLACEMENT_FACT_LIMIT = 32
+_PLACEMENT_GROUP_LIMIT = _LIMITS["placement_groups"]
+_PLACEMENT_PROFILE_LIMIT = _LIMITS["placement_profiles"]
+_PLACEMENT_FACT_LIMIT = _LIMITS["placement_facts"]
 _EXPLAIN_SIMPLE_REASONS = frozenset({
     "unknown_task", "unsupported_revision", "outside_allow_list", "explicitly_excluded",
     "slot_mismatch", "pool_mismatch", "queue_mismatch", "runtime_unobserved",
@@ -109,10 +133,6 @@ _WORKSPACE_ID = re.compile(r"workspace:r128:[0-9a-f]{32}\Z")
 _ARTIFACT_COUNT = re.compile(r"(?:0|[1-9][0-9]{0,7})\Z")
 _S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
 _S3_VERSION = re.compile(r"[A-Za-z0-9._~+/=-]{1,1024}\Z")
-_OBJECT_STORE_SCOPE_ERROR = (
-    "object_store requires PostgreSQL run or resume of an ordinary managed-object graph "
-    "without artifact_root, config, keyed_child or expected_incarnation"
-)
 _OBJECT_FAILURE_STAGES = ("input_read", "decode", "encode", "size_limit", "output_write")
 _STATUSES = frozenset(
     {
@@ -124,41 +144,15 @@ _DEADLINE_OMITTED = object()
 _HOOK_RULES = ("on_success", "on_failure")
 _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
-_DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
-_ONCE_SCOPE_ERROR = (
-    "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or "
-    "rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs"
-)
 _ONCE_VALUE_ERROR = (
     'once requires a {"asset": KEY, "partition": KEY} mapping (partition optional) or a list '
     "of one to eight such distinct, non-overlapping mappings; keys use 1-128 letters, digits, "
     "'_', '-', '.' or ':'"
 )
 _ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
-_CHECKPOINT_REENTRY_SCOPE_ERROR = (
-    "loss_policy on a checkpoint task requires a scalar root without an artifact root, "
-    "or a placed object consumer with --artifact-root"
-)
-_OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
-_PLACED_OBJECT_SCOPE_ERROR = (
-    "SQLite placement with --artifact-root requires ordinary run/resume with built-in JSON v1 "
-    "or a trusted pickle or packaged custom codec, without --max-attempts"
-)
 _PLACED_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom codec package"
-_PLACED_CODEC_SOURCE_FILES = 4096
-_CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
-_PG_OBJECT_SCOPE_ERROR = (
-    "PostgreSQL output_codec requires run/resume with --artifact-root and built-in JSON v1, "
-    "trusted pickle v1 or a packaged custom codec (or --object-store instead of the root); "
-    "placement accepts only a fixed one-retry policy and no --max-attempts"
-)
-_LINKED_OBJECT_SCOPE_ERROR = (
-    "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
-    "without assets; pickle does not support body repair, and "
-    "PostgreSQL linked JSON supports at most one repair task"
-)
+_PLACED_CODEC_SOURCE_FILES = _LIMITS["placed_codec_source_files"]
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = (
     "pending", "in_flight", "retry_waiting", "held", "failed", "succeeded",
@@ -720,7 +714,10 @@ def _task_options(node, direct_references, *, allow_deferral=False, allow_semant
     if "once" in seen and not seen.isdisjoint(
         ("loss_policy", "deadline_at_ms", "trigger_rule", "assets", "subsettable", "output_codec", "outputs")
     ):
-        raise _declaration_error(node, _ONCE_SCOPE_ERROR)
+        raise _declaration_error(node, (
+            "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or "
+            "rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs"
+        ))
     if {"loss_policy", "deadline_at_ms"} <= seen:
         raise _declaration_error(
             node, "loss_policy and deadline_at_ms cannot be declared on the same task"
@@ -1324,7 +1321,7 @@ def _plan(
             for options in tasks.values()
         )
     ):
-        raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
+        raise ValueError("loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume")
     if any("once" in options for options in tasks.values()):
         _check_once_plan(tasks.values(), has_asset_declaration)
     deferring = [options for options in tasks.values() if "deferral" in options]
@@ -1758,8 +1755,10 @@ def _python_location(error, original_lines=None):
     return ValueError(f"Python: {message}")
 
 
-def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
+def _yaml_execution_plan(source, yaml, *, allow_deferral=False, locations_out=None):
     digest, projected, locations = _authoring_yaml(yaml)
+    if locations_out is not None:
+        locations_out.update(locations)
     return _lower_yaml_tasks(source, digest, projected, locations, allow_deferral=allow_deferral)
 
 
@@ -2095,7 +2094,7 @@ def _validate_named_graph(tasks):
 
 def _reject_objects(tasks):
     if _has_objects(tasks):
-        raise ValueError(_OBJECT_SCOPE_ERROR)
+        raise ValueError("output_codec requires a supported ordinary object run/resume with --artifact-root")
 
 
 def _reject_subsettable(tasks):
@@ -2138,17 +2137,23 @@ def _check_once_plan(tasks, has_asset_declaration=False):
         or len(options.get("retry", {})) > 1
         for options in tasks
     ):
-        raise ValueError(_ONCE_SCOPE_ERROR)
+        raise ValueError(
+            "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or "
+            "rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs"
+        )
 
 
 def _reject_once(tasks):
     if any("once" in entry for entry in tasks):
-        raise ValueError(_ONCE_SCOPE_ERROR)
+        raise ValueError(
+            "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or "
+            "rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs"
+        )
 
 
 def _reject_loss_policy(tasks):
     if any("loss_policy" in entry for entry in tasks):
-        raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
+        raise ValueError("loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume")
 
 
 def _checkpoint_reentry(tasks):
@@ -2166,7 +2171,10 @@ def _checkpoint_reentry(tasks):
 
 def _reject_deadlines(tasks, *, reason=None):
     if any("deadline_at_ms" in entry for entry in tasks):
-        raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
+        raise ValueError(
+            f"deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume; {reason}"
+            if reason else "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
+        )
 
 
 def _check_restricted_execution_tasks(
@@ -2300,10 +2308,12 @@ def _backend_args(db, postgres):
 
 def _execution_plan(
     source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False,
-    allow_semantic_yield=False, config=None,
+    allow_semantic_yield=False, config=None, locations_out=None,
 ):
     if yaml is not None:
-        return _yaml_execution_plan(source, yaml, allow_deferral=allow_deferral)
+        return _yaml_execution_plan(
+            source, yaml, allow_deferral=allow_deferral, locations_out=locations_out,
+        )
     source = _read_source(source)
     if config is not None:
         # Host authoring only; isolated workers/verifiers load just the lowered plan.
@@ -2342,7 +2352,11 @@ def _check_linked_object_tasks(tasks, *, json_only):
         or entry.get("assets")
         for entry in tasks
     ):
-        raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
+        raise ValueError(
+            "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
+            "without assets; pickle does not support body repair, and "
+            "PostgreSQL linked JSON supports at most one repair task"
+        )
 
 
 def _pinned_codec_modules(tasks):
@@ -2449,6 +2463,135 @@ def _probe_placed_codec_origins(modules):
         raise ValueError(_PLACED_CODEC_ORIGIN_ERROR) from None
 
 
+class PlanRefused(ValueError, LocalCommandError):
+    """The native admission table refused this execution request.
+
+    ``diagnostics`` holds the native diagnostics (code, task, path, message,
+    hint) in table order; the message renders each at the author's source.
+    """
+
+    def __init__(self, diagnostics, locations):
+        self.diagnostics = diagnostics
+        self.codes = [diagnostic["code"] for diagnostic in diagnostics]
+        super().__init__("\n".join(
+            _render_diagnostic(diagnostic, locations) for diagnostic in diagnostics
+        ))
+
+
+def _render_diagnostic(diagnostic, locations):
+    where = locations.get(diagnostic.get("task")) or "plan"
+    text = f"{where}: {diagnostic['code']}: {diagnostic['message']}"
+    if diagnostic.get("task") is not None:
+        text += f" (task {diagnostic['task']})"
+    return f"{text}; {diagnostic['hint']}"
+
+
+class _ExecutionRequest(tuple):
+    """The (args, frame) of an execution command plus what its native plan
+    check needs: authoring flags and each task's source location."""
+
+    def __new__(cls, args, frame, flags, locations, observe=False):
+        request = super().__new__(cls, (args, frame))
+        request.check_flags = flags
+        request.locations = locations
+        request.observe_environment = observe
+        return request
+
+
+def _admitted(engine, request):
+    """Check an execution request natively; then add the launch environment."""
+    _check_plan(engine, request)
+    args, frame = request
+    if request.observe_environment:
+        report = environment()
+        if not _valid_environment(report):
+            raise LocalCommandError("cannot collect a usable launch environment report")
+        args = [*args, "--environment-json", _encode(report).decode("ascii")]
+    return args, frame
+
+
+def _python_locations(source):
+    try:
+        tree = ast.parse(_read_source(source))
+    except (OSError, SyntaxError, ValueError):
+        return {}
+    return {
+        node.name: f"Python line {min([node.lineno, *(d.lineno for d in node.decorator_list)])}"
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+_CHECK_LIMIT = 1 << 20
+
+
+def _check_plan(engine, request):
+    """Refuse before launch: ask the native admission table about this request."""
+    diagnostics = _plan_diagnostics(engine, request)
+    if diagnostics:
+        raise PlanRefused(diagnostics, request.locations)
+
+
+def _plan_diagnostics(engine, request):
+    """The native admission table's diagnostics for one execution request."""
+    args, frame = request
+    try:
+        result = subprocess.run(
+            [engine, "plan", "check", "--json", *request.check_flags, *args],
+            input=frame, capture_output=True, check=False,
+        )
+    except OSError:
+        raise LocalCommandError("cannot launch the bundled local engine") from None
+    invalid = LocalCommandError("local engine could not check the plan")
+    if result.returncode not in (0, 1) or len(result.stdout) > _CHECK_LIMIT:
+        raise invalid
+    try:
+        report = _decode(result.stdout)
+    except (ValueError, RecursionError):
+        raise invalid from None
+    diagnostics = report.get("diagnostics") if type(report) is dict else None
+    if (
+        not _version_one(report) or report.keys() != {"version", "ok", "diagnostics"}
+        or type(diagnostics) is not list or report["ok"] is not (result.returncode == 0)
+        or report["ok"] is not (not diagnostics)
+        or any(
+            type(diagnostic) is not dict
+            or not diagnostic.keys() <= {"code", "task", "path", "message", "hint"}
+            or not all(type(diagnostic.get(key)) is str for key in ("code", "path", "message", "hint"))
+            or not re.fullmatch(r"[A-Z][A-Z_0-9]{0,63}", diagnostic["code"])
+            or ("task" in diagnostic and not _identifier(diagnostic["task"]))
+            for diagnostic in diagnostics
+        )
+    ):
+        raise invalid
+    return diagnostics
+
+
+def limits():
+    """The native engine's plan, wire and request limits as a JSON object."""
+    try:
+        result = subprocess.run(
+            [_NATIVE, "limits", "--json"], capture_output=True, check=False,
+        )
+    except OSError:
+        raise LocalCommandError("cannot launch the bundled local engine") from None
+    invalid = LocalCommandError("local engine returned invalid limits")
+    if result.returncode != 0 or len(result.stdout) > _CHECK_LIMIT:
+        raise invalid
+    try:
+        report = _decode(result.stdout)
+    except (ValueError, RecursionError):
+        raise invalid from None
+    if (
+        not _version_one(report)
+        or not all(type(key) is str and type(value) is int and value >= 0
+                   for key, value in report.items())
+        or not report.keys() >= _LIMITS.keys() | {"max_plan_tasks"}
+    ):
+        raise invalid
+    return report
+
+
 def _execution_request(
     command,
     source,
@@ -2459,183 +2602,42 @@ def _execution_request(
     repair_source=None,
     artifact_root=None,
     placement=None,
-    unconfigured_scalar_sqlite=False,
-    unconfigured_scalar_postgres=False,
-    placed_scalar=False,
     postgres=False,
-    unconfigured_object_sqlite=False,
-    object_postgres=False,
-    linked_objects=False,
     max_attempts=None,
     config=None,
     keyed_child=None,
-    object_store=False,
+    object_store=None,
 ):
-    if config is not None and (
-        command not in ("run", "resume")
-        or not unconfigured_object_sqlite
-        or artifact_root is None
-        or yaml is not None
-        or placement is not None
-        or repair_source is not None
-    ):
-        raise ValueError(_CONFIG_SCOPE_ERROR)
+    # Argument values only: every feature-combination rule is a native
+    # admission-table row, checked before launch (`flow-local plan check`).
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
-    if yaml is not None and (
-        command not in ("run", "resume", "rerun", "rerun-postgres", "resume-linked")
-        or repair_source is not None
-    ):
-        raise ValueError("YAML execution does not support repair")
+    if max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
+        raise ValueError("max_attempts must be 1")
     artifact_args = []
-    if artifact_root is not None:
-        # With object_store, artifact_root carries the configuration path so
-        # that every managed-object scope check sees configured storage.
-        flag = "--object-store" if object_store else "--artifact-root"
-        root = _absolute_path(artifact_root, f"{flag} requires a nonempty path")
-        artifact_args.extend((flag, root))
+    for flag, path in (("--artifact-root", artifact_root), ("--object-store", object_store)):
+        if path is not None:
+            artifact_args.extend((flag, _absolute_path(path, f"{flag} requires a nonempty path")))
+    storage = artifact_root is not None or object_store is not None
+    yaml_locations = {} if yaml is not None else None
     plan = _execution_plan(
-        source, yaml=yaml, config=config,
-        allow_deferral=(unconfigured_scalar_sqlite or placed_scalar
-                        or unconfigured_scalar_postgres
-                        or (yaml is None and not object_store
-                            and placement is not None and artifact_root is not None
-                            and command in ("run", "resume")))
-        and max_attempts is None,
+        source, yaml=yaml, config=config, allow_deferral=True, locations_out=yaml_locations,
     )
     if keyed_child is not None:
         from ._local_keyed import declaration
 
         plan["keyed_child"] = declaration(plan["source"], plan["tasks"], keyed_child)
-    if (postgres
-            and any("deferral" in entry for entry in plan["tasks"])
-            and any("retry" in entry for entry in plan["tasks"])):
-        raise ValueError("PostgreSQL checkpoint deferral does not support classified retry")
-    if yaml is not None and command not in ("run", "resume"):
-        _reject_all_done(plan["tasks"])
-        if any("retry" in entry for entry in plan["tasks"]):
-            raise ValueError("YAML retry policy requires ordinary run or resume")
-    objects = _has_objects(plan["tasks"])
-    named = _has_named(plan["tasks"])
-    if named:
-        json_slots = all(
-            codec["id"] == "json"
-            for entry in plan["tasks"]
-            for codec in entry.get("named_outputs", {}).values()
-        )
-        linked_named = (
-            command in ("rerun", "rerun-postgres", "resume-linked")
-            and linked_objects and repair_source is None and max_attempts is None
-        )
-        if placement is not None:
-            slots = [
-                slot for entry in plan["tasks"] for slot in entry.get("input_slots", {}).values()
-            ]
-            if (
-                command not in ("run", "resume")
-                or artifact_root is None or max_attempts is not None
-                or not json_slots or len(slots) != len(set(slots))
-            ):
-                raise ValueError(
-                    "configured named outputs require local SQLite or dedicated-socket PostgreSQL, "
-                    "two JSON slots, distinct consumer slots, and an artifact root without max_attempts"
-                )
-        elif object_postgres or linked_named:
-            if not json_slots:
-                raise ValueError("this named-output route requires two JSON slots")
-        elif not unconfigured_object_sqlite or config is not None:
-            raise ValueError("named outputs require a supported unconfigured route with an artifact root")
-    recorded = any("record_assets" in entry for entry in plan["tasks"])
-    if yaml is not None and (objects or recorded) != (artifact_root is not None):
-        declared = "output_codec or record_assets" if recorded else "output_codec"
-        raise ValueError(f"YAML requires --artifact-root exactly when {declared} is declared")
-    if recorded and (
-        command not in ("run", "resume") or artifact_root is None or placement is not None
-        or keyed_child is not None or repair_source is not None or max_attempts is not None
-        or object_store or config is not None
-    ):
-        raise ValueError(
-            "record_assets requires a fresh unconfigured run or resume with --artifact-root"
-        )
-    placed_objects = placement is not None and artifact_root is not None
-    placed_codecs = (*_BUILTIN_OBJECT_CODECS, "custom")
-    if placed_objects and (
-        not objects or any(
-            entry.get("output_codec", {}).get("id", "json") not in placed_codecs
-            for entry in plan["tasks"]
-        )
-    ):
-        raise ValueError(_PG_OBJECT_SCOPE_ERROR if postgres else _PLACED_OBJECT_SCOPE_ERROR)
-    if objects:
-        if command in ("rerun", "rerun-postgres", "resume-linked"):
-            if not linked_objects:
-                raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
-            _check_linked_object_tasks(
-                plan["tasks"], json_only=postgres or repair_source is not None,
-            )
-        elif object_postgres and not named:
-            # Both local backends accept the same trusted codecs, configured
-            # or not. Placed PostgreSQL objects take one fixed retry; the
-            # unconfigured route (artifact root or object store) takes the
-            # bounded budget.
-            if any(
-                "retry" in entry and placed_objects and len(entry["retry"]) > 1
-                for entry in plan["tasks"]
-            ):
-                raise ValueError(_PG_OBJECT_SCOPE_ERROR)
-        elif not (unconfigured_object_sqlite or placed_objects or object_postgres):
-            raise ValueError(_OBJECT_SCOPE_ERROR)
-    attempt_args = []
-    if max_attempts is not None:
-        if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
-            raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
-        attempt_args = ["--max-attempts", "1"]
-    deferring = any("deferral" in entry for entry in plan["tasks"])
-    if deferring and _checkpoint_reentry(plan["tasks"]):
-        # Checkpoint re-entry needs a durably identified root: a scalar root
-        # (configured or not) or a placed custom-object consumer whose bytes
-        # stay in the local artifact root, on SQLite or PostgreSQL.
-        if artifact_root is not None and (placement is None or object_store):
-            raise ValueError(_CHECKPOINT_REENTRY_SCOPE_ERROR)
-    elif deferring or not (
-        unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)
-    ):
-        _reject_loss_policy(plan["tasks"])
-    if not (
-        unconfigured_scalar_sqlite
-        or unconfigured_scalar_postgres
-        or (command in ("rerun", "rerun-postgres") and artifact_root is None
-            and repair_source is None and placement is None)
-    ):
-        _reject_once(plan["tasks"])
-    # An unconfigured managed-object graph on either local backend (or with
-    # a PostgreSQL object store) can add control-only all_done joins and
-    # absolute cutoffs, with retries and max_attempts, on run and exact resume.
-    scheduled_objects = (
-        objects and not named and placement is None
-        and command in ("run", "resume") and (unconfigured_object_sqlite or object_postgres)
-    )
-    if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
-        _check_restricted_execution_tasks(
-            plan["tasks"],
-            extended_retry=(
-                (placed_objects and not object_postgres) or unconfigured_scalar_postgres
-                or scheduled_objects
-                or (objects and linked_objects
-                    and command in ("rerun", "rerun-postgres", "resume-linked"))
-            ),
-            scalar_postgres=unconfigured_scalar_postgres or scheduled_objects,
-            allow_all_done=(
-                (unconfigured_scalar_postgres or scheduled_objects)
-                and (yaml is None or scheduled_objects)
-                and not any(entry.get("assets") for entry in plan["tasks"])
-            ),
-        )
-    _reject_subsettable(plan["tasks"])
+    attempt_args = ["--max-attempts", "1"] if max_attempts is not None else []
     if placement is not None:
         plan["placement"] = placement
-    if ((placed_objects or object_postgres or (named and not postgres))
-            and (modules := _pinned_codec_modules(plan["tasks"]))):
+    named = _has_named(plan["tasks"])
+    # Which plans pin installed custom-codec origins is part of the frame.
+    pinned = (
+        (placement is not None and storage)
+        or (command in ("run", "resume") and postgres and storage)
+        or (named and not postgres)
+    )
+    if pinned and (modules := _pinned_codec_modules(plan["tasks"])):
         plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
@@ -2645,13 +2647,18 @@ def _execution_request(
         plan["repair_source"] = _read_source(repair_source, _SOURCE_LIMIT)
     frame = _encode(plan)
     args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
-    if (command == "run" and not postgres and placement is None and keyed_child is None
-            and not _has_named(plan["tasks"])):
-        report = environment()
-        if not _valid_environment(report):
-            raise LocalCommandError("cannot collect a usable launch environment report")
-        args.extend(("--environment-json", _encode(report).decode("ascii")))
-    return args, frame
+    # The launch environment is observed only after the native check admits.
+    observe = (command == "run" and not postgres and placement is None and keyed_child is None
+               and not named)
+    flags = [*(["--yaml"] if yaml is not None else []), *(["--config"] if config is not None else [])]
+    if yaml is not None:
+        locations = {
+            name: f"YAML line {line}, column {column}"
+            for name, (line, column) in yaml_locations.items()
+        }
+    else:
+        locations = _python_locations(source)
+    return _ExecutionRequest(args, frame, flags, locations, observe)
 
 
 def _run_request(
@@ -2670,49 +2677,11 @@ def _run_request(
     keyed_child=None,
     object_store=None,
 ):
-    if object_store is not None:
-        if (
-            command not in ("run", "resume")
-            or not postgres
-            or artifact_root is not None
-            or config is not None
-            or keyed_child is not None
-            or expected_incarnation is not None
-        ):
-            raise ValueError(_OBJECT_STORE_SCOPE_ERROR)
-        artifact_root = object_store
-    if keyed_child is not None and (
-        command not in ("run", "resume")
-        or postgres or yaml is not None or artifact_root is None or placement is not None
-        or config is not None or expected_incarnation is not None
-    ):
-        raise ValueError("keyed_child requires unconfigured Python SQLite with an artifact root")
-    if expected_incarnation is not None and (
-        not _native_key(expected_incarnation)
-        or command != "run"
-        or not postgres
-        or artifact_root is None
-        or placement is not None
-        or max_attempts is not None
-        or config is not None
-    ):
-        raise ValueError(
-            "expected_incarnation requires an unconfigured PostgreSQL JSON first run "
-            "with its provisioned artifact root"
-        )
-    if config is not None and placement is not None:
-        raise ValueError(_CONFIG_SCOPE_ERROR)
+    if expected_incarnation is not None and not _native_key(expected_incarnation):
+        raise ValueError("expected_incarnation must be a native deployment incarnation ID")
     if placement is not None:
-        if artifact_root is not None and max_attempts is not None:
-            raise ValueError(_PG_OBJECT_SCOPE_ERROR if postgres else _PLACED_OBJECT_SCOPE_ERROR)
-        if type(workers) is not int or workers != 1:
-            raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
-        if "domains" in placement and not postgres:
-            raise ValueError(
-                "placement domains require dedicated PostgreSQL scalar or managed-object execution"
-            )
-    args, frame = _execution_request(
+    args, frame = request = _execution_request(
         command,
         source,
         _backend_args(db, postgres),
@@ -2723,40 +2692,12 @@ def _run_request(
         max_attempts=max_attempts,
         config=config,
         keyed_child=keyed_child,
-        unconfigured_scalar_sqlite=(
-            command in ("run", "resume")
-            and not postgres
-            and artifact_root is None
-            and placement is None
-        ),
-        unconfigured_scalar_postgres=(
-            command in ("run", "resume")
-            and postgres
-            and artifact_root is None
-            and placement is None
-        ),
-        placed_scalar=(
-            command in ("run", "resume")
-            and artifact_root is None
-            and placement is not None
-        ),
         postgres=postgres,
-        unconfigured_object_sqlite=(
-            command in ("run", "resume")
-            and not postgres
-            and artifact_root is not None
-            and placement is None
-        ),
-        object_postgres=(
-            command in ("run", "resume")
-            and postgres
-            and artifact_root is not None
-        ),
-        object_store=object_store is not None,
+        object_store=object_store,
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
-    return args, frame
+    return request
 
 
 def _resume_linked_request(
@@ -2772,7 +2713,6 @@ def _resume_linked_request(
         repair_source=repair_source,
         artifact_root=artifact_root,
         postgres=postgres,
-        linked_objects=artifact_root is not None,
         max_attempts=max_attempts,
     )
 
@@ -2908,7 +2848,6 @@ def _rerun_request(
         repair_source=repair_source,
         artifact_root=artifact_root,
         postgres=postgres,
-        linked_objects=artifact_root is not None and not keys and (not postgres or len(repairs) <= 1),
         max_attempts=max_attempts,
     )
 
@@ -3042,6 +2981,8 @@ def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root, 
 
 
 def _native(request, *, capture, diagnostic=False, _engine=None):
+    if isinstance(request, _ExecutionRequest):
+        request = _admitted(_NATIVE if _engine is None else _engine, request)
     args, frame = request
     stderr = subprocess.PIPE if diagnostic else subprocess.DEVNULL if capture else None
     try:

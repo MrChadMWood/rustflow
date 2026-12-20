@@ -10,7 +10,7 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::{
-    keyed_children::{KeyedChildTemplate, MAX_KEYED_CHILD_BYTES},
+    keyed_children::KeyedChildTemplate,
     local_preview::{ROUTE_TASKS, valid_preview_asset_key},
     mapped_window_sink::MAX_MAPPED_DAYS,
 };
@@ -31,7 +31,10 @@ pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
 /// Source bound of one ordinary plan. Each attempt's task process receives
 /// and loads the whole source, so attempt cost grows with it.
 pub(super) const MAX_PLAN_SOURCE_BYTES: usize = 8 * 1024 * 1024;
-pub const MAX_REQUEST_BYTES: usize = MAX_PLAN_SOURCE_BYTES + 512 * 1024;
+/// One bounded wire message other than a whole plan (repair proposals,
+/// placement files, worker replies).
+pub(super) const WIRE_BYTES: usize = 512 * 1024;
+pub const MAX_REQUEST_BYTES: usize = MAX_PLAN_SOURCE_BYTES + WIRE_BYTES;
 /// Deployment setting for the configured ordinary plan task limit.
 pub(super) const PLAN_TASKS_ENV: &str = "RUSTFLOW_MAX_PLAN_TASKS";
 
@@ -697,6 +700,37 @@ fn task_objects<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Task
         .collect())
 }
 
+#[path = "wire/rules.rs"]
+pub(super) mod rules;
+#[cfg(test)]
+#[path = "wire/rules_tests.rs"]
+mod rules_tests;
+
+/// The refusal of the first diagnostic of an ordered table phase, as the
+/// error the ordered checks it replaced returned.
+pub(super) fn refuse(diagnostics: Vec<rules::Diagnostic>) -> Result<()> {
+    refuse_at(diagnostics, configured_task_limit().ok())
+}
+
+fn refuse_at(diagnostics: Vec<rules::Diagnostic>, limit: Option<usize>) -> Result<()> {
+    use rules::Kind;
+    let Some(first) = diagnostics.first() else {
+        return Ok(());
+    };
+    Err(match first.kind {
+        Kind::PlacementUnsupported => Error::PlacementUnsupported,
+        Kind::PlanLimitConfig => Error::PlanLimitConfig,
+        Kind::PlanTooLarge => limit.map_or(Error::PlanLimitConfig, Error::PlanTooLarge),
+        Kind::RouteTooLarge => Error::RouteTooLarge,
+        Kind::BudgetsInvalid => Error::BudgetsInvalid,
+        Kind::BudgetsUnsupported => Error::BudgetsUnsupported,
+        // Admission kinds are mapped by the run command itself.
+        Kind::Contract | Kind::ObjectStoreUnsupported | Kind::Usage | Kind::RepairMismatch => {
+            Error::Plan(diagnostics)
+        }
+    })
+}
+
 pub fn identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     name.len() <= 64
@@ -707,7 +741,7 @@ pub fn identifier(name: &str) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum OrdinaryExecution {
+pub(super) enum OrdinaryExecution {
     Sqlite,
     Postgres,
 }
@@ -764,6 +798,24 @@ impl Plan {
         allow_linked_named: bool,
         scheduled_root: bool,
     ) -> Result<Self> {
+        let mut plan = Self::parse(stdin)?;
+        let read = rules::Read {
+            materialization,
+            allow_object_repair,
+            ordinary: ordinary_execution,
+            allow_linked_named,
+            scheduled_root,
+        };
+        refuse(plan.diagnose(read, None, None, rules::Phase::Wire))?;
+        for task in &mut plan.tasks {
+            task.assets.sort_unstable();
+        }
+        plan.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Ok(plan)
+    }
+
+    /// Decode one bounded plan frame without admitting it.
+    fn parse(stdin: impl Read) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
             .take(MAX_RUN_BYTES as u64 + 1)
@@ -772,306 +824,92 @@ impl Plan {
         if raw.len() > MAX_RUN_BYTES {
             return Err(Error::Contract);
         }
-        let Object(mut plan): Object<Self> =
+        let Object(plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
-        plan.check_size(materialization)?;
-        if ((plan.monthly_window.is_some() || plan.all_mapping.is_some())
-            && !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite)))
-            || (plan.monthly_window.is_some() && plan.all_mapping.is_some())
-        {
-            return Err(Error::Contract);
-        }
-        plan.validate_deferral(ordinary_execution)?;
-        plan.validate_once(ordinary_execution, allow_object_repair, scheduled_root)?;
-        if let Some(template) = &plan.keyed_child {
-            let [producer] = plan.tasks.as_slice() else {
-                return Err(Error::Contract);
-            };
-            if !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
-                || !identifier(template.task())
-                || template.task() == producer.name
-                || !template.inputs().iter().all(|name| identifier(name))
-                || template.inputs().len() > MAX_PREDECESSORS
-                || !template.inputs().windows(2).all(|pair| pair[0] < pair[1])
-                || !plan.artifacts
-                || plan.placement.is_some()
-                || plan.monthly_window.is_some()
-                || plan.all_mapping.is_some()
-                || plan.repair_source.is_some()
-                || !producer.inputs.is_empty()
-                || !producer.resources.is_empty()
-                || !producer.after.is_empty()
-                || producer.retry.is_some()
-                || producer.output_codec.as_ref().is_none_or(|codec| {
-                    codec.id != CodecId::Json || codec.max_bytes > MAX_KEYED_CHILD_BYTES as u64
-                })
-            {
-                return Err(Error::Contract);
-            }
-        }
-        plan.validate_recorded_assets(ordinary_execution, materialization)?;
-        if plan.has_named() {
-            if (ordinary_execution.is_none() && !allow_linked_named)
-                || !plan.artifacts
-                || plan.repair_source.is_some()
-                || plan.has_objects()
-                || plan.tasks.iter().any(|task| {
-                    task.retry.is_some()
-                        || task.deadline_at_ms.is_some()
-                        || task.loss_policy.is_some()
-                        || task.trigger_rule.is_some()
-                        || task.deferral.is_some()
-                        || !task.after.is_empty()
-                        || task.subsettable
-                        || !task.assets.is_empty()
-                })
-                || plan.requested_asset.is_some()
-                || plan.requested_assets.is_some()
-                || plan.completed_empty
-                || plan.empty_asset.is_some()
-            {
-                return Err(Error::Contract);
-            }
-            let (producer, consumers) = plan.named_graph()?;
-            let placed = plan.placement.is_some();
-            if placed
-                && (ordinary_execution.is_none()
-                    || allow_linked_named
-                    || (consumers.len() == 2
-                        && consumers[0].input_slots.values().next()
-                            == consumers[1].input_slots.values().next()))
-            {
-                return Err(Error::PlacementUnsupported);
-            }
-            if (allow_linked_named && consumers.len() != 2)
-                || (placed
-                    || allow_linked_named
-                    || !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite)))
-                    && producer
-                        .named_outputs
-                        .values()
-                        .any(|codec| codec.id != CodecId::Json)
-            {
-                return Err(Error::Contract);
-            }
-        }
-        if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
-            return Err(Error::Contract);
-        }
-        if plan.version != 1
-            || !plan.valid_codec_origins(ordinary_execution)
-            || plan.source.is_empty()
-            || plan.source.len() > MAX_PLAN_SOURCE_BYTES
-            || plan.source.contains('\0')
-            || plan.repair_source.as_ref().is_some_and(|source| {
-                source.is_empty() || source.len() > MAX_PLAN_SOURCE_BYTES || source.contains('\0')
-            })
-            || plan.tasks.is_empty()
-            || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
-            || (plan.tasks.iter().any(|task| task.loss_policy.is_some())
-                && !plan.checkpoint_reentry(ordinary_execution)
-                && (ordinary_execution.is_none()
-                    || plan.artifacts
-                    || (plan.placement.is_some()
-                        && !matches!(ordinary_execution, Some(OrdinaryExecution::Postgres)))
-                    || plan.repair_source.is_some()
-                    || plan.has_all_done()
-                    || plan.has_objects()
-                    || plan.tasks.iter().any(|task| {
-                        !task.assets.is_empty()
-                            || (task.loss_policy.is_some()
-                                && (task.retry.is_some() || task.deadline_at_ms.is_some()))
-                    })))
-            || (plan.has_objects()
-                && (!plan.artifacts
-                    || materialization
-                    || (plan.placement.is_some()
-                        && !(if ordinary_execution.is_some() {
-                            plan.is_placed_object_plan()
-                        } else {
-                            plan.is_json_object_plan()
-                        }))
-                    || ((plan.has_all_done() || plan.has_deadlines())
-                        && !plan.is_scheduled_object_plan(ordinary_execution))
-                    || (plan.repair_source.is_some() && !allow_object_repair)
-                    || plan
-                        .tasks
-                        .iter()
-                        .any(|task| !task.assets.is_empty() && !task.record_assets)))
-            || (plan.has_deadlines()
-                && (materialization
-                    || (plan.artifacts && !plan.has_objects())
-                    || plan.placement.is_some()
-                    || (plan.has_all_done() && !plan.is_scheduled_object_plan(ordinary_execution))
-                    || (matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
-                        && plan
-                            .tasks
-                            .iter()
-                            .any(|task| task.deadline_at_ms.is_some() && task.retry.is_some()))
-                    || plan.tasks.iter().any(|task| !task.assets.is_empty())))
-            || (!materialization
-                && (plan.completed_empty
-                    || plan.empty_asset.is_some()
-                    || plan.requested_asset.is_some()
-                    || plan.requested_assets.is_some()
-                    || plan
-                        .tasks
-                        .iter()
-                        .any(|task| task.subsettable && !task.record_assets)))
-            || plan.tasks.iter().any(|task| {
-                !identifier(&task.name)
-                    || task.resources.len() > 16
-                    || task.resources.iter().any(|(parameter, factory)| {
-                        !identifier(parameter)
-                            || !identifier(factory)
-                            || task.inputs.contains_key(parameter)
-                    })
-                    || (task.trigger_rule.is_some_and(|rule| {
-                        rule.is_hook() && plan.tasks.iter().any(|t| !t.assets.is_empty())
-                    }))
-                    || (task.trigger_rule.is_some()
-                        && (materialization
-                            || task.after.is_empty()
-                            || !task.inputs.is_empty()
-                            || task.retry.is_some()
-                            || !task.assets.is_empty()
-                            || task.subsettable))
-                    || task.retry.is_some_and(|retry| !retry.is_valid())
-                    || task
-                        .inputs
-                        .iter()
-                        .any(|(key, value)| !identifier(key) || !identifier(value))
-            })
-        {
-            return Err(Error::Contract);
-        }
-        for task in &mut plan.tasks {
-            if task.assets.len() > 16 || task.assets.iter().any(|key| !valid_preview_asset_key(key))
-            {
-                return Err(Error::Contract);
-            }
-            task.assets.sort_unstable();
-        }
-        plan.asset_producers()?;
-        plan.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(plan)
+    }
+
+    /// Evaluate one phase of the admission table against this plan.
+    pub(super) fn diagnose(
+        &self,
+        read: rules::Read,
+        request: Option<&rules::Request>,
+        window_sink: Option<bool>,
+        phase: rules::Phase,
+    ) -> Vec<rules::Diagnostic> {
+        rules::check(
+            phase,
+            &rules::Input {
+                plan: self,
+                read,
+                task_limit: configured_task_limit().ok(),
+                request,
+                window_sink,
+            },
+        )
+    }
+
+    /// The reader flags of ordinary run and resume on one backend.
+    pub(super) fn ordinary_read(postgres: bool) -> rules::Read {
+        rules::Read {
+            materialization: false,
+            allow_object_repair: false,
+            ordinary: Some(if postgres {
+                OrdinaryExecution::Postgres
+            } else {
+                OrdinaryExecution::Sqlite
+            }),
+            allow_linked_named: false,
+            scheduled_root: false,
+        }
+    }
+
+    /// The reader flags of linked reruns and linked resume.
+    pub(super) fn linked_read() -> rules::Read {
+        rules::Read {
+            materialization: false,
+            allow_object_repair: true,
+            ordinary: None,
+            allow_linked_named: true,
+            scheduled_root: false,
+        }
+    }
+
+    /// `flow-local plan check`: every table row for this request, in order,
+    /// without opening any store. A malformed frame is one diagnostic.
+    pub(super) fn check_request(
+        stdin: impl Read,
+        request: &rules::Request,
+        window_sink: impl FnOnce(&Self) -> Option<bool>,
+    ) -> Vec<rules::Diagnostic> {
+        let Ok(plan) = Self::parse(stdin) else {
+            return vec![rules::malformed()];
+        };
+        let read = match request.command {
+            rules::Command::Run | rules::Command::Resume => Self::ordinary_read(request.postgres),
+            _ => Self::linked_read(),
+        };
+        let sink = window_sink(&plan);
+        let mut phases = vec![rules::Phase::Request, rules::Phase::Wire];
+        if matches!(
+            request.command,
+            rules::Command::Run | rules::Command::Resume
+        ) {
+            phases.extend([
+                rules::Phase::Mapping,
+                rules::Phase::Window,
+                rules::Phase::Admission,
+            ]);
+        }
+        phases
+            .into_iter()
+            .flat_map(|phase| plan.diagnose(read, Some(request), sink, phase))
+            .collect()
     }
 
     pub fn has_recorded_assets(&self) -> bool {
         self.tasks.iter().any(|task| task.record_assets)
-    }
-
-    /// Ordinary `flow run` tasks that record their declared assets run in a
-    /// fresh unconfigured graph with a local artifact root, beside scalar,
-    /// byte and object tasks. They return no value, so nothing takes a data
-    /// input from them; `after` edges are allowed.
-    fn validate_recorded_assets(
-        &self,
-        ordinary: Option<OrdinaryExecution>,
-        materialization: bool,
-    ) -> Result<()> {
-        if self.tasks.iter().any(|task| {
-            !task.checks.is_empty() && !task.record_assets
-                || task.record_assets && task.assets.is_empty()
-        }) {
-            return Err(Error::Contract);
-        }
-        if !self.has_recorded_assets() {
-            return Ok(());
-        }
-        let recorded = |name: &String| {
-            self.tasks
-                .iter()
-                .any(|task| task.record_assets && &task.name == name)
-        };
-        if ordinary.is_none()
-            || materialization
-            || !self.artifacts
-            || self.placement.is_some()
-            || self.repair_source.is_some()
-            || self.keyed_child.is_some()
-            || self.monthly_window.is_some()
-            || self.all_mapping.is_some()
-            || self.has_named()
-            || self.has_deferral()
-            || self.has_all_done()
-            || self.has_deadlines()
-            || self.has_once()
-            || self.requested_asset.is_some()
-            || self.requested_assets.is_some()
-            || self.completed_empty
-            || self.empty_asset.is_some()
-            || self.tasks.iter().any(|task| {
-                (task.subsettable && !task.record_assets)
-                    || (!task.assets.is_empty() && !task.record_assets)
-                    || task.inputs.values().any(recorded)
-                    || task.input_slots.values().any(recorded)
-                    || (task.record_assets
-                        && (task.assets.len() > MAX_RECORDED_ASSETS
-                            || (task.subsettable && task.assets.len() < 2)
-                            || task.checks.len() > MAX_ASSET_CHECKS
-                            || task.checks.iter().any(|(name, check)| {
-                                !identifier(name) || !task.assets.contains(&check.asset)
-                            })
-                            || task.retry.is_some()
-                            || task.loss_policy.is_some()
-                            || task.output_codec.is_some()
-                            || task.deadline_at_ms.is_some()
-                            || task.trigger_rule.is_some()
-                            || task.semantic_yield.is_some()
-                            || task.once.is_some()
-                            || !task.named_outputs.is_empty()))
-            })
-        {
-            return Err(Error::Contract);
-        }
-        Ok(())
-    }
-
-    fn validate_deferral(&self, ordinary: Option<OrdinaryExecution>) -> Result<()> {
-        let mut opted_in = self.tasks.iter().filter(|task| task.deferral.is_some());
-        let Some(root) = opted_in.next() else {
-            return Ok(());
-        };
-        let supported = match ordinary {
-            Some(OrdinaryExecution::Sqlite) => {
-                flow_store::native_task::SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL
-            }
-            Some(OrdinaryExecution::Postgres) => self.tasks.iter().all(|task| task.retry.is_none()),
-            None => false,
-        };
-        // A placed consumer of a custom-codec object, on SQLite or PostgreSQL
-        // (local CAS only: configured S3 graphs exclude object checkpoints).
-        let managed = ordinary.is_some()
-            && self.placement.is_some()
-            && self.artifacts
-            && root.output_codec.is_none()
-            && root.retry.is_none()
-            && !root.inputs.contains_key("checkpoint")
-            && root.inputs.values().any(|upstream| {
-                self.tasks.iter().any(|producer| {
-                    &producer.name == upstream
-                        && producer
-                            .output_codec
-                            .as_ref()
-                            .is_some_and(|codec| codec.id == CodecId::Custom)
-                })
-            });
-        if !supported
-            || (!managed && (!root.inputs.is_empty() || self.has_objects() || self.artifacts))
-            || !root.after.is_empty()
-            || opted_in.next().is_some()
-            || self.has_all_done()
-            || self.repair_source.is_some()
-            || self.tasks.iter().any(|task| {
-                !task.assets.is_empty()
-                    || (task.loss_policy.is_some() && !self.checkpoint_reentry(ordinary))
-            })
-        {
-            return Err(Error::Contract);
-        }
-        Ok(())
     }
 
     /// `loss_policy` on the deferral root permits only re-entry from its
@@ -1094,31 +932,30 @@ impl Plan {
             }
     }
 
-    /// Refuse a plan over the configured task limit, or a specialized-route
-    /// plan over its route bound, before any state is written.
-    fn check_size(&self, materialization: bool) -> Result<()> {
-        self.check_size_with(configured_task_limit()?, materialization)
-    }
-
-    /// Refuse, never truncate: the configured task limit, the specialized
-    /// route bound and the plan budgets, before anything is written.
+    /// The size and budget rows of the table at an explicit task limit.
+    #[cfg(test)]
     fn check_size_with(&self, limit: usize, materialization: bool) -> Result<()> {
-        if self.tasks.len() > limit {
-            return Err(Error::PlanTooLarge(limit));
-        }
-        if self.tasks.len() > ROUTE_TASKS as usize && self.specialized_route(materialization) {
-            return Err(Error::RouteTooLarge);
-        }
-        if let Some(budgets) = self.budgets {
-            if !budgets.is_valid() {
-                return Err(Error::BudgetsInvalid);
-            }
-            // Budgets apply where the renewable ordinary supervisor runs.
-            if self.specialized_route(materialization) || (self.artifacts && !self.has_objects()) {
-                return Err(Error::BudgetsUnsupported);
-            }
-        }
-        Ok(())
+        const SIZE: [&str; 5] = [
+            "PLAN_LIMIT_INVALID",
+            "PLAN_TOO_LARGE",
+            "PLAN_TOO_LARGE_FOR_ROUTE",
+            "BUDGETS_INVALID",
+            "BUDGETS_UNSUPPORTED",
+        ];
+        let mut read = Self::linked_read();
+        read.materialization = materialization;
+        let input = rules::Input {
+            plan: self,
+            read,
+            task_limit: Some(limit),
+            request: None,
+            window_sink: None,
+        };
+        let diagnostics = rules::check(rules::Phase::Wire, &input)
+            .into_iter()
+            .filter(|diagnostic| SIZE.contains(&diagnostic.code))
+            .collect();
+        refuse_at(diagnostics, Some(limit))
     }
 
     /// Routes that read, stage or verify their whole graph per attempt keep
@@ -1283,82 +1120,6 @@ impl Plan {
 
     pub fn has_once(&self) -> bool {
         self.tasks.iter().any(|task| task.once.is_some())
-    }
-
-    /// Once-only plans use the unconfigured scalar SQLite or PostgreSQL route
-    /// or one SQLite schedule-admitted ordinary root. Overlapping declarations
-    /// in one plan could never both be admitted. Only a scheduled root may
-    /// reference its occurrence period, and only in a partition key.
-    fn validate_once(
-        &self,
-        ordinary: Option<OrdinaryExecution>,
-        linked: bool,
-        scheduled_root: bool,
-    ) -> Result<()> {
-        if !self.has_once() {
-            return Ok(());
-        }
-        let declared = || {
-            self.tasks
-                .iter()
-                .filter_map(|task| task.once.as_ref())
-                .flatten()
-        };
-        if declared().any(|scope| {
-            scope.asset.contains(ONCE_OCCURRENCE_TOKEN)
-                || (!scheduled_root
-                    && scope
-                        .partition
-                        .as_deref()
-                        .is_some_and(|partition| partition.contains(ONCE_OCCURRENCE_TOKEN)))
-        }) {
-            return Err(Error::Contract);
-        }
-        let route = ordinary.is_some() || linked || scheduled_root;
-        let mut seen: Vec<&OnceScope> = Vec::new();
-        for scope in self
-            .tasks
-            .iter()
-            .filter_map(|task| task.once.as_ref())
-            .flatten()
-        {
-            if seen.iter().any(|other| {
-                other.asset == scope.asset
-                    && (other.partition.is_none()
-                        || scope.partition.is_none()
-                        || other.partition == scope.partition)
-            }) {
-                return Err(Error::Contract);
-            }
-            seen.push(scope);
-        }
-        if !route
-            || self.artifacts
-            || self.placement.is_some()
-            || self.repair_source.is_some()
-            || self.keyed_child.is_some()
-            || self.monthly_window.is_some()
-            || self.all_mapping.is_some()
-            || self.has_all_done()
-            || self.has_objects()
-            || self.has_named()
-            || self.has_deadlines()
-            || self.has_deferral()
-            || self.has_extended_retry()
-            || self.requested_asset.is_some()
-            || self.requested_assets.is_some()
-            || self.completed_empty
-            || self.empty_asset.is_some()
-            || self.tasks.iter().any(|task| {
-                task.loss_policy.is_some()
-                    || !task.assets.is_empty()
-                    || task.subsettable
-                    || task.semantic_yield.is_some()
-            })
-        {
-            return Err(Error::Contract);
-        }
-        Ok(())
     }
 
     pub fn has_extended_retry(&self) -> bool {

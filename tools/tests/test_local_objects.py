@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_cli, _local_object, _local_repair, _local_worker, local
+from local_plan_check import admit_checks, assert_refused, assert_request_refused, refusing_native
 
 
 _IMPORT = "from flow_sdk.local import task\n"
@@ -52,6 +53,7 @@ def _failure(stage):
 
 class ObjectTests(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.folder / "dag.py"
         self.source.write_text(_SOURCE, encoding="utf-8")
@@ -151,7 +153,7 @@ class ObjectTests(unittest.TestCase):
 
     def test_scope_rejections_and_max_attempts_happen_before_native(self):
         with (
-            patch.object(local, "_native", side_effect=AssertionError),
+            refusing_native(),
             patch.object(local, "environment", side_effect=AssertionError),
         ):
             for call in (
@@ -221,19 +223,24 @@ class ObjectTests(unittest.TestCase):
                         "profiles": {"local": {}},
                         **({"expected_revision": 1} if launch is local.resume else {}),
                     })
-            with self.assertRaisesRegex(ValueError, "linked output_codec"):
-                local.resume_linked(self.source, postgres=True, artifact_root=self.root)
-            with self.assertRaisesRegex(ValueError, "linked output_codec"):
-                local.rerun(self.source, tasks=["root"], postgres=True, dry_run=True, artifact_root=self.root)
-            with self.assertRaisesRegex(ValueError, "linked output_codec"):
-                local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root,
-                            repair_task="root", repair_source=self.source)
+            assert_refused(
+                self, ["LINKED_OBJECTS_REQUEST_SCOPE"], local.resume_linked, self.source, postgres=True, artifact_root=self.root,
+            )
+            assert_refused(
+                self, ["LINKED_OBJECTS_REQUEST_SCOPE"], local.rerun, self.source, tasks=["root"], postgres=True, dry_run=True, artifact_root=self.root,
+            )
+            assert_refused(
+                self, ["LINKED_OBJECTS_REQUEST_SCOPE"], local.rerun, self.source, self.db, ["root"], dry_run=True, artifact_root=self.root,
+                            repair_task="root", repair_source=self.source,
+            )
             custom = {"id": "custom", "version": 1, "module": "fixture.codec"}
             self.source.write_text(_SOURCE.replace('output_codec="json"', f"output_codec={custom!r}"))
-            with self.assertRaisesRegex(ValueError, "linked output_codec"):
-                local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
-            with self.assertRaisesRegex(ValueError, "linked output_codec"):
-                local.resume_linked(self.source, self.db, artifact_root=self.root)
+            assert_refused(
+                self, ["LINKED_OBJECTS_REQUEST_SCOPE"], local.rerun, self.source, self.db, ["root"], dry_run=True, artifact_root=self.root,
+            )
+            assert_refused(
+                self, ["LINKED_OBJECTS_REQUEST_SCOPE"], local.resume_linked, self.source, self.db, artifact_root=self.root,
+            )
             self.source.write_text(_SOURCE.replace(
                 'output_codec="json"', 'output_codec="json", retry={"delay_ms": 1}',
             ))
@@ -305,8 +312,10 @@ class ObjectTests(unittest.TestCase):
             ]), 0)
             self.assertIn("--max-attempts", native.call_args.args[0][0])
         self.source.write_text(_IMPORT + "@task\ndef root(): return False\n")
-        with self.assertRaisesRegex(ValueError, "max_attempts"):
-            local._run_request(self.source, self.db, 1, max_attempts=1, **opts)
+        assert_request_refused(
+            self, ["MAX_ATTEMPTS_REQUEST_SCOPE"],
+            local._run_request(self.source, self.db, 1, max_attempts=1, **opts),
+        )
 
     def test_object_store_passes_only_a_path_and_accepts_only_pinned_s3_references(self):
         config = self.root / "store.json"
@@ -322,8 +331,10 @@ class ObjectTests(unittest.TestCase):
                               {"postgres": False, "db": self.db}):
                     request = {"postgres": True, "object_store": config, "command": command, **extra}
                     db = request.pop("db", None)
-                    with self.assertRaisesRegex(ValueError, "object_store requires"):
-                        local._run_request(self.source, db, 1, **request)
+                    assert_request_refused(
+                        self, ["OBJECT_STORE_REQUEST_SCOPE"],
+                        local._run_request(self.source, db, 1, **request),
+                    )
                 # The unplaced store route takes the artifact root's bounded
                 # attempts, classified retries, joins and cutoffs.
                 args, _ = local._run_request(

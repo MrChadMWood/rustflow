@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from flow_sdk import local
 from flow_sdk.local_config import ConfigSnapshot
+from local_plan_check import admit_checks, assert_refused
 
 SOURCE = """\
 from flow_sdk.local import task
@@ -22,6 +23,7 @@ VALUES = {"enabled": False, "count": -9007199254740993, "label": 'Line "1" \\\nC
 
 class TypedConfig(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         self.cwd = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.cwd / "dag.py"
         self.source.write_text(SOURCE, encoding="utf-8")
@@ -115,21 +117,20 @@ class TypedConfig(unittest.TestCase):
         ))
 
     def test_public_refusals_before_native(self):
-        self.source.unlink()  # Route refusals must precede reading source.
+        # Every route refusal is a native admission-table row, checked before launch.
         cases = (
-            ({"artifact_root": None}, "unconfigured Python SQLite"),
-            ({"db": None, "postgres": True}, "unconfigured Python SQLite"),
-            ({"yaml": self.cwd / "dag.yaml"}, "unconfigured Python SQLite"),
-            ({"placement": {}}, "unconfigured Python SQLite"),
+            ({"artifact_root": None}, "CONFIG_REQUEST_SCOPE"),
+            ({"db": None, "postgres": True}, "CONFIG_REQUEST_SCOPE"),
+            ({"placement": {"profiles": {"local": {}}}}, "CONFIG_WITH_PLACEMENT"),
         )
-        with patch.object(local, "_native") as native:
-            for method in (local.run, local.resume):
-                for fields, reason in cases:
-                    with self.subTest(method=method.__name__, fields=fields):
-                        kwargs = {"db": self.db, "artifact_root": self.cas, **fields}
-                        with self.assertRaisesRegex(ValueError, reason):
-                            method(self.source, config=self.snapshot, **kwargs)
-            native.assert_not_called()
+        for method in (local.run, local.resume):
+            for fields, code in cases:
+                with self.subTest(method=method.__name__, fields=fields):
+                    kwargs = {"db": self.db, "artifact_root": self.cas, **fields}
+                    if "placement" in fields and method is local.resume:
+                        kwargs["placement"] = {**fields["placement"], "expected_revision": 1}
+                    assert_refused(self, [code], method, self.source, config=self.snapshot, **kwargs)
+        self.assertEqual(set(self.cwd.iterdir()), {self.source, self.cas})
 
     def test_lowered_source_refusals_before_native(self):
         cases = (
@@ -143,7 +144,7 @@ class TypedConfig(unittest.TestCase):
              "def later():\n    return None\n", self.snapshot, "only the all_done trigger rule"),
             (SOURCE + '\n@task(deferral="checkpoint_v1")\n'
              "def poll(*, checkpoint):\n    return 1\n",
-              self.snapshot, "deferral requires a supported scalar run or resume"),
+              self.snapshot, "deferral requires"),
         )
         with patch.object(local, "_native") as native:
             for source, snapshot, reason in cases:

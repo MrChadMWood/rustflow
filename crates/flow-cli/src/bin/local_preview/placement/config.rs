@@ -190,3 +190,10 @@ fn positive_revision<'de, D: serde::Deserializer<'de>>(
     }
     Ok(Some(revision))
 }
+
+impl Config {
+    /// Whether the configuration declares owned placement domains.
+    pub(in crate::runner) fn has_owned_domains(&self) -> bool {
+        self.domains.is_some()
+    }
+}

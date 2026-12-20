@@ -205,6 +205,26 @@ outcomes, and 2 for usage, validation, or runtime errors. A runtime-error exit
 can still emit a native snapshot if one is available. Inspect exits 0 on a
 readable report regardless of task outcomes, 2 if it cannot read or report.
 
+## Plan admission
+
+One native table decides plan admission. Each row has a stable code, a phase
+(`request`, `wire`, `mapping`, `window` or `admission`), a message, a hint and
+the migration stage that removes it; `flow-local plan rules --tsv` prints it as
+`docs/reference/refusals.tsv`. Run and resume evaluate the wire, mapping, window
+and admission rows at their former places, in table order, so the first refusal
+keeps its former exit. A plan refusal that used the single contract message now
+reports its codes: `CODE: message (task T)`, plus `(+N more; see flow-local plan
+check --json)`.
+
+`flow-local plan check --json [--yaml] [--config] COMMAND ARGS...` reads the plan
+frame on standard input and evaluates every row, including the request rows the
+SDK applies before launch, for `run`, `resume`, `resume-linked`, `rerun` or
+`rerun-postgres` arguments. It never refuses a flag combination as usage: it
+writes `{"version":1,"ok":BOOL,"diagnostics":[{code,task?,path,message,hint}]}`
+and exits `0` if admitted, `1` if refused (`PLAN_MALFORMED` for an unreadable
+frame), `2` for unusable arguments. `flow-local limits --json` writes the static
+plan, wire and request limits and the effective `max_plan_tasks`.
+
 ## Limits
 
 The Python body, interpreter, and local environment are trusted: this is not a

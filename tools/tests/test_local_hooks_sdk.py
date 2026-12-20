@@ -8,10 +8,12 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import local
+from local_plan_check import admit_checks
 
 
 class LocalHooksSDK(unittest.TestCase):
     def setUp(self):
+        admit_checks(self)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.directory / "dag.py"
 

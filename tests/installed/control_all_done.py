@@ -35,7 +35,7 @@ JOIN = 'after=["b_parent", "a_parent"], trigger_rule="all_done"'
 # Only its redacted form may be retained, as the attempt failure message.
 FAIL = f'raise ValueError("{FAILURE_EXCEPTION}")'
 RETRY = "raise RetryTask()"
-UNSUPPORTED = "all_done execution requires unconfigured scalar run or resume"
+UNSUPPORTED = "TRIGGER_RULE_REQUEST_SCOPE"
 SDK = """\
 import json
 import sys
@@ -679,7 +679,7 @@ def check_yaml_preflight(journey):
         refuse(f"placement {verb}", verb, *storage, "--placement", placement, error=UNSUPPORTED)
         refuse(
             f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root,
-            error="YAML requires --artifact-root exactly when output_codec is declared",
+            error="YAML_STORAGE_MISMATCH",
         )
 
 

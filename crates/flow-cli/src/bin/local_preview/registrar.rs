@@ -18,6 +18,7 @@ mod wire;
 enum Error {
     Child,
     Contract,
+    Plan(Vec<wire::rules::Diagnostic>),
     Native,
     PlacementUnsupported,
     PlanTooLarge(usize),
