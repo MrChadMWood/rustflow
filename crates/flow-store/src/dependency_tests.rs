@@ -1690,16 +1690,44 @@ fn genuine_fixture_with_lineage(
     // fixture profile that raises only the reader/owner wall-clock lifetimes,
     // so host load cannot expire a long-lived reader or writer before an oracle
     // is reached. Deadline oracles below use explicit expiry anchors.
-    let profile_bytes = &crate::test_profiles::fixture_profile_bytes(profile_bytes)[..];
-    let p = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut cleanup_short = flow_model::profile::parse(profile_bytes, true).unwrap();
+    //
+    // A workspace that a shipped binary opens out of process (the installed
+    // mapped sensor/condition journeys and the exported native origin fixture)
+    // must instead keep the exact candidate identity that binary embeds: the
+    // binary correctly refuses any other profile_id with PROFILE_CONFLICT. Such
+    // a fixture raises only the reader lifetime on its in-process profile
+    // values, under the candidate's own identity (see test_profiles); the
+    // binary applies its genuine embedded lifetimes to its own commands.
+    let shipped_consumer = match partition_planner {
+        Some(PartitionPlannerFixture::SparseRegions { executable: false }) => {
+            sparse_port_planner_tests::hands_workspace_to_shipped_binary()
+        }
+        Some(PartitionPlannerFixture::MappedNativeOrigin) => true,
+        _ => false,
+    };
+    let reidentified;
+    let profile_bytes = if shipped_consumer {
+        profile_bytes
+    } else {
+        reidentified = crate::test_profiles::fixture_profile_bytes(profile_bytes);
+        &reidentified[..]
+    };
+    let parse_profile = || {
+        let mut profile = flow_model::profile::parse(profile_bytes, true).unwrap();
+        if shipped_consumer {
+            crate::test_profiles::raise_reader_lifetime_in_process(&mut profile);
+        }
+        profile
+    };
+    let p = parse_profile();
+    let mut cleanup_short = parse_profile();
     cleanup_short.payload["limits"]["transaction_batch_events"] = "1".into();
-    let mut cleanup_short_bytes = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut cleanup_exact = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut resolution_no_events = flow_model::profile::parse(profile_bytes, true).unwrap();
+    let mut cleanup_short_bytes = parse_profile();
+    let mut cleanup_exact = parse_profile();
+    let mut resolution_no_events = parse_profile();
     resolution_no_events.payload["limits"]["transaction_batch_events"] = "0".into();
-    let mut resolution_short_bytes = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut resolution_exact = flow_model::profile::parse(profile_bytes, true).unwrap();
+    let mut resolution_short_bytes = parse_profile();
+    let mut resolution_exact = parse_profile();
     // Same-ID diagnostic ceilings, not admitted profiles or support promises.
     let with_asset_reads = discovery_inputs == ["label"];
     let graph_ceilings = if with_asset_reads {
@@ -1708,21 +1736,21 @@ fn genuine_fixture_with_lineage(
         [(5, 6), (4, 6), (5, 5), (7, 18), (7, 17), (7, 6), (6, 6)]
     };
     let graph_profiles = graph_ceilings.map(|(nodes, edges)| {
-        let mut diagnostic = flow_model::profile::parse(profile_bytes, true).unwrap();
+        let mut diagnostic = parse_profile();
         diagnostic.payload["limits"]["graph_nodes"] = nodes.to_string().into();
         diagnostic.payload["limits"]["graph_edges"] = edges.to_string().into();
         diagnostic
     });
-    let mut construction_short = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut construction_exact = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut batch_short = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut batch_exact = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut closure_short_events = flow_model::profile::parse(profile_bytes, true).unwrap();
+    let mut construction_short = parse_profile();
+    let mut construction_exact = parse_profile();
+    let mut batch_short = parse_profile();
+    let mut batch_exact = parse_profile();
+    let mut closure_short_events = parse_profile();
     closure_short_events.payload["limits"]["transaction_batch_events"] = "2".into();
-    let mut closure_short_bytes = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut closure_exact = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut proposal_short_response = flow_model::profile::parse(profile_bytes, true).unwrap();
-    let mut proposal_exact_response = flow_model::profile::parse(profile_bytes, true).unwrap();
+    let mut closure_short_bytes = parse_profile();
+    let mut closure_exact = parse_profile();
+    let mut proposal_short_response = parse_profile();
+    let mut proposal_exact_response = parse_profile();
     let scratch = Scratch::new("dependency-budget");
     let path = scratch.path().join("workspace");
     if matches!(
@@ -3763,7 +3791,7 @@ def down(payload): return payload + 22
         fresh_impact["read_cut"] = fresh_cut;
         let reply_bytes = canonical(&fresh_expected, &p).unwrap().len();
         assert!(canonical(&definition, &p).unwrap().len() > reply_bytes);
-        let mut bounded = flow_model::profile::parse(profile_bytes, true).unwrap();
+        let mut bounded = parse_profile();
         bounded.query_bytes = reply_bytes;
         let exact = Snapshot::open(&path, &bounded).unwrap();
         assert_eq!(
@@ -4063,7 +4091,7 @@ def down(payload): return payload + 22
             current.materialization_impact(up_id, None).unwrap(),
             inverse
         );
-        let mut row_bounded = flow_model::profile::parse(profile_bytes, true).unwrap();
+        let mut row_bounded = parse_profile();
         row_bounded.query_rows = 8;
         for n in 0..4 {
             store

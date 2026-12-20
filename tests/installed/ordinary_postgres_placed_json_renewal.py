@@ -8,7 +8,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 from ordinary_objects import check_consumer, check_object
 from ordinary_postgres_placed_json_retry import (
@@ -17,7 +17,9 @@ from ordinary_postgres_placed_json_retry import (
 from ordinary_renewal import wait_for
 from ordinary_rerun import check_effects
 from ordinary_retry import now_ms, wait_until_eligible
-from postgres_preview import ROOT, Journey, _hold_worker_commit_ready, require
+from postgres_preview import (
+    RENEWAL_EXCHANGE_BUDGET_S, ROOT, Journey, _hold_worker_commit_ready, require,
+)
 from preview_matrix import POSTGRES_IMAGE
 
 LONG = """\
@@ -252,8 +254,17 @@ def check_lost_renewal(case):
                 wait_for((case.cwd / "producer.effect").exists, old, "JSON body", 8)
                 original = fence(case, "producer", 1)
                 wait_for(ready.is_set, old, "committed renewal", 13)
+                withheld = monotonic()
                 (case.cwd / "release").touch()
-                stdout, stderr = old.communicate(timeout=5)
+                # The runner joins its in-flight renewal before it may use the
+                # body result, and that renewal waits out its bounded exchange
+                # budget (LEASE_MS / 7 = 5 s) from its send, just before the
+                # withheld ACK. A 5 s wait from here equalled that budget and
+                # left only the commit and polling latency for runner teardown;
+                # bound the exit by the budget plus a fixed teardown margin, as
+                # the scalar renewal case does, instead of racing the budget.
+                stdout, stderr = old.communicate(timeout=RENEWAL_EXCHANGE_BUDGET_S + 5)
+                waited = monotonic() - withheld
                 require(not stdout and old.returncode == 2
                         and b"worker authority could not be confirmed" in stderr
                         and retired.wait(1), "lost renewal ACK published a result")
@@ -275,7 +286,8 @@ def check_lost_renewal(case):
             and len(retained["attempts"]) == 1 and not retained["accepted"],
             "replacement repeated an attempt with unconfirmed renewal authority")
     check_effects(case.cwd, {"producer": 1})
-    print("Unconfirmed renewal stopped publication and preserved the original hold.", flush=True)
+    print("Unconfirmed renewal stopped publication and preserved the original hold "
+          f"(runner exited {waited:.3f} s after the withheld ACK).", flush=True)
 
 
 def main():
