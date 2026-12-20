@@ -137,7 +137,7 @@ except local.LocalRunIncomplete as exc:
     print(json.dumps(exc.report))
     sys.exit(exc.returncode)
 except local.LocalCommandError as exc:
-    if str(exc) != "local engine exited with status 2; no usable report":
+    if not str(exc).startswith("ENGINE_RESUME_MISMATCH"):
         raise
     sys.exit(2)
 else:
@@ -231,23 +231,26 @@ def check_resume(root, flow, storage, env, invoke, snapshot, *, route):
             invoke("fence live task", [flow, "cancel", "b_held", *storage], operator)
         )
         require(
-            ack == {"version": 1, "task": "b_held", "disposition": "held"}
-            and type(ack["version"]) is int,
+            {key: ack.get(key) for key in ("version", "route", "task", "found", "outcome")}
+            == {"version": 1, "route": "engine", "task": "b_held", "found": True,
+                "outcome": "held_for_recovery"},
             "expected a confirmed in-flight hold",
         )
         require(
             not (cwd / "late_return.effect").exists(), "body passed the closed gate"
         )
 
+    # The engine claims in readiness order: the root z_unrelated is ready
+    # before b_held and runs in the first leg; z_consumer waits behind it.
     accepted = {
         "a_flag": ("succeeded", False),
         "a_empty": ("succeeded", None),
         "a_number": ("succeeded", 2**63 - 1),
         "a_failed": ("failed", NO_VALUE),
+        "z_unrelated": ("succeeded", 73),
     }
     completed = {
         "z_consumer": ("succeeded", 42),
-        "z_unrelated": ("succeeded", 73),
     }
     retained = {
         **accepted,
@@ -263,7 +266,7 @@ def check_resume(root, flow, storage, env, invoke, snapshot, *, route):
         actual = {file.stem: file.read_bytes() for file in cwd.glob("*.effect")}
         require(
             actual == dict.fromkeys(names, b"once\n"),
-            "unexpected or repeated task effects",
+            f"unexpected or repeated task effects: {sorted(actual)} not {sorted(names)}",
         )
 
     plan_command = [flow, "plan", source, *yaml_args, *plan_args]
@@ -305,10 +308,7 @@ def check_resume(root, flow, storage, env, invoke, snapshot, *, route):
             json.loads(invoke("plan changed source", plan_command, cwd)) == plan,
             f"{path.name}: fixture edit unexpectedly changed the static plan",
         )
-        refuse(
-            f"refuse changed {path.name}", resume,
-            "resume plan does not match the retained ordinary DAG",
-        )
+        refuse(f"refuse changed {path.name}", resume, "ENGINE_RESUME_MISMATCH")
         if route == "yaml_sdk":
             refuse(f"SDK refuses changed {path.name}", continuation)
         path.write_bytes(exact)

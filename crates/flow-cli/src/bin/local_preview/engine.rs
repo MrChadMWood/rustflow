@@ -1007,14 +1007,12 @@ fn execute(
                 // The old form: the one resumable run of this plan revision.
                 None => {
                     let revision = lower(&plan, None)?.plan.revision();
-                    with_engine!(&target, false, |engine| select_run(
-                        engine,
-                        Some(&revision)
-                    )?)?
+                    with_reader!(&target, |engine| select_run(engine, Some(&revision))?)?
                 }
             };
             let lowered = lower(&plan, Some(&run))?;
-            let stored = with_engine!(&target, false, |engine| engine
+            // Read-only: a refused resume leaves the store's files unchanged.
+            let stored = with_reader!(&target, |engine| engine
                 .run_page(&run, None, 1)
                 .map_err(engine_error)?)?
             .run;

@@ -315,7 +315,7 @@ def check_python_substitute_refusal(case, retained):
     )
     refused = case.cli(
         "refuse Python substitute", "resume", substitute, *case.storage,
-        code=2, error="resume plan does not match the retained ordinary DAG",
+        code=2, error="ENGINE_RESUME_MISMATCH",
     )
     require(not refused, "Python substitute returned a resume report")
     require(case.snapshot() == retained, "Python substitute changed the store")
@@ -410,9 +410,13 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     require(case.snapshot() == retained, f"{name}: inspect changed store")
     require(effects() == wanted, f"{name}: inspect executed a body")
     if yaml and fail:
-        check_source_free_recovery(case, json.loads(output), expected)
+        # Deployment recovery (incarnation deactivate/activate) belongs to the
+        # old stores; an engine deployment refuses it and is left unchanged.
+        before = case.snapshot()
+        case.cli("YAML recovery status", "recovery-status", *case.storage, code=2)
+        require(case.snapshot() == before, f"{name}: refused recovery changed the store")
         require(effects() == wanted, f"{name}: recovery executed a body")
-        print("  Stored YAML: Python substitute refused; recovery preserved accepted receipts")
+        print("  Stored YAML: Python substitute refused; engine store refuses old recovery")
 
 
 def main():

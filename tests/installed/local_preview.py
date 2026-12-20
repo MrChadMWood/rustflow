@@ -88,8 +88,9 @@ def check_engine_report(report, expected):
     for name, (status, value) in expected.items():
         row = tasks[name]
         allowed = ENGINE_STATES[status]
+        # A task waiting behind a hold is blocked: nothing settles a hold.
         if status == "blocked" and row.get("state") == "waiting":
-            allowed = allowed if report["state"] == "blocked" else set()
+            allowed = allowed if "held" in report["counts"] else set()
         require(
             isinstance(row, dict) and row.get("state") in allowed and row.keys() <= ENGINE_ROW,
             f"{name}: expected {status} (engine {sorted(allowed)}), got {row}",

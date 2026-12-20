@@ -2065,7 +2065,8 @@ def main(argv=None):
             ))
             return 1 if diagnostics else 0
         status = local._native(request, capture=False).returncode
-        if options.command == "cancel" and status not in (0, 2):
+        # The execution engine answers an unknown task with a reply and exit 1.
+        if options.command == "cancel" and status not in (0, 1, 2):
             print("flow: no usable cancellation acknowledgement", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
