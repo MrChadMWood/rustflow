@@ -156,7 +156,7 @@ _PG_OBJECT_SCOPE_ERROR = (
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, "
-    "without retries or assets; pickle does not support body repair, and "
+    "without assets; pickle does not support body repair, and "
     "PostgreSQL linked JSON supports at most one repair task"
 )
 _OBJECT_OMITTED = object()
@@ -2334,10 +2334,12 @@ def _execution_args(command, arguments, workers):
 
 
 def _check_linked_object_tasks(tasks, *, json_only):
+    # A linked object revision keeps each task's exact classified retry
+    # policy, including the bounded budget of the unconfigured object route.
     codecs = ("json",) if json_only else _BUILTIN_OBJECT_CODECS
     if any(
         entry.get("output_codec", {}).get("id", "json") not in codecs
-        or "retry" in entry or entry.get("assets")
+        or entry.get("assets")
         for entry in tasks
     ):
         raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
@@ -2619,6 +2621,8 @@ def _execution_request(
             extended_retry=(
                 (placed_objects and not object_postgres) or unconfigured_scalar_postgres
                 or scheduled_objects
+                or (objects and linked_objects
+                    and command in ("rerun", "rerun-postgres", "resume-linked"))
             ),
             scalar_postgres=unconfigured_scalar_postgres or scheduled_objects,
             allow_all_done=(
@@ -2756,7 +2760,8 @@ def _run_request(
 
 
 def _resume_linked_request(
-    source, db, workers, *, postgres=False, yaml=None, repair_source=None, artifact_root=None
+    source, db, workers, *, postgres=False, yaml=None, repair_source=None, artifact_root=None,
+    max_attempts=None,
 ):
     return _execution_request(
         "resume-linked",
@@ -2768,6 +2773,7 @@ def _resume_linked_request(
         artifact_root=artifact_root,
         postgres=postgres,
         linked_objects=artifact_root is not None,
+        max_attempts=max_attempts,
     )
 
 
@@ -5231,7 +5237,7 @@ def resume(
 
 def resume_linked(
     source, db=None, *, postgres=False, yaml=None, repair_source=None, workers=1,
-    artifact_root=None,
+    artifact_root=None, max_attempts=None,
 ):
     """Continue eligible work in an existing linked rerun target.
 
@@ -5249,7 +5255,9 @@ def resume_linked(
     dedicated PostgreSQL supports built-in JSON. Python-authored JSON
     targets can use body-only repairs that preserve all codec declarations;
     PostgreSQL linked JSON supports one repaired task. Required bytes are
-    verified before continuation.
+    verified before continuation. Linked object tasks keep their exact
+    classified retry policy; with one worker, ``max_attempts=1`` stops after
+    one attempt of a linked object target, per command.
 
     Return the execution report with linked lineage, or raise
     LocalRunIncomplete with .report if any selected task has not succeeded.
@@ -5264,6 +5272,7 @@ def resume_linked(
         yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
+        max_attempts=max_attempts,
     )
     return _report(
         _native(request, capture=True),

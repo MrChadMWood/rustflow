@@ -390,7 +390,6 @@ impl RetainedPlan {
             || configured.is_some_and(|(installed, _)| {
                 !self.supports_placement() || installed.graph_revision != self.revision
             })
-            || (self.linked && stored.retry.is_some())
             // Joins and cutoffs belong to the fresh unconfigured graph only.
             || ((stored.all_done || stored.deadline_at_ms.is_some())
                 && (self.linked || stored.placement.is_some()))

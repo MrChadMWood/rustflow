@@ -643,7 +643,9 @@ fn validate_request(
                 // backoff, as the unconfigured scalar route does.
                 PlanRoute::Ordinary => storage.runner_managed(),
                 PlanRoute::Placed => storage.runner_managed() && !policy.is_extended(),
-                PlanRoute::Linked => false,
+                // A linked revision keeps its source's exact policy on the
+                // unconfigured local CAS route.
+                PlanRoute::Linked => storage == Storage::LocalCas,
             })
     }))?;
     validate(
@@ -1224,7 +1226,7 @@ mod tests {
         // Configured S3 storage has exactly the local route's retry rules
         // (one fixed retry when placed, the bounded budget when not), and
         // each storage accepts only its own pinned output contract. Linked
-        // routes pin no retry.
+        // revisions keep the source policy on local CAS.
         for (storage, other) in [
             (
                 ManagedObjectStorage::LocalCas,
@@ -1259,7 +1261,11 @@ mod tests {
                 ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_err()
             );
             assert!(ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_ok());
-            assert!(ObjectPlanPins::linked_local_json(&deployment, &tasks, &objects).is_err());
+            // A linked revision keeps its source's exact policy, on local CAS only.
+            assert_eq!(
+                ObjectPlanPins::linked_local_json(&deployment, &tasks, &objects).is_ok(),
+                storage == ManagedObjectStorage::LocalCas
+            );
         }
     }
 }

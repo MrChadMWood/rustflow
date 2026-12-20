@@ -9,6 +9,7 @@ use flow_model::{
 use std::{collections::BTreeMap, sync::mpsc, thread, time::Instant};
 
 mod checkpoint_reentry;
+mod linked_retry;
 mod process_loss;
 mod schedule;
 
@@ -408,6 +409,8 @@ fn object_descriptor_insert_and_invocations_commit_together() {
     );
     let read = SqliteTaskStore::open_read_only(&path).unwrap();
     read.verify_local_object_plan(&graph, &objects).unwrap();
+    // A retried object graph can be a linked source, but a task waiting for
+    // its retry has neither an accepted outcome nor a failure barrier.
     assert!(matches!(
         read.prepare_local_preview_selection(
             &graph,
@@ -416,7 +419,7 @@ fn object_descriptor_insert_and_invocations_commit_together() {
             false,
             Some(&objects)
         ),
-        Err(local_preview::PreviewRerunError::Mismatch)
+        Err(local_preview::PreviewRerunError::Uncertain(task)) if task == "producer"
     ));
     assert!(matches!(
         read.local_preview_snapshot().unwrap()[0].state,

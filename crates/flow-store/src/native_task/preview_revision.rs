@@ -333,14 +333,15 @@ impl PreviewRerun {
             .objects
             .as_ref()
             .is_some_and(|objects| !objects.is_builtin_json());
+        // An object link may pin each selected task's exact classified retry
+        // policy (fixed or bounded budget); it is part of the revision.
         if let Some(objects) = &self.objects {
             require(
                 objects.uses_builtin_codecs()
                     && (!requires_exact_parent
                         || (self.repair.is_none() && self.supplied_inputs.is_some()))
                     && !self.artifacts
-                    && self.asset_selection.is_none()
-                    && self.tasks.iter().all(|task| task.retry.is_none()),
+                    && self.asset_selection.is_none(),
             )?;
         }
         require(self.artifacts || self.objects.is_some() || self.recomputed.is_empty())?;
