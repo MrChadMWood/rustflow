@@ -418,7 +418,7 @@ pub fn executor() -> Option<&'static dyn Executor> {
 /// their old route and the engine runs only what asks for it. The tests and
 /// installed lanes written against the old routes' responses and command
 /// shapes hold this at `false` until they are rebound (D1, D3).
-pub const PLAIN_RUNS_USE_ENGINE: bool = false;
+pub const PLAIN_RUNS_USE_ENGINE: bool = true;
 
 /// Whether an execution command line asks for the engine explicitly.
 pub fn requested(args: &[OsString]) -> bool {
