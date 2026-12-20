@@ -1,0 +1,332 @@
+//! The execution side of the single task lifecycle: one worker loop over
+//! `flow_engine::Engine<S>` for any store. See `ARCHITECTURE.md` in this crate.
+//!
+//! The caller submits with [`Engine::submit`] and then calls [`execute`];
+//! [`resume`] continues an existing run and [`serve`] runs a worker that
+//! follows no run. A worker serves its deployment: it claims ready tasks of
+//! any run in its queues and obtains each plan's code through [`Programs`].
+
+pub mod child;
+mod program;
+pub mod python;
+mod worker;
+
+pub use program::{
+    Attempt, Fixed, InputValue, Outcome, Program, Programs, RETURN_SLOT, Stop, StopReason, class,
+    worker_note,
+};
+
+use flow_engine::Engine;
+use flow_store_api::{InvocationState, RunSummary, Store};
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct ExecOptions {
+    /// Task bodies this worker runs at once.
+    pub slots: usize,
+    /// Lease of each claim. Renewed at a third of it, at least every two
+    /// seconds, which is also how soon a cancellation reaches a running body.
+    pub lease_ms: u32,
+    /// Longest wait between two looks at the store while nothing happens.
+    pub poll: Duration,
+    /// Bound on this call, not on the run. When it passes the worker stops
+    /// its bodies, abandons their attempts and returns [`Exit::Deadline`].
+    pub deadline: Option<Duration>,
+    /// [`serve`] only: return [`Exit::Idle`] after this long without work.
+    pub idle_exit: Option<Duration>,
+    /// Set it to interrupt the worker: bodies are stopped, their attempts
+    /// are abandoned to the loss policy, and the call returns
+    /// [`Exit::Interrupted`].
+    pub stop: Option<Arc<AtomicBool>>,
+    /// Queues served. Empty serves every queue.
+    pub queues: Vec<String>,
+    /// Registration labels of this worker; both must be valid keys.
+    pub worker: String,
+    pub host: String,
+}
+
+impl Default for ExecOptions {
+    fn default() -> Self {
+        Self {
+            slots: 1,
+            lease_ms: 15_000,
+            poll: Duration::from_millis(50),
+            deadline: None,
+            idle_exit: None,
+            stop: None,
+            queues: Vec::new(),
+            worker: "local".into(),
+            host: "localhost".into(),
+        }
+    }
+}
+
+/// Invocations of one run per state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub waiting: u64,
+    pub ready: u64,
+    pub running: u64,
+    pub deferred: u64,
+    pub retry_wait: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub skipped: u64,
+    pub upstream_failed: u64,
+    pub cancelled: u64,
+    pub held: u64,
+}
+
+impl Counts {
+    /// Work a worker can still move without an operator.
+    pub fn active(&self) -> u64 {
+        self.ready + self.running + self.deferred + self.retry_wait
+    }
+
+    /// Invocations without a terminal state.
+    pub fn unsettled(&self) -> u64 {
+        self.active() + self.waiting + self.held
+    }
+
+    pub fn total(&self) -> u64 {
+        self.unsettled()
+            + self.succeeded
+            + self.failed
+            + self.skipped
+            + self.upstream_failed
+            + self.cancelled
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// Submission is unfinished, or work can still move.
+    Active,
+    /// Every invocation succeeded or was skipped.
+    Succeeded,
+    /// Every invocation is terminal and at least one is `failed` or `upstream_failed`.
+    Failed,
+    /// A cancellation was requested and nothing can move any more; or every
+    /// invocation is terminal and at least one is `cancelled`.
+    Cancelled,
+    /// Nothing can move without an operator: held work, and whatever waits
+    /// behind it.
+    Blocked,
+}
+
+impl RunState {
+    /// No worker will change this run further on its own.
+    pub fn is_settled(self) -> bool {
+        self != Self::Active
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunStatus {
+    pub run: String,
+    pub revision: String,
+    pub state: RunState,
+    pub sealed: bool,
+    pub cancel_requested: bool,
+    /// Declared tasks of the plan.
+    pub tasks: u64,
+    pub counts: Counts,
+}
+
+impl RunStatus {
+    fn of(summary: &RunSummary) -> Self {
+        let mut counts = Counts::default();
+        for (state, count) in &summary.states {
+            let count = u64::try_from(*count).unwrap_or(0);
+            *match state {
+                InvocationState::Waiting => &mut counts.waiting,
+                InvocationState::Ready => &mut counts.ready,
+                InvocationState::Running => &mut counts.running,
+                InvocationState::Deferred => &mut counts.deferred,
+                InvocationState::RetryWait => &mut counts.retry_wait,
+                InvocationState::Succeeded => &mut counts.succeeded,
+                InvocationState::Failed => &mut counts.failed,
+                InvocationState::Skipped => &mut counts.skipped,
+                InvocationState::UpstreamFailed => &mut counts.upstream_failed,
+                InvocationState::Cancelled => &mut counts.cancelled,
+                InvocationState::Held => &mut counts.held,
+            } += count;
+        }
+        let cancel_requested = summary.run.cancel_requested_at_ms.is_some();
+        // Waiting work with nothing active and nothing held is waiting for
+        // a readiness update that control work still has to deliver.
+        let state = if !summary.run.sealed || counts.active() > 0 {
+            RunState::Active
+        } else if counts.held > 0 {
+            if cancel_requested {
+                RunState::Cancelled
+            } else {
+                RunState::Blocked
+            }
+        } else if counts.waiting > 0 {
+            RunState::Active
+        } else if counts.cancelled > 0 {
+            RunState::Cancelled
+        } else if counts.failed + counts.upstream_failed > 0 {
+            RunState::Failed
+        } else {
+            RunState::Succeeded
+        };
+        Self {
+            run: summary.run.run.clone(),
+            revision: summary.run.revision.clone(),
+            state,
+            sealed: summary.run.sealed,
+            cancel_requested,
+            tasks: u64::try_from(summary.run.tasks).unwrap_or(0),
+            counts,
+        }
+    }
+}
+
+/// Why the worker returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The followed run is settled and this worker's bodies have finished.
+    Settled,
+    Deadline,
+    Interrupted,
+    /// [`serve`] found no work for `idle_exit`.
+    Idle,
+}
+
+/// What this worker did. Counts are of this call only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkerReport {
+    pub incarnation: String,
+    pub claimed: u64,
+    /// Completions accepted as a success.
+    pub succeeded: u64,
+    /// Completions accepted as a failure, whether or not a retry follows.
+    pub failed: u64,
+    /// Attempts whose fence was lost before they could complete.
+    pub lost: u64,
+    /// Attempts stopped and left to the loss policy because this worker stopped.
+    pub abandoned: u64,
+    pub renewals: u64,
+    /// Expired attempts of any worker this one settled, by result.
+    pub recovered_ready: u64,
+    pub recovered_held: u64,
+    /// Completions whose commit was unknown and was decided through lookup.
+    pub unknown_commits: u64,
+    /// Claims whose commit was unknown. A claim that did take effect runs out
+    /// its lease and follows the loss policy.
+    pub unknown_claims: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunReport {
+    pub status: RunStatus,
+    pub exit: Exit,
+    pub worker: WorkerReport,
+}
+
+#[derive(Debug)]
+pub enum ExecError {
+    /// An option is out of range (`slots`, `lease_ms`, labels, queues).
+    Options(&'static str),
+    RunNotFound(String),
+    /// The run's submission did not finish; submit it again to continue it.
+    RunNotSealed(String),
+    /// The deployment was deactivated or activated under a new incarnation.
+    Inactive,
+    Engine(flow_engine::Error),
+}
+
+impl fmt::Display for ExecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Options(what) => write!(f, "invalid worker option: {what}"),
+            Self::RunNotFound(run) => write!(f, "run {run} does not exist in this deployment"),
+            Self::RunNotSealed(run) => {
+                write!(f, "run {run} was not completely submitted; submit it again")
+            }
+            Self::Inactive => f.write_str("the deployment is not active under this incarnation"),
+            Self::Engine(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ExecError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Engine(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<flow_engine::Error> for ExecError {
+    fn from(error: flow_engine::Error) -> Self {
+        match error {
+            flow_engine::Error::Rejected(flow_model::native_task::Rejection::Inactive) => {
+                Self::Inactive
+            }
+            other => Self::Engine(other),
+        }
+    }
+}
+
+/// The run's summary: one read. `None` when the run does not exist.
+pub fn run_status<S: Store>(
+    engine: &mut Engine<S>,
+    run: &str,
+) -> Result<Option<RunStatus>, ExecError> {
+    let summary = loop {
+        match engine.run_summary(run) {
+            Err(flow_engine::Error::Store(flow_store_api::StoreError::Transient(_))) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => break other?,
+        }
+    };
+    Ok(summary.map(|summary| RunStatus::of(&summary)))
+}
+
+/// Run a worker until `run` is settled. The run must already be submitted.
+pub fn execute<S: Store>(
+    engine: &mut Engine<S>,
+    programs: &dyn Programs,
+    run: &str,
+    options: &ExecOptions,
+) -> Result<RunReport, ExecError> {
+    let status = run_status(engine, run)?.ok_or_else(|| ExecError::RunNotFound(run.to_owned()))?;
+    if !status.sealed {
+        return Err(ExecError::RunNotSealed(run.to_owned()));
+    }
+    let (exit, status, worker) = worker::run(engine, programs, Some(run), options)?;
+    Ok(RunReport {
+        status: status.expect("a followed run has a status"),
+        exit,
+        worker,
+    })
+}
+
+/// Continue an existing run: the same loop as [`execute`], which never
+/// submits and never resets anything. Attempts left by a dead worker are
+/// settled by the engine's recovery rule once their lease has ended.
+pub fn resume<S: Store>(
+    engine: &mut Engine<S>,
+    programs: &dyn Programs,
+    run: &str,
+    options: &ExecOptions,
+) -> Result<RunReport, ExecError> {
+    execute(engine, programs, run, options)
+}
+
+/// Run a worker that follows no run, until `stop`, `deadline` or `idle_exit`.
+pub fn serve<S: Store>(
+    engine: &mut Engine<S>,
+    programs: &dyn Programs,
+    options: &ExecOptions,
+) -> Result<WorkerReport, ExecError> {
+    worker::run(engine, programs, None, options).map(|(_, _, report)| report)
+}

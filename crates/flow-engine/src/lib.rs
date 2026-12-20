@@ -597,6 +597,19 @@ impl<S: Store> Engine<S> {
         }))
     }
 
+    /// The stored plan document of a revision; `PlanSpec::parse` reads it.
+    pub fn plan_document(&mut self, revision: &str) -> Result<Option<Vec<u8>>> {
+        require(flow_model::native_task::valid_digest(revision))?;
+        Ok(self.store.begin(Intent::Read)?.load_plan(revision)?)
+    }
+
+    /// The run row and its invocation count per state. A summary for
+    /// following and listing a run; no decision reads it.
+    pub fn run_summary(&mut self, run: &str) -> Result<Option<RunSummary>> {
+        require(valid_key(run))?;
+        Ok(self.store.begin(Intent::Read)?.load_run_summary(run)?)
+    }
+
     /// The oldest rows of the event outbox.
     pub fn events(&mut self, limit: u32) -> Result<Vec<EventRow>> {
         Ok(self.store.begin(Intent::Read)?.load_events(limit)?)

@@ -203,6 +203,10 @@ queries! {
         WHERE a.state = 'running' ORDER BY a.lease_until_ms, a.run, a.task LIMIT $1";
     EVENTS = "SELECT run, task, epoch, kind, commit_id, at_ms FROM @event_outbox
         ORDER BY seq LIMIT $1";
+    RUN_PLAIN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+        FROM @run r WHERE r.run = $1";
+    RUN_STATES = "SELECT state, count(*) FROM @invocation WHERE run = $1 GROUP BY state";
     SET_DEPLOYMENT = "UPDATE @deployment SET incarnation = $2, active = $3
         WHERE singleton = 1 AND incarnation = $1";
     INSERT_INCARNATION = "INSERT INTO @deployment_incarnation (incarnation, activated_at_ms)
@@ -1120,6 +1124,31 @@ impl Tx for PostgresTx<'_> {
                 })
             })
             .collect()
+    }
+
+    fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
+        self.query(Q::PLAN_DOCUMENT, &[&revision])?
+            .first()
+            .map(|r| get(r, 0))
+            .transpose()
+    }
+
+    fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>> {
+        let Some(row) = self
+            .query(Q::RUN_PLAIN, &[&run])?
+            .first()
+            .map(run_row)
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        let mut states = self
+            .query(Q::RUN_STATES, &[&run])?
+            .iter()
+            .map(|r| Ok((word(r, 0, InvocationState::parse)?, get(r, 1)?)))
+            .collect::<StoreResult<Vec<(InvocationState, i64)>>>()?;
+        states.sort_unstable();
+        Ok(Some(RunSummary { run: row, states }))
     }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {

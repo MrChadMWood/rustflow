@@ -110,6 +110,10 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
         ),
         ("run_budget_and_queues_select_work", budget_and_queues),
         ("inline_outputs_follow_the_pinned_contract", output_contract),
+        (
+            "plan_document_and_run_summary_read_back_what_was_stored",
+            plan_and_summary,
+        ),
     ]
 }
 
@@ -162,7 +166,7 @@ fn after(name: &str, rule: TriggerRule, predecessors: &[&str]) -> TaskSpec {
 
 fn plan_of(mut tasks: Vec<TaskSpec>) -> PlanSpec {
     tasks.sort_by(|a, b| a.task.cmp(&b.task));
-    PlanSpec { tasks }
+    PlanSpec::new(tasks)
 }
 
 fn request(run: &str) -> RunRequest {
@@ -282,13 +286,8 @@ fn submit_is_idempotent<B: Backend>(h: &mut Harness<B>) {
             plan_of(vec![after("a", TriggerRule::AllSuccess, &["missing"])]),
             "UNKNOWN_PREDECESSOR",
         ),
-        (
-            PlanSpec {
-                tasks: vec![task("b"), task("a")],
-            },
-            "TASK_ORDER",
-        ),
-        (PlanSpec { tasks: vec![] }, "EMPTY_PLAN"),
+        (PlanSpec::new(vec![task("b"), task("a")]), "TASK_ORDER"),
+        (PlanSpec::new(vec![]), "EMPTY_PLAN"),
     ] {
         match e.submit(&refused, &request("refused")) {
             Err(Error::Invalid(found)) => assert_eq!(found[0].code, code),
@@ -1635,4 +1634,68 @@ fn output_contract<B: Backend>(h: &mut Harness<B>) {
     empty.outputs.clear();
     e.complete(&empty).unwrap();
     assert!(e.outputs("b").unwrap().is_empty());
+}
+
+fn plan_and_summary<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let w = e.register_worker("w", "host").unwrap();
+    let mut plan = plan_of(vec![
+        task("a"),
+        after("b", TriggerRule::AllSuccess, &["a"]),
+        after("c", TriggerRule::AllSuccess, &["a"]),
+    ]);
+    plan.code = Some("opaque program".into());
+    let bare = PlanSpec::new(plan.tasks.clone());
+    assert_ne!(
+        plan.revision(),
+        bare.revision(),
+        "code is part of the revision"
+    );
+    let run = e.submit(&plan, &request("r")).unwrap();
+    let other = e.submit(&bare, &request("other")).unwrap();
+
+    let stored = e.plan_document(&run.revision).unwrap().unwrap();
+    assert_eq!(PlanSpec::parse(&stored), Some(plan.clone()));
+    assert_eq!(
+        e.plan_document(&other.revision).unwrap(),
+        Some(bare.document())
+    );
+    assert_eq!(e.plan_document(&blob_digest(b"absent")).unwrap(), None);
+    // A plan without code keeps the document it always had.
+    assert!(
+        !String::from_utf8(bare.document())
+            .unwrap()
+            .contains("\"code\"")
+    );
+
+    assert!(e.run_summary("absent").unwrap().is_none());
+    let summary = e.run_summary("r").unwrap().unwrap();
+    assert_eq!((summary.run.run.as_str(), summary.run.tasks), ("r", 3));
+    assert!(summary.run.sealed);
+    assert_eq!(
+        summary.states,
+        vec![(InvocationState::Waiting, 2), (InvocationState::Ready, 1)]
+    );
+
+    let a = admit(&mut e, &w, &id(&run, "a"));
+    assert_eq!(
+        e.run_summary("r").unwrap().unwrap().states,
+        vec![(InvocationState::Waiting, 2), (InvocationState::Running, 1)]
+    );
+    e.complete(&succeed(&a, "c-a")).unwrap();
+    let b = admit(&mut e, &w, &id(&run, "b"));
+    e.complete(&fail(&b, "c-b", "boom")).unwrap();
+    assert_eq!(
+        e.run_summary("r").unwrap().unwrap().states,
+        vec![
+            (InvocationState::Ready, 1),
+            (InvocationState::Succeeded, 1),
+            (InvocationState::Failed, 1)
+        ]
+    );
+    // Another run of the deployment is counted on its own.
+    assert_eq!(
+        e.run_summary("other").unwrap().unwrap().states,
+        vec![(InvocationState::Waiting, 2), (InvocationState::Ready, 1)]
+    );
 }

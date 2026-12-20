@@ -10,6 +10,8 @@ pub mod capture_inbox;
 pub mod combined_consumption;
 pub mod destination_inbox;
 pub mod driver_authority;
+#[cfg(unix)]
+pub mod exec;
 pub mod gated_once_worker;
 #[cfg(unix)]
 pub mod ipc;

@@ -757,6 +757,36 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
+        self.tx
+            .query_row(
+                "SELECT document FROM plan WHERE revision = ?1",
+                [revision],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>> {
+        let Some(row) = self.run(run)? else {
+            return Ok(None);
+        };
+        let mut states: Vec<(InvocationState, i64)> = self
+            .tx
+            .prepare("SELECT state, count(*) FROM invocation WHERE run = ?1 GROUP BY state")
+            .and_then(|mut query| {
+                query
+                    .query_map([run], |r| {
+                        Ok((word(r, 0, InvocationState::parse)?, r.get(1)?))
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        states.sort_unstable();
+        Ok(Some(RunSummary { run: row, states }))
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));

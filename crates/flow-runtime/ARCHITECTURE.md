@@ -50,16 +50,26 @@ pub struct ExecOptions {
 }
 pub struct RunReport { pub status: RunStatus, pub exit: Exit, pub worker: WorkerReport }
 pub struct RunStatus { pub run: String, pub revision: String, pub state: RunState,
-                       pub cancel_requested: bool, pub tasks: u64, pub counts: Counts }
+                       pub sealed: bool, pub cancel_requested: bool, pub tasks: u64,
+                       pub counts: Counts }      // Counts: invocations per state
 pub enum RunState { Active, Succeeded, Failed, Cancelled, Blocked }
 pub enum Exit { Settled, Deadline, Interrupted, Idle }
+pub struct WorkerReport { pub incarnation: String, pub claimed: u64, pub succeeded: u64,
+                          pub failed: u64, pub lost: u64, pub abandoned: u64,
+                          pub renewals: u64, pub recovered_ready: u64,
+                          pub recovered_held: u64, pub unknown_commits: u64,
+                          pub unknown_claims: u64 }   // of this call only
+pub enum ExecError { Options(&'static str), RunNotFound(String), RunNotSealed(String),
+                     Inactive, Engine(flow_engine::Error) }
 ```
 
 - `execute` registers a fresh worker incarnation, runs the loop and returns when `run` is
-  settled: every invocation terminal (`Succeeded`, `Failed`, `Cancelled`), or nothing can
-  move without an operator (`Blocked`: held work, with everything else waiting behind
-  it). It does not submit. A run that does not exist or is not sealed is
-  `ExecError::RunNotFound` / `RunNotSealed`.
+  settled: every invocation terminal (`Succeeded`, `Failed`, `Cancelled`), or nothing is
+  ready, running or waiting for a retry and something is `held` (`Blocked`, or `Cancelled`
+  when the run's cancellation was requested). It does not submit. A run that does not
+  exist or is not sealed is `ExecError::RunNotFound` / `RunNotSealed`. With `stop` or
+  `deadline` it returns earlier with `Exit::Interrupted` / `Exit::Deadline` and the status
+  at that moment.
 - `resume` is the same loop on an existing run and exists so the CLI has a distinct call
   that can never submit. Nothing is reset: successes are never rerun, retry budgets and
   deadlines are the stored ones, and an attempt left by a dead worker is settled by the
@@ -69,11 +79,13 @@ pub enum Exit { Settled, Deadline, Interrupted, Idle }
   `deadline` or `idle_exit`.
 - `run_status` is one read; `flow runs`/`inspect` can use it for the summary line.
 
-`RunState` is a summary, not an exit code policy. `Failed` means at least one invocation
-is `failed` or `upstream_failed`; a tolerant join that succeeded after a failed branch
-still leaves the run `Failed`, with the counts showing what happened. `Cancelled` means a
-run cancellation was requested and nothing is active. The CLI decides exit codes from
-`counts` (open question, see the hand-back).
+`RunState` is a summary, not an exit code policy. `Failed` means every invocation is
+terminal and at least one is `failed` or `upstream_failed`; a tolerant join that succeeded
+after a failed branch still leaves the run `Failed`, with the counts showing what
+happened. `Cancelled` means a cancellation was requested and nothing can move, or every
+invocation is terminal and one is `cancelled`. `Blocked` means held work needs an
+operator; other tasks may still be waiting behind it. The CLI decides exit codes from
+`state` and `counts`.
 
 ## A worker serves the deployment, not a run
 
@@ -127,15 +139,21 @@ such a plan. Control edges carry no value and are not passed to the function.
 
 ## Outcome and failure classes
 
-`Outcome::Succeeded { outputs }` or `Outcome::Failed { class, body_started, message }`.
-The class is what the task's retry policy classifies. Classes the worker itself produces:
+A program returns `Outcome::Succeeded { outputs, report }`,
+`Outcome::Failed { class, body_started, report }` or, when `stop.reason()` made it give
+up, `Outcome::Stopped(reason)`. The class is what the task's retry policy classifies.
+`report` is a `flow_model::native_lifecycle::AttemptReport` (the child's clock and usage,
+and failure text already passed through `redact_failure`); it is stored as JSON with the
+attempt, bounded by `Limits::report_bytes`, and never decides anything. Classes the worker
+itself produces:
 
 | Class | When | `body_started` |
 | --- | --- | --- |
 | `task` | the body raised or returned an unsupported value (child `failed`) | Yes |
 | `retryable` | the body asked for a retry (child `retryable`) | Yes |
 | `timeout` | the per-attempt timeout elapsed; the process group was killed | Yes |
-| `deadline` | the absolute deadline is about to pass; killed 200 ms before it so the failure is recorded under a live lease | Yes |
+| `deadline` | the absolute deadline is about to pass; stopped 200 ms before it so the failure is recorded under a live lease. The kernel never retries this class | Yes |
+| `output_contract`, `output_too_large` | a success without a required slot, with an undeclared slot, or over the inline limit | Yes |
 | `child_protocol` | the child exited without a well-formed reply | Unknown |
 | `input_unavailable`, `program_unavailable`, `launch` | the body never started | No |
 
@@ -179,10 +197,31 @@ reconcile page when idle).
 - `Tx::load_plan(revision)` and `Engine::plan_document(revision)`.
 - `Tx::load_run_summary(run)` and `Engine::run_summary(run)`: the run row and the number
   of invocations per state.
+- `Admission.outputs`: the declared output slots, so the worker fills in codec contracts
+  and checks required slots without reading the plan.
+- A failure reported with class `deadline` is final (`decide::next_state`). Without it a
+  retry policy would spend its budget inside the 200 ms the worker stops early.
 
 ## Tests
 
 `tests/exec_cases/` holds the backend-independent cases; `tests/exec_memory.rs`,
 `tests/exec_sqlite.rs` and `tests/exec_postgres.rs` (ignored, docker `postgres:16.4`,
-registered in `tools/native_postgres_cases.py`) run them. The killed-worker case on SQLite
-and PostgreSQL kills a real worker process.
+registered in `tools/native_postgres_cases.py`) run them. They run on real time with short
+leases; the memory store's manual clock is moved with the wall clock by `TickingMemory`.
+The killed-worker case on SQLite and PostgreSQL starts the test binary again as the
+worker and sends it SIGKILL. `tests/exec_child.rs` covers the child launch (reply bound,
+exact environment, process-group kill) and the Python runner through a private venv that
+imports `python/flow_sdk` in isolated mode. `exec_sqlite` also holds the ignored
+100,000-task measurement.
+
+## Known limits
+
+- A killed worker's child processes are not killed with it; they end when they finish or
+  notice the closed pipes. Their attempt can no longer complete (the fence is stale once
+  recovered), so this costs compute, not correctness.
+- A resumed run waits for a dead worker's lease to end (up to `lease_ms`) before the loss
+  policy settles its attempts. Nothing releases a `held` task yet; that is an operator
+  command of a later stage.
+- On SQLite the single writer lock is not fair: a second worker can wait behind a worker
+  whose bodies are shorter than a commit.
+- The Python request carries no attempt number or run parameters (protocol version 1).

@@ -168,6 +168,14 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_events(limit)
     }
 
+    fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
+        self.inner.load_plan(revision)
+    }
+
+    fn load_run_summary(&mut self, run: &str) -> StoreResult<Option<RunSummary>> {
+        self.inner.load_run_summary(run)
+    }
+
     fn apply(&mut self, mut mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.controls.lose_propagation.load(Ordering::SeqCst) {
             mutations.retain(|mutation| !matches!(mutation, Mutation::PutPropagation(_)));

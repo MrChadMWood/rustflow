@@ -41,6 +41,7 @@ with `Rejection::Inactive`.
 | `cancel(id)`, `cancel_run(run)` | `Cancellation`, `RunCancellation` | An intent and a truthful per-task result. |
 | `propagate(steps)`, `reconcile(after)` | | Bounded control work. |
 | `lookup`, `outputs`, `expired`, `explain`, `events`, `now_ms` | | Read-only. |
+| `plan_document(revision)`, `run_summary(run)` | stored plan bytes; run row and invocations per state | Read-only, no locks. What a worker needs to load a revision's code and to know a run is settled. |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. Restore validation is a later stage. |
 
 `Error::CommitUnknown` means the backend could not tell whether the commit took effect.
@@ -81,7 +82,9 @@ not produced yet.
 - **Retries count accepted failures** (`retries_used`), not dispatches. A lost attempt
   under `RetrySafe` does not spend retry budget. Jitter is derived from the failed
   attempt's id, so the chosen time is reproducible and stored once in `not_before_ms`. A
-  retry that could only start at or after the deadline is not scheduled.
+  retry that could only start at or after the deadline is not scheduled, and a failure
+  the worker reports with class `deadline` (it stopped the body at the deadline, shortly
+  before the lease ends there) is final whatever the policy says.
 - **Cancellation never relabels a dispatch.** Never dispatched: `cancelled`. Dispatched
   and unresolved, including a scheduled retry and a recovered `RetrySafe` task: `held`
   with the cancel flag. An outcome that already won stands.
@@ -105,3 +108,10 @@ not produced yet.
 
 Add a conformance case for every rule a backend could get wrong, and a decision test for
 every rule it could not.
+
+## Plan code and admission outputs
+
+`PlanSpec.code` is an optional opaque string (bounded by `Limits::code_bytes`) stored with
+the plan and covered by the revision digest. The kernel never interprets it; the worker's
+program loader does (`flow_runtime::exec`). `Admission.outputs` carries the invocation's
+declared output slots so a worker can build a well-formed envelope from the admission alone.

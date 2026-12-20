@@ -1,0 +1,993 @@
+//! Worker-loop cases shared by every backend. Each case drives the public
+//! `flow_runtime::exec` entry points against a fresh deployment through
+//! plain store handles, so the same cases run on memory, SQLite and
+//! PostgreSQL. Time is real: leases, backoff and deadlines are short.
+
+#![allow(dead_code)]
+
+use flow_engine::{
+    EdgeSpec, Engine, PlanSpec, RetryOn, RetryPolicy, RunRequest, SlotContract, Submitted, TaskSpec,
+};
+use flow_model::identity::blob_digest;
+use flow_model::native_task::{InvocationId, LossPolicy};
+use flow_runtime::exec::{
+    Attempt, ExecError, ExecOptions, Exit, Fixed, Outcome, Program, RETURN_SLOT, RunState, Stop,
+    StopReason, class, execute, resume, run_status, serve,
+};
+use flow_store_api::testkit::{CommitFault, Controlled, Controls};
+use flow_store_api::{EdgeKind, InvocationState, Store, TriggerRule};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// One deployment; `connect` is another handle on it, like another process.
+pub trait Deployment: Sync {
+    type Store: Store;
+    fn connect(&self) -> Self::Store;
+}
+
+pub struct Harness<'d, D> {
+    deployment: &'d D,
+    pub controls: Controls,
+}
+
+type E<D> = Engine<Controlled<<D as Deployment>::Store>>;
+
+impl<D: Deployment> Harness<'_, D> {
+    pub fn engine(&self) -> E<D> {
+        Engine::open(Controlled {
+            inner: self.deployment.connect(),
+            controls: self.controls.clone(),
+        })
+        .expect("open a v2 deployment")
+    }
+}
+
+pub type Case<D> = (&'static str, fn(&Harness<D>));
+
+pub fn cases<D: Deployment>() -> Vec<Case<D>> {
+    vec![
+        ("two_workers_share_one_run", two_workers),
+        ("values_flow_and_a_tolerant_join_reads_none", values),
+        ("retries_wait_their_backoff_and_stop_at_the_budget", retries),
+        (
+            "attempt_timeout_and_task_deadline_are_recorded_failures",
+            bounds,
+        ),
+        ("cancellation_reaches_a_running_body", cancellation),
+        ("one_worker_serves_several_runs_and_plans", several_runs),
+        ("renewal_keeps_the_lease_of_a_long_task", renewal),
+        (
+            "an_unknown_completion_commit_is_decided_by_lookup",
+            unknown_commit,
+        ),
+        (
+            "a_stopped_worker_leaves_attempts_to_the_loss_policy_and_resume_continues",
+            stopped_worker,
+        ),
+        ("refusals_are_reported_not_run", refusals),
+    ]
+}
+
+pub fn run_all<D: Deployment>(mut fresh: impl FnMut(&'static str) -> D) {
+    for (name, case) in cases::<D>() {
+        eprintln!("exec case: {name}");
+        let deployment = fresh(name);
+        case(&Harness {
+            deployment: &deployment,
+            controls: Controls::default(),
+        });
+    }
+}
+
+pub fn task(name: &str) -> TaskSpec {
+    TaskSpec {
+        task: name.into(),
+        definition: blob_digest(name.as_bytes()),
+        inputs: blob_digest(b"pinned-input"),
+        outputs: vec![SlotContract {
+            slot: RETURN_SLOT.into(),
+            codec_contract: blob_digest(b"codec"),
+            required: true,
+        }],
+        loss_policy: LossPolicy::Hold,
+        queue: flow_engine::plan::DEFAULT_QUEUE.into(),
+        trigger_rule: TriggerRule::AllSuccess,
+        retry: None,
+        deadline_at_ms: None,
+        attempt_timeout_ms: None,
+        after: Vec::new(),
+    }
+}
+
+pub fn after(name: &str, predecessors: &[&str]) -> TaskSpec {
+    let mut spec = task(name);
+    let mut sorted = predecessors.to_vec();
+    sorted.sort_unstable();
+    spec.after = sorted.into_iter().map(EdgeSpec::control).collect();
+    spec
+}
+
+fn data(predecessor: &str, parameter: &str, optional: bool) -> EdgeSpec {
+    EdgeSpec {
+        predecessor: predecessor.into(),
+        kind: EdgeKind::Data,
+        slot: Some(RETURN_SLOT.into()),
+        parameter: Some(parameter.into()),
+        optional,
+    }
+}
+
+pub fn plan(mut tasks: Vec<TaskSpec>) -> PlanSpec {
+    tasks.sort_by(|a, b| a.task.cmp(&b.task));
+    PlanSpec::new(tasks)
+}
+
+pub fn request(run: &str) -> RunRequest {
+    RunRequest {
+        run: Some(run.into()),
+        parameters: blob_digest(b"parameters"),
+        deadline_at_ms: None,
+        max_running: None,
+    }
+}
+
+pub fn submit<S: Store>(engine: &mut Engine<S>, plan: &PlanSpec, run: &str) -> Submitted {
+    engine.submit(plan, &request(run)).expect("submit")
+}
+
+/// Every body start: task, retries used, worker incarnation, instant.
+#[derive(Clone, Default)]
+pub struct Ledger(Arc<Mutex<Vec<(String, i64, String, Instant)>>>);
+
+impl Ledger {
+    fn note(&self, attempt: &Attempt) {
+        self.0.lock().unwrap().push((
+            format!("{}/{}", attempt.run(), attempt.task()),
+            attempt.retries_used,
+            attempt.fence.worker_incarnation.clone(),
+            Instant::now(),
+        ));
+    }
+
+    fn starts(&self, key: &str) -> Vec<(i64, Instant)> {
+        let all = self.0.lock().unwrap();
+        all.iter()
+            .filter(|(task, ..)| task == key)
+            .map(|(_, retries, _, at)| (*retries, *at))
+            .collect()
+    }
+
+    fn count(&self, key: &str) -> usize {
+        self.starts(key).len()
+    }
+
+    fn workers(&self) -> usize {
+        let all = self.0.lock().unwrap();
+        let workers: std::collections::BTreeSet<&str> = all
+            .iter()
+            .map(|(_, _, worker, _)| worker.as_str())
+            .collect();
+        workers.len()
+    }
+
+    fn total(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    fn wait_for(&self, key: &str, count: usize) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while self.count(key) < count {
+            assert!(Instant::now() < until, "{key} never started");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn program(body: impl Fn(&Attempt, &Stop) -> Outcome + Send + Sync + 'static) -> Fixed {
+    Fixed(Arc::new(body) as Arc<dyn Program>)
+}
+
+/// A body that runs until the worker stops it.
+fn until_stopped(stop: &Stop) -> Outcome {
+    loop {
+        if let Some(reason) = stop.reason() {
+            return Outcome::Stopped(reason);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn options(slots: usize) -> ExecOptions {
+    ExecOptions {
+        slots,
+        poll: Duration::from_millis(20),
+        ..ExecOptions::default()
+    }
+}
+
+fn row<S: Store>(
+    engine: &mut Engine<S>,
+    run: &Submitted,
+    task: &str,
+) -> flow_store_api::InvocationRow {
+    let id = InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: task.into(),
+    };
+    engine
+        .explain(&id, "observer")
+        .unwrap()
+        .expect("the invocation exists")
+        .invocation
+}
+
+fn two_workers<D: Deployment>(h: &Harness<D>) {
+    let mut tasks: Vec<TaskSpec> = (0..40).map(|n| task(&format!("t{n:03}"))).collect();
+    tasks.push(after("join", &["t000", "t013", "t039"]));
+    tasks.push(after("last", &["join"]));
+    let run = submit(&mut h.engine(), &plan(tasks), "shared");
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    // The first bodies wait until both workers have one: a store with a
+    // single writer does not promise the second worker an early turn.
+    let programs = program(move |attempt, _| {
+        seen.note(attempt);
+        let until = Instant::now() + Duration::from_secs(30);
+        while seen.workers() < 2 {
+            if Instant::now() > until {
+                return Outcome::failed(class::TASK);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        thread::sleep(Duration::from_millis(5));
+        Outcome::value(b"1".to_vec())
+    });
+    let barrier = Barrier::new(2);
+    let reports = thread::scope(|scope| {
+        let work = || {
+            let mut engine = h.engine();
+            barrier.wait();
+            execute(&mut engine, &programs, &run.run, &options(2)).unwrap()
+        };
+        let (a, b) = (scope.spawn(work), scope.spawn(work));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    for report in &reports {
+        assert_eq!(report.exit, Exit::Settled);
+        assert_eq!(report.status.state, RunState::Succeeded);
+        assert_eq!(report.status.counts.succeeded, 42);
+        assert!(
+            report.worker.claimed > 0,
+            "both workers took work: {reports:?}"
+        );
+        assert_eq!(report.worker.lost, 0);
+    }
+    assert_ne!(reports[0].worker.incarnation, reports[1].worker.incarnation);
+    assert_eq!(
+        reports[0].worker.succeeded + reports[1].worker.succeeded,
+        42
+    );
+    // Exactly one body start per task across both workers.
+    assert_eq!(ledger.total(), 42);
+    for n in 0..40 {
+        assert_eq!(ledger.count(&format!("shared/t{n:03}")), 1);
+    }
+    let order = |key: &str| ledger.starts(key)[0].1;
+    assert!(order("shared/join") > order("shared/t039"));
+    assert!(order("shared/last") > order("shared/join"));
+}
+
+fn values<D: Deployment>(h: &Harness<D>) {
+    let mut reader = task("reader");
+    reader.after = vec![data("number", "x", false)];
+    let mut join = task("join");
+    join.trigger_rule = TriggerRule::AllDone;
+    join.after = vec![data("broken", "lost", true), data("number", "kept", true)];
+    let run = submit(
+        &mut h.engine(),
+        &plan(vec![task("number"), task("broken"), reader, join]),
+        "values",
+    );
+    let read: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = read.clone();
+    let programs = program(move |attempt, _| match attempt.task() {
+        "number" => Outcome::value(b"41".to_vec()),
+        "broken" => Outcome::failed(class::TASK),
+        _ => {
+            for input in &attempt.inputs {
+                seen.lock().unwrap().push(format!(
+                    "{}.{}={:?}/{}",
+                    attempt.task(),
+                    input.parameter.as_deref().unwrap(),
+                    input.value.as_deref().map(String::from_utf8_lossy),
+                    input.state.as_str(),
+                ));
+            }
+            Outcome::value(b"0".to_vec())
+        }
+    });
+    let report = execute(&mut h.engine(), &programs, &run.run, &options(2)).unwrap();
+    let mut read = read.lock().unwrap().clone();
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            "join.kept=Some(\"41\")/succeeded",
+            "join.lost=None/failed",
+            "reader.x=Some(\"41\")/succeeded",
+        ]
+    );
+    // One task failed, so the run failed; the tolerant join still ran.
+    assert_eq!(report.status.state, RunState::Failed);
+    assert_eq!(report.status.counts.succeeded, 3);
+    assert_eq!(report.status.counts.failed, 1);
+    assert_eq!(report.worker.succeeded, 3);
+    assert_eq!(report.worker.failed, 1);
+}
+
+fn retries<D: Deployment>(h: &Harness<D>) {
+    let mut flaky = task("flaky");
+    flaky.retry = Some(RetryPolicy::fixed(3, 120));
+    let mut dead = task("dead");
+    dead.retry = Some(RetryPolicy::fixed(1, 10));
+    let mut picky = task("picky");
+    picky.retry = Some(RetryPolicy {
+        retry_on: RetryOn::Only(vec![class::RETRYABLE.into()]),
+        ..RetryPolicy::fixed(5, 10)
+    });
+    let run = submit(
+        &mut h.engine(),
+        &plan(vec![flaky, dead, picky, after("behind", &["dead"])]),
+        "retries",
+    );
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let programs = program(move |attempt, _| {
+        seen.note(attempt);
+        match attempt.task() {
+            "flaky" if attempt.retries_used < 2 => Outcome::failed(class::RETRYABLE),
+            "flaky" => Outcome::value(b"3".to_vec()),
+            _ => Outcome::failed(class::TASK),
+        }
+    });
+    let report = execute(&mut h.engine(), &programs, &run.run, &options(2)).unwrap();
+    assert_eq!(report.status.state, RunState::Failed);
+    let counts = report.status.counts;
+    assert_eq!(
+        (counts.succeeded, counts.failed, counts.upstream_failed),
+        (1, 2, 1)
+    );
+    let flaky = ledger.starts("retries/flaky");
+    assert_eq!(
+        flaky.iter().map(|(used, _)| *used).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    for pair in flaky.windows(2) {
+        let gap = pair[1].1 - pair[0].1;
+        assert!(gap >= Duration::from_millis(115), "retried after {gap:?}");
+    }
+    // One retry, then the budget is spent; a class outside the policy is final at once.
+    assert_eq!(ledger.count("retries/dead"), 2);
+    assert_eq!(ledger.count("retries/picky"), 1);
+    assert_eq!(ledger.count("retries/behind"), 0);
+    let mut engine = h.engine();
+    assert_eq!(row(&mut engine, &run, "dead").retries_used, 1);
+    assert_eq!(row(&mut engine, &run, "flaky").retries_used, 2);
+    assert_eq!(
+        row(&mut engine, &run, "behind").state,
+        InvocationState::UpstreamFailed
+    );
+    assert_eq!(report.worker.failed, 5);
+}
+
+fn bounds<D: Deployment>(h: &Harness<D>) {
+    let mut engine = h.engine();
+    let mut slow = task("slow");
+    slow.attempt_timeout_ms = Some(150);
+    slow.retry = Some(RetryPolicy::fixed(1, 10));
+    let mut late = task("late");
+    late.deadline_at_ms = Some(engine.now_ms().unwrap() + 900);
+    // Retries cannot outlive the deadline either.
+    late.retry = Some(RetryPolicy::fixed(100, 10));
+    let run = submit(
+        &mut engine,
+        &plan(vec![slow, late, task("quick")]),
+        "bounds",
+    );
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let reasons: Arc<Mutex<Vec<(String, StopReason)>>> = Arc::default();
+    let stopped = reasons.clone();
+    let programs = program(move |attempt, stop| {
+        seen.note(attempt);
+        if attempt.task() == "quick" {
+            return Outcome::value(b"1".to_vec());
+        }
+        let outcome = until_stopped(stop);
+        if let Outcome::Stopped(reason) = &outcome {
+            stopped
+                .lock()
+                .unwrap()
+                .push((attempt.task().to_owned(), *reason));
+        }
+        outcome
+    });
+    let started = Instant::now();
+    let report = execute(&mut engine, &programs, &run.run, &options(3)).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(report.status.state, RunState::Failed);
+    assert_eq!(report.status.counts.failed, 2);
+    assert_eq!(report.status.counts.succeeded, 1);
+    assert_eq!(ledger.count("bounds/slow"), 2);
+    let mut reasons = reasons.lock().unwrap().clone();
+    reasons.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        reasons,
+        [
+            ("late".to_owned(), StopReason::Deadline),
+            ("slow".to_owned(), StopReason::Timeout),
+            ("slow".to_owned(), StopReason::Timeout),
+        ]
+    );
+    // Both were recorded by a live fence, not left to expire.
+    assert_eq!(report.worker.lost, 0);
+    assert_eq!(
+        report.worker.recovered_held + report.worker.recovered_ready,
+        0
+    );
+    let slow = row(&mut engine, &run, "slow");
+    assert_eq!(
+        (slow.state, slow.retries_used),
+        (InvocationState::Failed, 1)
+    );
+    assert!(
+        slow.failure
+            .as_deref()
+            .is_some_and(|why| why.contains(class::TIMEOUT)),
+        "{slow:?}"
+    );
+    let late = row(&mut engine, &run, "late");
+    assert_eq!(late.state, InvocationState::Failed);
+    assert_eq!(ledger.count("bounds/late"), 1);
+    assert!(
+        late.failure
+            .as_deref()
+            .is_some_and(|why| why.contains(class::DEADLINE)),
+        "{late:?}"
+    );
+}
+
+fn cancellation<D: Deployment>(h: &Harness<D>) {
+    let run = submit(
+        &mut h.engine(),
+        &plan(vec![task("first"), after("second", &["first"])]),
+        "cancelled",
+    );
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let reasons: Arc<Mutex<Vec<StopReason>>> = Arc::default();
+    let stopped = reasons.clone();
+    let programs = program(move |attempt, stop| {
+        seen.note(attempt);
+        let outcome = until_stopped(stop);
+        if let Outcome::Stopped(reason) = &outcome {
+            stopped.lock().unwrap().push(*reason);
+        }
+        outcome
+    });
+    let report = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let options = ExecOptions {
+                lease_ms: 600,
+                ..options(1)
+            };
+            execute(&mut h.engine(), &programs, &run.run, &options).unwrap()
+        });
+        ledger.wait_for("cancelled/first", 1);
+        h.engine().cancel_run(&run.run).unwrap();
+        worker.join().unwrap()
+    });
+    // The body learned of it at its next renewal and nothing else started.
+    assert_eq!(*reasons.lock().unwrap(), [StopReason::LeaseLost]);
+    assert_eq!(ledger.total(), 1);
+    assert_eq!(report.exit, Exit::Settled);
+    assert_eq!(report.status.state, RunState::Cancelled, "{report:?}");
+    assert!(report.status.cancel_requested);
+    assert_eq!(report.status.counts.succeeded, 0);
+    assert_eq!(report.worker.lost, 1);
+    assert_eq!(report.worker.succeeded + report.worker.failed, 0);
+}
+
+fn several_runs<D: Deployment>(h: &Harness<D>) {
+    let mut engine = h.engine();
+    let with_code = |tasks: Vec<TaskSpec>, code: &str| PlanSpec {
+        code: Some(code.to_owned()),
+        ..plan(tasks)
+    };
+    let one = with_code(vec![task("a"), after("b", &["a"])], "one");
+    let two = with_code(vec![task("c")], "two");
+    let unknown = with_code(vec![task("d"), after("e", &["d"])], "unknown");
+    let first = submit(&mut engine, &one, "first");
+    let second = submit(&mut engine, &one, "second");
+    let third = submit(&mut engine, &two, "third");
+    let fourth = submit(&mut engine, &unknown, "fourth");
+    assert_eq!(first.revision, second.revision);
+    assert_ne!(first.revision, third.revision);
+
+    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+    let loads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (seen, loaded) = (ran.clone(), loads.clone());
+    let programs = move |plan: &PlanSpec| -> Result<Arc<dyn Program>, String> {
+        let code = plan.code.clone().unwrap_or_default();
+        loaded.lock().unwrap().push(code.clone());
+        if code == "unknown" {
+            return Err("this worker has no such program".into());
+        }
+        let seen = seen.clone();
+        Ok(Arc::new(move |attempt: &Attempt, _: &Stop| {
+            seen.lock()
+                .unwrap()
+                .push(format!("{code}:{}/{}", attempt.run(), attempt.task()));
+            Outcome::value(b"1".to_vec())
+        }))
+    };
+    // Following one run does not confine the worker to it.
+    let report = execute(&mut engine, &programs, &third.run, &options(1)).unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded);
+    assert_eq!(report.status.run, "third");
+    let rest = ExecOptions {
+        idle_exit: Some(Duration::from_millis(200)),
+        ..options(2)
+    };
+    let served = serve(&mut engine, &programs, &rest).unwrap();
+    assert_eq!(report.worker.claimed + served.claimed, 6);
+    let mut ran = ran.lock().unwrap().clone();
+    ran.sort();
+    assert_eq!(
+        ran,
+        [
+            "one:first/a",
+            "one:first/b",
+            "one:second/a",
+            "one:second/b",
+            "two:third/c"
+        ]
+    );
+    for run in ["first", "second", "third"] {
+        let status = run_status(&mut engine, run).unwrap().unwrap();
+        assert_eq!(status.state, RunState::Succeeded, "{status:?}");
+    }
+    // A plan this worker cannot load fails before any body, and is loaded once.
+    let status = run_status(&mut engine, "fourth").unwrap().unwrap();
+    assert_eq!(status.state, RunState::Failed);
+    assert_eq!(
+        (status.counts.failed, status.counts.upstream_failed),
+        (1, 1)
+    );
+    let failed = row(&mut engine, &fourth, "d");
+    assert!(
+        failed
+            .failure
+            .as_deref()
+            .is_some_and(|why| why.contains(class::PROGRAM_UNAVAILABLE)),
+        "{failed:?}"
+    );
+    let mut loads = loads.lock().unwrap().clone();
+    loads.sort();
+    assert_eq!(loads, ["one", "two", "unknown"]);
+    assert!(run_status(&mut engine, "absent").unwrap().is_none());
+}
+
+fn renewal<D: Deployment>(h: &Harness<D>) {
+    let run = submit(&mut h.engine(), &plan(vec![task("long")]), "renewed");
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let programs = program(move |attempt, stop| {
+        seen.note(attempt);
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            if let Some(reason) = stop.reason() {
+                return Outcome::Stopped(reason);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        Outcome::value(b"1".to_vec())
+    });
+    let (report, bystander) = thread::scope(|scope| {
+        // A second worker on another queue does nothing but control work:
+        // it would settle the attempt the moment its lease ran out.
+        let bystander = scope.spawn(|| {
+            let options = ExecOptions {
+                queues: vec!["elsewhere".into()],
+                idle_exit: Some(Duration::from_millis(2500)),
+                ..options(1)
+            };
+            serve(
+                &mut h.engine(),
+                &program(|_, _| Outcome::failed(class::TASK)),
+                &options,
+            )
+            .unwrap()
+        });
+        let options = ExecOptions {
+            lease_ms: 300,
+            ..options(1)
+        };
+        let report = execute(&mut h.engine(), &programs, &run.run, &options).unwrap();
+        (report, bystander.join().unwrap())
+    });
+    assert_eq!(report.status.state, RunState::Succeeded);
+    assert!(report.worker.renewals >= 5, "{report:?}");
+    assert_eq!(ledger.total(), 1);
+    assert_eq!(report.worker.lost, 0);
+    assert_eq!(bystander.claimed, 0);
+    assert_eq!(bystander.recovered_held + bystander.recovered_ready, 0);
+}
+
+fn unknown_commit<D: Deployment>(h: &Harness<D>) {
+    let run = submit(
+        &mut h.engine(),
+        &plan(vec![
+            task("acked"),
+            after("dropped", &["acked"]),
+            after("end", &["dropped"]),
+        ]),
+        "unknown",
+    );
+    let ledger = Ledger::default();
+    let (seen, controls) = (ledger.clone(), h.controls.clone());
+    // With one slot and a long lease the worker's next write after a body
+    // returns is that body's completion.
+    let programs = program(move |attempt, _| {
+        seen.note(attempt);
+        match attempt.task() {
+            // Committed, but the worker never hears so.
+            "acked" => controls.fail_next_commit(CommitFault::AcknowledgementLost),
+            // Never committed, and the worker cannot tell the difference.
+            "dropped" => controls.fail_next_commit(CommitFault::CommitLost),
+            _ => {}
+        }
+        Outcome::value(attempt.task().as_bytes().to_vec())
+    });
+    let mut engine = h.engine();
+    let report = execute(&mut engine, &programs, &run.run, &options(1)).unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded, "{report:?}");
+    assert_eq!(report.worker.unknown_commits, 2);
+    assert_eq!(report.worker.succeeded, 3);
+    assert_eq!(report.worker.lost, 0);
+    // Neither body ran again and each has exactly one attempt.
+    assert_eq!(ledger.total(), 3);
+    for name in ["acked", "dropped", "end"] {
+        assert_eq!(row(&mut engine, &run, name).epoch, 1);
+    }
+}
+
+fn stopped_worker<D: Deployment>(h: &Harness<D>) {
+    let mut safe = after("safe", &["s1"]);
+    safe.loss_policy = LossPolicy::RetrySafe;
+    let kept = after("kept", &["s2"]);
+    let run = submit(
+        &mut h.engine(),
+        &plan(vec![
+            task("s1"),
+            task("s2"),
+            safe,
+            kept,
+            after("tail", &["safe"]),
+        ]),
+        "resumed",
+    );
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let programs = program(move |attempt, stop| {
+        seen.note(attempt);
+        let first = seen.count(&format!("{}/{}", attempt.run(), attempt.task())) == 1;
+        if first && matches!(attempt.task(), "safe" | "kept") {
+            return until_stopped(stop);
+        }
+        Outcome::value(b"1".to_vec())
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let lease = ExecOptions {
+        lease_ms: 500,
+        ..options(2)
+    };
+    let interrupted = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let options = ExecOptions {
+                stop: Some(stop.clone()),
+                ..lease.clone()
+            };
+            execute(&mut h.engine(), &programs, &run.run, &options).unwrap()
+        });
+        ledger.wait_for("resumed/safe", 1);
+        ledger.wait_for("resumed/kept", 1);
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap()
+    });
+    assert_eq!(interrupted.exit, Exit::Interrupted);
+    assert_eq!(interrupted.status.state, RunState::Active);
+    assert_eq!(interrupted.worker.abandoned, 2);
+    assert_eq!(interrupted.status.counts.succeeded, 2);
+
+    // Another worker continues the same run: nothing is submitted or reset.
+    // Once the leases end, the loss policy decides each abandoned attempt.
+    let resumed = resume(&mut h.engine(), &programs, &run.run, &lease).unwrap();
+    assert_eq!(resumed.exit, Exit::Settled);
+    assert_eq!(
+        (
+            resumed.worker.recovered_ready,
+            resumed.worker.recovered_held
+        ),
+        (1, 1)
+    );
+    assert_eq!(resumed.worker.claimed, 2);
+    for (name, starts) in [("s1", 1), ("s2", 1), ("safe", 2), ("kept", 1), ("tail", 1)] {
+        assert_eq!(ledger.count(&format!("resumed/{name}")), starts, "{name}");
+    }
+    // The held task needs an operator; everything else is done.
+    assert_eq!(resumed.status.state, RunState::Blocked);
+    assert_eq!(
+        (resumed.status.counts.succeeded, resumed.status.counts.held),
+        (4, 1)
+    );
+    // Resuming a settled run changes nothing.
+    let again = resume(&mut h.engine(), &programs, &run.run, &lease).unwrap();
+    assert_eq!(again.worker.claimed, 0);
+    assert_eq!(again.status, resumed.status);
+}
+
+fn refusals<D: Deployment>(h: &Harness<D>) {
+    let mut engine = h.engine();
+    let programs = program(|_, _| Outcome::value(b"1".to_vec()));
+    assert!(matches!(
+        execute(&mut engine, &programs, "nowhere", &options(1)),
+        Err(ExecError::RunNotFound(run)) if run == "nowhere"
+    ));
+    // A body that returns the wrong shape fails; it is not left to expire.
+    let run = submit(
+        &mut engine,
+        &plan(vec![task("a"), task("b"), task("c")]),
+        "shapes",
+    );
+    for bad in [
+        ExecOptions {
+            slots: 0,
+            ..options(1)
+        },
+        ExecOptions {
+            lease_ms: 10,
+            ..options(1)
+        },
+        ExecOptions {
+            worker: "not a key".into(),
+            ..options(1)
+        },
+        ExecOptions {
+            queues: vec!["".into()],
+            ..options(1)
+        },
+    ] {
+        assert!(matches!(
+            execute(&mut engine, &programs, &run.run, &bad),
+            Err(ExecError::Options(_))
+        ));
+    }
+    let shapes = program(|attempt, _| match attempt.task() {
+        "a" => Outcome::Succeeded {
+            outputs: Vec::new(),
+            report: Default::default(),
+        },
+        "b" => Outcome::Succeeded {
+            outputs: vec![("undeclared".into(), b"1".to_vec())],
+            report: Default::default(),
+        },
+        _ => Outcome::value(vec![b'x'; 64 * 1024]),
+    });
+    let report = execute(&mut engine, &shapes, &run.run, &options(1)).unwrap();
+    assert_eq!(report.status.state, RunState::Failed);
+    assert_eq!(report.worker.failed, 3);
+    assert_eq!(report.worker.lost, 0);
+    // After deactivation the worker stops instead of spinning.
+    let run = submit(&mut engine, &plan(vec![task("only")]), "inactive");
+    engine.deactivate().unwrap();
+    assert!(matches!(
+        execute(&mut engine, &programs, &run.run, &options(1)),
+        Err(ExecError::Inactive)
+    ));
+}
+
+// ---- a worker process killed in the middle of its tasks -------------------
+//
+// The parent test starts this same test binary again as the worker (the
+// `*_child` test of the harness), waits for its bodies to start and sends
+// SIGKILL. Marks are files, so body starts are counted across processes.
+
+pub const KILLED_STORE: &str = "FLOW_EXEC_KILLED_STORE";
+pub const KILLED_MARKS: &str = "FLOW_EXEC_KILLED_MARKS";
+const KILLED_RUN: &str = "killed";
+const KILLED_LEASE_MS: u32 = 1_000;
+
+fn marks(dir: &std::path::Path, task: &str) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().split('.').next() == Some(task)
+        })
+        .count()
+}
+
+fn marking(dir: std::path::PathBuf, hang: bool) -> Fixed {
+    program(move |attempt, _| {
+        let name = format!(
+            "{}.{}.{}",
+            attempt.task(),
+            attempt.fence.epoch,
+            std::process::id()
+        );
+        std::fs::write(dir.join(name), b"").unwrap();
+        if hang && matches!(attempt.task(), "safe" | "kept") {
+            loop {
+                thread::sleep(Duration::from_secs(3600));
+            }
+        }
+        Outcome::value(b"1".to_vec())
+    })
+}
+
+/// The worker that will be killed. Returns at once when not started by
+/// [`killed_parent`]; `open` receives the store argument.
+pub fn killed_child<S: Store>(open: impl FnOnce(&str) -> S) {
+    let (Ok(store), Ok(dir)) = (std::env::var(KILLED_STORE), std::env::var(KILLED_MARKS)) else {
+        return;
+    };
+    let mut engine = Engine::open(open(&store)).unwrap();
+    let options = ExecOptions {
+        lease_ms: KILLED_LEASE_MS,
+        ..options(2)
+    };
+    let _ = execute(
+        &mut engine,
+        &marking(dir.into(), true),
+        KILLED_RUN,
+        &options,
+    );
+    unreachable!("the worker is killed while its bodies run");
+}
+
+pub fn killed_parent<D: Deployment>(
+    deployment: &D,
+    store: &str,
+    child_test: &str,
+    dir: &std::path::Path,
+) {
+    use std::os::unix::process::ExitStatusExt;
+    let h = Harness {
+        deployment,
+        controls: Controls::default(),
+    };
+    let mut safe = after("safe", &["s1"]);
+    safe.loss_policy = LossPolicy::RetrySafe;
+    let run = submit(
+        &mut h.engine(),
+        &plan(vec![
+            task("s1"),
+            task("s2"),
+            safe,
+            after("kept", &["s2"]),
+            after("tail", &["safe"]),
+        ]),
+        KILLED_RUN,
+    );
+    std::fs::create_dir_all(dir).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([child_test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(KILLED_STORE, store)
+        .env(KILLED_MARKS, dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while marks(dir, "safe") == 0 || marks(dir, "kept") == 0 {
+        assert!(
+            Instant::now() < until,
+            "the worker never reached its long tasks"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the worker ended early"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(9));
+    let before = run_status(&mut h.engine(), &run.run).unwrap().unwrap();
+    assert_eq!((before.counts.succeeded, before.counts.running), (2, 2));
+
+    // Another worker on the same host continues the same run.
+    let options = ExecOptions {
+        lease_ms: KILLED_LEASE_MS,
+        ..options(2)
+    };
+    let resumed = resume(
+        &mut h.engine(),
+        &marking(dir.to_owned(), false),
+        &run.run,
+        &options,
+    )
+    .unwrap();
+    assert_eq!(resumed.exit, Exit::Settled);
+    // The dead worker's attempts were settled by the loss policy once their
+    // leases ended: the retry-safe one ran again, the other is held.
+    assert_eq!(
+        (
+            resumed.worker.recovered_ready,
+            resumed.worker.recovered_held
+        ),
+        (1, 1)
+    );
+    assert_eq!(resumed.worker.claimed, 2);
+    for (name, starts) in [("s1", 1), ("s2", 1), ("safe", 2), ("kept", 1), ("tail", 1)] {
+        assert_eq!(marks(dir, name), starts, "{name}");
+    }
+    assert_eq!(resumed.status.state, RunState::Blocked);
+    assert_eq!(
+        (resumed.status.counts.succeeded, resumed.status.counts.held),
+        (4, 1)
+    );
+    assert_eq!(row(&mut h.engine(), &run, "safe").epoch, 2);
+}
+
+// ---- the memory store on real time -----------------------------------------
+
+/// The memory store's clock only moves when told to. The worker loop runs on
+/// real time, so this moves that clock with the wall clock until dropped.
+pub struct TickingMemory {
+    pub store: flow_store_api::memory::MemoryStore,
+    stop: Arc<AtomicBool>,
+    ticker: Option<thread::JoinHandle<()>>,
+}
+
+impl TickingMemory {
+    pub fn initialize() -> Self {
+        let store = flow_store_api::memory::MemoryStore::initialize("deployment");
+        let stop = Arc::new(AtomicBool::new(false));
+        let (clock, stopped) = (store.clone(), stop.clone());
+        let ticker = thread::spawn(move || {
+            let started = Instant::now();
+            let mut moved = 0;
+            while !stopped.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(2));
+                let elapsed = started.elapsed().as_millis() as i64;
+                clock.advance(elapsed - moved);
+                moved = elapsed;
+            }
+        });
+        Self {
+            store,
+            stop,
+            ticker: Some(ticker),
+        }
+    }
+}
+
+impl Drop for TickingMemory {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(ticker) = self.ticker.take() {
+            let _ = ticker.join();
+        }
+    }
+}
+
+impl Deployment for TickingMemory {
+    type Store = flow_store_api::memory::MemoryStore;
+
+    fn connect(&self) -> Self::Store {
+        self.store.clone()
+    }
+}

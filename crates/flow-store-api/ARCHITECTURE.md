@@ -117,6 +117,9 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   `waiting` ones among them, and sets `next` to the last examined successor only when
   more remain.
 - `load_expiring` returns running attempts by lease end whether or not they have expired.
+- `load_plan(revision)` returns the stored plan document and `load_run_summary(run)` the
+  run row with the number of invocations per state (ascending by state, positive counts
+  only). Both take no locks and may be called with either intent.
 
 A networked backend should issue each load as one pipelined exchange; the engine makes at
 most a bounded number of loads per command (claim: up to `Limits::claim_scan`, normally

@@ -1,0 +1,821 @@
+//! The worker loop. One coordinator thread owns the engine handle and issues
+//! every store command; task bodies run on slot threads and never touch the
+//! store. That split is the reserved capacity: completion, renewal, expiry
+//! recovery and propagation cannot be starved by bodies.
+
+use super::program::{Attempt, InputValue, Outcome, Program, Programs, Stop, StopReason, class};
+use super::{ExecError, ExecOptions, Exit, RunState, RunStatus, WorkerReport, worker_note};
+use flow_engine::{
+    Admission, BodyStarted, Engine, Envelope, Error, Output, PlanSpec, Selector, SlotContract,
+    Status,
+};
+use flow_model::identity::blob_digest;
+use flow_model::native_lifecycle::AttemptReport;
+use flow_model::native_task::{
+    Fence, InvocationId, MAX_LEASE_MS, OutcomeStatus, Recovery, Rejection, valid_key,
+};
+use flow_store_api::{EdgeKind, OutputRow, Store, StoreError};
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Expired attempts one control step settles.
+pub const CONTROL_RECOVERIES: u32 = 32;
+/// Propagation pages one control step drains.
+pub const CONTROL_PROPAGATION: u32 = 8;
+/// Reconcile pages one step examines.
+const RECONCILE_PAGES: u32 = 16;
+/// Control work runs at least this often while the worker is busy.
+const CONTROL_INTERVAL: Duration = Duration::from_millis(250);
+/// A followed run is looked at at least this often while the worker is busy.
+const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+/// An idle resident worker reconciles one page this often.
+const IDLE_RECONCILE: Duration = Duration::from_secs(1);
+const MAX_RENEW_INTERVAL: Duration = Duration::from_secs(2);
+/// A body is stopped this long before its absolute deadline, so its failure
+/// is recorded while the lease, which never extends past the deadline, lives.
+const DEADLINE_MARGIN: Duration = Duration::from_millis(200);
+/// How long stopped bodies get to acknowledge before the worker returns.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+const MIN_IDLE: Duration = Duration::from_millis(1);
+const VALUE_CACHE: usize = 1024;
+
+struct Job {
+    attempt: Attempt,
+    program: Arc<dyn Program>,
+    stop: Stop,
+}
+
+struct Running {
+    fence: Fence,
+    outputs: Vec<SlotContract>,
+    stop: Stop,
+    renew_at: Instant,
+    /// The lease is live at least until this instant on the local clock.
+    lease_until: Instant,
+    lost: bool,
+}
+
+enum Completed {
+    Accepted,
+    Lost,
+    Unknown,
+}
+
+struct Worker<'a, S: Store> {
+    engine: &'a mut Engine<S>,
+    programs: &'a dyn Programs,
+    options: &'a ExecOptions,
+    follow: Option<&'a str>,
+    selector: Selector,
+    renew_every: Duration,
+    jobs: Option<mpsc::Sender<Job>>,
+    done: mpsc::Receiver<(String, Outcome)>,
+    running: HashMap<String, Running>,
+    /// Envelopes whose commit is not decided yet.
+    pending: Vec<Envelope>,
+    programs_by_revision: HashMap<String, Result<Arc<dyn Program>, String>>,
+    values: HashMap<String, Arc<Vec<OutputRow>>>,
+    reconcile_after: Option<InvocationId>,
+    report: WorkerReport,
+}
+
+/// A store that is momentarily busy is not a failure of the command.
+fn busy<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::Store(StoreError::Transient(_))) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// A read that meets a busy store is repeated for a while before it fails.
+fn patient<T>(mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    let mut tries = 0;
+    loop {
+        match read() {
+            Err(Error::Store(StoreError::Transient(_))) if tries < 200 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
+pub(super) fn run<S: Store>(
+    engine: &mut Engine<S>,
+    programs: &dyn Programs,
+    follow: Option<&str>,
+    options: &ExecOptions,
+) -> Result<(Exit, Option<RunStatus>, WorkerReport), ExecError> {
+    if options.slots == 0 || options.slots > 4096 {
+        return Err(ExecError::Options("slots must be between 1 and 4096"));
+    }
+    if !(100..=MAX_LEASE_MS).contains(&options.lease_ms) {
+        return Err(ExecError::Options(
+            "lease_ms must be between 100 and 3600000",
+        ));
+    }
+    if !valid_key(&options.worker) || !valid_key(&options.host) {
+        return Err(ExecError::Options("worker and host must be valid keys"));
+    }
+    if !options.queues.iter().all(|queue| valid_key(queue)) {
+        return Err(ExecError::Options("queues must be valid keys"));
+    }
+    // A registration whose commit is unknown is simply repeated: an unused
+    // worker row is harmless and incarnations are never reused anyway.
+    let incarnation = loop {
+        match engine.register_worker(&options.worker, &options.host) {
+            Ok(incarnation) => break incarnation,
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                thread::sleep(MIN_IDLE);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let (jobs, queue) = mpsc::channel::<Job>();
+    let (finished, done) = mpsc::channel();
+    let queue = Arc::new(Mutex::new(queue));
+    for slot in 0..options.slots {
+        let (queue, finished) = (queue.clone(), finished.clone());
+        let spawned = thread::Builder::new()
+            .name(format!("flow-slot-{slot}"))
+            .spawn(move || {
+                loop {
+                    let next = queue
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .recv();
+                    let Ok(job) = next else { return };
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        job.program.run(&job.attempt, &job.stop)
+                    }))
+                    .unwrap_or_else(|_| Outcome::Failed {
+                        class: class::TASK.to_owned(),
+                        body_started: BodyStarted::Yes,
+                        report: worker_note("the task body panicked"),
+                    });
+                    if finished.send((job.attempt.fence.attempt, outcome)).is_err() {
+                        return;
+                    }
+                }
+            });
+        if spawned.is_err() {
+            return Err(ExecError::Options("slot threads could not be started"));
+        }
+    }
+    let mut worker = Worker {
+        engine,
+        programs,
+        options,
+        follow,
+        selector: Selector {
+            queues: options.queues.clone(),
+            only: None,
+        },
+        renew_every: Duration::from_millis(u64::from(options.lease_ms) / 3).min(MAX_RENEW_INTERVAL),
+        jobs: Some(jobs),
+        done,
+        running: HashMap::new(),
+        pending: Vec::new(),
+        programs_by_revision: HashMap::new(),
+        values: HashMap::new(),
+        reconcile_after: None,
+        report: WorkerReport {
+            incarnation,
+            ..WorkerReport::default()
+        },
+    };
+    let result = worker.work();
+    if result.is_err() {
+        worker.abandon();
+    }
+    let (exit, status) = result?;
+    Ok((exit, status, worker.report))
+}
+
+impl<S: Store> Worker<'_, S> {
+    fn lease(&self) -> Duration {
+        Duration::from_millis(u64::from(self.options.lease_ms))
+    }
+
+    fn work(&mut self) -> Result<(Exit, Option<RunStatus>), ExecError> {
+        let started = Instant::now();
+        let mut last_control = started;
+        let mut last_status: Option<Instant> = None;
+        let mut status_cost = Duration::ZERO;
+        let mut last_reconcile = started;
+        let mut idle_since: Option<Instant> = None;
+        let mut idle_wait = MIN_IDLE;
+        // The followed run is settled: claim nothing more, finish what runs.
+        let mut settled: Option<RunStatus> = None;
+        loop {
+            let mut progressed = false;
+            while let Ok((attempt, outcome)) = self.done.try_recv() {
+                self.finish(&attempt, outcome)?;
+                progressed = true;
+            }
+            progressed |= self.resolve_pending()?;
+            self.renew_due()?;
+
+            let interrupted = self
+                .options
+                .stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::SeqCst));
+            let overdue = self
+                .options
+                .deadline
+                .is_some_and(|limit| started.elapsed() >= limit);
+            if interrupted || overdue {
+                self.abandon();
+                let status = self.status()?;
+                let exit = if interrupted {
+                    Exit::Interrupted
+                } else {
+                    Exit::Deadline
+                };
+                return Ok((exit, status));
+            }
+            if let Some(status) = &settled {
+                if self.running.is_empty() && self.pending.is_empty() {
+                    return Ok((Exit::Settled, Some(status.clone())));
+                }
+            }
+
+            let mut claimed = false;
+            while settled.is_none() && self.running.len() < self.options.slots {
+                if !self.claim()? {
+                    break;
+                }
+                claimed = true;
+            }
+            progressed |= claimed;
+            let starved = settled.is_none() && self.running.len() < self.options.slots;
+            if (starved && !claimed) || last_control.elapsed() >= CONTROL_INTERVAL {
+                last_control = Instant::now();
+                if self.control()? {
+                    // Something became claimable or settled: look again at once.
+                    continue;
+                }
+            }
+
+            if let (Some(run), None) = (self.follow, &settled) {
+                // Looked at when nothing was claimable, and now and then
+                // while this worker is busy with other runs. The read costs
+                // time on a large run, so it is spaced by its own cost.
+                let since = last_status.map(|at| at.elapsed());
+                let due = match since {
+                    None => true,
+                    Some(since) if starved && !claimed => since >= status_cost * 10,
+                    Some(since) => since >= STATUS_INTERVAL.max(status_cost * 10),
+                };
+                if due {
+                    let before = Instant::now();
+                    let status = self.settled_status(run)?;
+                    status_cost = before.elapsed();
+                    last_status = Some(Instant::now());
+                    if let Some(status) = status {
+                        settled = Some(status);
+                        continue;
+                    }
+                }
+            } else if self.follow.is_none()
+                && starved
+                && !claimed
+                && self.running.is_empty()
+                && last_reconcile.elapsed() >= IDLE_RECONCILE
+            {
+                last_reconcile = Instant::now();
+                if self.reconcile(1)? {
+                    continue;
+                }
+            }
+
+            if progressed {
+                idle_since = None;
+                idle_wait = MIN_IDLE;
+                continue;
+            }
+            if self.running.is_empty() && self.pending.is_empty() {
+                let since = *idle_since.get_or_insert_with(Instant::now);
+                if self.follow.is_none()
+                    && self
+                        .options
+                        .idle_exit
+                        .is_some_and(|limit| since.elapsed() >= limit)
+                {
+                    return Ok((Exit::Idle, None));
+                }
+            } else {
+                idle_since = None;
+            }
+            // Wait for a finished body, the next renewal or the poll bound.
+            let mut wait = idle_wait.min(self.options.poll.max(MIN_IDLE));
+            idle_wait = (idle_wait * 2).min(self.options.poll.max(MIN_IDLE));
+            if let Some(next) = self.running.values().map(|running| running.renew_at).min() {
+                wait = wait.min(next.saturating_duration_since(Instant::now()));
+            }
+            if !self.pending.is_empty() {
+                wait = wait.min(Duration::from_millis(10));
+            }
+            if let Ok((attempt, outcome)) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
+                self.finish(&attempt, outcome)?;
+                idle_wait = MIN_IDLE;
+            }
+        }
+    }
+
+    fn status(&mut self) -> Result<Option<RunStatus>, ExecError> {
+        match self.follow {
+            Some(run) => super::run_status(self.engine, run),
+            None => Ok(None),
+        }
+    }
+
+    /// The followed run's status when no worker can move it further.
+    fn settled_status(&mut self, run: &str) -> Result<Option<RunStatus>, ExecError> {
+        let Some(mut status) = super::run_status(self.engine, run)? else {
+            return Err(ExecError::RunNotFound(run.to_owned()));
+        };
+        if status.counts.active() > 0 || !status.sealed {
+            return Ok(None);
+        }
+        if status.counts.unsettled() == 0 {
+            return Ok(Some(status));
+        }
+        // Nothing is claimable, yet not everything is terminal. Before that
+        // is reported as blocked, make sure no readiness update is merely
+        // outstanding: drain propagation and sweep the waiting invocations.
+        while busy(self.engine.propagate(CONTROL_PROPAGATION))?.unwrap_or(true) {}
+        self.reconcile_after = None;
+        while self.reconcile(RECONCILE_PAGES)? || self.reconcile_after.is_some() {}
+        while busy(self.engine.propagate(CONTROL_PROPAGATION))?.unwrap_or(true) {}
+        let Some(again) = super::run_status(self.engine, run)? else {
+            return Err(ExecError::RunNotFound(run.to_owned()));
+        };
+        if again.counts != status.counts {
+            return Ok(None);
+        }
+        if status.state == RunState::Active {
+            // Waiting with nothing to wait for; never expected.
+            status.state = RunState::Blocked;
+        }
+        Ok(Some(status))
+    }
+
+    /// Up to `pages` pages of the reconcile sweep. Returns whether a page
+    /// could have changed something; the cursor is `None` after a full sweep.
+    fn reconcile(&mut self, pages: u32) -> Result<bool, ExecError> {
+        let mut moved = false;
+        for _ in 0..pages {
+            let after = self.reconcile_after.take();
+            match busy(self.engine.reconcile(after.as_ref()))? {
+                Some(next) => {
+                    moved |= next.is_some();
+                    self.reconcile_after = next;
+                    if self.reconcile_after.is_none() {
+                        break;
+                    }
+                }
+                None => {
+                    self.reconcile_after = after;
+                    break;
+                }
+            }
+        }
+        Ok(moved)
+    }
+
+    /// One bounded control step. Returns whether it changed anything a claim
+    /// or the status of a run could see.
+    fn control(&mut self) -> Result<bool, ExecError> {
+        let mut changed = false;
+        for id in busy(self.engine.expired(CONTROL_RECOVERIES))?.unwrap_or_default() {
+            match busy(self.engine.recover_expired(&id)) {
+                Ok(Some(Recovery::Ready)) => {
+                    self.report.recovered_ready += 1;
+                    changed = true;
+                }
+                Ok(Some(Recovery::Held)) => {
+                    self.report.recovered_held += 1;
+                    changed = true;
+                }
+                Ok(_) | Err(Error::CommitUnknown) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        match busy(self.engine.propagate(CONTROL_PROPAGATION)) {
+            Ok(Some(more)) => changed |= more,
+            Ok(None) | Err(Error::CommitUnknown) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(changed)
+    }
+
+    fn renew_due(&mut self) -> Result<(), ExecError> {
+        let now = Instant::now();
+        let (lease, every) = (self.lease(), self.renew_every);
+        let due: Vec<String> = self
+            .running
+            .iter()
+            .filter(|(_, running)| !running.lost && running.renew_at <= now)
+            .map(|(attempt, _)| attempt.clone())
+            .collect();
+        for attempt in due {
+            let fence = self.running[&attempt].fence.clone();
+            let before = Instant::now();
+            let renewed = self.engine.renew(&fence, self.options.lease_ms);
+            let running = self.running.get_mut(&attempt).expect("still running");
+            match renewed {
+                Ok(_) => {
+                    self.report.renewals += 1;
+                    running.lease_until = before + lease;
+                    running.renew_at = before + every;
+                }
+                Err(Error::Rejected(Rejection::Stale | Rejection::Inactive)) => {
+                    running.lost = true;
+                    running.stop.lease_lost();
+                }
+                Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                    // Try again shortly; give up the body before the lease
+                    // can have ended without us.
+                    if before + every >= running.lease_until {
+                        running.lost = true;
+                        running.stop.lease_lost();
+                    } else {
+                        running.renew_at = before + Duration::from_millis(20);
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Claim one invocation and start its body. `false` when nothing is claimable.
+    fn claim(&mut self) -> Result<bool, ExecError> {
+        let before = Instant::now();
+        let admission = match self.engine.claim(
+            &self.report.incarnation,
+            &self.selector,
+            self.options.lease_ms,
+        ) {
+            Ok(Some(admission)) => admission,
+            Ok(None) | Err(Error::Store(StoreError::Transient(_))) => return Ok(false),
+            Err(Error::CommitUnknown) => {
+                self.report.unknown_claims += 1;
+                return Ok(false);
+            }
+            // The worker is not registered under the active incarnation.
+            Err(Error::Rejected(Rejection::Stale)) => return Err(ExecError::Inactive),
+            Err(error) => return Err(error.into()),
+        };
+        self.report.claimed += 1;
+        let stop = self.stop_for(&admission, before)?;
+        let program = self.program(&admission.fence.invocation.revision)?;
+        let inputs = self.inputs(&admission)?;
+        let Admission {
+            fence,
+            retries_used,
+            outputs,
+            ..
+        } = admission;
+        let attempt = fence.attempt.clone();
+        self.running.insert(
+            attempt.clone(),
+            Running {
+                fence: fence.clone(),
+                outputs: outputs.clone(),
+                stop: stop.clone(),
+                renew_at: before + self.renew_every,
+                lease_until: before + self.lease(),
+                lost: false,
+            },
+        );
+        let refusal = match (&program, &inputs) {
+            (Err(why), _) => Some((class::PROGRAM_UNAVAILABLE, why.as_str())),
+            (_, Err(why)) => Some((class::INPUT_UNAVAILABLE, *why)),
+            _ => None,
+        };
+        if let Some((class, why)) = refusal {
+            // Established before any task code: recorded as a failure that
+            // did not start, never left to expire.
+            self.finish(&attempt, Outcome::not_started(class, why))?;
+            return Ok(true);
+        }
+        let (Ok(program), Ok(inputs)) = (program, inputs) else {
+            unreachable!("refusals returned above");
+        };
+        let job = Job {
+            attempt: Attempt {
+                fence,
+                retries_used,
+                inputs,
+                outputs,
+            },
+            program,
+            stop,
+        };
+        if self
+            .jobs
+            .as_ref()
+            .is_none_or(|jobs| jobs.send(job).is_err())
+        {
+            return Err(ExecError::Options("slot threads ended unexpectedly"));
+        }
+        Ok(true)
+    }
+
+    /// The clock bounds of an attempt on the local monotonic clock.
+    fn stop_for(&mut self, admission: &Admission, claimed: Instant) -> Result<Stop, ExecError> {
+        let deadline = match admission.deadline_at_ms {
+            None => None,
+            Some(deadline_at_ms) => {
+                // The lease starts at the backend's claim time unless the
+                // deadline capped it; only then is the clock read again.
+                let lease = i64::from(self.options.lease_ms);
+                let (now_ms, at) = if admission.lease_until_ms < deadline_at_ms {
+                    (admission.lease_until_ms - lease, claimed)
+                } else {
+                    let at = Instant::now();
+                    (patient(|| self.engine.now_ms())?, at)
+                };
+                let left = u64::try_from(deadline_at_ms - now_ms).unwrap_or(0);
+                Some(at + Duration::from_millis(left).saturating_sub(DEADLINE_MARGIN))
+            }
+        };
+        let timeout = admission
+            .attempt_timeout_ms
+            .map(|ms| Instant::now() + Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
+        Ok(Stop::new(deadline, timeout))
+    }
+
+    fn program(&mut self, revision: &str) -> Result<Result<Arc<dyn Program>, String>, ExecError> {
+        if let Some(known) = self.programs_by_revision.get(revision) {
+            return Ok(known.clone());
+        }
+        let loaded = match patient(|| self.engine.plan_document(revision))? {
+            None => Err("the plan document is not stored".to_owned()),
+            Some(document) => match PlanSpec::parse(&document) {
+                None => Err("the stored plan document does not parse".to_owned()),
+                Some(plan) => self.programs.load(&plan),
+            },
+        };
+        self.programs_by_revision
+            .insert(revision.to_owned(), loaded.clone());
+        Ok(loaded)
+    }
+
+    /// The pinned inputs with their values. `Err` names a required input
+    /// that has no accepted value.
+    fn inputs(
+        &mut self,
+        admission: &Admission,
+    ) -> Result<Result<Vec<InputValue>, &'static str>, ExecError> {
+        let mut inputs = Vec::with_capacity(admission.inputs.len());
+        for input in &admission.inputs {
+            let edge = &input.edge;
+            let mut value = None;
+            if edge.kind == EdgeKind::Data {
+                if let Some(evidence) = &input.evidence {
+                    let rows = match self.values.get(&evidence.commit) {
+                        Some(rows) => rows.clone(),
+                        None => {
+                            let rows = Arc::new(patient(|| self.engine.outputs(&evidence.commit))?);
+                            if self.values.len() >= VALUE_CACHE {
+                                self.values.clear();
+                            }
+                            self.values.insert(evidence.commit.clone(), rows.clone());
+                            rows
+                        }
+                    };
+                    value = rows
+                        .iter()
+                        .find(|row| Some(&row.slot) == edge.slot.as_ref())
+                        .map(|row| row.bytes.clone());
+                }
+                if value.is_none() && !edge.optional {
+                    return Ok(Err("a required input has no accepted value"));
+                }
+            }
+            inputs.push(InputValue {
+                predecessor: edge.predecessor.clone(),
+                kind: edge.kind,
+                parameter: edge.parameter.clone(),
+                slot: edge.slot.clone(),
+                optional: edge.optional,
+                state: input.state,
+                value,
+            });
+        }
+        Ok(Ok(inputs))
+    }
+
+    /// A body returned: build the envelope, retain it and complete.
+    fn finish(&mut self, attempt: &str, outcome: Outcome) -> Result<(), ExecError> {
+        let Some(running) = self.running.remove(attempt) else {
+            return Ok(());
+        };
+        let failed = |class: &str, body_started, report: AttemptReport| {
+            (
+                Status::Failed {
+                    class: class.to_owned(),
+                    body_started,
+                },
+                Vec::new(),
+                report,
+            )
+        };
+        let limits = self.engine.limits();
+        let (status, outputs, report) = match outcome {
+            Outcome::Stopped(StopReason::LeaseLost) => {
+                self.report.lost += 1;
+                return Ok(());
+            }
+            Outcome::Stopped(StopReason::Interrupted) => {
+                self.report.abandoned += 1;
+                return Ok(());
+            }
+            Outcome::Stopped(StopReason::Timeout) => failed(
+                class::TIMEOUT,
+                BodyStarted::Yes,
+                worker_note("the attempt timeout elapsed"),
+            ),
+            Outcome::Stopped(StopReason::Deadline) => failed(
+                class::DEADLINE,
+                BodyStarted::Yes,
+                worker_note("the task deadline passed while the body ran"),
+            ),
+            Outcome::Failed {
+                class,
+                body_started,
+                report,
+            } if valid_key(&class) => failed(&class, body_started, report),
+            Outcome::Failed { body_started, .. } => failed(
+                class::TASK,
+                body_started,
+                worker_note("the program reported a malformed failure class"),
+            ),
+            Outcome::Succeeded { outputs, report } => {
+                let outputs: Option<Vec<Output>> = outputs
+                    .into_iter()
+                    .map(|(slot, bytes)| {
+                        let declared = running.outputs.iter().find(|known| known.slot == slot)?;
+                        Some(Output {
+                            slot,
+                            codec_contract: declared.codec_contract.clone(),
+                            bytes,
+                        })
+                    })
+                    .collect();
+                match outputs {
+                    Some(outputs)
+                        if outputs
+                            .iter()
+                            .any(|output| output.bytes.len() > limits.inline_bytes) =>
+                    {
+                        failed(
+                            "output_too_large",
+                            BodyStarted::Yes,
+                            worker_note("an output exceeds the inline value limit"),
+                        )
+                    }
+                    Some(outputs) => (Status::Succeeded, outputs, report),
+                    None => failed(
+                        "output_contract",
+                        BodyStarted::Yes,
+                        worker_note("the body returned an undeclared output slot"),
+                    ),
+                }
+            }
+        };
+        let mut envelope = Envelope {
+            commit: blob_digest(
+                format!("rustflow/commit/v2\0{}", running.fence.attempt).as_bytes(),
+            ),
+            fence: running.fence,
+            status,
+            outputs,
+            report: encode_report(&report, limits.report_bytes),
+        };
+        if !envelope.satisfies(&running.outputs) {
+            // A required slot is missing: a failure of the body, not a
+            // completion the store would refuse and leave to expire.
+            envelope.status = Status::Failed {
+                class: "output_contract".into(),
+                body_started: BodyStarted::Yes,
+            };
+            envelope.outputs.clear();
+            envelope.report = encode_report(
+                &worker_note("the body did not return every required output"),
+                limits.report_bytes,
+            );
+        }
+        if let Completed::Unknown = self.complete(&envelope)? {
+            self.pending.push(envelope);
+        }
+        Ok(())
+    }
+
+    fn complete(&mut self, envelope: &Envelope) -> Result<Completed, ExecError> {
+        match self.engine.complete(envelope) {
+            Ok(receipt) => {
+                match receipt.completion.status {
+                    OutcomeStatus::Succeeded => self.report.succeeded += 1,
+                    OutcomeStatus::Failed => self.report.failed += 1,
+                }
+                Ok(Completed::Accepted)
+            }
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                Ok(Completed::Unknown)
+            }
+            Err(Error::Rejected(Rejection::Inactive)) => Err(ExecError::Inactive),
+            // The fence is no longer current, or the store holds a different
+            // outcome under this commit: either way this one is not accepted.
+            Err(Error::Rejected(_)) => {
+                self.report.lost += 1;
+                Ok(Completed::Lost)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Decide retained envelopes by identity: a stored receipt settles it;
+    /// without one the identical envelope is completed again.
+    fn resolve_pending(&mut self) -> Result<bool, ExecError> {
+        let mut decided = false;
+        for envelope in std::mem::take(&mut self.pending) {
+            let stored = match busy(self.engine.lookup(&envelope.commit)) {
+                Ok(found) => found,
+                Err(Error::CommitUnknown) => None,
+                Err(error) => return Err(error.into()),
+            };
+            match stored {
+                // The store was busy: ask again next time.
+                None => self.pending.push(envelope),
+                Some(Some(receipt)) => {
+                    decided = true;
+                    if receipt.completion == envelope.completion() {
+                        self.report.unknown_commits += 1;
+                        match receipt.completion.status {
+                            OutcomeStatus::Succeeded => self.report.succeeded += 1,
+                            OutcomeStatus::Failed => self.report.failed += 1,
+                        }
+                    } else {
+                        self.report.lost += 1;
+                    }
+                }
+                Some(None) => match self.complete(&envelope)? {
+                    Completed::Unknown => self.pending.push(envelope),
+                    Completed::Accepted => {
+                        self.report.unknown_commits += 1;
+                        decided = true;
+                    }
+                    Completed::Lost => decided = true,
+                },
+            }
+        }
+        Ok(decided)
+    }
+
+    /// Stop every body and leave its attempt to the loss policy.
+    fn abandon(&mut self) {
+        self.jobs = None;
+        for running in self.running.values() {
+            running.stop.interrupt();
+        }
+        let until = Instant::now() + STOP_GRACE;
+        while !self.running.is_empty() {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.done.recv_timeout(left) {
+                Ok((attempt, _)) => {
+                    if self.running.remove(&attempt).is_some() {
+                        self.report.abandoned += 1;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        self.report.abandoned += self.running.len() as u64;
+        self.running.clear();
+        self.report.abandoned += self.pending.len() as u64;
+        self.pending.clear();
+    }
+}
+
+/// The stored report: the attempt report as JSON, or nothing when it is
+/// empty or would not fit.
+fn encode_report(report: &AttemptReport, limit: usize) -> Vec<u8> {
+    if report.is_empty() || !report.is_valid() {
+        return Vec::new();
+    }
+    match serde_json::to_vec(report) {
+        Ok(bytes) if bytes.len() <= limit => bytes,
+        _ => Vec::new(),
+    }
+}

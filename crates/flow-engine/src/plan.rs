@@ -117,9 +117,24 @@ pub struct TaskSpec {
 #[serde(deny_unknown_fields)]
 pub struct PlanSpec {
     pub tasks: Vec<TaskSpec>,
+    /// How a worker obtains the task bodies of this revision. Opaque to the
+    /// kernel: it is stored with the plan, covered by the revision digest and
+    /// interpreted only by the worker's program loader. Code references
+    /// replace it when tasks name importable or bundled code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 impl PlanSpec {
+    pub fn new(tasks: Vec<TaskSpec>) -> Self {
+        Self { tasks, code: None }
+    }
+
+    /// Parse a stored plan document.
+    pub fn parse(document: &[u8]) -> Option<Self> {
+        serde_json::from_slice(document).ok()
+    }
+
     /// The stored plan document.
     pub fn document(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("plan spec serializes")
@@ -155,6 +170,8 @@ pub struct Limits {
     /// Largest inline output value.
     pub inline_bytes: usize,
     pub report_bytes: usize,
+    /// Largest `PlanSpec::code`.
+    pub code_bytes: usize,
     /// Invocations inserted per submit transaction.
     pub submit_page: usize,
     /// Candidates one claim examines before giving up.
@@ -175,6 +192,7 @@ impl Default for Limits {
             max_output_slots: 64,
             inline_bytes: 16 * 1024,
             report_bytes: 4096,
+            code_bytes: 8 * 1024 * 1024,
             submit_page: 256,
             claim_scan: 32,
             fanout: 64,
@@ -243,6 +261,17 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             ),
         ));
         return found;
+    }
+    if plan
+        .code
+        .as_ref()
+        .is_some_and(|code| code.len() > limits.code_bytes)
+    {
+        found.push(diagnostic(
+            "LIMIT_EXCEEDED",
+            None,
+            format!("plan code exceeds code_bytes = {}", limits.code_bytes),
+        ));
     }
     if plan
         .tasks

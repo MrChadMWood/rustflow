@@ -144,6 +144,8 @@ pub struct Admission {
     pub retries_used: i64,
     /// Every edge, ordered by predecessor task.
     pub inputs: Vec<Input>,
+    /// The declared output slots the completion is checked against.
+    pub outputs: Vec<SlotContract>,
 }
 
 pub enum ClaimDecision {
@@ -306,6 +308,9 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                     evidence,
                 });
             }
+            let Ok(outputs) = serde_json::from_str::<Vec<SlotContract>>(&row.output_slots) else {
+                return corrupt("stored output slots do not parse");
+            };
             let mutations = vec![
                 update(row, |set| {
                     set.state = InvocationState::Running;
@@ -342,13 +347,16 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                 attempt_timeout_ms: row.attempt_timeout_ms,
                 retries_used: row.retries_used,
                 inputs,
+                outputs,
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }
     })
 }
 
-/// `failure` of an invocation that failed because its absolute deadline passed.
+/// `failure` of an invocation that failed because its absolute deadline
+/// passed, and the class a worker reports for a body it stopped at the
+/// deadline. That class is never retried.
 pub const FAILURE_DEADLINE: &str = "deadline";
 
 fn cap(lease_until_ms: i64, deadline_at_ms: Option<i64>) -> i64 {
@@ -427,6 +435,11 @@ pub fn next_state(
     let Status::Failed { class, .. } = status else {
         return Ok(Next::Succeeded);
     };
+    // The worker stopped the body because the absolute deadline arrived:
+    // nothing could run after it, so the little time left is not retried in.
+    if class == FAILURE_DEADLINE {
+        return Ok(Next::Failed);
+    }
     let Some(policy) = &row.retry else {
         return Ok(Next::Failed);
     };
