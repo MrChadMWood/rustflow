@@ -13,7 +13,10 @@
 //!   executing it, and `deploy inspect --run RUN` reports a run;
 //! - `worker` registers this node with its measured capability and serves
 //!   every run of the deployment until it is drained, stopped or idle;
-//! - `workers list` and `workers drain INCARNATION` operate the registry.
+//! - `workers list` and `workers drain INCARNATION` operate the registry;
+//! - `workers inspect`, `tasks explain`, `policy …` and `domains …` (stage 4,
+//!   part b, in [`eligibility`]) answer and change which workers may run
+//!   which tasks.
 //!
 //! Leases and every decision use the database's clock only. Placement is not
 //! isolation: a worker that can reach the control database can act as any
@@ -293,11 +296,14 @@ macro_rules! with_profile {
     };
 }
 
+// After `with_profile!`, which it uses.
+mod eligibility;
+
 /// Commands this module owns.
 pub fn owns(args: &[OsString]) -> bool {
     matches!(
         args.first().and_then(|arg| arg.to_str()),
-        Some("deploy" | "worker" | "workers")
+        Some("deploy" | "worker" | "workers" | "tasks" | "policy" | "domains")
     )
 }
 
@@ -317,7 +323,29 @@ struct Options {
     after: Option<String>,
     limit: Option<u32>,
     positional: Option<String>,
+    task: Option<String>,
+    owner: Option<String>,
+    expect_generation: Option<i64>,
+    /// `flow worker` placement declarations (stored in its capability).
+    pools: Vec<String>,
+    capabilities: Vec<String>,
+    allow_tasks: Vec<String>,
+    allow_groups: Vec<String>,
+    exclude_tasks: Vec<String>,
+    exclude_groups: Vec<String>,
 }
+
+/// Flags that may repeat.
+const REPEATED: [&str; 7] = [
+    "--queue",
+    "--pool",
+    "--capability",
+    "--allow-task",
+    "--allow-group",
+    "--exclude-task",
+    "--exclude-group",
+];
+const MAX_DECLARED: usize = 256;
 
 fn parse(
     args: impl Iterator<Item = OsString>,
@@ -341,7 +369,7 @@ fn parse(
             }
             return Err(Error::Usage);
         }
-        if flag != "--queue" && seen.contains(&flag) {
+        if !REPEATED.contains(&flag.as_str()) && seen.contains(&flag) {
             return Err(Error::Usage);
         }
         seen.push(flag.clone());
@@ -401,6 +429,31 @@ fn parse(
                 options.idle_exit = Some(Duration::from_secs(seconds));
             }
             "--replace" => options.replace = Some(key(value)?),
+            "--task" => options.task = Some(key(value)?),
+            "--owner" => options.owner = Some(key(value)?),
+            "--expect-generation" => {
+                options.expect_generation = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|n| *n >= 0)
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--pool" | "--capability" | "--allow-task" | "--allow-group" | "--exclude-task"
+            | "--exclude-group" => {
+                let list = match flag.as_str() {
+                    "--pool" => &mut options.pools,
+                    "--capability" => &mut options.capabilities,
+                    "--allow-task" => &mut options.allow_tasks,
+                    "--allow-group" => &mut options.allow_groups,
+                    "--exclude-task" => &mut options.exclude_tasks,
+                    _ => &mut options.exclude_groups,
+                };
+                if list.len() == MAX_DECLARED {
+                    return Err(Error::Usage);
+                }
+                list.push(key(value)?);
+            }
             "--after" => options.after = Some(key(value)?),
             "--limit" => {
                 options.limit = Some(
@@ -467,9 +520,19 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--idle-exit",
                 "--replace",
                 "--control-stdin",
+                "--pool",
+                "--capability",
+                "--allow-task",
+                "--allow-group",
+                "--exclude-task",
+                "--exclude-group",
             ]),
             false,
         )?),
+        Some(verb @ ("tasks" | "policy" | "domains")) => eligibility::command(verb, args),
+        Some("workers") if args.as_slice().first().and_then(|a| a.to_str()) == Some("inspect") => {
+            eligibility::command("workers", args)
+        }
         Some("workers") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());
             match operation.as_deref() {
@@ -478,16 +541,19 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
                     let after = options.after.take();
                     let profile = options.profile()?;
-                    let rows = with_profile!(profile, |engine| engine
-                        .workers(after.as_deref(), limit)
-                        .map_err(engine_error))?;
+                    let rows = with_profile!(profile, |engine| {
+                        let rows = engine
+                            .workers(after.as_deref(), limit)
+                            .map_err(engine_error)?;
+                        with_capabilities(engine, rows)
+                    })?;
                     let next = (rows.len() == limit as usize)
-                        .then(|| rows.last().map(|row| row.incarnation.clone()))
+                        .then(|| rows.last().map(|(row, _)| row.incarnation.clone()))
                         .flatten();
                     write_response(&json!({
                         "version": 1,
                         "deployment": profile.describe(),
-                        "workers": rows.iter().map(worker_json).collect::<Vec<_>>(),
+                        "workers": rows.iter().map(|(row, doc)| worker_json(row, doc.as_deref())).collect::<Vec<_>>(),
                         "next": next,
                     }))?;
                     Ok(0)
@@ -514,14 +580,31 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
     }
 }
 
-fn worker_json(row: &WorkerRow) -> Value {
+/// Workers with their accepted capability documents.
+fn with_capabilities<S: Store>(
+    engine: &mut Engine<S>,
+    rows: Vec<WorkerRow>,
+) -> Result<Vec<(WorkerRow, Option<String>)>> {
+    rows.into_iter()
+        .map(|row| {
+            let document = engine
+                .capability(&row.capability_revision)
+                .map_err(engine_error)?;
+            Ok((row, document))
+        })
+        .collect()
+}
+
+fn worker_json(row: &WorkerRow, capability: Option<&str>) -> Value {
     json!({
         "incarnation": row.incarnation,
         "logical_id": row.logical_id,
         "host": row.host,
         "registered_at_ms": row.registered_at_ms,
         "capability_revision": row.capability_revision,
-        "capability": serde_json::from_str::<Value>(&row.capability).unwrap_or(Value::Null),
+        "capability": capability
+            .and_then(|doc| serde_json::from_str::<Value>(doc).ok())
+            .unwrap_or(Value::Null),
         "draining": row.drain_requested_at_ms.is_some(),
         "drain_requested_at_ms": row.drain_requested_at_ms,
     })
@@ -579,6 +662,7 @@ fn status(profile: Profile) -> Result<u8> {
         let workers = engine
             .workers(None, MAX_DISCOVERY_PAGE)
             .map_err(engine_error)?;
+        let workers = with_capabilities(engine, workers)?;
         let runs = engine
             .runs(None, MAX_DISCOVERY_PAGE)
             .map_err(engine_error)?;
@@ -589,8 +673,8 @@ fn status(profile: Profile) -> Result<u8> {
         "deployment": profile.describe(),
         "namespace": deployment.namespace,
         "incarnation": deployment.incarnation,
-        "workers": workers.iter().map(worker_json).collect::<Vec<_>>(),
-        "draining": workers.iter().filter(|row| row.drain_requested_at_ms.is_some()).count(),
+        "workers": workers.iter().map(|(row, doc)| worker_json(row, doc.as_deref())).collect::<Vec<_>>(),
+        "draining": workers.iter().filter(|(row, _)| row.drain_requested_at_ms.is_some()).count(),
         "runs": runs.len(),
     }))?;
     Ok(0)
@@ -604,6 +688,7 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
         .take(super::wire::MAX_RUN_BYTES as u64 + 1)
         .read_to_end(&mut raw)
         .map_err(|_| Error::Contract)?;
+    let (raw, declared) = eligibility::split_declarations(raw)?;
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
     let mut facets = Vec::new();
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
@@ -630,6 +715,7 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
     }
     let (plan, _) = routed?;
     let mut lowered = engine::lower(&plan, Some(run))?;
+    lowered.plan.placement = declared;
     for task in &mut lowered.plan.tasks {
         let authored = plan.tasks.iter().find(|t| t.name == task.task);
         if authored.is_some_and(|t| t.loss_policy.is_some()) {
@@ -648,7 +734,8 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
 
 /// What this node measures about itself; stored with its registration.
 /// Keys are sorted: equal measurements give equal documents.
-fn measure(python: &Path, slots: usize, queues: &[String]) -> String {
+fn measure(python: &Path, slots: usize, options: &Options) -> String {
+    let queues = &options.queues;
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
     let memory = std::fs::read_to_string("/proc/meminfo")
         .ok()
@@ -677,13 +764,25 @@ fn measure(python: &Path, slots: usize, queues: &[String]) -> String {
     let mut queues = queues.to_vec();
     queues.sort_unstable();
     queues.dedup();
+    let set = |list: &[String]| {
+        list.iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let selection =
+        |tasks: &[String], groups: &[String]| json!({"tasks": set(tasks), "groups": set(groups)});
     // serde_json's map is ordered by key here (no `preserve_order`).
     json!({
+        "allow": (!options.allow_tasks.is_empty() || !options.allow_groups.is_empty())
+            .then(|| selection(&options.allow_tasks, &options.allow_groups)),
         "arch": std::env::consts::ARCH,
+        "capabilities": set(&options.capabilities),
         "cpus": cpus,
+        "exclude": selection(&options.exclude_tasks, &options.exclude_groups),
         "flow": env!("CARGO_PKG_VERSION"),
         "memory_bytes": memory,
         "os": std::env::consts::OS,
+        "pools": set(&options.pools),
         "python": python_version,
         "queues": queues,
         "slots": slots,
@@ -717,7 +816,7 @@ fn worker(mut options: Options) -> Result<u8> {
     let profile = options.profile()?;
     let host = hostname();
     let logical_id = options.logical_id.take().unwrap_or_else(|| host.clone());
-    let capability = measure(&python, slots, &options.queues);
+    let capability = measure(&python, slots, &options);
     let drain = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     if options.control_stdin {

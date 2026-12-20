@@ -782,7 +782,13 @@ fn drained<D: Deployment>(h: &Harness<D>) {
         let mut operator = h.engine();
         let workers = operator.workers(None, 10).unwrap();
         assert_eq!(workers.len(), 1);
-        assert_eq!(workers[0].capability, capability);
+        assert_eq!(
+            operator
+                .capability(&workers[0].capability_revision)
+                .unwrap()
+                .as_deref(),
+            Some(capability.as_str())
+        );
         let at = operator
             .drain_worker(&workers[0].incarnation)
             .unwrap()

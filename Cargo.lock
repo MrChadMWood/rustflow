@@ -342,6 +342,7 @@ dependencies = [
 name = "flow-engine"
 version = "0.0.0"
 dependencies = [
+ "flow-core",
  "flow-model",
  "flow-store-api",
  "serde",

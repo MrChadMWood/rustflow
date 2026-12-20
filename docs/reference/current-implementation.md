@@ -26,13 +26,16 @@ without a legacy facet go to the stage 2 execution engine
 so the ledger omits the rows stages 0-2 removed; they still guard the frozen
 old routes (`--all` lists them). Until the stage 2 worker loop is linked,
 engine execution needs `--slots`/`--run`, and `--slots 0` submits only.
-[Shared deployments](../runbooks/shared-deployments.md) (stage 4a) put one
+[Shared deployments](../runbooks/shared-deployments.md) (stage 4) put one
 engine deployment in one PostgreSQL schema reached over a Unix socket or
 verified TLS: `flow deploy init|status|submit|inspect` operate it and
 `flow worker` processes on several nodes register their measured capability,
 recover lost attempts on the database clock, fence late returns, and drain or
-replace each other. Eligibility, worker groups and owned domains (stage 4b)
-are not there yet.
+replace each other. Claim guards 5 and 6 route tasks by declared
+requirements (`@task(requires=..., groups=...)`), worker capability,
+allow/exclude lists, task groups, a published routing policy
+(`flow policy publish`) and owned-domain generations (`flow domains assign`);
+`flow tasks explain` and `flow workers inspect` report the same verdicts.
 
 Ordinary explicit body retry, selected reexecution, exact acceptance replay,
 and continuation after worker loss have different authorizations. The preview
