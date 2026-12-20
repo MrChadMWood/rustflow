@@ -735,6 +735,20 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_runs(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<RunRow>> {
+        self.deployment()?;
+        self.tx
+            .prepare(&format!(
+                "SELECT {RUN} FROM run WHERE ?1 IS NULL OR run > ?1 ORDER BY run LIMIT ?2"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![after, limit], run_row)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.tx
             .prepare(

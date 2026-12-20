@@ -406,6 +406,12 @@ LIBRARY = (
         f"{LOCAL_BIN}/ordinary_capture/remote_postgres_tests.rs",
         dsns=(("RUSTFLOW_TEST_DESTINATION_POSTGRES", "postgres"),),
     ),
+    # The execution engine's CLI surface on the PostgreSQL v2 store.
+    local_bin(
+        "runner::engine::tests::postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes",
+        f"{LOCAL_BIN}/engine_tests.rs",
+        dsns=(("RUSTFLOW_TEST_ENGINE_POSTGRES", "engine_surface"),),
+    ),
     *(
         local_bin(f"runner::recovery::prepared_ordinary::inventory::tests::{test}", INVENTORY,
                   fresh_server=True, socket_dirs=("RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR",))

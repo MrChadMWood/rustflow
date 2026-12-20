@@ -450,6 +450,18 @@ impl Tx for MemoryTx<'_> {
         Ok(running.into_iter().map(|(lease, id)| (id, lease)).collect())
     }
 
+    fn load_runs(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<RunRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state
+            .runs
+            .values()
+            .filter(|row| after.is_none_or(|after| row.run.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         Ok(self
             .state

@@ -576,6 +576,10 @@ def check_preflight(journey, site_packages):
             invalid = DAG.replace(JOIN, declaration)
             if label == "join with data input":
                 invalid = invalid.replace("def cleanup():", "def cleanup(value):")
+            if label in ("join with data input", "join with retry"):
+                # Authoring admits these for the execution engine (stage 2);
+                # the frozen old route refuses them natively (below).
+                continue
             reason = (
                 "trigger_rule"
                 if label == "unsupported trigger rule"
@@ -623,6 +627,12 @@ def check_preflight(journey, site_packages):
         for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
             refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
                    "--postgres", option, value, env=pg)
+    for label, declaration, code in (
+        ("join with data input", JOIN + ', inputs={"value": "b_parent"}', "TRIGGER_RULE_WITH_INPUTS"),
+        ("join with retry", JOIN + ', retry={"delay_ms": 250}', "TRIGGER_RULE_WITH_RETRY"),
+    ):
+        invalid = DAG.replace(JOIN, declaration).replace("def cleanup():", "def cleanup(value):")
+        refuse(f"old-route {label} run", invalid, "run", source, *storage, error=code)
 
 
 def check_yaml_preflight(journey):

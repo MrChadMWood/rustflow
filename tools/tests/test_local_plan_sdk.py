@@ -162,12 +162,18 @@ class LocalDeadlineSDK(unittest.TestCase):
                     self, "deadline_at_ms requires", ["DEADLINE_REQUEST_SCOPE"],
                     operation, *args, **kwargs,
                 )
-            for declaration in ('assets=[]', 'assets=["ns:a"]', 'after=["join"], trigger_rule="all_done"'):
+            for declaration in ('assets=[]', 'assets=["ns:a"]'):
                 with self.subTest(declaration=declaration):
                     self.source.write_text(_DEADLINE_DAG + f"@task({declaration})\ndef other(): pass\n")
                     # Plan authoring still refuses these shapes (a later-stage rule).
                     with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
                         local.run(self.source, self.db)
+            # A deadline beside a trigger rule is the execution engine's; the
+            # frozen old route still refuses it natively.
+            self.source.write_text(
+                _DEADLINE_DAG + '@task(after=["join"], trigger_rule="all_done")\ndef other(): pass\n'
+            )
+            assert_refused(self, ["DEADLINE_WITH_TRIGGER_RULE"], local.run, self.source, self.db)
         self.assertFalse(self.db.exists())
 
     def test_deadline_expired_report_has_exact_shape_and_source_free_inspection(self):
@@ -470,16 +476,19 @@ class LocalPlanSDK(unittest.TestCase):
                 "subsettable, output_codec, outputs, infer_inputs, once, record_assets and checks",
             ),
         }
-        for spelling in ('"all_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):
+        for spelling in ('"any_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):
             invalid[spelling] = (f'after=["root"], trigger_rule={spelling}', "must be literal")
-        for prefix in ("", "after=[], "):
-            invalid[prefix] = (f'{prefix}trigger_rule="all_done"', "requires nonempty after")
-        for option in (
-            'inputs={}', 'inputs={"x": "root"}', 'retry={"delay_ms": 2}',
-            'assets=[]', 'assets=["ns:out"]', 'assets=["ns:a", "ns:b"], subsettable=True',
-        ):
+        # Engine trigger rules need predecessors; inputs and retry are
+        # admitted (the native table keeps them off the old routes).
+        for prefix in ("", "after=[], ", "inputs={}, "):
+            invalid[prefix] = (f'{prefix}trigger_rule="all_done"', "requires predecessors")
+        for option in ('assets=[]', 'assets=["ns:out"]', 'assets=["ns:a", "ns:b"], subsettable=True'):
             invalid[option] = (
-                f'after=["root"], trigger_rule="all_done", {option}', "no inputs, retry, assets",
+                f'after=["root"], trigger_rule="all_done", {option}', "no assets or subsettable",
+            )
+        for option in ('inputs={"x": "root"}', 'retry={"delay_ms": 2}'):
+            invalid[option] = (
+                f'after=["root"], trigger_rule="on_failure", {option}', "no inputs, retry, assets",
             )
         invalid["duplicate trigger rule"] = (
             'after=["root"], trigger_rule="all_done", trigger_rule="all_done"', "invalid Python syntax",
