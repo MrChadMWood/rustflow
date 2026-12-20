@@ -1470,7 +1470,7 @@ fn command() -> Result<u8> {
     // The dispatcher: engine commands, and run/resume of a plan without
     // legacy facets, go to the execution engine; the rest is unchanged.
     let mut planned = None;
-    if engine::owns(&all) {
+    if engine::owns(&all)? {
         match engine::command(all.clone(), io::stdin().lock())? {
             engine::Outcome::Exit(code) | engine::Outcome::Reply(_, code) => return Ok(code),
             engine::Outcome::Legacy(raw) => planned = Some(raw),

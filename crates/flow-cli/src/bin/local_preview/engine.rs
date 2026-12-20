@@ -424,49 +424,48 @@ pub fn requested(args: &[OsString]) -> bool {
 /// on the engine, and [`Outcome::Legacy`] hands any other plan back to its
 /// old route. An old command form without `--run` (`inspect`, `cancel TASK`,
 /// `cancel-run`) comes here when its backend holds an execution deployment.
-pub fn owns(args: &[OsString]) -> bool {
+/// A PostgreSQL session that cannot be opened fails here as it would on the
+/// old route, so the command does not connect twice.
+pub fn owns(args: &[OsString]) -> Result<bool> {
     let rest = args.get(1..).unwrap_or_default();
-    match args.first().and_then(|arg| arg.to_str()) {
+    Ok(match args.first().and_then(|arg| arg.to_str()) {
         Some("runs" | "resume") => true,
         Some("run") => !rest.iter().any(|arg| arg == "--retained"),
         Some("inspect" | "explain" | "cancel") if rest.iter().any(|arg| arg == "--run") => true,
-        Some("inspect" | "cancel-run") => old_form_target(rest).is_some(),
-        Some("cancel") => rest.get(1..).and_then(old_form_target).is_some(),
+        Some("inspect" | "cancel-run") => holds_runs(rest)?,
+        Some("cancel") => match rest.split_first() {
+            Some((task, flags)) if task.to_str().is_some_and(wire::identifier) => {
+                holds_runs(flags)?
+            }
+            _ => false,
+        },
         _ => false,
-    }
+    })
 }
 
-/// The engine deployment named by an old command form's only flags
-/// (`--db PATH` or `--postgres`), when one exists there with at least one run.
-fn old_form_target(args: &[OsString]) -> Option<Target> {
-    let target = match args {
-        [flag, path] if flag == "--db" && !path.is_empty() => {
-            let path = PathBuf::from(path);
-            Target::Sqlite(path)
-        }
-        [flag] if flag == "--postgres" => {
-            Target::Postgres(Box::new(SocketEndpoint::from_env().ok()?))
-        }
-        _ => return None,
-    };
-    let held = match &target {
-        Target::Sqlite(path) => {
-            path.is_file()
+/// Whether an old command form's only flags (`--db PATH` or `--postgres`)
+/// name an execution deployment holding at least one run.
+fn holds_runs(args: &[OsString]) -> Result<bool> {
+    match args {
+        [flag, path] if flag == "--db" && !path.is_empty() && path != "--postgres" => {
+            let path = Path::new(path);
+            Ok(path.is_file()
                 && flow_store::v2::SqliteStore::open(path)
                     .ok()
                     .and_then(|store| Engine::open(store).ok())
                     .and_then(|mut engine| engine.runs(None, 1).ok())
-                    .is_some_and(|runs| !runs.is_empty())
+                    .is_some_and(|runs| !runs.is_empty()))
         }
-        Target::Postgres(endpoint) => endpoint
-            .connect(false)
-            .ok()
-            .and_then(|client| flow_store_postgres::v2::PostgresStore::open(client, SCHEMA).ok())
-            .and_then(|store| Engine::open(store).ok())
-            .and_then(|mut engine| engine.runs(None, 1).ok())
-            .is_some_and(|runs| !runs.is_empty()),
-    };
-    held.then_some(target)
+        [flag] if flag == "--postgres" => {
+            let client = SocketEndpoint::from_env()?.connect(false)?;
+            Ok(flow_store_postgres::v2::PostgresStore::open(client, SCHEMA)
+                .ok()
+                .and_then(|store| Engine::open(store).ok())
+                .and_then(|mut engine| engine.runs(None, 1).ok())
+                .is_some_and(|runs| !runs.is_empty()))
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Most runs an `ENGINE_RUN_REQUIRED` refusal names.
@@ -576,6 +575,23 @@ fn select_run<S: Store>(engine: &mut Engine<S>, revision: Option<&str>) -> Resul
             ))
         }
     }
+}
+
+/// Whether a `run`/`resume` command line (as `flow-local` receives it,
+/// verb first) and its plan frame go to the execution engine.
+#[cfg(test)]
+pub fn routes_to_engine<'a>(args: impl Iterator<Item = &'a str>, frame: &[u8]) -> bool {
+    let args: Vec<&str> = args.collect();
+    if !matches!(args.first(), Some(&("run" | "resume"))) {
+        return false;
+    }
+    let storage = Storage {
+        artifact_root: args.contains(&"--artifact-root"),
+        object_store: args.contains(&"--object-store"),
+    };
+    Plan::parse(frame)
+        .map(|plan| legacy_facets(&plan, args.contains(&"--postgres"), storage).is_empty())
+        .unwrap_or(false)
 }
 
 /// What an owned command decided.
@@ -940,6 +956,15 @@ fn execute(
     let run = match mode {
         JobMode::Execute => {
             let lowered = lower(&plan, options.run.as_deref())?;
+            // Refuse an invalid plan before a new deployment is created.
+            let found = flow_engine::plan::validate(
+                &lowered.plan,
+                &lowered.request,
+                &flow_engine::Limits::default(),
+            );
+            if !found.is_empty() {
+                return Err(engine_error(flow_engine::Error::Invalid(found)));
+            }
             with_engine!(&target, true, |engine| engine
                 .submit(&lowered.plan, &lowered.request)
                 .map_err(engine_error)?)?
@@ -1061,16 +1086,21 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
 }
 
 fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'static str {
-    let active = ["waiting", "ready", "running", "deferred", "retry_wait"]
+    // A waiting task of a sealed run waits on an unfinished predecessor;
+    // when none is ready, running or scheduled, that predecessor is held,
+    // and only resolving the hold (not a resume) moves the run on.
+    let held = counts.contains_key("held");
+    let active = ["ready", "running", "deferred", "retry_wait"]
         .iter()
-        .any(|state| counts.contains_key(state));
+        .any(|state| counts.contains_key(state))
+        || (counts.contains_key("waiting") && !held);
     if active {
         if cancel_requested {
             "cancelling"
         } else {
             "active"
         }
-    } else if counts.contains_key("held") {
+    } else if held {
         "blocked"
     } else if cancel_requested {
         "cancelled"

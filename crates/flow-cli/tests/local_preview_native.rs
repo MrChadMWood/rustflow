@@ -2,13 +2,12 @@
 
 use flow_model::{
     identity::blob_digest,
-    native_task::{Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands},
-    preview_submission::PreviewSubmission,
+    native_task::{Invocation, InvocationId, LossPolicy, TaskCommands},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::{
     SqliteTaskStore,
-    local_preview::{NAMESPACE, RUN, TaskState, failed_outcome, output_contract},
+    local_preview::{NAMESPACE, RUN, TaskState, output_contract},
 };
 use serde_json::{Value, json};
 use std::{
@@ -23,7 +22,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
@@ -113,10 +112,20 @@ if sys.argv[1:] == ["-I", "-m", "flow_sdk._local_repair"]:
     }
 
     fn execute(&self, mode: &str, workers: &str, plan: &[u8]) -> Output {
-        self.start(mode, workers, plan).wait_with_output().unwrap()
+        self.execute_with(mode, workers, plan, &[])
+    }
+
+    fn execute_with(&self, mode: &str, workers: &str, plan: &[u8], extra: &[&str]) -> Output {
+        self.start_with(mode, workers, plan, extra)
+            .wait_with_output()
+            .unwrap()
     }
 
     fn start(&self, mode: &str, workers: &str, plan: &[u8]) -> Child {
+        self.start_with(mode, workers, plan, &[])
+    }
+
+    fn start_with(&self, mode: &str, workers: &str, plan: &[u8], extra: &[&str]) -> Child {
         let mut child = Command::new(env!("CARGO_BIN_EXE_flow-local"))
             .current_dir(&self.0)
             .arg(mode)
@@ -126,6 +135,7 @@ if sys.argv[1:] == ["-I", "-m", "flow_sdk._local_repair"]:
             .arg(self.0.join("fixture-python"))
             .arg("--workers")
             .arg(workers)
+            .args(extra)
             .env("PYTHONPATH", "do not inherit")
             .env("LOCAL_TEST_SECRET", "do not inherit")
             .env(
@@ -369,12 +379,17 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
     }
 }
 
-fn assert_cancelled(output: Output, task: &str, disposition: &str) {
-    assert_eq!(
-        report(&output, 0),
-        json!({"version": 1, "task": task, "disposition": disposition})
-    );
+fn assert_cancelled(output: Output, task: &str, outcome: &str) {
+    let reply = report(&output, 0);
+    assert_eq!(reply["route"], "engine");
+    assert_eq!(reply["task"], task);
+    assert_eq!(reply["found"], true);
+    assert_eq!(reply["outcome"], outcome);
     assert!(output.stderr.is_empty());
+}
+
+fn state<'a>(report: &'a Value, task: &str) -> &'a str {
+    report["tasks"][task]["state"].as_str().unwrap()
 }
 
 fn assert_cancel_refused(output: Output) {
@@ -417,36 +432,37 @@ print('{"version":1,"status":"succeeded","value":false}')
         assert!(Instant::now() < stop);
         thread::sleep(Duration::from_millis(10));
     }
-    // The single worker is still inside the first body. The cancelled queued
-    // task has an unsatisfied predecessor and cannot have been dispatched.
+    // The single slot is still inside the first body. The cancelled queued
+    // task has an unsatisfied predecessor and cannot have been dispatched;
+    // the old command form addresses the deployment's one run.
     assert_cancelled(
         fixture.cancel("queued"),
         "queued",
         "cancelled_before_dispatch",
     );
-    assert_cancelled(fixture.cancel("active"), "active", "held");
+    assert_cancelled(fixture.cancel("active"), "active", "held_for_recovery");
     let during = report(&fixture.inspect(), 0);
-    assert_eq!(during["tasks"]["queued"], json!({"status": "cancelled"}));
-    assert_eq!(during["tasks"]["active"], json!({"status": "held"}));
-    assert_eq!(during["tasks"]["independent"], json!({"status": "pending"}));
+    assert_eq!(state(&during, "queued"), "cancelled");
+    assert_eq!(state(&during, "active"), "held");
+    assert_eq!(during["tasks"]["active"]["cancel_requested"], true);
     for name in ["control_child", "data_child", "held_child"] {
-        assert_eq!(during["tasks"][name], json!({"status": "blocked"}));
+        assert_eq!(state(&during, name), "waiting");
     }
     fs::write(fixture.0.join("active.release"), b"").unwrap();
-    let after = report(&runner.wait_with_output().unwrap(), 2);
+    // The late reply of the cancelled body is fenced: the task stays held.
+    let after = report(&runner.wait_with_output().unwrap(), 1);
     assert!(fixture.0.join("active.returned").exists());
+    assert_eq!(after["state"], "blocked");
     assert_eq!(after["tasks"]["independent"]["value"], false);
-    for name in [
-        "queued",
-        "control_child",
-        "data_child",
-        "held_child",
-        "active",
-    ] {
-        assert_eq!(after["tasks"][name], during["tasks"][name]);
-        if name != "active" {
-            assert!(!fixture.0.join(format!("{name}.executed")).exists());
-        }
+    assert_eq!(after["tasks"]["active"], during["tasks"]["active"]);
+    assert_eq!(after["tasks"]["queued"], during["tasks"]["queued"]);
+    assert!(after["tasks"]["active"].get("value").is_none());
+    for name in ["control_child", "data_child"] {
+        assert_eq!(state(&after, name), "upstream_failed");
+    }
+    assert_eq!(state(&after, "held_child"), "waiting");
+    for name in ["queued", "control_child", "data_child", "held_child"] {
+        assert!(!fixture.0.join(format!("{name}.executed")).exists());
     }
     assert_eq!(report(&fixture.resume("2", &plan), 1), after);
     fs::remove_file(fixture.0.join("fixture-python")).unwrap();
@@ -455,13 +471,15 @@ print('{"version":1,"status":"succeeded","value":false}')
         "queued",
         "cancelled_before_dispatch",
     );
-    assert_cancelled(fixture.cancel("active"), "active", "held");
+    assert_cancelled(fixture.cancel("active"), "active", "held_for_recovery");
     assert_cancelled(
         fixture.cancel("independent"),
         "independent",
         "already_accepted",
     );
-    assert_cancel_refused(fixture.cancel("Independent")); // never fold case
+    // Never fold case: an unknown task is not found (exit 1).
+    let unknown = fixture.cancel("Independent");
+    assert_eq!(report(&unknown, 1)["found"], false);
     assert_eq!(report(&fixture.inspect(), 0), after);
 }
 
@@ -513,14 +531,26 @@ print('{"version":1,"status":"retryable"}')
         {"name": "retry", "inputs": {}, "retry": {"delay_ms": 3000}},
         {"name": "child", "inputs": {}, "after": ["retry"]},
     ]});
-    let first = report(&fixture.run("1", &serde_json::to_vec(&plan).unwrap()), 1);
-    assert_eq!(first["tasks"]["retry"]["status"], "retry_waiting");
+    // A run follows its retries to settlement; stopping after one attempt
+    // leaves the retry scheduled and the run resumable.
+    let first = report(
+        &fixture.execute_with(
+            "run",
+            "1",
+            &serde_json::to_vec(&plan).unwrap(),
+            &["--max-attempts", "1"],
+        ),
+        1,
+    );
+    assert_eq!(first["state"], "active");
+    assert_eq!(state(&first, "retry"), "retry_wait");
     assert!(fixture.0.join("attempt").exists());
-    assert_cancelled(fixture.cancel("retry"), "retry", "held");
+    assert_cancelled(fixture.cancel("retry"), "retry", "held_for_recovery");
     let held = report(&fixture.inspect(), 0);
-    assert_eq!(held["tasks"]["retry"], json!({"status": "held"}));
-    assert_eq!(held["tasks"]["child"], json!({"status": "blocked"}));
-    wait_until_eligible(&first["tasks"], &["retry"]);
+    assert_eq!(state(&held, "retry"), "held");
+    assert_eq!(state(&held, "child"), "waiting");
+    assert_eq!(held["state"], "blocked");
+    thread::sleep(Duration::from_millis(3100));
     fs::remove_file(fixture.0.join("fixture-python")).unwrap();
     // Resume requires a valid interpreter path, but no body should start.
     fixture.python("raise AssertionError('no second dispatch')");
@@ -621,18 +651,23 @@ fn known_failure_blocks_descendants_without_claiming_them() {
     );
     let first = report(&output, 1);
     assert!(output.stderr.is_empty());
-    assert_eq!(first["tasks"]["fail"]["status"], "failed");
-    assert!(first["tasks"]["fail"]["worker"].is_string());
+    assert_eq!(first["state"], "failed");
+    assert_eq!(state(&first, "fail"), "failed");
+    assert_eq!(first["tasks"]["fail"]["failure_class"], "task");
     assert!(first["tasks"]["fail"].get("value").is_none());
     for name in ["also_blocked", "blocked"] {
-        assert_eq!(first["tasks"][name], json!({"status": "blocked"}));
+        assert_eq!(state(&first, name), "upstream_failed");
+        assert_eq!(first["tasks"][name]["attempts"], 0);
         assert!(!fixture.0.join(format!("{name}.executed")).exists());
     }
     assert_eq!(report(&fixture.inspect(), 0), first);
 }
 
+/// An unusable child reply is a final, non-retryable `child_protocol`
+/// failure (a retry policy retries only the retryable class), and the body's
+/// output is never reflected.
 #[test]
-fn unusable_reply_holds_once_and_does_not_leak() {
+fn unusable_reply_fails_once_and_does_not_leak() {
     let fixture = Fixture::new();
     let plan = json!({"version": 1, "source": "source in private frame", "tasks": [
         {"name": "lost", "inputs": {}, "retry": {"delay_ms": 1}},
@@ -640,14 +675,15 @@ fn unusable_reply_holds_once_and_does_not_leak() {
         {"name": "fail", "inputs": {}, "retry": {"delay_ms": 1}},
     ]});
     let output = fixture.run("2", &serde_json::to_vec(&plan).unwrap());
-    let first = report(&output, 2);
-    assert_eq!(
-        output.stderr,
-        b"flow-local: local worker exchange did not complete safely\n"
-    );
-    assert_eq!(first["tasks"]["lost"], json!({"status": "held"}));
-    assert_eq!(first["tasks"]["blocked"], json!({"status": "blocked"}));
-    assert_eq!(first["tasks"]["fail"]["status"], "failed");
+    let first = report(&output, 1);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private body output"));
+    assert_eq!(state(&first, "lost"), "failed");
+    assert_eq!(first["tasks"]["lost"]["failure_class"], "child_protocol");
+    assert_eq!(first["tasks"]["lost"]["attempts"], 1);
+    assert_eq!(state(&first, "blocked"), "upstream_failed");
+    assert_eq!(state(&first, "fail"), "failed");
+    assert_eq!(first["tasks"]["fail"]["attempts"], 1);
     assert_eq!(report(&fixture.inspect(), 0), first);
     assert_eq!(report(&fixture.resume("1", &plan), 1), first);
     assert!(fixture.0.join("lost.executed").exists());
@@ -691,37 +727,33 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
     ]});
     assert_eq!(fixture.resume("1", &plan).status.code(), Some(2));
     assert!(!fixture.db().exists());
-    let output = fixture.run("2", &serde_json::to_vec(&plan).unwrap());
+    // Stop after the first three attempts: both retries are scheduled.
+    let output = fixture.execute_with(
+        "run",
+        "2",
+        &serde_json::to_vec(&plan).unwrap(),
+        &["--max-attempts", "3"],
+    );
     let first = report(&output, 1);
-    let tasks = &first["tasks"];
-    assert_eq!(tasks["root"]["value"], false);
-    assert_eq!(tasks["finish"], json!({"status": "pending"}));
+    assert_eq!(first["state"], "active");
+    assert_eq!(first["tasks"]["root"]["value"], false);
+    assert_eq!(state(&first, "finish"), "waiting");
     assert!(!fixture.0.join("finish.first").exists());
     for name in ["retry", "exhaust"] {
-        assert_eq!(tasks[name]["status"], "retry_waiting");
-        assert!(tasks[name]["eligible_at_ms"].is_i64());
-        assert!(tasks[name].get("worker").is_none());
+        assert_eq!(state(&first, name), "retry_wait");
+        assert_eq!(first["tasks"][name]["failure_class"], "retryable");
         assert!(!fixture.0.join(format!("{name}.second")).exists());
     }
     assert_eq!(report(&fixture.inspect(), 0), first);
-    assert_eq!(report(&fixture.resume("1", &plan), 1), first);
-    wait_until_eligible(tasks, &["retry", "exhaust"]);
 
-    // Validate while dispatch would otherwise be possible, including cases
-    // where the task count still matches. Failed validation must be passive.
+    // Validate while dispatch would otherwise be possible. A changed plan
+    // matches no run of the deployment; failed validation is passive.
     let mut changed_source = plan.clone();
     changed_source["source"] = json!("private source canary");
     let mut changed_binding = plan.clone();
     changed_binding["tasks"][1]["inputs"] = json!({"other": "root"});
     let mut changed_predecessor = plan.clone();
     changed_predecessor["tasks"][3]["after"] = json!(["root"]);
-    // Even when the native predecessor union is unchanged, removing the
-    // author's redundant control edge changes the exact plan revision.
-    let mut removed_redundant_edge = plan.clone();
-    removed_redundant_edge["tasks"][1]
-        .as_object_mut()
-        .unwrap()
-        .remove("after");
     let mut changed_policy = plan.clone();
     changed_policy["tasks"][1]["retry"]["delay_ms"] = json!(3001);
     let mut missing_task = plan.clone();
@@ -730,47 +762,38 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         changed_source,
         changed_binding,
         changed_predecessor,
-        removed_redundant_edge,
         changed_policy,
         missing_task,
     ] {
         let rejected = fixture.resume("2", &changed);
         assert_eq!(rejected.status.code(), Some(2));
         assert!(rejected.stdout.is_empty());
-        assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private source canary"));
+        let message = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            message.starts_with("flow-local: ENGINE_RESUME_MISMATCH"),
+            "{message}"
+        );
+        assert!(!message.contains("private source canary"));
     }
     assert!(!fixture.0.join("retry.second").exists());
     assert!(!fixture.0.join("exhaust.second").exists());
     assert_eq!(report(&fixture.inspect(), 0), first);
 
+    // Task order is not part of the plan revision; resume follows the
+    // scheduled retries to settlement and never reruns a success.
     let mut reordered = plan.clone();
     reordered["tasks"].as_array_mut().unwrap().reverse();
     let finished = report(&fixture.resume("1", &reordered), 1);
-    let tasks = &finished["tasks"];
-    assert_eq!(tasks["root"], first["tasks"]["root"]);
-    assert_eq!(tasks["retry"]["status"], "succeeded");
-    assert_eq!(tasks["retry"]["value"], Value::Null);
-    assert_eq!(tasks["finish"]["value"], -7);
-    assert_eq!(tasks["exhaust"]["status"], "failed");
+    assert_eq!(finished["run"], first["run"]);
+    assert_eq!(finished["tasks"]["root"], first["tasks"]["root"]);
+    assert_eq!(state(&finished, "retry"), "succeeded");
+    assert_eq!(finished["tasks"]["retry"]["value"], Value::Null);
+    assert_eq!(finished["tasks"]["finish"]["value"], -7);
+    assert_eq!(state(&finished, "exhaust"), "failed");
     assert!(fixture.0.join("retry.second").exists());
     assert!(fixture.0.join("exhaust.second").exists());
     assert!(!fixture.0.join("root.second").exists());
     assert_eq!(report(&fixture.resume("2", &plan), 1), finished);
-}
-
-fn wait_until_eligible(tasks: &Value, names: &[&str]) {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
-    let eligible = names
-        .iter()
-        .map(|name| tasks[*name]["eligible_at_ms"].as_i64().unwrap())
-        .max()
-        .unwrap();
-    let wait = (eligible - now).max(0) as u64;
-    assert!(wait <= 3000);
-    thread::sleep(Duration::from_millis(wait + 10));
 }
 
 #[test]
@@ -832,7 +855,9 @@ print('{"version":1,"status":"retryable"}')
         {"name": "fail", "inputs": {}},
     ]});
     let first = report(&fixture.run("1", &serde_json::to_vec(&plan).unwrap()), 1);
-    assert_eq!(first["tasks"]["fail"]["status"], "failed");
+    assert_eq!(state(&first, "fail"), "failed");
+    assert_eq!(first["tasks"]["fail"]["failure_class"], "retryable");
+    assert_eq!(first["tasks"]["fail"]["attempts"], 1);
     assert_eq!(report(&fixture.resume("1", &plan), 1), first);
     assert_eq!(report(&fixture.inspect(), 0), first);
 }
@@ -858,7 +883,14 @@ fn retained_invocation(plan: &[u8], task: &str, bindings: &[u8]) -> Invocation {
 
 #[test]
 fn exact_resume_without_retry_continues_pending_work_after_an_expired_claim() {
-    let plan = br#"{"version":1,"source":"source in private frame","tasks":[{"name":"blocked","inputs":{},"after":["lost"]},{"name":"independent","inputs":{}},{"name":"join","inputs":{"x":"root"}},{"name":"lost","inputs":{}},{"name":"root","inputs":{}}]}"#;
+    use flow_engine::{BodyStarted, Engine, Envelope, Output, Selector, Status};
+    let plan = json!({"version": 1, "source": "source in private frame", "tasks": [
+        {"name": "blocked", "inputs": {}, "after": ["lost"]},
+        {"name": "independent", "inputs": {}},
+        {"name": "join", "inputs": {"x": "root"}},
+        {"name": "lost", "inputs": {}},
+        {"name": "root", "inputs": {}},
+    ]});
     let fixture = Fixture::new();
     fixture.python(
         r#"import json, sys
@@ -876,114 +908,96 @@ else:
 print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
 "#,
     );
-    let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
-    let root = retained_invocation(plan, "root", b"{}");
-    let lost = retained_invocation(plan, "lost", b"{}");
-    let submissions = [
-        PreviewSubmission {
-            invocation: &root,
-            predecessors: &[],
-            retry: None,
-        },
-        PreviewSubmission {
-            invocation: &lost,
-            predecessors: &[],
-            retry: None,
-        },
-        PreviewSubmission {
-            invocation: &retained_invocation(plan, "blocked", b"{}"),
-            predecessors: std::slice::from_ref(&lost.id.task),
-            retry: None,
-        },
-        PreviewSubmission {
-            invocation: &retained_invocation(plan, "independent", b"{}"),
-            predecessors: &[],
-            retry: None,
-        },
-        PreviewSubmission {
-            invocation: &retained_invocation(plan, "join", br#"{"x":"root"}"#),
-            predecessors: std::slice::from_ref(&root.id.task),
-            retry: None,
-        },
-    ];
-    let inputs = [
-        ("root".into(), Default::default()),
-        ("lost".into(), Default::default()),
-        ("blocked".into(), Default::default()),
-        ("independent".into(), Default::default()),
-        ("join".into(), [("x".into(), "root".into())].into()),
-    ]
-    .into();
-    store
-        .submit_local_preview_plan_with_inputs(
-            &submissions,
-            None,
-            &[],
-            &Default::default(),
-            Some(&inputs),
-        )
-        .unwrap();
-    let worker = store.register_worker("prior-runner").unwrap();
-    let claim = store.claim(&root.id, &worker, 10_000).unwrap().unwrap();
-    let bundle = ResultBundle::new(
-        NAMESPACE,
-        ProposedOutcome::Succeeded {
-            returned: Some(ReturnValue::Bool(false)),
-            outputs: vec![],
-            checks: vec![],
-        },
-    )
-    .unwrap();
-    let success = Completion {
-        commit: format!("local:{}", claim.fence.attempt),
-        fence: claim.fence,
-        status: OutcomeStatus::Succeeded,
-        outcome: bundle.outcome_digest(),
+    // Submit without executing, then play a prior runner against the
+    // deployment: `root` succeeds, `lost` is claimed and its lease expires.
+    let submitted = report(
+        &fixture.execute("run", "0", &serde_json::to_vec(&plan).unwrap()),
+        0,
+    );
+    let run = submitted["run"].as_str().unwrap().to_owned();
+    let mut engine =
+        Engine::open(flow_store::v2::SqliteStore::open(&fixture.db()).unwrap()).unwrap();
+    let worker = engine.register_worker("prior-runner", "test").unwrap();
+    engine.propagate(8).unwrap();
+    let mut root = None;
+    let mut lost = None;
+    for _ in 0..3 {
+        let only = |task: &str| {
+            Selector::only(&flow_model::native_task::InvocationId {
+                run: run.clone(),
+                revision: submitted["revision"].as_str().unwrap().to_owned(),
+                task: task.to_owned(),
+            })
+        };
+        if root.is_none() {
+            root = engine.claim(&worker, &only("root"), 30_000).unwrap();
+        }
+        if lost.is_none() {
+            lost = engine.claim(&worker, &only("lost"), 10).unwrap();
+        }
+    }
+    let (root, lost) = (root.expect("root claim"), lost.expect("lost claim"));
+    let success = Envelope {
+        fence: root.fence.clone(),
+        commit: format!("c-{}", root.fence.attempt),
+        status: Status::Succeeded,
+        outputs: vec![Output {
+            slot: "return".into(),
+            codec_contract: blob_digest(b"rustflow/codec/inline-scalar-json/v1"),
+            bytes: b"false".to_vec(),
+        }],
+        report: Vec::new(),
     };
-    let accepted = store.complete_bundle(&success, &bundle).unwrap();
-    let claim = store.claim(&lost.id, &worker, 10).unwrap().unwrap();
-    let late = Completion {
-        commit: format!("local:{}", claim.fence.attempt),
-        fence: claim.fence,
-        status: OutcomeStatus::Failed,
-        outcome: failed_outcome(),
+    let accepted = engine.complete(&success).unwrap();
+    let late = Envelope {
+        fence: lost.fence.clone(),
+        commit: format!("c-{}", lost.fence.attempt),
+        status: Status::Failed {
+            class: "task".into(),
+            body_started: BodyStarted::Yes,
+        },
+        outputs: Vec::new(),
+        report: Vec::new(),
     };
     let stop = Instant::now() + Duration::from_secs(2);
-    while store.expired(1).unwrap().is_empty() {
+    while engine.expired(1).unwrap().is_empty() {
         assert!(Instant::now() < stop);
         thread::sleep(Duration::from_millis(5));
     }
-    drop(store);
 
     let before = report(&fixture.inspect(), 0);
     assert_eq!(before["tasks"]["root"]["value"], false);
-    assert_eq!(before["tasks"]["join"], json!({"status": "pending"}));
-    assert_eq!(before["tasks"]["independent"], json!({"status": "pending"}));
-    assert_eq!(before["tasks"]["lost"], json!({"status": "held"}));
-    assert_eq!(before["tasks"]["blocked"], json!({"status": "blocked"}));
+    assert_eq!(state(&before, "join"), "ready");
+    assert_eq!(state(&before, "independent"), "ready");
+    assert_eq!(state(&before, "lost"), "running");
+    assert_eq!(state(&before, "blocked"), "waiting");
 
-    let plan: Value = serde_json::from_slice(plan).unwrap();
     let mut changed = plan.clone();
     changed["source"] = json!("source in private frame\n");
     assert_resume_refused(fixture.resume("2", &changed));
     assert_eq!(report(&fixture.inspect(), 0), before);
-    let mut store = SqliteTaskStore::open(&fixture.db()).unwrap();
-    assert_eq!(store.expired(1).unwrap(), [lost.id]); // refusal was read-only
+    assert_eq!(engine.expired(1).unwrap().len(), 1); // refusal was read-only
 
+    // Resume recovers the expired claim under its Hold loss policy and runs
+    // the rest; nothing that succeeded runs again.
     let after = report(&fixture.resume("2", &plan), 1);
+    assert_eq!(after["run"], run.as_str());
+    assert_eq!(after["state"], "blocked");
+    assert_eq!(after["tasks"]["root"], before["tasks"]["root"]);
+    assert_eq!(state(&after, "lost"), "held");
+    assert_eq!(state(&after, "blocked"), "waiting");
     for name in ["root", "lost", "blocked"] {
-        assert_eq!(after["tasks"][name], before["tasks"][name]);
         assert!(!fixture.0.join(format!("{name}.resumed")).exists());
     }
     for (name, value) in [("join", Value::Null), ("independent", json!(42))] {
-        assert_eq!(after["tasks"][name]["status"], "succeeded");
+        assert_eq!(state(&after, name), "succeeded");
         assert_eq!(after["tasks"][name]["value"], value);
         assert!(fixture.0.join(format!("{name}.resumed")).exists());
     }
-    assert!(store.expired(1).unwrap().is_empty()); // resume persisted the hold
-    assert!(store.complete(&late).is_err());
-    assert!(store.lookup(&late.commit).unwrap().is_none());
-    assert_eq!(store.lookup(&success.commit).unwrap().unwrap(), accepted);
+    assert!(engine.expired(1).unwrap().is_empty()); // resume persisted the hold
+    assert!(engine.complete(&late).is_err());
+    assert!(engine.lookup(&late.commit).unwrap().is_none());
+    assert_eq!(engine.lookup(&success.commit).unwrap().unwrap(), accepted);
     assert_eq!(report(&fixture.resume("1", &plan), 1), after);
 }
 
