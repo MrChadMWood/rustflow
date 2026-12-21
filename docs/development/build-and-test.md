@@ -559,8 +559,6 @@ roles and bindings with their uses origin. A missing role, a repeated
 declaration, conflicting uses and an unknown bound asset are refused by
 `flow plan` and `flow run` without opening the store, and a linked rerun dry
 run recomputes the bound tasks only when the bound asset's roles change.
-Structural columns cases are listed in
-[structural columns](../architecture/structural-columns.md).
 
 ### Resume a run
 

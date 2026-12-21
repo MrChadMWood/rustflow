@@ -169,5 +169,5 @@ anything is stored, at the line that declares it.
 ## Limits
 
 An asset declares at most 32 roles; a role has 1 to 16 distinct columns of at
-most 256 bytes each, without control characters. A task binds at most 64
+most 256 bytes each, without control characters. A YAML task binds at most 64
 parameters, and a YAML manifest or assets file declares at most 64 assets.
