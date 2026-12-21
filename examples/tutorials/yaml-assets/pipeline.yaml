@@ -1,0 +1,13 @@
+schema_version: 1
+dag_id: sales
+producers:
+  read_sales:
+    callable: tasks.read_sales
+    output_codec: json
+  publish_totals:
+    callable: tasks.publish_totals
+    inputs:
+      sales: {task: read_sales, output: result}
+    record_assets: ["sales:totals/by_region", "sales:totals/all"]
+    checks:
+      has_regions: "sales:totals/by_region"

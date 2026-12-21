@@ -1,0 +1,7 @@
+schema_version: 1
+dag_id: snapshot
+producers:
+  snapshot:
+    callable: tasks.snapshot
+    assets:
+      result: {namespace: sales, path: [raw, daily]}

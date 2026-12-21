@@ -28,6 +28,7 @@ PUBLIC_PAGES = {
     "Concepts": "get-started/concepts.md",
     "Run and resume your first workflow": "tutorials/first-workflow.md",
     "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
+    "Build an asset pipeline in YAML": "tutorials/yaml-assets.md",
     "Author a DAG in YAML": "runbooks/ordinary-yaml.md",
     "Static DAG planning and control edges": "runbooks/control-dag.md",
     "Resume a DAG": "runbooks/ordinary-resume.md",
@@ -72,6 +73,7 @@ NAV_SECTIONS = {
         "get-started/concepts.md",
         "tutorials/first-workflow.md",
         "tutorials/world-bank-etl.md",
+        "tutorials/yaml-assets.md",
     ],
     "Guides": [
         "runbooks/ordinary-yaml.md",

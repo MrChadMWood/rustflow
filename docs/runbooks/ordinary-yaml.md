@@ -3,7 +3,9 @@
 The Linux preview accepts a YAML graph and one trusted Python implementation
 file. Both YAML and Python authoring use the same task runner. Planning
 validates declarations without importing the implementation file or executing task
-bodies. Running does execute trusted Python; it is not a sandbox.
+bodies. Running does execute trusted Python; it is not a sandbox. For a guided,
+end-to-end example, start with the
+[YAML asset pipeline tutorial](../tutorials/yaml-assets.md).
 
 Create `tasks.py`:
 

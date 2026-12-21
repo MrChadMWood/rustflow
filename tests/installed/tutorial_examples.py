@@ -1,4 +1,4 @@
-"""Run both tutorials' documented commands against an exact installed wheel.
+"""Run the tutorials' documented commands against an exact installed wheel.
 
 A fresh venv installs only the wheel. The workflow files come from
 `examples/tutorials/`, which the tutorials include, and every command this
@@ -54,6 +54,12 @@ EXPECTED_UNRUN = {
         'python -m pip --isolated install --no-index --no-deps "$wheel"': _SETUP,
     },
     "world-bank-etl.md": {},
+    "yaml-assets.md": {
+        'work=$(mktemp -d "$HOME/rustflow-sales.XXXXXX")': "the harness creates the directory",
+        'cd "$work"': "the harness runs in the work directory",
+        "python -m http.server --bind 127.0.0.1 --directory catalog 8000":
+            "serves until the reader stops it; the harness checks the exported files",
+    },
 }
 
 
@@ -227,6 +233,70 @@ def world_bank(work, env, host):
     page.finish()
 
 
+def yaml_assets(work, env):
+    page = Tutorial("yaml-assets.md", work, env)
+    require(page.run("flow --version").startswith("RustFlow "), "flow --version")
+    for name in ("sales.csv", "tasks.py", "pipeline.yaml", "snapshot.yaml"):
+        shutil.copyfile(EXAMPLES / "yaml-assets" / name, work / name)
+    plan = "publish_totals: sales <- read_sales.result"
+    require(plan in page.run("flow list tasks.py --yaml pipeline.yaml"), "flow list")
+    require(plan in page.run("flow plan tasks.py --yaml pipeline.yaml"), "flow plan")
+    check = 'flow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts"'
+    require(
+        json.loads(page.run(f"{check} --check")) == {"version": 1, "ok": True, "diagnostics": []},
+        "admission check",
+    )
+    refused = subprocess.run(
+        ["bash", "-c", f"{check} --max-attempts 1 --check"], cwd=work, env=env,
+        capture_output=True, text=True, check=False,
+    )
+    require(refused.returncode == 1, f"attempt-limited check: {refused}")
+    codes = [row["code"] for row in json.loads(refused.stdout)["diagnostics"]]
+    require(codes == ["RECORD_ASSETS_REQUEST_SCOPE"], f"diagnostics: {codes}")
+
+    page.run("mkdir -m 700 artifacts")
+    report = tasks(page.run(check))
+    status(report, {"read_sales": "succeeded", "publish_totals": "succeeded"})
+    assets = report["publish_totals"]["assets"]
+    sizes = {key: row["artifact"]["byte_count"] for key, row in assets.items()}
+    require(sizes == {"sales:totals/by_region": "40", "sales:totals/all": "5"}, f"{sizes}")
+    require(
+        assets["sales:totals/by_region"]["checks"]
+        == {"has_regions": {"severity": "error", "verdict": "pass"}},
+        f"checks: {assets}",
+    )
+    expected = {
+        "sales:totals/by_region": b"region,amount_cents\neast,2700\nwest,1300\n",
+        "sales:totals/all": b"4000\n",
+    }
+    for key, row in assets.items():
+        blob = row["artifact"]["blob_digest"].removeprefix("sha256:")
+        stored = [path for path in (work / "artifacts").rglob(f"*{blob}") if path.is_file()]
+        require([path.read_bytes() for path in stored] == [expected[key]], f"{key}: {stored}")
+    require(tasks(page.run("flow inspect --db sales.sqlite")) == report, "inspect")
+
+    manifest = json.loads(page.run("flow validate-asset-yaml snapshot.yaml"))
+    require(manifest["status"] == "ASSET_MANIFEST_VALIDATED", f"{manifest}")
+    materialized = json.loads(page.run(
+        "flow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite"
+        ' --artifact-root "$PWD/artifacts"'
+    ))
+    require(materialized["status"] == "succeeded", f"{materialized}")
+    require(materialized["materialization"]["artifact"]["byte_count"] == "106", f"{materialized}")
+    inspected = json.loads(
+        page.run("flow inspect-materialization sales:raw/daily --db snapshot.sqlite")
+    )
+    require(inspected == materialized, f"inspect-materialization: {inspected}")
+
+    page.run("mkdir -m 700 catalog")
+    summary = json.loads(page.run(
+        'flow catalog export-workspace "$PWD/catalog" sales.sqlite snapshot.sqlite'
+    ))
+    require(summary["sources"] == 2, f"catalog: {summary}")
+    require((work / "catalog/index.html").is_file(), "catalog index.html")
+    page.finish()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -250,6 +320,7 @@ def main():
                 for name, journey, extra in (
                     ("first-workflow", first_workflow, ()),
                     ("world-bank-etl", world_bank, (f"http://127.0.0.1:{server.server_port}",)),
+                    ("yaml-assets", yaml_assets, ()),
                 ):
                     work = root / name
                     work.mkdir()
@@ -260,7 +331,7 @@ def main():
     except (AssertionError, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"tutorial examples failed: {exc}", file=sys.stderr)
         return 1
-    print("tutorial examples passed: first-workflow, world-bank-etl (recorded response)")
+    print("tutorial examples passed: first-workflow, world-bank-etl (recorded response), yaml-assets")
     return 0
 
 
