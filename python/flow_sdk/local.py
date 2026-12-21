@@ -1597,6 +1597,8 @@ def _plan(
                     stated_in="python" if declared_tasks is None else "yaml",
                     stated_where=(bind_where or {}).get(node.name),
                 )
+                if bound and structure_out is not None:
+                    _structure.check(node, bound, roles, where=(bind_where or {}).get(node.name))
                 if bound:
                     if not bound.keys().isdisjoint(
                         options["inputs"].keys() | options.get("resources", {}).keys()

@@ -382,6 +382,34 @@ def bind_option(node):
     return bound
 
 
+def check(function, bind, roles, *, where=None):
+    """Refuse a binding whose asset or stated roles are not declared.
+
+    Called only where every declaration place is known (planning and
+    submission), not when a worker re-reads the source. ``where`` names the
+    YAML location of a manifest binding; otherwise the task's line is used.
+    """
+    def error(message):
+        return ValueError(f"{where}: {message}") if where else _error(function, message)
+
+    for parameter, entry in sorted(bind.items()):
+        key = entry["asset"]
+        declared = roles.get(key)
+        if declared is None:
+            raise error(
+                f"UNKNOWN_BOUND_ASSET: parameter {parameter} of {function.name} is bound to "
+                f"{key}, which no asset(...), assets: entry or assets file declares"
+            )
+        for clause, used in entry.get("uses", {}).items():
+            for role in used:
+                if role not in declared:
+                    raise error(
+                        f"MISSING_STRUCTURAL_ROLE: parameter {parameter} of {function.name} "
+                        f"uses role {role} ({clause}) of asset {key}, which declares "
+                        f"{', '.join(declared) or 'no roles'}"
+                    )
+
+
 def resolve(function, bound, names, roles, aliases, *, stated_in, stated_where=None):
     """The wire ``bind`` of one task: ``{parameter: {"asset", "uses"?, "uses_origin"}}``.
 

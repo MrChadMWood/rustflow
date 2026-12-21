@@ -357,9 +357,8 @@ class Native(Folder):
     def test_assets_file_supplies_roles(self):
         without = _YAML.replace(_ASSETS_YAML, "")
         self.yaml.write_text(without, encoding="utf-8")
-        with self.assertRaises(local.PlanRefused) as refused:
+        with self.assertRaisesRegex(ValueError, r"YAML line \d+.*UNKNOWN_BOUND_ASSET.*dw:dim_customer"):
             local.submit(self.tasks, self.db, yaml=self.yaml)
-        self.assertEqual(refused.exception.codes, ["UNKNOWN_BOUND_ASSET", "UNKNOWN_BOUND_ASSET"])
         self.assertFalse(self.db.exists())
         assets_file = self.write("assets.yaml", "schema_version: 1\n" + _ASSETS_YAML)
         report = local.plan(self.tasks, yaml=self.yaml, assets=assets_file)
@@ -369,7 +368,9 @@ class Native(Folder):
             local.plan(self.tasks, yaml=self.yaml, assets=self.directory / "bad.yaml")
 
     def test_stated_missing_role_is_refused_by_check_and_submit(self):
-        # SC02: the native check refuses before anything is admitted.
+        # SC02: refused at the YAML binding before anything is admitted. The
+        # native plan check refuses the same plan (engine_tests.rs,
+        # structure_refusals_name_the_task_role_and_asset).
         self.yaml.write_text(_YAML.replace(
             '      other: "dw:dim_customer"',
             '      other: {asset: "dw:dim_customer", uses: {order: version}}',
@@ -377,17 +378,17 @@ class Native(Folder):
         self.tasks.write_text(_TASKS_PY.replace(
             'other: Annotated[AssetView, Uses(match="key")]', "other",
         ), encoding="utf-8")
-        with self.assertRaises(local.PlanRefused) as refused:
+        with self.assertRaisesRegex(
+            ValueError, r"YAML line \d+.*MISSING_STRUCTURAL_ROLE.*version \(order\).*dw:dim_customer",
+        ):
             local.submit(self.tasks, self.db, yaml=self.yaml)
-        self.assertEqual(refused.exception.codes, ["MISSING_STRUCTURAL_ROLE"])
-        self.assertRegex(str(refused.exception), r"YAML line \d+.*version \(order\).*dw:dim_customer")
         self.assertFalse(self.db.exists())
-        out = self.directory / "check.json"
-        with open(out, "w") as stdout, patch.object(sys, "stdout", stdout):
+        err = self.directory / "check.err"
+        with open(err, "w") as stderr, patch.object(sys, "stderr", stderr):
             status = _local_cli.main(["run", str(self.tasks), "--yaml", str(self.yaml),
                                       "--db", str(self.db), "--slots", "1", "--check"])
-        self.assertEqual(status, 1)
-        self.assertIn("MISSING_STRUCTURAL_ROLE", out.read_text())
+        self.assertEqual(status, 2)
+        self.assertIn("MISSING_STRUCTURAL_ROLE", err.read_text())
         self.assertFalse(self.db.exists())
 
     def test_existing_manifest_reports_no_new_members(self):
