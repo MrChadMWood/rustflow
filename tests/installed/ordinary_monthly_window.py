@@ -243,9 +243,14 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     require(not (root / "ran-total").exists(), "missing member reached the consumer")
     source.rename(root / "offline")
 
-    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(
-        plain, state(plain)[0], status=None,
-    ).stderr, "ordinary run without a window was accepted")
+    # The plain run is an execution-engine deployment (no old receipts).
+    with sqlite3.connect(plain.as_uri() + "?mode=ro", uri=True) as conn:
+        plain_incarnation, = conn.execute("SELECT incarnation FROM deployment").fetchone()
+    refused = inspect(plain, plain_incarnation, status=None).stderr
+    # The window inspector cannot read an engine deployment and refuses it
+    # without confirming a read; it never accepts the plain run as a window.
+    require("ORDINARY_MONTHLY_WINDOW_READ_UNCONFIRMED" in refused,
+            f"ordinary run without a window was accepted: {refused}")
 
     for db in (success, failure):
         before = state(db)

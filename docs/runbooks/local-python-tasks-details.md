@@ -13,7 +13,7 @@ the optional literal `infer_inputs` setting.
 Inputs and successful returns are `None`, `bool`, or signed 64-bit integers.
 Run only trusted Python source and imports; the preview is not a sandbox.
 
-With the same venv active, use a separate new database for an SDK run:
+With the same venv active, an SDK run can use its own database:
 
 ```python
 from flow_sdk.local import inspect, run
@@ -22,18 +22,34 @@ report = run("saved-scalars.py", db="sdk.sqlite", workers=1)
 retained = inspect(db="sdk.sqlite")
 ```
 
-Reports have `version: 1` and a `tasks` object keyed by task name. Each task has
-a `status` (`succeeded`, `failed`, `blocked`, `pending`, or `held`). An accepted
+Reports have `version: 1`, `route: "engine"`, the `run` name, its plan
+`revision`, the run `state` and a `tasks` object keyed by task name. Each task
+has a `state` (`waiting`, `ready`, `running`, `retry_wait`, `succeeded`,
+`failed`, `upstream_failed`, `cancelled` or `held`), its attempt counts and,
+for a failure, its `failure` class and redacted `failure_message`. An accepted
 scalar appears in `value`, including JSON `null` when a task returned `None`.
-An optional `worker` string identifies a worker when reported.
+The exact shape is in the repository's `docs/formats/local-preview-native.md`.
+Plans that use a feature the execution engine does not run yet (artifact roots,
+placement, assets, once and others) keep the earlier report, whose tasks have a
+`status` (`succeeded`, `failed`, `blocked`, `pending`, or `held`).
 
-`flow run` exits `0` on success, `1` on task failure, and `2` for rejected input.
-`flow inspect` exits `0` on a successful read even if a task failed. An exception
-fails the task without accepting a value or exposing the raw exception text or
-task output in the report. Its dependents are blocked; unrelated tasks can
-succeed. Failure does not roll back effects already made by user code.
+`flow run` and `flow resume` exit `0` when every task succeeded, `1` when the
+completed report has a task that did not, and `2` for rejected input or a
+runtime error. `flow inspect` exits `0` on a successful read even if a task
+failed. An exception fails the task without accepting a value or exposing the
+raw exception text or task output in the report. Its dependents are
+`upstream_failed`; unrelated tasks can succeed. Failure does not roll back effects already made by user code.
 
 ## Inspect attempt instants and failure messages
+
+For a database of the execution engine, `flow inspect --attempts` (with
+`--db PATH` or `--postgres`) reads every attempt of the database's only run
+(`schema: "rustflow.engine-inspect/1"`); with several runs, name one:
+`flow inspect --run-id NAME --attempts`. Each attempt has its `epoch`,
+`state`, worker, start and end instants, `failure_class` and its `report` with
+the redacted `failure_message`. The rest of this section describes the earlier
+report, which plans that use a feature the execution engine does not run yet
+keep.
 
 `flow inspect --attempts` (with `--db PATH` or `--postgres`) reads the
 recorded lifecycle of every attempt from a fresh SQLite format 102 store or a

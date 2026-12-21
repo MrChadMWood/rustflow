@@ -1338,6 +1338,7 @@ const OLD_SITES: &[(&str, &[&str])] = &[
 
 /// Rows the stage 2 dispatcher added; no old refusal site precedes them.
 const DISPATCHER_ROWS: &[&str] = &[
+    "ENGINE_RUN_REQUIRED",
     "OPTIONAL_INPUT_UNBOUND",
     "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
     "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
@@ -1423,7 +1424,7 @@ fn sdk_request_corpus_keeps_every_admission_decision() {
     )
     .unwrap();
     let frames = corpus["frames"].as_object().unwrap();
-    let (mut checked, mut legacy_refused, mut by_request_rows) = (0, 0, 0);
+    let (mut checked, mut legacy_refused, mut by_request_rows, mut withdrawn) = (0, 0, 0, 0);
     for entry in corpus["entries"].as_array().unwrap() {
         if entry["sdk"] != "built" {
             assert_eq!(entry["legacy"], "refused", "{entry}");
@@ -1443,10 +1444,23 @@ fn sdk_request_corpus_keeps_every_admission_decision() {
             })
             .count();
         let refused = entry["legacy"] == "refused";
+        // Stage 2 sends every run/resume of a plan without legacy facets to
+        // the execution engine, which withdrew the old scalar route's pins
+        // (workers 1 or 2, max_attempts 1, retry x deadline x trigger rule).
+        let engine = diagnostics.is_empty()
+            && super::super::engine::routes_to_engine(
+                entry["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap()),
+                frame.as_bytes(),
+            );
         assert!(
-            !refused || !diagnostics.is_empty(),
+            !refused || !diagnostics.is_empty() || engine,
             "legacy refusal admitted: {entry}"
         );
+        withdrawn += usize::from(refused && engine);
         assert!(
             request_rows == 0 || refused || diagnostics.len() > request_rows,
             "request rows refuse what the legacy SDK and engine admitted: {entry}"
@@ -1456,4 +1470,8 @@ fn sdk_request_corpus_keeps_every_admission_decision() {
         by_request_rows += usize::from(request_rows > 0);
     }
     assert!(checked > 1000 && legacy_refused > 500 && by_request_rows > 500);
+    assert!(
+        withdrawn > 0 && withdrawn < legacy_refused,
+        "{withdrawn} withdrawn"
+    );
 }

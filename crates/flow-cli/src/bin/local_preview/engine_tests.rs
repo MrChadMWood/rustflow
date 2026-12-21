@@ -669,12 +669,12 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     use flow_engine::WriteScope;
     use flow_model::native_task::Recovery;
 
-    assert!(owns(&args(&["recovery", "list"], Path::new("x"))));
-    assert!(owns(&args(&["recovery", "resolve"], Path::new("x"))));
+    assert!(owns(&args(&["recovery", "list"], Path::new("x"))).unwrap());
+    assert!(owns(&args(&["recovery", "resolve"], Path::new("x"))).unwrap());
     // The positional verbs of the route-based stores are not the engine's.
     let old = ["recovery", "list", "tasks.db"].map(OsString::from);
-    assert!(!owns(&old));
-    assert!(!owns(&args(&["recovery", "hold"], Path::new("x"))));
+    assert!(!owns(&old).unwrap());
+    assert!(!owns(&args(&["recovery", "hold"], Path::new("x"))).unwrap());
 
     let scratch = Scratch::new("recovery");
     let db = scratch.db();
@@ -862,4 +862,25 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     );
     let (inspected, _) = reply(call(&["inspect", "--run", "second"]));
     assert_eq!(inspected["tasks"]["a"]["state"], "succeeded");
+}
+
+/// A run cancellation that reached only settled tasks leaves the run's
+/// outcome alone; one that cancelled a task makes the settled run cancelled.
+#[test]
+fn run_state_is_cancelled_only_when_a_task_was_cancelled() {
+    let counts = |states: &[&'static str]| -> BTreeMap<&'static str, u64> {
+        states.iter().map(|state| (*state, 1)).collect()
+    };
+    assert_eq!(run_state(&counts(&["succeeded"]), true), "succeeded");
+    assert_eq!(run_state(&counts(&["succeeded", "failed"]), true), "failed");
+    assert_eq!(
+        run_state(&counts(&["succeeded", "cancelled"]), true),
+        "cancelled"
+    );
+    assert_eq!(run_state(&counts(&["held", "cancelled"]), true), "blocked");
+    assert_eq!(
+        run_state(&counts(&["running", "succeeded"]), true),
+        "cancelling"
+    );
+    assert_eq!(run_state(&counts(&["succeeded"]), false), "succeeded");
 }

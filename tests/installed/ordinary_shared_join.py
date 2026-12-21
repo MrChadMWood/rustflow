@@ -153,7 +153,9 @@ class Lane:
         else:
             self.env = journey.env
         self.storage = ["--postgres"] if postgres else ["--db", self.db]
+        self.postgres = postgres
         self.schema = "flow_native_v1." if postgres else ""
+        self.engine = False
         self.artifacts = None
         if objects:
             self.artifacts = self.cwd / "objects"
@@ -221,10 +223,18 @@ class Lane:
         with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
             return [tuple(str(v) for v in row) for row in conn.execute(statement)]
 
+    def use_engine(self):
+        """A plain scalar plan runs on the execution engine (its v2 tables)."""
+        self.engine = True
+        self.schema = "flow_native_v2." if self.postgres else ""
+
     def attempts(self):
         """task -> (worker, epoch, state, placement revision) for every attempt."""
-        rows = self.rows(f"SELECT task, worker, epoch, state, coalesce(placement_revision, 0) "
-                         f"FROM {self.schema}attempt ORDER BY task, epoch")
+        rows = self.rows(
+            f"SELECT task, worker_incarnation, epoch, state, 0 FROM {self.schema}attempt "
+            "ORDER BY task, epoch" if self.engine else
+            f"SELECT task, worker, epoch, state, coalesce(placement_revision, 0) "
+            f"FROM {self.schema}attempt ORDER BY task, epoch")
         result = {}
         for task, worker, epoch, state, revision in rows:
             require(task not in result, f"{task} has more than one attempt: {rows}")
@@ -257,7 +267,7 @@ class Lane:
 
 
 def statuses(report):
-    return {task: entry["status"] for task, entry in report["tasks"].items()}
+    return {task: entry.get("status", entry.get("state")) for task, entry in report["tasks"].items()}
 
 
 def settle(lane, reports, expected_tasks, participants):
@@ -272,7 +282,9 @@ def settle(lane, reports, expected_tasks, participants):
             and all(epoch == 1 for _, epoch, _, _ in attempts.values()),
             f"a task did not run exactly once at epoch 1: {attempts}")
     for task, entry in first["tasks"].items():
-        require(entry["worker"] == attempts[task][0], f"report and attempt disagree for {task}")
+        # The engine report names no worker; its attempt rows are the record.
+        require("worker" not in entry if lane.engine else entry["worker"] == attempts[task][0],
+                f"report and attempt disagree for {task}")
     workers = lane.workers()
     used = {worker for worker, _, _, _ in attempts.values()}
     require(len(used) == participants and used <= set(workers),
@@ -290,6 +302,7 @@ def late_resume(lane, report, workers):
 
 def check_scalar(journey, postgres):
     lane = Lane(journey, "shared_scalar", SCALAR_DAG, postgres)
+    lane.use_engine()
     procs = []
     try:
         original = lane.start(lane.args("run"))

@@ -142,48 +142,48 @@ def child():
 """
 
 BLOCKED = ("blocked", NO_VALUE)
-HELD = ("held", NO_VALUE)
 PENDING = ("pending", NO_VALUE)
 
 
-def expired(cutoff):
-    return {"status": "deadline_expired", "deadline_at_ms": cutoff}
+def expired():
+    # The execution engine settles a passed cutoff as a failure named `deadline`.
+    return {"state": "failed", "failure": "deadline"}
+
+
+def waiting(eligible):
+    return {"state": "retry_wait", "eligible_at_ms": eligible}
 
 
 def report(stdout, expected, *, timed=None):
-    # Keep the shared shape/type checks for all ordinary rows. Only the two
-    # time-bearing variants may carry timestamps, and their rows must be exact.
+    # Keep the shared shape/type checks for all ordinary rows. Rows in `timed`
+    # are checked field by field (state, failure, eligibility time).
     payload = json.loads(stdout)
-    timed = timed or {}
-    for name, row in timed.items():
+    require(payload.get("route") == "engine", f"not an engine report: {payload}")
+    rows = {}
+    for name, want in (timed or {}).items():
         actual = payload["tasks"].pop(name, None)
-        key = (
-            "deadline_at_ms"
-            if row["status"] == "deadline_expired"
-            else "eligible_at_ms"
-        )
         require(
-            actual == row and type(actual[key]) is int,
-            f"{name}: expected {row}, got {actual}",
+            isinstance(actual, dict)
+            and {key: actual.get(key) for key in want} == want
+            and "value" not in actual,
+            f"{name}: expected {want}, got {actual}",
         )
-    return check_report(json.dumps(payload), expected) | timed
+        rows[name] = actual
+    payload["task_count"] = len(payload["tasks"])
+    return check_report(json.dumps(payload), expected) | rows
 
 
 def facts(db):
-    # Public reports omit native pins, attempt IDs, and receipts. Observe them
-    # without manufacturing claims, modifying deadlines or starting a writer.
+    # Public reports omit pins, attempt IDs and receipts. Observe them in the
+    # execution engine's store without starting a writer.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         return tuple(
             conn.execute(query).fetchall()
             for query in (
-                "SELECT run, revision, task, definition, inputs, predecessors, "
-                "deadline_at_ms, retry_delay_ms, retry_max, epoch "
+                "SELECT run, revision, task, definition, inputs, deadline_at_ms, retry "
                 "FROM invocation ORDER BY task",
-                "SELECT task, epoch, state, id FROM attempt ORDER BY task, epoch",
-                "SELECT task, epoch, commit_id, digest, succeeded, bundle "
-                "FROM accepted ORDER BY task",
-                "SELECT task, epoch, failed_at_ms, eligible_at_ms "
-                "FROM preview_retry_failure ORDER BY task, epoch",
+                "SELECT task, epoch, state, id, ended_at_ms FROM attempt ORDER BY task, epoch",
+                "SELECT task, epoch, commit_id, status FROM acceptance ORDER BY task, epoch",
             )
         )
 
@@ -253,12 +253,12 @@ def check_past(journey, site_packages):
     check_effects(run.cwd, {})
 
     expected = dict.fromkeys(("control", "data", "grandchild"), BLOCKED)
-    timed = {"work": expired(1)}
+    timed = {"work": expired()}
     report(run.invoke("run", code=1), expected, timed=timed)
     retained = facts(run.db)
     require(
-        len(retained[0]) == 4 and retained[1:] == ([], [], []),
-        "past deadline produced an attempt, receipt or retry",
+        len(retained[0]) == 4 and retained[1:] == ([], []),
+        "past deadline produced an attempt or receipt",
     )
     check_effects(run.cwd, {})
     report(run.inspect(), expected, timed=timed)
@@ -306,73 +306,69 @@ def check_live(journey, *, yaml=False):
         check_effects(run.cwd, {})
         run.source.write_bytes(run.exact)
 
-    first = run.invoke("run", "--workers", "2", code=1)
+    # A run follows its retries to settlement: stop after the three first
+    # attempts so the earlier retry stays scheduled across processes.
+    first = run.invoke("run", "--workers", "2", "--max-attempts", "3", code=1)
     retained = facts(run.db)
-    pins, attempts, receipts, failures = retained
+    pins, attempts, receipts = retained
     require(
-        [(row[2], *row[6:]) for row in pins]
+        [(row[2], row[5], row[6] is not None) for row in pins]
         == [
-            ("child", None, None, None, 0),
-            ("earlier", cutoff, EARLIER_DELAY_MS, 1, 1),
-            ("later", cutoff, LATER_DELAY_MS, 1, 1),
-            ("timely", cutoff, None, None, 1),
+            ("child", None, False),
+            ("earlier", cutoff, True),
+            ("later", cutoff, True),
+            ("timely", cutoff, False),
         ],
-        "original cutoff, retry policy or invocation epochs were not retained",
+        "original cutoff or retry policy was not retained",
     )
     require(
-        [(task, epoch, state) for task, epoch, state, _ in attempts]
-        == [
-            ("earlier", 1, "retry_failed"),
-            ("later", 1, "retry_failed"),
-            ("timely", 1, "accepted"),
-        ],
+        [(task, epoch, state) for task, epoch, state, _, _ in attempts]
+        == [("earlier", 1, "failed"), ("later", 1, "failed"), ("timely", 1, "succeeded")],
         "expected exactly one classified failure per retry task and one timely acceptance",
     )
     require(
-        len(receipts) == 1
-        and receipts[0][0] == "timely"
-        and receipts[0][4] == 1
-        and receipts[0][5] is not None,
-        "missing timely receipt or unexpected retry receipt",
+        [(task, status) for task, _, _, status in receipts if status == "succeeded"]
+        == [("timely", "succeeded")],
+        "missing timely receipt or unexpected retry success",
     )
+    ended = {task: end for task, _, _, _, end in attempts}
+    payload = json.loads(first)["tasks"]
+    earlier = payload["earlier"].get("eligible_at_ms")
     require(
-        [(task, epoch, eligible - failed) for task, epoch, failed, eligible in failures]
-        == [("earlier", 1, EARLIER_DELAY_MS), ("later", 1, LATER_DELAY_MS)],
+        type(earlier) is int and earlier - ended["earlier"] == EARLIER_DELAY_MS,
         "retry eligibility was reset or truncated to the cutoff",
     )
-    earlier, later = (row[3] for row in failures)
-    require(now_ms() < earlier < cutoff < later, "fixture missed the live retry window")
+    require(now_ms() < earlier < cutoff, "fixture missed the live retry window")
+    # A retry that would come due after the cutoff is never scheduled: the
+    # classified failure is final at once and its dependent cannot run.
     pending = {
-        task: {"status": "retry_waiting", "eligible_at_ms": eligible}
-        for task, _, _, eligible in failures
+        "earlier": waiting(earlier),
+        "later": {"state": "failed", "failure": "retryable"},
     }
-    expected = {"timely": ("succeeded", False), "child": PENDING}
+    expected = {"timely": ("succeeded", False), "child": BLOCKED}
     initial = report(first, expected, timed=pending)
     require(
         report(run.inspect(), expected, timed=pending) == initial,
-        "source-free inspect changed live status",
+        "source-free inspect changed live state",
     )
+    # An executing resume waits for the retry; a resume with no slots
+    # verifies the exact plan and reports without work.
     require(
-        report(run.invoke("resume", code=1), expected, timed=pending) == initial,
-        "early exact resume changed live status or eligibility",
+        report(run.invoke("resume", "--slots", "0"), expected, timed=pending) == initial,
+        "early verifying resume changed live state or eligibility",
     )
     require(now_ms() < earlier, "early resume consumed the live retry window")
-    require(facts(run.db) == retained, "early exact resume changed stored facts")
+    require(facts(run.db) == retained, "early verifying resume changed stored facts")
     effects = {"timely": 1, "earlier": 1, "later": 1}
     check_effects(run.cwd, effects)
 
     # No active RustFlow process when the earlier eligibility and cutoff pass.
-    # The other retry still has not reached its original eligibility.
     wait_until_eligible(cutoff, max_delay_ms=LIVE_MS)
-    require(now_ms() < later, "fixture missed the precedence window after cutoff")
     # Had the now-eligible retry dispatched, its body would return success.
     (run.cwd / "retry-ready").touch()
-    timed = dict.fromkeys(("earlier", "later"), expired(cutoff))
-    expected["child"] = BLOCKED
-    after = report(run.inspect(), expected, timed=timed)
-    require(
-        after["timely"] == initial["timely"], "cutoff changed timely accepted result"
-    )
+    # Inspection is passive: the cutoff is settled by the next claim.
+    require(report(run.inspect(), expected, timed=pending) == initial,
+            "source-free inspect settled the cutoff")
 
     # Valid drift must refuse before writes, even when the accepted input and
     # task declarations match, or the changed cutoff would allow a late retry.
@@ -388,34 +384,25 @@ def check_live(journey, *, yaml=False):
         original = run.sources[path]
         require(edited != original, "source mutation did not apply")
         path.write_bytes(edited)
-        stdout = run.invoke("resume", code=2, error="does not match")
+        stdout = run.invoke("resume", code=2, error="ENGINE_RESUME_MISMATCH")
         require(not stdout.strip(), "drift refusal returned a report")
         require(run.snapshot() == before, "drift refusal changed the store")
         check_effects(run.cwd, effects)
         path.write_bytes(original)
 
-    resumed = report(
-        run.invoke("resume", "--workers", "2", code=1), expected, timed=timed
+    timed = {"earlier": expired(), "later": pending["later"]}
+    after = report(run.invoke("resume", "--workers", "2", code=1), expected, timed=timed)
+    require(after["timely"] == initial["timely"], "cutoff changed timely accepted result")
+    require(
+        report(run.invoke("resume", "--workers", "2", code=1), expected, timed=timed)
+        == after,
+        "a second resume changed post-cutoff state",
     )
-    require(resumed == after and now_ms() < later, "resume changed post-cutoff status")
-    require(run.snapshot() == before, "post-cutoff resume wrote to SQLite")
-    # A WAL writer reservation permits readers but rules out worker
-    # registration. Exact idle resume must not need a writer even with two
-    # requested workers. Retain the unlocked check above to detect writes.
-    with closing(sqlite3.connect(run.db)) as writer:
-        writer.execute("BEGIN IMMEDIATE")
-        locked = run.snapshot()
-        require(
-            report(run.invoke("resume", "--workers", "2", code=1), expected, timed=timed)
-            == after,
-            "reserved writer changed post-cutoff resume status",
-        )
-        require(run.snapshot() == locked, "reserved-writer resume changed SQLite state")
     require(
         report(run.inspect(), expected, timed=timed) == after,
         "source-free inspect did not preserve the exact cutoff",
     )
-    require(facts(run.db) == retained, "expiry changed retry history, pins or receipts")
+    require(facts(run.db)[1:] == retained[1:], "expiry ran an attempt or accepted work")
     check_effects(run.cwd, effects)
 
 
@@ -432,27 +419,28 @@ def check_interrupted(journey):
         timeout=30,
         check=False,
     )
-    require(
-        result.returncode in (1, 2),
-        f"unexpected interrupted run exit {result.returncode}",
-    )
+    require(result.returncode == 1, f"unexpected interrupted run exit {result.returncode}")
     effects = {"interrupted": 1, "overrun": 1}
     check_effects(run.cwd, effects)
-    # The exchange is permitted to stop early to leave time for acceptance.
     wait_until_eligible(cutoff, max_delay_ms=LIVE_MS)
-    expected = {"interrupted": HELD, "overrun": HELD, "child": BLOCKED}
-    held = report(run.inspect(), expected)
+    # A body that exits without a reply is a final `child_protocol` failure;
+    # a body still running at the cutoff has no accepted result either way.
+    timed = {"interrupted": {"state": "failed", "failure": "child_protocol"}}
+    expected = {"overrun": ("failed", NO_VALUE), "child": BLOCKED}
+    final = report(run.inspect(), expected, timed=timed)
     retained = facts(run.db)
     require(
-        len(retained[1]) == 2 and retained[2:] == ([], []),
-        "interrupted or overrun task unexpectedly had accepted work or a retry",
+        len(retained[1]) == 2
+        and not [row for row in retained[2] if row[3] == "succeeded"],
+        "interrupted or overrun task unexpectedly had accepted work",
     )
     require(
-        report(run.invoke("resume", code=1), expected) == held,
-        "resume changed the hold",
+        report(run.invoke("resume", code=1), expected, timed=timed) == final,
+        "resume changed the final failures",
     )
-    require(report(run.inspect(), expected) == held, "post-resume hold did not persist")
-    require(facts(run.db) == retained, "resume changed held attempt history")
+    require(report(run.inspect(), expected, timed=timed) == final,
+            "post-resume state did not persist")
+    require(facts(run.db) == retained, "resume changed attempt history")
     check_effects(run.cwd, effects)
 
 
@@ -533,11 +521,6 @@ def check_preflight(journey, site_packages, parent):
             config["expected_revision"] = 1
         placement.write_text(json.dumps(config))
         refuse(
-            f"PostgreSQL {verb} with retry",
-            ROOT_TASK.replace("deadline_at_ms=1", 'deadline_at_ms=1, retry={"delay_ms": 1}'),
-            verb, "--postgres", environ=pg, error="POSTGRES_DEADLINE_WITH_RETRY",
-        )
-        refuse(
             f"artifact {verb}", ROOT_TASK, verb, *storage, "--artifact-root", cas,
             error="DEADLINE_REQUEST_SCOPE",
         )
@@ -545,10 +528,6 @@ def check_preflight(journey, site_packages, parent):
             f"placement {verb}", ROOT_TASK, verb, *storage, "--placement", placement,
             error="DEADLINE_REQUEST_SCOPE",
         )
-        # A deadline beside a trigger rule is the execution engine's (stage 2);
-        # the frozen old route refuses it natively.
-        refuse(f"all_done co-plan {verb}", all_done, verb, *storage,
-               error="DEADLINE_WITH_TRIGGER_RULE")
     refuse("linked resume", ROOT_TASK, "resume-linked", *storage, error="DEADLINE_REQUEST_SCOPE")
     for target in (["--dry-run"], storage):
         refuse(
@@ -563,30 +542,10 @@ def check_preflight(journey, site_packages, parent):
             error="DEADLINE_REQUEST_SCOPE",
         )
 
-    # A direct native frame may not omit or extend the cutoff in source.
-    native = site_packages / "flow_sdk/_bin/flow-local"
-    dag = with_import_probe(PREAMBLE + ROOT_TASK)
-    for fields in ({}, {"deadline_at_ms": 2**63 - 1}):
-        frame = json.dumps({
-            "version": 1,
-            "source": dag,
-            "tasks": [{"name": "work", "inputs": {}, **fields}],
-        })
-        result = subprocess.run(
-            [native, "run", *storage, "--python", journey.flow.with_name("python"),
-             "--workers", "1"],
-            input=frame, cwd=cwd, env=env, text=True, capture_output=True,
-            timeout=15, check=False,
-        )
-        require(
-            result.returncode == 2 and not result.stdout
-            and result.stderr == "flow-local: invalid version-1 DAG request\n",
-            "native deadline mismatch was not refused",
-        )
-        require(
-            set(cwd.iterdir()) == {source, placement, cas} and snapshot() is None,
-            "native deadline mismatch left effects",
-        )
+    # A deadline with retry on PostgreSQL, a deadline beside a trigger rule
+    # and a direct native frame whose cutoff differs from the source are the
+    # execution engine's plans now (stage 2): the frame is the plan.
+    del all_done
 
 
 def main():

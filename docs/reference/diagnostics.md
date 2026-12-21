@@ -99,6 +99,7 @@ Most rows are combinations of features that the current release does not run tog
 | <code id="CHECKPOINT_REENTRY_REQUEST_SCOPE">CHECKPOINT_<wbr>REENTRY_<wbr>REQUEST_<wbr>SCOPE</code> | loss_policy on a checkpoint task requires a scalar root without an artifact root, or a placed object consumer with --artifact-root | Remove the artifact root or object store, or place the object consumer | Planned to be lifted |
 | <code id="LOSS_POLICY_REQUEST_SCOPE">LOSS_<wbr>POLICY_<wbr>REQUEST_<wbr>SCOPE</code> | loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume | Run the plan without an artifact root, or remove loss_policy | Planned to be lifted |
 | <code id="ONCE_REQUEST_SCOPE">ONCE_<wbr>REQUEST_<wbr>SCOPE</code> | once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs | Run once-protected tasks without an artifact root or placement | Planned to be lifted |
+| <code id="ENGINE_RUN_REQUIRED">ENGINE_<wbr>RUN_<wbr>REQUIRED</code> | a command without --run-id cannot choose among this deployment's runs | Name one with --run-id RUN (`flow runs list` lists them) | By design. a deployment holds many runs; a command without --run-id names none of them |
 
 ## Admitting the plan
 

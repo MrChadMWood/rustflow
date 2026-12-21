@@ -10,7 +10,7 @@ usage: flow run [-h] [--yaml DAG.yaml] (--db PATH | --postgres |
                 [--artifact-root PATH] [--object-store FILE]
                 [--keyed-child FUNCTION] [--config FILE]
                 [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
-                [--workers {1,2} | --placement FILE]
+                [--workers N | --placement FILE]
                 [SOURCE]
 
 positional arguments:
@@ -19,7 +19,9 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --yaml DAG.yaml       YAML DAG
-  --db PATH             new SQLite database
+  --db PATH             SQLite database that holds many runs (a new file for a
+                        plan that uses a feature the execution engine does not
+                        run yet)
   --postgres            trusted local PostgreSQL Unix socket via
                         RUSTFLOW_POSTGRES_DSN
   --check               check the request against the native admission table;
@@ -41,16 +43,20 @@ options:
   --config FILE         nonsecret UTF-8 JSON snapshot (schema and values;
                         Python SQLite with --artifact-root)
   --max-attempts MAX_ATTEMPTS
-                        stop after this many attempts (without --slots or
-                        --run-id: 1, for unconfigured local object plans with
-                        one worker)
+                        stop after this many attempts and leave the run
+                        resumable (1 for a plan that uses a feature the
+                        execution engine does not run yet: unconfigured local
+                        object plans with one worker)
   --slots N             run a scalar DAG on the execution engine with N
                         concurrent task bodies (0 submits without executing);
                         refused for a plan that uses a feature the execution
                         engine does not run yet
   --run-id RUN          execution-engine run name; many runs share one
-                        deployment (required for resume on the engine)
-  --workers {1,2}
+                        deployment (without it, resume continues the
+                        deployment's one resumable run of this plan)
+  --workers N           concurrent task bodies (1 to 64; 1 or 2 for a plan
+                        that uses a feature the execution engine does not run
+                        yet)
   --placement FILE      UTF-8 JSON task group routes and local worker profiles
 
 Runs with --postgres and --artifact-root support built-in JSON v1 task

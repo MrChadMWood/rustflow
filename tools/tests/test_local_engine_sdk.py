@@ -53,16 +53,21 @@ class EngineRequests(unittest.TestCase):
         # `workers` is the old spelling of slots on the engine.
         args, _ = local._run_request(self.source, self.db, 6, run_id="r")
         self.assertEqual(args[args.index("--slots") + 1], "6")
-        # The old route keeps its exact restrictions.
-        for kwargs in ({"max_attempts": 2}, {}):
-            with self.assertRaises(ValueError):
-                local._run_request(self.source, self.db, 3, **kwargs)
+        # Without slots or a run name the native route decides; Python checks
+        # only the values (1 to 64 workers, a positive attempt bound).
+        args, _ = local._run_request(self.source, self.db, 3, max_attempts=2)
+        self.assertEqual(args[args.index("--workers") + 1], "3")
+        for kwargs in ({"max_attempts": 0}, {"workers": 65}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                local._run_request(self.source, self.db, kwargs.pop("workers", 3), **kwargs)
         for bad in ({"slots": -1}, {"slots": 65}, {"slots": True}, {"run_id": "bad name"},
                     {"slots": 1, "max_attempts": 0}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 local._run_request(self.source, self.db, 1, **bad)
-        with self.assertRaisesRegex(ValueError, "run_id"):
-            local._run_request(self.source, self.db, 1, command="resume", slots=1)
+        # A resume without a run name continues the deployment's one run;
+        # several runs refuse natively with ENGINE_RUN_REQUIRED.
+        args, _ = local._run_request(self.source, self.db, 1, command="resume", slots=1)
+        self.assertNotIn("--run", args)
 
     def test_only_optional_annotations_are_admitted(self):
         # A task's passive return annotation is admitted; parameter

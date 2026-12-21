@@ -937,12 +937,11 @@ pub(crate) fn plan_check(
         args.next();
     }
     let args: Vec<OsString> = args.collect();
-    let explicit = engine::requested(&args);
     let mut request = check_request(args.into_iter())?;
     request.yaml = yaml;
     request.config = config;
-    let routes = matches!(request.command, Command::Run | Command::Resume)
-        && (explicit || (engine::PLAIN_RUNS_USE_ENGINE && engine::executor().is_some()));
+    // Every run/resume of a plan without legacy facets goes to the engine.
+    let routes = matches!(request.command, Command::Run | Command::Resume);
     let storage = engine::Storage {
         artifact_root: request.artifact_root,
         object_store: request.object_store,
@@ -1483,12 +1482,13 @@ fn command() -> Result<u8> {
     if deployment::owns(&all) {
         return deployment::command(all);
     }
-    if engine::owns(&all) {
+    if engine::owns(&all)? {
         match engine::command(all.clone(), io::stdin().lock())? {
             engine::Outcome::Exit(code) | engine::Outcome::Reply(_, code) => return Ok(code),
             engine::Outcome::Legacy(raw) => planned = Some(raw),
         }
     }
+    engine::refuse_engine_store(&all)?;
     let mut args = all.into_iter().peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("provision-postgres") => {

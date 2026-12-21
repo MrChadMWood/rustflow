@@ -239,8 +239,11 @@ def check_retry(journey, postgres, *, succeed):
         "publish": ("pending", NO_VALUE),
     }
     started = now_ms()
+    # A run follows its retries to settlement; stop after the four first
+    # attempts so the retry stays scheduled across processes.
     first = invoke(
-        "initial mixed DAG", "run", source, *storage, "--workers", "2", code=1
+        "initial mixed DAG", "run", source, *storage, "--workers", "2",
+        "--max-attempts", "4", code=1,
     )
     deadline = pending(first, "control_task", pending_tasks, started, DELAY_MS)
     check_effects(cwd, 1)

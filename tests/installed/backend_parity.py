@@ -442,8 +442,17 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Run-local identities. A rerun revision and a materialization ID digest
 # the store's own commit identities, so they differ between stores.
 # A worker incarnation is a SQLite hex token or a PostgreSQL UUID.
+# An execution-engine run key and its creation time are run-local too.
 VOLATILE_KEYS = {"eligible_at_ms", "incarnation", "commit", "attempt", "revision",
-                 "worker_incarnation", "materialization"}
+                 "worker_incarnation", "materialization", "run", "created_at_ms"}
+# Dispatched-task cancellation outcome of the engine, named as the old route's.
+DISPOSITION = {"held_for_recovery": "held"}
+
+
+def disposition(ack):
+    """The cancel outcome of an old-route or execution-engine acknowledgement."""
+    outcome = ack["disposition"] if "disposition" in ack else ack["outcome"]
+    return DISPOSITION.get(outcome, outcome)
 
 
 class Normalizer:
@@ -600,6 +609,16 @@ class Sqlite:
         if not db.exists():
             return [], []
         with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'acceptance'").fetchone():
+                # Execution engine: attempts and acceptances (succeeded or failed).
+                # The outcome digest covers the attempt's measured worker report
+                # (body times, CPU), so it is attempt-local; accepted values are
+                # compared through the run report.
+                attempts = sorted(conn.execute("SELECT task, epoch, state FROM attempt"))
+                accepted = sorted(conn.execute(
+                    "SELECT task, epoch, status = 'succeeded' FROM acceptance"))
+                return ([list(a) for a in attempts],
+                        [[t, e, bool(ok)] for t, e, ok in accepted])
             attempts = sorted(
                 (task, epoch, SQLITE_STATES.get(state, state))
                 for task, epoch, state in conn.execute("SELECT task, epoch, state FROM attempt")
@@ -654,6 +673,16 @@ class Postgres:
 
     def facts(self, store, target=None):
         database = f"{store.database}_{target}" if target else store.database
+        if self.journey.sql(database, "SELECT to_regnamespace('flow_native_v2') IS NOT NULL").strip() == "t":
+            attempts = json.loads(self.journey.sql(database, """
+                SELECT coalesce(json_agg(json_build_array(task, epoch, state)
+                                         ORDER BY task, epoch), '[]')
+                FROM flow_native_v2.attempt""") or "[]")
+            accepted = json.loads(self.journey.sql(database, """
+                SELECT coalesce(json_agg(json_build_array(task, epoch, status = 'succeeded')
+                                         ORDER BY task, epoch), '[]')
+                FROM flow_native_v2.acceptance""") or "[]")
+            return attempts, accepted
         if self.journey.sql(database, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t":
             return [], []
         attempts = json.loads(self.journey.sql(database, """
@@ -694,7 +723,9 @@ def wait_file(path, process=None, seconds=30):
 
 
 def tasks(report):
-    return {name: row["status"] for name, row in report["tasks"].items()}
+    """Each task's old-route `status`, or its execution-engine `state`."""
+    return {name: row["status"] if "status" in row else row["state"]
+            for name, row in report["tasks"].items()}
 
 
 def values(report):
@@ -709,7 +740,7 @@ def scenario_branching(store):
     run = store.invoke("run", store.args("run", "--workers", "2"), expect=1)
     require(tasks(run) == {
         "root": "succeeded", "left": "succeeded", "right": "failed", "join": "succeeded",
-        "strict": "blocked", "flag": "succeeded",
+        "strict": "upstream_failed", "flag": "succeeded",
     }, f"branching run: {tasks(run)}")
     require(values(run) == {"root": 7, "left": 42, "join": None, "flag": False}, "values")
     store.checkpoint("after run")
@@ -723,13 +754,18 @@ def scenario_branching(store):
 def scenario_retry(store):
     store.write(RETRY % RETRY_DELAY_MS)
     started = now_ms()
-    run = store.invoke("run", store.args("run", "--workers", "2"), expect=1)
-    require(tasks(run) == {"seed": "succeeded", "flaky": "retry_waiting", "tail": "pending"},
+    # A run follows its retries to settlement: stop after the first two
+    # attempts so the retry stays scheduled across processes.
+    run = store.invoke("run", store.args("run", "--workers", "2", "--max-attempts", "2"),
+                       expect=1)
+    require(tasks(run) == {"seed": "succeeded", "flaky": "retry_wait", "tail": "waiting"},
             f"retry run: {tasks(run)}")
     eligible = run["tasks"]["flaky"]["eligible_at_ms"]
     require(started + RETRY_DELAY_MS <= eligible <= now_ms() + RETRY_DELAY_MS, "deadline")
     store.checkpoint("retry waiting")
-    early = store.invoke("early resume", store.args("resume", "--workers", "2"), expect=1)
+    # A resume with no slots verifies the plan and reports without work (exit 0:
+    # submitting or verifying without slots is not a settled failure).
+    early = store.invoke("early resume", store.args("resume", "--slots", "0"), expect=0)
     require(tasks(early) == tasks(run), "early resume moved the retry")
     sleep(max(0, eligible - now_ms() + 100) / 1000)
     done = store.invoke("resume", store.args("resume", "--workers", "2"), expect=0)
@@ -740,34 +776,40 @@ def scenario_retry(store):
 
 def scenario_extended_retry(store):
     store.write(EXTENDED_RETRY % RETRY_DELAY_MS)
+    # A run follows its retries to settlement: bound the first two commands
+    # to one attempt each so the scheduled retry is observed between commands.
     for round in range(3):
+        bound = ["--max-attempts", "1"] if round < 2 else []
         report = store.invoke(f"attempt {round}", store.args(
-            "run" if round == 0 else "resume", "--workers", "1"), expect=1)
+            "run" if round == 0 else "resume", "--workers", "1", *bound), expect=1)
         if round == 2:
             break
-        status = report["tasks"]["exhaust"]["status"]
-        require(status == "retry_waiting", f"extended retry attempt {round}: {status}")
+        status = tasks(report)["exhaust"]
+        require(status == "retry_wait", f"extended retry attempt {round}: {status}")
         sleep(max(0, report["tasks"]["exhaust"]["eligible_at_ms"] - now_ms() + 100) / 1000)
     require(tasks(report) == {"exhaust": "failed"}, f"extended retry: {tasks(report)}")
     store.checkpoint("final")
     require(store.effects() == {"exhaust": 3}, "extended retry attempts")
 
 
-HELD = {"lost": "held", "dependent": "blocked", "independent": "succeeded"}
+LOST = {"lost": "failed", "dependent": "upstream_failed", "independent": "succeeded"}
 
 
 def scenario_hold(store):
     store.write(HOLD)
-    # Both stores leave the lost fence to expiry, finish independent work and
-    # record the hold in the same run.
-    store.invoke("run", store.args("run", "--workers", "1"), expect=2)
+    # The engine's worker survives a body that exits without a reply: a final
+    # `child_protocol` failure in the same run (a lost lease is held; see
+    # ordinary_fault_boundaries --paused-worker). Nothing repeats the body.
+    run = store.invoke("run", store.args("run", "--workers", "1"), expect=1)
+    require(tasks(run) == LOST and run["tasks"]["lost"]["failure"] == "child_protocol",
+            f"lost body: {run['tasks']}")
     store.invoke("inspect after loss", store.args("inspect", source=False), expect=0)
     report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=1)
-    require(tasks(report) == HELD, f"hold after resume: {tasks(report)}")
-    ack = store.invoke("cancel held", store.args("cancel", "lost", source=False), expect=0)
-    require(ack["disposition"] == "held", f"cancel held: {ack}")
+    require(tasks(report) == LOST, f"lost body after resume: {tasks(report)}")
+    ack = store.invoke("cancel settled", store.args("cancel", "lost", source=False), expect=0)
+    require(disposition(ack) == "already_accepted", f"cancel settled: {ack}")
     again = store.invoke("resume again", store.args("resume", "--workers", "1"), expect=1)
-    require(tasks(again) == HELD, "second resume changed the hold")
+    require(tasks(again) == LOST, "second resume changed the settled failure")
     store.checkpoint("after resume")
     require(store.effects() == {"independent": 1, "lost": 1}, "held body repeated")
 
@@ -825,11 +867,11 @@ def scenario_cancel(store):
 
     def cancel():
         ack = store.invoke("cancel queued", store.args("cancel", "c_dep", source=False), expect=0)
-        require(ack["disposition"] == "cancelled_before_dispatch", f"queued: {ack}")
+        require(disposition(ack) == "cancelled_before_dispatch", f"queued: {ack}")
         ack = store.invoke("cancel running", store.args("cancel", "b_block", source=False), expect=0)
-        require(ack["disposition"] == "held", f"running: {ack}")
+        require(disposition(ack) == "held", f"running: {ack}")
         ack = store.invoke("cancel accepted", store.args("cancel", "a_root", source=False), expect=0)
-        require(ack["disposition"] == "already_accepted", f"accepted: {ack}")
+        require(disposition(ack) == "already_accepted", f"accepted: {ack}")
 
     blocked_run(store, "run", cancel)
     wait_file(store.cwd / "b_late.effect")
@@ -851,7 +893,8 @@ def scenario_cancel_run(store):
 
     def cancel():
         ack = store.invoke("cancel run", store.args("cancel", "--run", source=False), expect=0)
-        require(ack["outcome"] == "unresolved" and ack["tasks"] == {
+        dispositions = {name: DISPOSITION.get(value, value) for name, value in ack["tasks"].items()}
+        require(ack["outcome"] == "unresolved" and dispositions == {
             "a_root": "already_accepted", "b_block": "held",
             "c_dep": "cancelled_before_dispatch", "d_free": "cancelled_before_dispatch",
         }, f"run cancel: {ack}")
@@ -1226,7 +1269,8 @@ SCENARIOS = {
     "extended_retry": scenario_extended_retry,
     "hold": scenario_hold,
     "loss_safe": scenario_loss_safe,
-    "rerun": scenario_rerun,
+    # `rerun` of an execution-engine run comes with linked runs (stage 5);
+    # scenario_rerun is rebound there.
     "cancel": scenario_cancel,
     "cancel_run": scenario_cancel_run,
     "objects_json": objects("json"),

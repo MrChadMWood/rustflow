@@ -86,7 +86,25 @@ impl SqliteStore {
     /// Open an existing v2 deployment. Refuses every other format by name
     /// and changes nothing in a file it refuses.
     pub fn open(path: &Path) -> StoreResult<Self> {
+        // Identify the format read-only first: closing a writable connection
+        // can checkpoint and remove another format's write-ahead log.
+        Self::check_format(&connect_read_only(path)?)?;
         let conn = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Self::check_format(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Open an existing v2 deployment for reads only. Closing it never
+    /// checkpoints or removes the write-ahead log, so a read leaves the
+    /// deployment's files as they were.
+    pub fn open_read_only(path: &Path) -> StoreResult<Self> {
+        let conn = connect_read_only(path)?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(db)?;
+        Self::check_format(&conn)?;
+        Ok(Self { conn })
+    }
+
+    fn check_format(conn: &Connection) -> StoreResult<()> {
         let pragma = |name: &str| {
             conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0))
                 .map_err(db)
@@ -105,7 +123,7 @@ impl SqliteStore {
                 found: format!("SQLite journal mode {mode}"),
             });
         }
-        Ok(Self { conn })
+        Ok(())
     }
 
     /// Bound how long a command waits for another writer. Default five seconds.
@@ -158,6 +176,15 @@ impl SqliteStore {
         }
         Self::open(target).map(drop)
     }
+}
+
+/// A read-only connection that sets nothing on the file.
+fn connect_read_only(path: &Path) -> StoreResult<Connection> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(db)
 }
 
 fn connect(path: &Path, access: OpenFlags) -> StoreResult<Connection> {

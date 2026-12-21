@@ -817,7 +817,8 @@ class LocalCommands(unittest.TestCase):
                 _local_cli.main(["run", "--help"])
         self.assertEqual(help_exit.exception.code, 0)
         help_text = " ".join(output.getvalue().split())
-        self.assertIn("--workers {1,2}", help_text)
+        self.assertIn("--workers N", help_text)
+        self.assertIn("--run-id RUN", help_text)
         self.assertIn("(--db PATH | --postgres | --retained NAME)", help_text)
         self.assertIn(
             "--postgres and --artifact-root support built-in JSON v1 task objects.",
@@ -829,7 +830,7 @@ class LocalCommands(unittest.TestCase):
             patch("flow_sdk.local.subprocess.run") as native,
         ):
             with self.assertRaises(SystemExit) as bad_flag:
-                _local_cli.main(["run", "unread.py", "--db", "db", "--workers", "3"])
+                _local_cli.main(["run", "unread.py", "--db", "db", "--workers", "two"])
             self.assertEqual(bad_flag.exception.code, 2)
             native.assert_not_called()
         with tempfile.TemporaryDirectory() as folder:

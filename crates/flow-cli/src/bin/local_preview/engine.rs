@@ -13,8 +13,11 @@
 //!
 //! Executing a submitted run belongs to the worker loop (`flow_runtime`),
 //! reached through the one boundary [`executor`]. `--slots 0` submits
-//! without executing. A plain `run` without engine flags keeps its old route
-//! while [`PLAIN_RUNS_USE_ENGINE`] is `false`.
+//! without executing. A plain `run`/`resume` (no `--slots`/`--run`) of a plan
+//! without legacy facets runs on the engine too; old command forms without
+//! `--run` choose the deployment's one run ([`select_run`]); with several
+//! runs they refuse with `ENGINE_RUN_REQUIRED`. Old-route verbs that would
+//! open an engine deployment refuse first ([`refuse_engine_store`]).
 
 use super::wire::{self, Plan};
 use super::{Error, Result, store::SocketEndpoint, write_response};
@@ -312,6 +315,37 @@ macro_rules! with_engine {
     };
 }
 
+/// [`with_engine!`] over a read-only store: reads leave a SQLite deployment's
+/// files (including its write-ahead log) unchanged.
+macro_rules! with_reader {
+    ($target:expr, |$engine:ident| $body:expr) => {
+        match $target {
+            Target::Sqlite(path) => (|| -> Result<_> {
+                let store = open_sqlite_read(path)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                Ok($body)
+            })(),
+            Target::Postgres(endpoint) => (|| -> Result<_> {
+                let store = open_postgres(endpoint, false)?;
+                let mut opened = Engine::open(store).map_err(engine_error)?;
+                let $engine = &mut opened;
+                Ok($body)
+            })(),
+        }
+    };
+}
+
+fn open_sqlite_read(path: &Path) -> Result<flow_store::v2::SqliteStore> {
+    if !path.exists() {
+        return Err(Error::Engine(format!(
+            "ENGINE_STORE_MISSING: no execution deployment at {}",
+            path.display()
+        )));
+    }
+    flow_store::v2::SqliteStore::open_read_only(path).map_err(store_error)
+}
+
 pub fn open_sqlite(path: &Path, create: bool) -> Result<flow_store::v2::SqliteStore> {
     if create && !path.exists() {
         match flow_store::v2::SqliteStore::initialize(path, NAMESPACE) {
@@ -390,13 +424,27 @@ struct WorkerLoop;
 
 impl Executor for WorkerLoop {
     fn run(&self, job: &Job<'_>) -> std::result::Result<(), String> {
-        use flow_runtime::exec::{ExecOptions, python::PythonPrograms};
+        use flow_runtime::exec::{ExecOptions, StallHook, python::PythonPrograms};
+        use std::sync::Arc;
         let programs = PythonPrograms {
             python: job.python.to_owned(),
         };
         let options = ExecOptions {
             slots: job.slots,
             max_attempts: job.stop_after_attempts.map(u64::from),
+            // A store that stops answering (a frozen backend) blocks the
+            // coordinator in a call nothing can interrupt. Each body has
+            // stopped at its lease end; end the command as a failure without
+            // a report. The run stays resumable and its expired attempt goes
+            // to the loss policy.
+            on_stall: Some(StallHook(Arc::new(|| {
+                eprintln!(
+                    "flow-local: ENGINE_EXECUTION: the execution store did not answer while \
+                     this worker held a lease; its bodies were stopped (resume the run once \
+                     the store answers)"
+                );
+                std::process::exit(2);
+            }))),
             ..ExecOptions::default()
         };
         // The caller reads the outcome from the store afterwards.
@@ -420,30 +468,271 @@ pub fn executor() -> Option<&'static dyn Executor> {
     Some(&WorkerLoop)
 }
 
-/// Whether a `run`/`resume` without `--slots`/`--run` goes to the engine
-/// when its plan has no legacy facet. While `false`, such commands keep
-/// their old route and the engine runs only what asks for it. The tests and
-/// installed lanes written against the old routes' responses and command
-/// shapes hold this at `false` until they are rebound (D1, D3).
-pub const PLAIN_RUNS_USE_ENGINE: bool = false;
-
 /// Whether an execution command line asks for the engine explicitly.
 pub fn requested(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == "--slots" || arg == "--run")
 }
 
 /// Commands this module owns outright, before any old-route parsing.
-pub fn owns(args: &[OsString]) -> bool {
-    match args.first().and_then(|arg| arg.to_str()) {
-        Some("runs") => true,
-        Some("run" | "resume") => {
-            requested(&args[1..]) || (PLAIN_RUNS_USE_ENGINE && executor().is_some())
-        }
-        Some("inspect" | "explain" | "cancel") => args[1..].iter().any(|arg| arg == "--run"),
-        Some("recovery") => recovery::owns(&args[1..]),
+/// Every `run`/`resume` comes here first: a plan without legacy facets runs
+/// on the engine, and [`Outcome::Legacy`] hands any other plan back to its
+/// old route. An old command form without `--run` (`inspect`, `cancel TASK`,
+/// `cancel-run`) comes here when its backend holds an execution deployment.
+/// A PostgreSQL session that cannot be opened fails here as it would on the
+/// old route, so the command does not connect twice.
+pub fn owns(args: &[OsString]) -> Result<bool> {
+    let rest = args.get(1..).unwrap_or_default();
+    Ok(match args.first().and_then(|arg| arg.to_str()) {
+        Some("runs" | "resume") => true,
+        Some("run") => !rest.iter().any(|arg| arg == "--retained"),
+        Some("inspect" | "explain" | "cancel") if rest.iter().any(|arg| arg == "--run") => true,
+        Some("inspect" | "inspect-attempts" | "cancel-run") => holds_runs(rest)?,
+        Some("cancel") => match rest.split_first() {
+            Some((task, flags)) if task.to_str().is_some_and(wire::identifier) => {
+                holds_runs(flags)?
+            }
+            _ => false,
+        },
+        Some("recovery") => recovery::owns(rest),
         Some("rerun" | "restore") => rerun::owns(args),
         _ => false,
+    })
+}
+
+/// Whether an old command form's only flags (`--db PATH` or `--postgres`)
+/// name an execution deployment holding at least one run.
+fn holds_runs(args: &[OsString]) -> Result<bool> {
+    match args {
+        [flag, path] if flag == "--db" && !path.is_empty() && path != "--postgres" => {
+            let path = Path::new(path);
+            Ok(path.is_file()
+                && flow_store::v2::SqliteStore::open_read_only(path)
+                    .ok()
+                    .and_then(|store| Engine::open(store).ok())
+                    .and_then(|mut engine| engine.runs(None, 1).ok())
+                    .is_some_and(|runs| !runs.is_empty()))
+        }
+        [flag] if flag == "--postgres" => {
+            let client = SocketEndpoint::from_env()?.connect(false)?;
+            Ok(flow_store_postgres::v2::PostgresStore::open(client, SCHEMA)
+                .ok()
+                .and_then(|store| Engine::open(store).ok())
+                .and_then(|mut engine| engine.runs(None, 1).ok())
+                .is_some_and(|runs| !runs.is_empty()))
+        }
+        _ => Ok(false),
     }
+}
+
+/// One run's attempt history from the shared v2 reader (linked into the
+/// installed binary only).
+#[cfg(all(target_os = "linux", not(test)))]
+fn attempt_history(source: &[OsString], run: &str) -> Result<Value> {
+    super::engine_read::inspect_run(source, run).map_err(|error| Error::Engine(error.to_string()))
+}
+
+#[cfg(not(all(target_os = "linux", not(test))))]
+fn attempt_history(_source: &[OsString], _run: &str) -> Result<Value> {
+    Err(Error::Engine(
+        "ENGINE_READ_UNAVAILABLE: the shared reader is not linked into this build".to_owned(),
+    ))
+}
+
+/// Old-route verbs that read the history of an existing PostgreSQL
+/// deployment and take no plan frame. (`resume-linked` and `rerun-postgres`
+/// are checked by plan admission before they may reach the endpoint, so
+/// they are not probed here.)
+const HISTORY_VERBS: &[&str] = &[
+    "recovery-status",
+    "recovery-validate",
+    "recovery-activate",
+    "recovery-deactivate",
+];
+
+/// Refuse an old-route command whose store is an execution-engine
+/// deployment, before the old route reads or writes it.
+///
+/// A SQLite file holds one format: any old-route command naming an engine
+/// file (`--db`, `--from-db`) is refused. A PostgreSQL database can hold the
+/// old schema beside the engine's, so only the old verbs that read prior
+/// history are refused, and only when the database holds engine runs and no
+/// old schema.
+pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
+    let verb = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .unwrap_or_default();
+    // Plan admission, limits and explanation read no store (their storage
+    // flags only select the admission rules of the request).
+    if matches!(verb, "plan" | "limits" | "explain") {
+        return Ok(());
+    }
+    let refusal = || {
+        Err(Error::Engine(format!(
+            "ENGINE_ROUTE_UNAVAILABLE: this form of `{verb}` does not address an \
+             execution-engine deployment (rerun an engine run with `rerun --parent RUN`, \
+             restore it with `restore`, resolve its holds with `recovery`); plans that \
+             use a feature the execution engine does not run yet need their own store"
+        )))
+    };
+    for pair in args.windows(2) {
+        if pair[0] == "--db" || pair[0] == "--from-db" {
+            let path = Path::new(&pair[1]);
+            if path.is_file()
+                && flow_store::v2::SqliteStore::open_read_only(path)
+                    .ok()
+                    .and_then(|store| Engine::open(store).ok())
+                    .is_some()
+            {
+                return refusal();
+            }
+        }
+    }
+    if HISTORY_VERBS.contains(&verb) && args.iter().any(|arg| arg == "--postgres") {
+        let Ok(endpoint) = SocketEndpoint::from_env() else {
+            return Ok(());
+        };
+        let Ok(mut client) = endpoint.connect(false) else {
+            return Ok(());
+        };
+        let schemas = client
+            .query_one(
+                "SELECT to_regnamespace($1) IS NOT NULL, \
+                 to_regnamespace('flow_native_v1') IS NOT NULL",
+                &[&SCHEMA],
+            )
+            .map(|row| (row.get::<_, bool>(0), row.get::<_, bool>(1)));
+        if let Ok((true, false)) = schemas {
+            return refusal();
+        }
+    }
+    Ok(())
+}
+
+/// Most runs an `ENGINE_RUN_REQUIRED` refusal names.
+const LISTED_RUNS: usize = 5;
+/// Most runs read to choose the run of an old command form.
+const SELECTION_SCAN: usize = 100_000;
+
+/// Every run of the deployment, in run-key order (bounded).
+fn all_runs<S: Store>(engine: &mut Engine<S>) -> Result<Vec<RunRow>> {
+    let mut rows: Vec<RunRow> = Vec::new();
+    loop {
+        let after = rows.last().map(|row| row.run.clone());
+        let page = engine
+            .runs(after.as_deref(), MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+        rows.extend(page);
+        if !full || rows.len() >= SELECTION_SCAN {
+            return Ok(rows);
+        }
+    }
+}
+
+/// The coded refusal of an old command form (no `--run`) against a
+/// deployment whose runs it cannot choose between; lists the recent runs.
+fn ambiguous(rows: &[RunRow], what: &str) -> Error {
+    let rule = wire::rules::run_required();
+    let mut recent: Vec<&RunRow> = rows.iter().collect();
+    recent.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| a.run.cmp(&b.run))
+    });
+    let mut listed = String::new();
+    for row in recent.iter().take(LISTED_RUNS) {
+        if listed.len() + row.run.len() > 280 {
+            break;
+        }
+        if !listed.is_empty() {
+            listed.push_str(", ");
+        }
+        listed.push_str(&row.run);
+    }
+    Error::Engine(format!(
+        "{}: {}: {} runs {what}; recent: {listed}; {}",
+        rule.code,
+        rule.message,
+        rows.len(),
+        rule.hint,
+    ))
+}
+
+/// Whether a run still has work an engine resume can drive.
+fn resumable<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<bool> {
+    Ok(report_with(engine, run)?.json["state"] == "active")
+}
+
+/// The one run an old command form without `--run` addresses: the only run
+/// of the deployment, or for `resume` the only resumable run of this plan
+/// revision (else its only run).
+fn select_run<S: Store>(engine: &mut Engine<S>, revision: Option<&str>) -> Result<String> {
+    let rows = all_runs(engine)?;
+    let Some(revision) = revision else {
+        return match rows.as_slice() {
+            [] => Err(Error::Engine(
+                "ENGINE_RUN_NOT_FOUND: this deployment holds no run".to_owned(),
+            )),
+            [only] => Ok(only.run.clone()),
+            _ => Err(ambiguous(&rows, "in this deployment")),
+        };
+    };
+    let candidates: Vec<&RunRow> = rows.iter().filter(|row| row.revision == revision).collect();
+    if candidates.is_empty() {
+        return Err(Error::Engine(if rows.is_empty() {
+            "ENGINE_RUN_NOT_FOUND: this deployment holds no run; nothing was written".to_owned()
+        } else {
+            "ENGINE_RESUME_MISMATCH: no run of this deployment retains this plan revision; \
+             resume a run with its exact plan, or submit a new run"
+                .to_owned()
+        }));
+    }
+    let mut active = Vec::new();
+    for row in &candidates {
+        if resumable(engine, &row.run)? {
+            active.push(row.run.clone());
+        }
+    }
+    match (active.as_slice(), candidates.as_slice()) {
+        ([only], _) => Ok(only.clone()),
+        ([], [only]) => Ok(only.run.clone()),
+        _ => {
+            let listed: Vec<RunRow> = if active.is_empty() {
+                candidates.into_iter().cloned().collect()
+            } else {
+                rows.iter()
+                    .filter(|row| active.contains(&row.run))
+                    .cloned()
+                    .collect()
+            };
+            Err(ambiguous(
+                &listed,
+                if active.is_empty() {
+                    "of this plan revision"
+                } else {
+                    "of this plan revision are resumable"
+                },
+            ))
+        }
+    }
+}
+
+/// Whether a `run`/`resume` command line (as `flow-local` receives it,
+/// verb first) and its plan frame go to the execution engine.
+#[cfg(test)]
+pub fn routes_to_engine<'a>(args: impl Iterator<Item = &'a str>, frame: &[u8]) -> bool {
+    let args: Vec<&str> = args.collect();
+    if !matches!(args.first(), Some(&("run" | "resume"))) {
+        return false;
+    }
+    let storage = Storage {
+        artifact_root: args.contains(&"--artifact-root"),
+        object_store: args.contains(&"--object-store"),
+    };
+    Plan::parse(frame)
+        .map(|plan| legacy_facets(&plan, args.contains(&"--postgres"), storage).is_empty())
+        .unwrap_or(false)
 }
 
 /// What an owned command decided.
@@ -587,6 +876,9 @@ fn parse_options(
     Ok(options)
 }
 
+/// Execution flags that only an old route reads; each takes one value.
+const OLD_ROUTE_FLAGS: &[&str] = &["--expect-incarnation"];
+
 const EXECUTE_FLAGS: &[&str] = &[
     "--db",
     "--postgres",
@@ -605,7 +897,15 @@ const EXECUTE_FLAGS: &[&str] = &[
 pub fn command(args: Vec<OsString>, stdin: impl Read) -> Result<Outcome> {
     match dispatch(args, stdin, executor())? {
         Outcome::Reply(response, code) => {
-            write_response(&response)?;
+            // The store operation has committed: an undelivered reply is not
+            // a rollback, so direct the operator to the retained state.
+            write_response(&response).map_err(|_| {
+                Error::Engine(
+                    "ENGINE_REPLY_UNDELIVERED: the reply could not be written after the \
+                     operation committed; inspect the run for its retained state"
+                        .to_owned(),
+                )
+            })?;
             Ok(Outcome::Exit(code))
         }
         other => Ok(other),
@@ -625,6 +925,19 @@ pub fn dispatch(
         Some(verb @ ("rerun" | "restore")) => rerun::dispatch(verb, args.collect(), stdin, linked),
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
+        // Attempt history of an engine run is served by the shared v2 reader,
+        // which names its run (`flow inspect --run-id NAME --attempts`).
+        // The old command form of attempt history: its deployment's only run,
+        // served by the shared v2 reader (`flow inspect --run-id NAME
+        // --attempts` names the run of a deployment that holds several).
+        Some("inspect-attempts") => {
+            let raw: Vec<OsString> = args.collect();
+            let options = parse_options(raw.clone().into_iter(), &["--db", "--postgres"], None)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let run = with_reader!(&target, |engine| select_run(engine, None)?)?;
+            let history = attempt_history(&raw, &run)?;
+            Ok(Outcome::Reply(history, 0))
+        }
         Some("runs") => {
             if args.next().as_deref() != Some(std::ffi::OsStr::new("list")) {
                 return Err(Error::Usage);
@@ -632,7 +945,7 @@ pub fn dispatch(
             let options = parse_options(args, &["--db", "--postgres", "--after", "--limit"], None)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
-            let rows = with_engine!(&target, false, |engine| engine
+            let rows = with_reader!(&target, |engine| engine
                 .runs(options.after.as_deref(), limit)
                 .map_err(engine_error)?)?;
             let next = (rows.len() == limit as usize)
@@ -650,9 +963,21 @@ pub fn dispatch(
         }
         Some("inspect") => {
             let options = parse_options(args, &["--db", "--postgres", "--run"], None)?;
-            let run = options.run.clone().ok_or(Error::Usage)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let run = match options.run.clone() {
+                Some(run) => run,
+                None => with_reader!(&target, |engine| select_run(engine, None)?)?,
+            };
             Ok(Outcome::Reply(report(&target, &run)?.json, 0))
+        }
+        Some("cancel-run") => {
+            let options = parse_options(args, &["--db", "--postgres"], None)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let response = with_engine!(&target, false, |engine| {
+                let run = select_run(engine, None)?;
+                cancel(engine, &run, None)?
+            })?;
+            Ok(Outcome::Reply(response, 0))
         }
         Some("explain") => {
             let options = parse_options(
@@ -665,7 +990,7 @@ pub fn dispatch(
                 options.task.clone().ok_or(Error::Usage)?,
             );
             let target = Target::from_backend(options.sqlite, options.postgres)?;
-            let response = with_engine!(&target, false, |engine| explain(
+            let response = with_reader!(&target, |engine| explain(
                 engine,
                 &run,
                 &task,
@@ -676,13 +1001,18 @@ pub fn dispatch(
         Some("cancel") => {
             let mut task = None;
             let options = parse_options(args, &["--db", "--postgres", "--run"], Some(&mut task))?;
-            let run = options.run.clone().ok_or(Error::Usage)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
-            let response = with_engine!(&target, false, |engine| cancel(
-                engine,
-                &run,
-                task.as_deref()
-            )?)?;
+            // The old form `cancel TASK` addresses the deployment's one run.
+            if options.run.is_none() && task.is_none() {
+                return Err(Error::Usage);
+            }
+            let response = with_engine!(&target, false, |engine| {
+                let run = match options.run.clone() {
+                    Some(run) => run,
+                    None => select_run(engine, None)?,
+                };
+                cancel(engine, &run, task.as_deref())?
+            })?;
             let found = response["found"].as_bool().unwrap_or(false);
             Ok(Outcome::Reply(response, if found { 0 } else { 1 }))
         }
@@ -698,7 +1028,51 @@ fn execute(
 ) -> Result<Outcome> {
     let args: Vec<OsString> = args.collect();
     let explicit = requested(&args);
-    let options = parse_options(args.into_iter(), EXECUTE_FLAGS, None)?;
+    // Flags only an old route reads (`--expect-incarnation ID`) hand a plan
+    // with legacy facets back unchanged; on the engine they are usage errors.
+    let old_route_only = args
+        .iter()
+        .any(|arg| OLD_ROUTE_FLAGS.contains(&arg.to_str().unwrap_or("")));
+    let parsed = parse_options(
+        args.iter()
+            .scan(false, |skip, arg| {
+                let drop = std::mem::take(skip);
+                if OLD_ROUTE_FLAGS.contains(&arg.to_str().unwrap_or("")) {
+                    *skip = true;
+                    return Some(None);
+                }
+                Some((!drop).then(|| arg.clone()))
+            })
+            .flatten(),
+        EXECUTE_FLAGS,
+        None,
+    );
+    let options = match parsed {
+        Ok(options) => options,
+        // An old route parses its own command line (and refuses it).
+        Err(Error::Usage) if !explicit => {
+            let mut raw = Vec::new();
+            stdin
+                .take(wire::MAX_RUN_BYTES as u64 + 1)
+                .read_to_end(&mut raw)
+                .map_err(|_| Error::Contract)?;
+            let mut facets = Vec::new();
+            let _ = Plan::read_ordinary_routed(
+                &raw[..],
+                args.iter().any(|a| a == "--postgres"),
+                |plan| {
+                    facets = legacy_facets(plan, false, Storage::default());
+                    facets.is_empty()
+                },
+            );
+            return if facets.is_empty() {
+                Err(Error::Usage)
+            } else {
+                Ok(Outcome::Legacy(raw))
+            };
+        }
+        Err(error) => return Err(error),
+    };
     let postgres = options.postgres;
     let mut raw = Vec::new();
     stdin
@@ -711,12 +1085,17 @@ fn execute(
         facets.is_empty()
     });
     if !facets.is_empty() {
-        if !explicit {
+        let old_bounds = options.slots.is_none_or(|slots| (1..=2).contains(&slots))
+            && options
+                .stop_after_attempts
+                .is_none_or(|attempts| attempts == 1);
+        if !explicit && old_bounds {
             return Ok(Outcome::Legacy(raw));
         }
         return Err(Error::Engine(format!(
             "ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of {}; \
-             --slots and --run apply only to execution-engine plans",
+             --slots, --run, more than 2 workers and --max-attempts above 1 apply only to \
+             execution-engine plans",
             facets
                 .iter()
                 .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
@@ -725,6 +1104,9 @@ fn execute(
         )));
     }
     let (plan, _) = routed?;
+    if old_route_only {
+        return Err(Error::Usage);
+    }
     let target = Target::from_backend(options.sqlite, postgres)?;
     let python = options.python.as_deref().ok_or(Error::Usage)?;
     let slots = options.slots.unwrap_or(1);
@@ -735,18 +1117,38 @@ fn execute(
                 .to_owned(),
         ));
     }
+    // A resume of a settled or blocked run has no work: it reports without
+    // registering a worker, so it leaves the deployment unchanged.
+    let mut settled = false;
     let run = match mode {
         JobMode::Execute => {
             let lowered = lower(&plan, options.run.as_deref())?;
+            // Refuse an invalid plan before a new deployment is created.
+            let found = flow_engine::plan::validate(
+                &lowered.plan,
+                &lowered.request,
+                &flow_engine::Limits::default(),
+            );
+            if !found.is_empty() {
+                return Err(engine_error(flow_engine::Error::Invalid(found)));
+            }
             with_engine!(&target, true, |engine| engine
                 .submit(&lowered.plan, &lowered.request)
                 .map_err(engine_error)?)?
             .run
         }
         JobMode::Resume => {
-            let run = options.run.clone().ok_or(Error::Usage)?;
+            let run = match options.run.clone() {
+                Some(run) => run,
+                // The old form: the one resumable run of this plan revision.
+                None => {
+                    let revision = lower(&plan, None)?.plan.revision();
+                    with_reader!(&target, |engine| select_run(engine, Some(&revision))?)?
+                }
+            };
             let lowered = lower(&plan, Some(&run))?;
-            let stored = with_engine!(&target, false, |engine| engine
+            // Read-only: a refused resume leaves the store's files unchanged.
+            let stored = with_reader!(&target, |engine| engine
                 .run_page(&run, None, 1)
                 .map_err(engine_error)?)?
             .run;
@@ -764,10 +1166,14 @@ fn execute(
                     )));
                 }
             }
+            settled = !with_reader!(&target, |engine| {
+                let state = report_with(engine, &run)?.json["state"].clone();
+                state == "active" || state == "cancelling"
+            })?;
             run
         }
     };
-    if let (Some(executor), true) = (linked, slots > 0) {
+    if let (Some(executor), true, false) = (linked, slots > 0, settled) {
         executor
             .run(&Job {
                 target: &target,
@@ -802,7 +1208,7 @@ pub struct Report {
 
 /// The run's whole state, page by page, with each success's inline value.
 pub fn report(target: &Target, run: &str) -> Result<Report> {
-    with_engine!(target, false, |engine| report_with(engine, run))?
+    with_reader!(target, |engine| report_with(engine, run))?
 }
 
 pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report> {
@@ -849,18 +1255,25 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
 }
 
 fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'static str {
-    let active = ["waiting", "ready", "running", "deferred", "retry_wait"]
+    // A waiting task of a sealed run waits on an unfinished predecessor;
+    // when none is ready, running or scheduled, that predecessor is held,
+    // and only resolving the hold (not a resume) moves the run on.
+    let held = counts.contains_key("held");
+    let active = ["ready", "running", "deferred", "retry_wait"]
         .iter()
-        .any(|state| counts.contains_key(state));
+        .any(|state| counts.contains_key(state))
+        || (counts.contains_key("waiting") && !held);
     if active {
         if cancel_requested {
             "cancelling"
         } else {
             "active"
         }
-    } else if counts.contains_key("held") {
+    } else if held {
         "blocked"
-    } else if cancel_requested {
+    } else if cancel_requested && counts.contains_key("cancelled") {
+        // A run cancellation that cancelled nothing (every task had already
+        // settled) does not relabel a succeeded or failed run.
         "cancelled"
     } else if counts.contains_key("failed") || counts.contains_key("upstream_failed") {
         "failed"
@@ -886,6 +1299,10 @@ fn task_json<S: Store>(
     if invocation.cancel_requested {
         task["cancel_requested"] = true.into();
     }
+    // The persisted time a scheduled retry becomes claimable.
+    if invocation.state == InvocationState::RetryWait {
+        task["eligible_at_ms"] = invocation.not_before_ms.into();
+    }
     // A linked run's bound success has no attempt of its own.
     let bound = match attempt {
         None if invocation.state == InvocationState::Succeeded => {
@@ -895,6 +1312,14 @@ fn task_json<S: Store>(
     };
     if let Some(class) = attempt.and_then(|attempt| attempt.failure_class.as_ref()) {
         task["failure_class"] = class.clone().into();
+    }
+    // The current attempt's retained, redacted failure message (D5).
+    if invocation.state != InvocationState::Succeeded
+        && let Some(attempt) = attempt
+        && let Ok(report) = serde_json::from_slice::<Value>(&attempt.report)
+        && let Some(message) = report.get("failure_message").and_then(Value::as_str)
+    {
+        task["failure_message"] = message.into();
     }
     if invocation.state == InvocationState::Succeeded
         && let Some(commit) = attempt

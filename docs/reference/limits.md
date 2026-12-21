@@ -19,7 +19,7 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `flow limit
 | `plan_assets` | 64 | Declared assets of one plan. |
 | `plan_source_bytes` | 8,388,608 (8 MiB) | Bytes of one plan's source file. Every attempt loads the whole source. |
 | `plan_tasks_ceiling` | 100,000 | Highest task limit a deployment may configure for one plan. |
-| `plan_tasks_default` | 10,000 | Task limit of one plan when the deployment does not configure one. |
+| `plan_tasks_default` | 100,000 | Task limit of one plan when the deployment does not configure one. |
 | `recorded_assets` | 16 | Assets one `record_assets=True` task records. |
 | `request_bytes` | 67,108,864 (64 MiB) | Bytes of one complete plan request: the source plus every task declaration. |
 | `route_tasks` | 64 | Tasks of one plan on the specialized routes that read their whole graph per attempt: worker placement, named returns, deferral, once-only scopes, keyed children, mapped windows and linked rerun selections. |

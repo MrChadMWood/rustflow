@@ -99,11 +99,18 @@ it stays).
 
 ### The execution engine
 
-`run(..., slots=N)` or `run(..., run_id=NAME)` (CLI `--slots N`, `--run-id
-NAME`) sends a scalar DAG without legacy facets to the execution engine; see
-the [native dispatch rules](local-preview-native.md#execution-engine-dispatch-migration-stage-2).
-Many runs share one deployment. `slots` bounds concurrent task bodies
-(`workers` is its old spelling); `max_attempts` is any positive count. Every
+`run(...)` and `resume(...)` (CLI `flow run`, `flow resume`) send every scalar
+DAG without legacy facets to the execution engine; see the [native dispatch
+rules](local-preview-native.md#execution-engine-dispatch). Many runs share one
+deployment, and each report is the engine run report (`state` per task). `slots`
+(CLI `--slots N`) bounds concurrent task bodies, 1 to 64; `workers` is its old
+spelling. `max_attempts` is any positive count; a run otherwise follows its
+retries to settlement. Without `run_id`, `resume` continues the one run of the
+same plan that is still active, and `inspect`, `cancel` and `cancel_run`
+address the deployment's only run; with several candidates they raise
+`ENGINE_RUN_REQUIRED`, listing recent runs. A plan with a later-stage facet
+(artifact root, object store, placement, deferral, hooks, ...) keeps its old
+route with one or two workers. Every
 trigger rule combines with `inputs`, `retry` and `deadline_at_ms`; follow-up
 hooks keep their `after`-only shape. A data input of a join whose rule
 tolerates a failed predecessor must be declared `x: T | None = None` (or,
@@ -334,7 +341,7 @@ report without source or CAS access.
   parameter or a task's return, and the optional-input form `x: T | None =
   None`. Nested decorators are unsupported. Use `inputs`, a dependency default
   or `after`, not direct calls, to depend on another task.
-- Source declares 1 to the configured plan limit of tasks (default 10,000;
+- Source declares 1 to the configured plan limit of tasks (default 100,000;
   `RUSTFLOW_MAX_PLAN_TASKS` sets 1–100,000) and at most 64 bindings per task.
   A larger plan is refused with `PLAN_TOO_LARGE` before any state is written;
   it is never truncated. Module bindings and function parameters use ASCII

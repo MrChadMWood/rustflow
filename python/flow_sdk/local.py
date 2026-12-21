@@ -97,7 +97,7 @@ _LIMITS = {
     "plan_assets": 64,
     "plan_source_bytes": 8388608,
     "plan_tasks_ceiling": 100000,
-    "plan_tasks_default": 10000,
+    "plan_tasks_default": 100000,
     "recorded_assets": 16,
     "request_bytes": 67108864,
     "route_tasks": 64,
@@ -2874,6 +2874,9 @@ def limits():
     return report
 
 
+_LINKED_COMMANDS = frozenset(("rerun", "rerun-postgres", "resume-linked"))
+
+
 def _execution_request(
     command,
     source,
@@ -2900,14 +2903,20 @@ def _execution_request(
     if engine:
         engine_args = [
             "--slots", str(_engine_slots(slots, workers)),
-            *_engine_run_id(run_id, required=command == "resume"),
+            *_engine_run_id(run_id),
         ]
         if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
             raise ValueError("max_attempts must be a positive integer")
-    elif type(workers) is not int or workers not in (1, 2):
-        raise ValueError("workers must be 1 or 2")
-    elif max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
-        raise ValueError("max_attempts must be 1")
+    elif command in _LINKED_COMMANDS:
+        # Linked runs stay on the old route until migration stage 5.
+        if type(workers) is not int or workers not in (1, 2):
+            raise ValueError("workers must be 1 or 2")
+        if max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
+            raise ValueError("max_attempts must be 1")
+    elif type(workers) is not int or not 1 <= workers <= _ENGINE_SLOTS:
+        raise ValueError(f"workers must be an integer from 1 to {_ENGINE_SLOTS}")
+    elif max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
+        raise ValueError("max_attempts must be a positive integer")
     artifact_args = []
     for flag, path in (("--artifact-root", artifact_root), ("--object-store", object_store)):
         if path is not None:
@@ -3023,6 +3032,19 @@ def _engine_failure(result, what):
     return LocalCommandError(f"local engine exited with status {result.returncode}; no usable {what}")
 
 
+def _engine_reply(result):
+    """Whether a run, resume, inspect or cancel command answered from the
+    execution engine: its JSON reply names ``"route": "engine"``, or it
+    refused with an ``ENGINE_*`` code."""
+    if (getattr(result, "stderr", None) or b"").startswith(b"flow-local: ENGINE_"):
+        return True
+    try:
+        reply = _decode(result.stdout or b"")
+    except (ValueError, RecursionError):
+        return False
+    return type(reply) is dict and reply.get("route") == "engine"
+
+
 def _engine_report(result, *, running):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise _engine_failure(result, "report")
@@ -3046,9 +3068,13 @@ def _engine_report(result, *, running):
                 or task.get("state") not in _ENGINE_TASK_STATES
                 or not {"state", "attempts", "retries_used", "trigger_rule"} <= task.keys() <= {
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
-                    "failure_class", "cancel_requested", "value",
+                    "failure_class", "failure_message", "cancel_requested", "value",
+                    "eligible_at_ms",
                 }
                 or ("value" in task) is not (task["state"] == "succeeded")
+                or ("eligible_at_ms" in task) is not (task["state"] == "retry_wait")
+                or ("eligible_at_ms" in task and type(task["eligible_at_ms"]) is not int)
+                or ("failure_message" in task and type(task["failure_message"]) is not str)
                 or ("value" in task and not (
                     task["value"] is None or type(task["value"]) in (bool, int)
                 ))
@@ -3169,14 +3195,18 @@ def _engine_cancel(run_id, task, db, postgres):
         if not _identifier(task):
             raise ValueError("task must be an ASCII identifier up to 64 characters")
         args.append(task)
-    result = _engine_read([*args, *_backend_args(db, postgres)])
+    return _engine_cancel_reply(_engine_read([*args, *_backend_args(db, postgres)]), run_id)
+
+
+def _engine_cancel_reply(result, run_id):
     if result.returncode not in (0, 1):
         raise _engine_failure(result, "cancellation acknowledgement")
     try:
         reply = _decode(result.stdout)
         if (
             not _version_one(reply) or reply.get("route") != "engine"
-            or reply.get("run") != run_id
+            or not _native_key(reply.get("run"))
+            or (run_id is not None and reply.get("run") != run_id)
             or reply.get("found") is not (result.returncode == 0)
             or (reply["found"] and (
                 reply.get("outcome") not in (
@@ -4123,8 +4153,14 @@ def run(
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
     object_store=None, slots=None, run_id=None,
 ):
-    """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
+    """Run a trusted UTF-8 source file with a SQLite path or postgres=True.
 
+    A scalar plan runs on the execution engine: the SQLite file or
+    PostgreSQL schema holds many runs, ``workers`` (or ``slots``) is 1 to
+    64 concurrent task bodies, retries settle inside the run, and the
+    result is the engine run report. The rest of this description covers
+    plans that use a feature the execution engine does not run yet (an
+    artifact root, object store, placement, deferral and others).
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
     For an unconfigured built-in JSON first run, ``expected_incarnation``
@@ -4227,11 +4263,12 @@ def run(
         slots=slots,
         run_id=run_id,
     )
-    if _engine_requested(slots, run_id):
-        return _engine_report(_native(request, capture=True, diagnostic=True), running=True)
+    result = _native(request, capture=True, diagnostic=True)
+    if _engine_requested(slots, run_id) or _engine_reply(result):
+        return _engine_report(result, running=True)
     storage = artifact_root if object_store is None else object_store
     return _report(
-        _native(request, capture=True),
+        result,
         running=True,
         allow_artifacts=storage is not None,
         allow_placement=placement is not None,
@@ -4257,8 +4294,12 @@ def inspect(db=None, *, postgres=False):
     Keyed runs include the original producer receipt and the sealed key-to-ID
     map (``None`` before admission), without opening the artifact store.
     """
+    result = _native(_inspect_request(db, postgres=postgres), capture=True, diagnostic=True)
+    if _engine_reply(result):
+        # An execution deployment: its one run (or ENGINE_RUN_REQUIRED).
+        return _engine_report(result, running=False)
     return _report(
-        _native(_inspect_request(db, postgres=postgres), capture=True),
+        result,
         running=False,
         allow_rerun=True,
         allow_artifacts=True,
@@ -5307,7 +5348,9 @@ def cancel(task, db=None, *, postgres=False, run_id=None):
     """
     if run_id is not None:
         return _engine_cancel(run_id, task, db, postgres)
-    result = _native(_cancel_request(task, db, postgres=postgres), capture=True)
+    result = _native(_cancel_request(task, db, postgres=postgres), capture=True, diagnostic=True)
+    if _engine_reply(result):
+        return _engine_cancel_reply(result, None)
     if result.returncode != 0:
         raise _engine_failure(result, "cancellation acknowledgement")
     try:
@@ -5343,7 +5386,9 @@ def cancel_run(db=None, *, postgres=False, run_id=None):
     """
     if run_id is not None:
         return _engine_cancel(run_id, None, db, postgres)
-    result = _native(_cancel_run_request(db, postgres=postgres), capture=True)
+    result = _native(_cancel_run_request(db, postgres=postgres), capture=True, diagnostic=True)
+    if _engine_reply(result):
+        return _engine_cancel_reply(result, None)
     if result.returncode != 0:
         raise LocalCommandError(
             f"local engine exited with status {result.returncode}; "
@@ -5697,33 +5742,19 @@ def resume(
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
     """
-    if _engine_requested(slots, run_id):
-        # An execution-engine run continues by name; nothing succeeded reruns.
-        return _engine_report(_native(_run_request(
-            source, db, workers, postgres=postgres, command="resume", yaml=yaml,
-            artifact_root=artifact_root, placement=placement, max_attempts=max_attempts,
-            config=config, keyed_child=keyed_child, object_store=object_store,
-            slots=slots, run_id=run_id,
-        ), capture=True, diagnostic=True), running=True)
+    # An execution-engine run continues by name (or, without run_id, the
+    # deployment's one resumable run of this plan); nothing succeeded reruns.
+    result = _native(_run_request(
+        source, db, workers, postgres=postgres, command="resume", yaml=yaml,
+        artifact_root=artifact_root, placement=placement, max_attempts=max_attempts,
+        config=config, keyed_child=keyed_child, object_store=object_store,
+        slots=slots, run_id=run_id,
+    ), capture=True, diagnostic=True)
+    if _engine_requested(slots, run_id) or _engine_reply(result):
+        return _engine_report(result, running=True)
     storage = artifact_root if object_store is None else object_store
     return _report(
-        _native(
-            _run_request(
-                source,
-                db,
-                workers,
-                postgres=postgres,
-                command="resume",
-                yaml=yaml,
-                artifact_root=artifact_root,
-                placement=placement,
-                max_attempts=max_attempts,
-                config=config,
-                keyed_child=keyed_child,
-                object_store=object_store,
-            ),
-            capture=True,
-        ),
+        result,
         running=True,
         allow_artifacts=storage is not None,
         allow_placement=placement is not None,

@@ -6,7 +6,7 @@ use flow_model::native_lifecycle::{AttemptReport, redact_failure};
 use flow_model::native_task::Fence;
 use flow_store_api::{EdgeKind, InvocationState};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Instant;
 
 /// The single output slot of a task that returns one value.
@@ -183,6 +183,12 @@ struct StopState {
     flag: AtomicU8,
     deadline: Option<Instant>,
     timeout: Option<Instant>,
+    /// The local end of the attempt's lease, in nanoseconds after `base`
+    /// (0: no lease). Moved forward by each renewal; once it passes the
+    /// body stops even if the worker's coordinator cannot run, so no body
+    /// outlives a lease its worker failed to renew.
+    base: Instant,
+    lease_end: AtomicU64,
 }
 
 /// The stop signal of one attempt. Cheap to poll and to clone.
@@ -195,7 +201,26 @@ impl Stop {
             flag: AtomicU8::new(0),
             deadline,
             timeout,
+            base: Instant::now(),
+            lease_end: AtomicU64::new(0),
         }))
+    }
+
+    /// The attempt's lease is live until `until` on the local clock.
+    pub(crate) fn lease_until(&self, until: Instant) {
+        let nanos = until.saturating_duration_since(self.0.base).as_nanos();
+        let nanos = u64::try_from(nanos).unwrap_or(u64::MAX).max(1);
+        self.0.lease_end.store(nanos, Ordering::SeqCst);
+    }
+
+    fn lease_end(&self) -> Option<Instant> {
+        match self.0.lease_end.load(Ordering::SeqCst) {
+            0 => None,
+            nanos => self
+                .0
+                .base
+                .checked_add(std::time::Duration::from_nanos(nanos)),
+        }
     }
 
     /// A signal that never fires, for running a program outside a worker.
@@ -225,6 +250,9 @@ impl Stop {
         }
         let now = Instant::now();
         let passed = |at: Option<Instant>| at.is_some_and(|at| now >= at);
+        if passed(self.lease_end()) {
+            return Some(StopReason::LeaseLost);
+        }
         match (passed(self.0.deadline), passed(self.0.timeout)) {
             (true, _) => Some(StopReason::Deadline),
             (false, true) => Some(StopReason::Timeout),
@@ -235,10 +263,10 @@ impl Stop {
     /// The earliest clock bound, so a waiting body need not poll faster than
     /// its own tick to honour it.
     pub fn next_bound(&self) -> Option<Instant> {
-        match (self.0.deadline, self.0.timeout) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.0.deadline, self.0.timeout, self.lease_end()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 }
 
@@ -280,5 +308,28 @@ pub struct Fixed(pub Arc<dyn Program>);
 impl Programs for Fixed {
     fn load(&self, _: &PlanSpec) -> Result<Arc<dyn Program>, String> {
         Ok(self.0.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_body_stops_when_its_lease_ends_without_renewal() {
+        let stop = Stop::never();
+        assert_eq!(stop.reason(), None);
+        let until = Instant::now() + Duration::from_millis(40);
+        stop.lease_until(until);
+        assert_eq!(stop.next_bound(), Some(until));
+        assert_eq!(stop.reason(), None);
+        // A renewal moves the end forward.
+        let renewed = Instant::now() + Duration::from_millis(80);
+        stop.lease_until(renewed);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(stop.reason(), None);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(stop.reason(), Some(StopReason::LeaseLost));
     }
 }

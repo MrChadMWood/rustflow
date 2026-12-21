@@ -697,7 +697,8 @@ def build_parser():
             "run",
             "run a local Python DAG",
             "trusted UTF-8 Python file",
-            "new SQLite database",
+            "SQLite database that holds many runs (a new file for a plan that uses a feature "
+            "the execution engine does not run yet)",
         ),
         (
             "resume",
@@ -751,8 +752,9 @@ def build_parser():
         )
         command.add_argument(
             "--max-attempts", type=int,
-            help="stop after this many attempts (without --slots or --run-id: 1, for "
-            "unconfigured local object plans with one worker)",
+            help="stop after this many attempts and leave the run resumable (1 for a plan "
+            "that uses a feature the execution engine does not run yet: unconfigured "
+            "local object plans with one worker)",
         )
         command.add_argument(
             "--slots", type=int, metavar="N",
@@ -762,11 +764,15 @@ def build_parser():
         )
         command.add_argument(
             "--run-id", metavar="RUN",
-            help="execution-engine run name; many runs share one deployment "
-            "(required for resume on the engine)",
+            help="execution-engine run name; many runs share one deployment (without it, "
+            "resume continues the deployment's one resumable run of this plan)",
         )
         worker_selection = command.add_mutually_exclusive_group()
-        worker_selection.add_argument("--workers", type=int, choices=(1, 2))
+        worker_selection.add_argument(
+            "--workers", type=int, metavar="N",
+            help="concurrent task bodies (1 to 64; 1 or 2 for a plan that uses a feature "
+            "the execution engine does not run yet)",
+        )
         worker_selection.add_argument(
             "--placement",
             metavar="FILE",
@@ -2214,7 +2220,8 @@ def main(argv=None):
             ))
             return 1 if diagnostics else 0
         status = local._native(request, capture=False).returncode
-        if options.command == "cancel" and status not in (0, 2):
+        # The execution engine answers an unknown task with a reply and exit 1.
+        if options.command == "cancel" and status not in (0, 1, 2):
             print("flow: no usable cancellation acknowledgement", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status

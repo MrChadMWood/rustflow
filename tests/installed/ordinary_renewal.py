@@ -166,13 +166,26 @@ def now_ms():
     return time_ns() // 1_000_000
 
 
-def facts(db):
+# The execution engine (scalar plans) leases for 15 s, renews at least every
+# 2 s, never past the task's cutoff, and stops a body 200 ms before it.
+ENGINE_LEASE_MS = 15_000
+# The old route (object plans) leases for 35 s.
+OLD_LEASE_MS = 35_000
+
+
+def facts(db, engine=True):
+    attempt = (
+        "SELECT id, epoch, state, lease_until_ms FROM attempt WHERE task = 'producer'"
+        if engine else "SELECT id, epoch, state, deadline FROM attempt WHERE task = 'producer'"
+    )
+    receipts = (
+        "SELECT task, epoch FROM acceptance WHERE status = 'succeeded' ORDER BY task"
+        if engine else "SELECT task, epoch FROM accepted ORDER BY task"
+    )
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         return (
-            conn.execute(
-                "SELECT id, epoch, state, deadline FROM attempt WHERE task = 'producer'"
-            ).fetchall(),
-            conn.execute("SELECT task, epoch FROM accepted ORDER BY task").fetchall(),
+            conn.execute(attempt).fetchall(),
+            conn.execute(receipts).fetchall(),
             conn.execute(
                 "SELECT deadline_at_ms FROM invocation WHERE task = 'producer'"
             ).fetchone()[0],
@@ -195,7 +208,10 @@ def journey(root, flow, env, kind):
     source = cwd / "dag.py"
     is_object = kind == "codec"
     expires = kind == "cutoff"
-    cutoff = None if is_object else now_ms() + (45_000 if expires else 90_000)
+    # The cutoff falls after the first lease, so renewal caps at it.
+    cutoff = None if is_object else now_ms() + (20_000 if expires else 90_000)
+    engine = not is_object
+    lease_ms, running = (ENGINE_LEASE_MS, "running") if engine else (OLD_LEASE_MS, "dispatch")
     options = []
     if is_object:
         cas = cwd / "cas"
@@ -210,27 +226,28 @@ def journey(root, flow, env, kind):
     with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE) as proc:
         try:
             wait_for(marker.exists, proc, "body/encoder entry", 8)
-            initial, receipts, pin = facts(db)
+            initial, receipts, pin = facts(db, engine)
             require(
                 len(initial) == 1
-                and initial[0][1:3] == (1, "dispatch")
+                and initial[0][1:3] == (1, running)
                 and not receipts
                 and pin == cutoff,
                 "missing initial native attempt or changed cutoff",
             )
             attempt, _, _, initial_end = initial[0]
             require(
-                25_000 < initial_end - now_ms() <= 35_000
+                lease_ms - 10_000 < initial_end - now_ms() <= lease_ms
                 and (cutoff is None or initial_end < cutoff),
-                "did not observe the original 35-second lease",
+                f"did not observe the original {lease_ms // 1000}-second lease",
             )
             wait_for(
-                lambda: now_ms() > initial_end + 100, proc, "original lease expiry", 38
+                lambda: now_ms() > initial_end + 100, proc, "original lease expiry",
+                lease_ms // 1000 + 3,
             )
-            renewed, receipts, pin = facts(db)
+            renewed, receipts, pin = facts(db, engine)
             require(
                 len(renewed) == 1
-                and renewed[0][:3] == (attempt, 1, "dispatch")
+                and renewed[0][:3] == (attempt, 1, running)
                 and renewed[0][3] > now_ms()
                 and not receipts
                 and pin == cutoff,
@@ -251,8 +268,10 @@ def journey(root, flow, env, kind):
                     proc.kill()
                     proc.communicate()
 
-    require(proc.returncode == (2 if expires else 0), "unexpected original runner exit")
-    retained = facts(db)
+    # The engine stops the body at its cutoff: the attempt fails (deadline),
+    # a completed report with a non-success (exit 1).
+    require(proc.returncode == (1 if expires else 0), "unexpected original runner exit")
+    retained = facts(db, engine)
     attempts, receipts, pin = retained
     require(
         len(attempts) == 1 and attempts[0][:2] == (attempt, 1) and pin == cutoff,
@@ -260,10 +279,15 @@ def journey(root, flow, env, kind):
     )
     before_resume = command("passive inspect", [flow, "inspect", *storage], cwd, env)
     if expires:
-        require(not receipts and now_ms() >= cutoff, "accepted work despite the cutoff")
-        check_report(
+        # The body is stopped 200 ms before the cutoff (the engine's margin).
+        require(not receipts and now_ms() >= cutoff - 200, "accepted work despite the cutoff")
+        stopped = check_report(
             before_resume,
-            {"producer": ("held", NO_VALUE), "consumer": ("blocked", NO_VALUE)},
+            {"producer": ("failed", NO_VALUE), "consumer": ("blocked", NO_VALUE)},
+        )
+        require(
+            stopped["producer"].get("failure") == "deadline" and attempts[0][2] == "failed",
+            f"the body was not stopped at its cutoff: {stopped} {attempts}",
         )
         require(
             not (cwd / "consumer.entered").exists(), "dependent executed after lease loss"
@@ -287,7 +311,7 @@ def journey(root, flow, env, kind):
     )
     require(json.loads(after_resume) == json.loads(before_resume), "resume changed the result")
     require(
-        facts(db) == retained and marker.read_bytes() == b"entered\n",
+        facts(db, engine) == retained and marker.read_bytes() == b"entered\n",
         "resume modified retained state or reexecuted the producer/codec",
     )
 
@@ -297,12 +321,13 @@ def loss_facts(db):
         conn.execute("BEGIN")
         attempts = {}
         for task, *row in conn.execute(
-            "SELECT task, id, epoch, deployment, worker, deadline, state FROM attempt"
+            "SELECT task, id, epoch, deployment_incarnation, worker_incarnation, "
+            "lease_until_ms, state FROM attempt"
         ):
             require(task not in attempts, f"unexpected second attempt for {task}")
             attempts[task] = tuple(row)
         conn.row_factory = sqlite3.Row
-        receipts = {row["task"]: tuple(row) for row in conn.execute("SELECT * FROM accepted")}
+        receipts = {row["task"]: tuple(row) for row in conn.execute("SELECT * FROM acceptance")}
         pin = conn.execute(
             "SELECT deadline_at_ms FROM invocation WHERE task = 'producer'"
         ).fetchone()[0]
@@ -354,24 +379,27 @@ def runner_loss(root, flow, env):
         initial, receipts, pin = loss_facts(db)
         require(
             initial.keys() == {"a_seed", "producer"} and receipts.keys() == {"a_seed"}
-            and initial["producer"][1] == 1 and initial["producer"][-1] == "dispatch"
+            and initial["producer"][1] == 1 and initial["producer"][-1] == "running"
             and pin == cutoff,
             "missing initial dispatch, seed receipt, or cutoff",
         )
         initial_end = initial["producer"][-2]
         require(
-            25_000 < initial_end - now_ms() <= 35_000 and initial_end < cutoff,
-            "did not observe the original 35-second lease",
+            5_000 < initial_end - now_ms() <= ENGINE_LEASE_MS and initial_end < cutoff,
+            "did not observe the original 15-second lease",
         )
-        until = monotonic() + 38
+        until = monotonic() + 18
         while now_ms() <= initial_end + 100:
             require(monotonic() < until, "timed out waiting past initial lease")
             require(not body_exit.poll(20), "producer exited before runner loss")
         renewed, accepted, pin = loss_facts(db)
         require(
-            renewed == {**initial, "producer": (*initial["producer"][:-2], cutoff, "dispatch")}
-            and accepted == receipts and pin == cutoff and now_ms() < cutoff - 5_000,
-            "original dispatch did not renew to the original cutoff with time to reopen",
+            renewed.keys() == initial.keys() and renewed["a_seed"] == initial["a_seed"]
+            and renewed["producer"][:-2] == initial["producer"][:-2]
+            and renewed["producer"][-1] == "running"
+            and initial_end < renewed["producer"][-2] < cutoff
+            and accepted == receipts and pin == cutoff and now_ms() < cutoff - 20_000,
+            "original dispatch did not renew under the original cutoff with time to reopen",
         )
         effects("a_seed", "producer")
 
@@ -398,7 +426,17 @@ def runner_loss(root, flow, env):
 
     returned_at = marker_time("return.ms")
     require(initial_end < returned_at < cutoff, "late return missed the renewed lease window")
-    before = (renewed, receipts, cutoff)
+    # The last renewal before the kill is the lease the restart waits out.
+    lost = loss_facts(db)
+    lease_end = lost[0]["producer"][-2]
+    require(
+        lost[0].keys() == renewed.keys() and lost[0]["a_seed"] == renewed["a_seed"]
+        and lost[0]["producer"][:-2] == renewed["producer"][:-2]
+        and lost[0]["producer"][-1] == "running"
+        and renewed["producer"][-2] <= lease_end < cutoff,
+        "loss or late return changed native dispatch",
+    )
+    before = (lost[0], receipts, cutoff)
     require(loss_facts(db) == before, "loss or late return changed native dispatch/receipts")
     effects("a_seed", "producer", "late_return")
 
@@ -424,18 +462,21 @@ def runner_loss(root, flow, env):
     )
     settled_at = now_ms()
     independent_at = marker_time("independent.ms")
+    # The engine holds the lost attempt once its last lease ends, before the
+    # cutoff (the old route renewed to the cutoff and held there).
     require(
-        reopened_at <= independent_at < cutoff <= settled_at,
+        reopened_at <= independent_at < cutoff and lease_end <= settled_at,
         "independent body did not run before the original cutoff or hold settled early",
     )
     final = loss_facts(db)
     attempts, accepted, pin = final
     require(
         attempts.keys() == renewed.keys() | {"z_independent"}
-        and attempts["producer"] == (*renewed["producer"][:-1], "held")
+        and attempts["producer"][:-2] == renewed["producer"][:-2]
+        and attempts["producer"][-1] == "held"
         and attempts["a_seed"] == renewed["a_seed"]
         and attempts["z_independent"][1] == 1
-        and attempts["z_independent"][-1] == "accepted"
+        and attempts["z_independent"][-1] == "succeeded"
         and accepted.keys() == receipts.keys() | {"z_independent"}
         and accepted["a_seed"] == receipts["a_seed"] and pin == cutoff,
         "reopen replaced the original fence/receipt/cutoff or admitted the wrong frontier",
@@ -448,7 +489,7 @@ def runner_loss(root, flow, env):
     )
     effects("a_seed", "producer", "late_return", "z_independent")
     print(
-        f"runner-loss epoch=1 initial_end_ms={initial_end} renewed_end_ms={cutoff} "
+        f"runner-loss epoch=1 initial_end_ms={initial_end} renewed_end_ms={lease_end} "
         f"late_return_ms={returned_at} reopen_ms={reopened_at} independent_ms={independent_at} "
         f"settled_ms={settled_at}"
     )

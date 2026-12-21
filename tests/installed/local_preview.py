@@ -50,8 +50,67 @@ def command(label, args, cwd, env, *, code=0, error=None):
     return stdout
 
 
+# Old route `status` words and the execution engine `state` each one names.
+# `blocked` is an upstream failure, or (behind a hold, which settles nothing)
+# a task still waiting in a blocked run; `pending` is any unsettled state.
+ENGINE_STATES = {
+    "succeeded": {"succeeded"},
+    "failed": {"failed"},
+    "blocked": {"upstream_failed", "waiting"},
+    "pending": {"waiting", "ready", "running"},
+    "retry_waiting": {"retry_wait"},
+    "held": {"held"},
+    "cancelled": {"cancelled"},
+}
+ENGINE_REPORT = {
+    "version", "route", "run", "revision", "created_at_ms", "task_count", "sealed",
+    "cancel_requested", "state", "counts", "tasks",
+}
+ENGINE_ROW = {
+    "state", "attempts", "retries_used", "trigger_rule", "failure", "failure_class",
+    "failure_message", "cancel_requested", "value", "eligible_at_ms",
+}
+
+
+def check_engine_report(report, expected):
+    """Check an execution engine run report against old-route expectations."""
+    require(
+        set(report) == ENGINE_REPORT and report["version"] == 1
+        and report["route"] == "engine" and report["sealed"] is True
+        and report["task_count"] == len(report["tasks"]),
+        "invalid engine report shape",
+    )
+    tasks = report["tasks"]
+    require(
+        isinstance(tasks, dict) and tasks.keys() == expected.keys(),
+        "unexpected task names",
+    )
+    for name, (status, value) in expected.items():
+        row = tasks[name]
+        allowed = ENGINE_STATES[status]
+        # A task waiting behind a hold is blocked: nothing settles a hold.
+        if status == "blocked" and row.get("state") == "waiting":
+            allowed = allowed if "held" in report["counts"] else set()
+        require(
+            isinstance(row, dict) and row.get("state") in allowed and row.keys() <= ENGINE_ROW,
+            f"{name}: expected {status} (engine {sorted(allowed)}), got {row}",
+        )
+        if value is NO_VALUE:
+            require("value" not in row, f"{name}: unexpected accepted value")
+        else:
+            require("value" in row, f"{name}: missing accepted value")
+            actual = row["value"]
+            require(
+                type(actual) is type(value) and actual == value,
+                f"{name}: wrong value or scalar type",
+            )
+    return tasks
+
+
 def check_report(stdout, expected):
     report = json.loads(stdout)
+    if isinstance(report, dict) and report.get("route") == "engine":
+        return check_engine_report(report, expected)
     require(
         isinstance(report, dict) and set(report) == {"version", "tasks"},
         "invalid report shape",
@@ -108,12 +167,12 @@ def db_snapshot(db, *, ignore_empty_wal=False):
             # for locking. Any WAL bytes or rollback journal still count.
             if data or suffix != "-wal" or not ignore_empty_wal:
                 snapshot[sidecar.name] = data
-    require(
-        not any(
-            token.encode() in data for token in SENTINELS for data in snapshot.values()
-        ),
-        "task output or exception text leaked into durable run files",
+    leaked = sorted(
+        f"sentinel {index} in {name}"
+        for index, token in enumerate(SENTINELS)
+        for name, data in snapshot.items() if token.encode() in data
     )
+    require(not leaked, f"task output or exception text leaked into durable run files: {leaked}")
     return snapshot
 
 
@@ -156,7 +215,9 @@ def check_failure(root, flow, env):
         "blocked": ("blocked", NO_VALUE),
         "independent": ("succeeded", -9),
     }
-    check_report(command("failing run", run, cwd, env, code=1), expected)
+    first = command("failing run", run, cwd, env, code=1)
+    check_report(first, expected)
+    first_run = json.loads(first)["run"]
     effects = cwd / "effects.txt"
     initial_effects = effects.read_bytes()
     require(
@@ -164,13 +225,6 @@ def check_failure(root, flow, env):
         "wrong task executions",
     )
     require(not (cwd / "blocked.effect").exists(), "blocked task ran")
-    initial_db = db_snapshot(db)
-
-    # Leave valid source in place so refusal cannot merely be a missing-source error.
-    command("same database rerun", run, cwd, env, code=2)
-    require(db_snapshot(db) == initial_db, "rerun changed the existing database")
-    require(effects.read_bytes() == initial_effects, "rerun executed a task body")
-    require(not (cwd / "blocked.effect").exists(), "rerun executed the blocked task")
 
     # The run command has exited. Inspect from a fresh process without the DAG file.
     durable_db = db_snapshot(db, ignore_empty_wal=True)
@@ -184,6 +238,32 @@ def check_failure(root, flow, env):
     require(effects.read_bytes() == initial_effects, "inspect executed a task body")
     require(not (cwd / "blocked.effect").exists(), "inspect executed the blocked task")
     check_failure_retention(flow, ["--db", db], cwd, env, db)
+    shutil.copyfile(FIXTURES / "failure.py", source)
+
+    # A deployment holds any number of runs (stage 2): running the same plan
+    # again in the same database submits a second run, executes its bodies
+    # once more and leaves the first run's report unchanged.
+    second = command("same database second run", run, cwd, env, code=1)
+    check_report(second, expected)
+    require(json.loads(second)["run"] != first_run, "the second run reused the first run")
+    require(
+        sorted(effects.read_bytes().splitlines())
+        == sorted([b"fails:7", b"independent"] * 2),
+        "the second run did not execute each runnable body once",
+    )
+    require(not (cwd / "blocked.effect").exists(), "the second run executed the blocked task")
+    durable_db = db_snapshot(db, ignore_empty_wal=True)
+    source.unlink()
+    # The old command form no longer chooses among several runs.
+    command("ambiguous inspect", [flow, "inspect", "--db", db], cwd, env, code=2,
+            error="ENGINE_RUN_REQUIRED")
+    stdout = command("first-run inspect",
+                     [flow, "inspect", "--run-id", first_run, "--db", db], cwd, env)
+    require(json.loads(stdout) == json.loads(first), "the second run changed the first run")
+    require(
+        db_snapshot(db, ignore_empty_wal=True) == durable_db,
+        "inspect changed durable database bytes",
+    )
 
 
 def check_failure_retention(flow, storage, cwd, env, db):

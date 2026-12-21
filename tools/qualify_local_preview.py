@@ -619,6 +619,11 @@ JOURNEYS = (
             journey("automation_independent_hosts", name="postgres-automation-independent-hosts"),
             journey("backend_parity"),
             journey("backend_parity", "--concurrent-kill", name="postgres-concurrent-kill"),
+            journey("many_runs"),
+            postgres("many_runs"),
+            # A 100,000-task plan at the default limits (D11); about half an
+            # hour on disk with four slots.
+            journey("many_runs", "--tasks", "100000", name="plan_100k_tasks"),
             journey("ordinary_fault_boundaries", "--cancel-race", name="fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--cancel-race", "--postgres", name="postgres-fault-cancel-race"),
             journey("ordinary_fault_boundaries", "--run-cancel-race", name="fault-run-cancel-race"),

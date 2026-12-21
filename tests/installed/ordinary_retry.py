@@ -167,8 +167,10 @@ def check_recovery(cwd, source, flow, storage, invoke, snapshot):
         )
         require(not (cwd / "changed.effect").exists(), "changed task source executed")
 
+    # A run follows its retries to settlement: stop after the four first
+    # attempts so the retry stays scheduled across processes.
     started_at = now_ms()
-    first = invoke("initial classified failure", run, code=1)
+    first = invoke("initial classified failure", [*run, "--max-attempts", "4"], code=1)
     deadline = pending(first, "recover", accepted, started_at, EARLY_DELAY_MS)
     effects(1)
     retained = snapshot()
@@ -186,10 +188,10 @@ def check_recovery(cwd, source, flow, storage, invoke, snapshot):
     require(snapshot() == retained, "pending inspection wrote to the store")
     source.write_text(RECOVER, encoding="utf-8")
     require(now_ms() < deadline, "initial run and inspection consumed the early window")
-    unchanged_pending("early CLI resume", resume, code=1)
-    require(now_ms() < deadline, "early CLI resume consumed the early window")
-    unchanged_pending("early SDK resume", sdk, code=1)
-    require(now_ms() < deadline, "early SDK resume did not exit before eligibility")
+    # An executing resume now waits for the retry inside the process; a
+    # resume with no slots verifies the exact plan and reports without work.
+    unchanged_pending("early verifying resume", [*resume, "--slots", "0"])
+    require(now_ms() < deadline, "early verifying resume consumed the early window")
 
     # Resume may register workers; it must neither run tasks nor move the deadline.
     retained = snapshot()
@@ -216,7 +218,9 @@ def check_recovery(cwd, source, flow, storage, invoke, snapshot):
 
 def check_exhaustion(cwd, source, flow, storage, invoke, snapshot):
     started_at = now_ms()
-    first = invoke("initial exhaust run", [flow, "run", source, *storage], code=1)
+    first = invoke(
+        "initial exhaust run", [flow, "run", source, *storage, "--max-attempts", "1"], code=1
+    )
     deadline = pending(first, "exhaust", {}, started_at, SHORT_DELAY_MS)
     marker = cwd / "attempts"
     require(marker.read_bytes() == b"attempt\n", "exhaust ran more than once initially")
@@ -246,14 +250,16 @@ def check_exhaustion(cwd, source, flow, storage, invoke, snapshot):
 
 def check_loss(cwd, source, flow, storage, invoke, snapshot):
     stdout = invoke(
-        "abrupt opted-in body exit", [flow, "run", source, *storage], code=2
+        "abrupt opted-in body exit", [flow, "run", source, *storage], code=1
     )
-    expected = {"lost": ("held", NO_VALUE)}
-    # Every renewal of the lost body was acknowledged, so no completion is
-    # unconfirmed. On both stores the unconfigured scalar worker leaves the
-    # fence to lease expiry and the run reports the hold with exit 2. (On
-    # PostgreSQL an unacknowledged exchange would exit 2 without a report.)
+    expected = {"lost": ("failed", NO_VALUE)}
+    # On the execution engine a body that exits without a usable reply is a
+    # final `child_protocol` failure: never retried, even with a retry policy.
     initial_hold = check_report(stdout, expected)
+    require(
+        json.loads(stdout)["tasks"]["lost"]["failure_class"] == "child_protocol",
+        "an unusable reply must be a child_protocol failure",
+    )
     marker = cwd / "lost.effect"
     require(marker.read_bytes() == b"lost\n", "missing effect before abrupt exit")
     # No retry deadline was reported. Wait beyond the policy's delay before
@@ -267,10 +273,10 @@ def check_loss(cwd, source, flow, storage, invoke, snapshot):
     require(
         check_report(invoke("held inspect", [flow, "inspect", *storage]), expected)
         == held,
-        "opted-in body loss did not stay held",
+        "opted-in body loss did not stay failed",
     )
     require(snapshot() == retained, "held inspection wrote to the store")
-    require(marker.read_bytes() == b"lost\n", "held task executed again")
+    require(marker.read_bytes() == b"lost\n", "failed task executed again")
 
 
 def check_terminal_failure(cwd, source, flow, storage, invoke, snapshot):
@@ -314,19 +320,17 @@ EXPONENTIAL = RECOVER_SOURCE % (
 
 def sqlite_retry_state(db):
     # The public report shows only the current eligibility time. Read the
-    # failure anchor and all prior chosen intervals without patching the store.
+    # execution engine's pins, receipts and attempt history without patching
+    # the store.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         return tuple(
             conn.execute(query).fetchall()
             for query in (
-                "SELECT run, revision, task, definition, inputs, predecessors "
-                "FROM invocation ORDER BY task",
-                "SELECT task, epoch, commit_id, digest, bundle FROM accepted "
+                "SELECT run, revision, task, definition, inputs FROM invocation ORDER BY task",
+                "SELECT task, epoch, commit_id, status, outcome FROM acceptance "
                 "WHERE task != 'recover' ORDER BY task",
-                "SELECT epoch, state, id FROM attempt "
-                "WHERE task = 'recover' ORDER BY epoch",
-                "SELECT epoch, failed_at_ms, eligible_at_ms FROM preview_retry_failure "
-                "WHERE task = 'recover' ORDER BY epoch",
+                "SELECT epoch, state, id FROM attempt WHERE task = 'recover' ORDER BY epoch",
+                "SELECT epoch, ended_at_ms FROM attempt WHERE task = 'recover' ORDER BY epoch",
             )
         )
 
@@ -354,7 +358,7 @@ def check_exponential(cwd, source, flow, storage, invoke, snapshot):
     seed = cwd / "number.seed"
     seed.write_text(str(2**63 - 1), encoding="utf-8")
     started_at = now_ms()
-    stdout = invoke("initial exponential failure", run, code=1)
+    stdout = invoke("initial exponential failure", [*run, "--max-attempts", "4"], code=1)
     pins, receipts, _, _ = sqlite_retry_state(db)
     require(len(pins) == 4 and len(receipts) == 3, "missing plan or input receipts")
     # A fresh execution of the same numbered producer would now return 7.
@@ -375,13 +379,13 @@ def check_exponential(cwd, source, flow, storage, invoke, snapshot):
         require(
             attempts[:-1] == previous_attempts
             and len(attempts) == epoch
-            and attempts[-1][:2] == (epoch, "retry_failed"),
+            and attempts[-1][:2] == (epoch, "failed"),
             f"epoch {epoch}: missing or changed classified attempts: {attempts}",
         )
         require(
             failures[:-1] == previous_failures
             and len(failures) == epoch
-            and failures[-1] == (epoch, deadline - delay_ms, deadline),
+            and failures[-1] == (epoch, deadline - delay_ms),
             f"epoch {epoch}: expected immutable history and {delay_ms}ms chosen delay: {failures}",
         )
         previous_attempts, previous_failures = attempts, failures
@@ -395,9 +399,9 @@ def check_exponential(cwd, source, flow, storage, invoke, snapshot):
         require(snapshot() == retained, "pending inspection wrote to the store")
         source.write_text(EXPONENTIAL, encoding="utf-8")
         require(now_ms() < deadline, f"epoch {epoch}: setup consumed early window")
-        reopen = sdk if epoch == 2 else resume
+        reopen = sdk if epoch == EXPONENTIAL_RETRIES else [*resume, "--max-attempts", "1"]
         require(
-            json.loads(invoke("early exponential resume", reopen, code=1))
+            json.loads(invoke("early verifying resume", [*resume, "--slots", "0"]))
             == pending_report,
             f"epoch {epoch}: early resume changed pending report",
         )
@@ -430,10 +434,10 @@ def check_exponential(cwd, source, flow, storage, invoke, snapshot):
         (actual_pins, actual_receipts) == (pins, receipts), "exhaustion changed pins"
     )
     require(
-        failures == previous_failures
+        failures[:-1] == previous_failures
         and attempts[:-1] == previous_attempts
         and len(attempts) == EXPONENTIAL_RETRIES + 1
-        and attempts[-1][:2] == (EXPONENTIAL_RETRIES + 1, "accepted"),
+        and attempts[-1][:2] == (EXPONENTIAL_RETRIES + 1, "failed"),
         "expected one initial attempt plus three retries, with no fourth schedule",
     )
     require(
@@ -531,10 +535,9 @@ def check_native_policy_preflight(root, flow, env):
     # A frame whose retry does not match the source decorator is a malformed
     # request; an exact extended budget on the artifact route is refused by
     # its native admission-table row.
-    contract = "invalid version-1 DAG request"
     for name, task, error in (
-        ("omitted", {}, contract),
-        ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}, contract),
+        ("omitted", {}, None),
+        ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}, None),
         ("artifact", {"retry": policy},
          "EXTENDED_RETRY_SCOPE: an extended scalar retry budget runs unconfigured "
          "without artifacts (task work)"),
@@ -552,6 +555,16 @@ def check_native_policy_preflight(root, flow, env):
             input=frame, cwd=cwd, env=env, text=True, capture_output=True, timeout=10,
             check=False,
         )
+        if error is None:
+            # The execution engine takes the frame's retry policy as the plan;
+            # it no longer compares it with the source decorator (stage 2).
+            report = json.loads(result.stdout or "{}")
+            require(
+                result.returncode == 0 and report.get("route") == "engine"
+                and report["tasks"]["work"]["value"] is True,
+                f"{name}: expected the engine to run the frame: {result!r}",
+            )
+            continue
         require(
             result.returncode == 2 and not result.stdout
             and result.stderr == f"flow-local: {error}\n",

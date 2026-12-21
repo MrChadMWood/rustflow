@@ -58,7 +58,7 @@ def admitted(name):
         ).fetchone()
     finally:
         connection.close()
-    if row != (1, "dispatch"):
+    if row != (1, "running"):
         raise RuntimeError(f"{name} started without a committed admission: {row!r}")
     Path(name + ".admission").write_text(f"{row[0]} {row[1]}\\n", encoding="ascii")
 
@@ -113,19 +113,19 @@ QUEUED = ("d_queued_1", "d_queued_2")
 
 
 def sqlite_facts(db):
-    # attempts: task -> [id, epoch, deployment, worker, deadline, state] by epoch;
-    # receipts: task -> exact accepted row.
+    # attempts: task -> [id, epoch, deployment, worker, lease, state] by epoch;
+    # receipts: task -> exact acceptance row (execution engine tables).
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
         attempts = {}
         for task, *row in conn.execute(
-            "SELECT task, id, epoch, deployment, worker, deadline, state "
-            "FROM attempt ORDER BY task, epoch"
+            "SELECT task, id, epoch, deployment_incarnation, worker_incarnation, "
+            "lease_until_ms, state FROM attempt ORDER BY task, epoch"
         ):
             attempts.setdefault(task, []).append(list(row))
         conn.row_factory = sqlite3.Row
         receipts = {
-            row["task"]: list(row) for row in conn.execute("SELECT * FROM accepted")
+            row["task"]: list(row) for row in conn.execute("SELECT * FROM acceptance")
         }
     return {"attempts": attempts, "receipts": receipts}
 
@@ -134,13 +134,13 @@ def postgres_facts(pg, db):
     return json.loads(pg.sql(db, """
         SELECT json_build_object(
             'attempts', COALESCE((SELECT jsonb_object_agg(task, history) FROM (
-                SELECT a.task, jsonb_agg(jsonb_build_array(a.id, a.epoch, w.deployment,
-                    a.worker, a.deadline_ms, a.state) ORDER BY a.epoch) AS history
-                FROM flow_native_v1.attempt a
-                JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+                SELECT a.task, jsonb_agg(jsonb_build_array(a.id, a.epoch,
+                    a.deployment_incarnation, a.worker_incarnation, a.lease_until_ms, a.state)
+                    ORDER BY a.epoch) AS history
+                FROM flow_native_v2.attempt a
                 GROUP BY a.task) attempts), '{}'::jsonb),
             'receipts', COALESCE((SELECT jsonb_object_agg(task, to_jsonb(c))
-                FROM flow_native_v1.acceptance c), '{}'::jsonb))
+                FROM flow_native_v2.acceptance c), '{}'::jsonb))
     """))
 
 
@@ -214,7 +214,7 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
             return
         actual = {path.stem: path.read_text() for path in cwd.glob("*.admission")}
         require(
-            actual == dict.fromkeys(names, "1 dispatch\n"),
+            actual == dict.fromkeys(names, "1 running\n"),
             f"bodies did not observe their own committed admission: {actual}",
         )
 
@@ -351,7 +351,7 @@ def check_sqlite(root, wheel):
 
     check_progress(
         cwd, journey.flow, ["--db", db], journey.env, invoke,
-        lambda: sqlite_facts(db), ("dispatch", "accepted", "held"), backend="sqlite",
+        lambda: sqlite_facts(db), ("running", "succeeded", "held"), backend="sqlite",
     )
 
 
@@ -376,7 +376,7 @@ def check_postgres(root, wheel, image):
 
         check_progress(
             cwd, journey.flow, ["--postgres"], env, invoke,
-            lambda: postgres_facts(journey, db), ("active", "complete", "held"),
+            lambda: postgres_facts(journey, db), ("running", "succeeded", "held"),
             backend="postgres",
         )
 

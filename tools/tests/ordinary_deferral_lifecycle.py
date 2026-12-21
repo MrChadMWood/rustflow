@@ -680,7 +680,9 @@ producers:
         self.assertFalse(self.db.exists())
         self.assertFalse(effect.exists())
 
-    def test_plain_dag_shares_stock_format_and_old_versions_are_refused(self):
+    def test_plain_dag_takes_the_engine_and_other_formats_are_refused(self):
+        # A DAG without deferral is an ordinary scalar plan: it runs on the
+        # execution engine, whose v2 store is a different format (D7).
         self.source.write_text(
             "from flow_sdk.local import task\n"
             "@task\ndef plain(): return False\n"
@@ -688,19 +690,21 @@ producers:
             "    assert value is False\n    return None\n"
         )
         ordinary = local.run(self.source, self.db)
+        self.assertEqual(ordinary["route"], "engine")
         self.assertIs(ordinary["tasks"]["plain"]["value"], False)
         self.assertIsNone(ordinary["tasks"]["downstream"]["value"])
-        self.assertEqual(self.read("PRAGMA user_version"), [(_FORMAT,)])
+        (engine_format,) = self.read("PRAGMA user_version")[0]
+        self.assertNotEqual(engine_format, _FORMAT)
         self.assertEqual(self.cli("inspect", 0), ordinary["tasks"])
         self.assertEqual(self.cli("resume", 0), ordinary["tasks"])
-        before = self.authority()
-        for version in range(70, _FORMAT):
+        for version in (70, _FORMAT, engine_format + 1):
             with self.subTest(version=version):
                 self.edit_retained(f"PRAGMA user_version={version}")
                 self.cli("inspect", 2)
-                self.cli("resume", 2)
+                self.assertIn(b"ENGINE_STORE_FORMAT", self.cli("resume", 2))
                 self.assertEqual(self.read("PRAGMA user_version"), [(version,)])
-                self.assertEqual(self.authority(), before)
+        self.edit_retained(f"PRAGMA user_version={engine_format}")
+        self.assertEqual(self.cli("inspect", 0), ordinary["tasks"])
 
     def test_wrong_routes_and_malformed_authoring_refuse_before_submission(self):
         self.author()
@@ -732,10 +736,21 @@ producers:
             input=self.plan(), capture_output=True, timeout=5, check=False,
         )
         self.assertEqual((wrong.returncode, wrong.stdout), (2, b""))
+        # A handcrafted frame without the deferral facet is an ordinary plan:
+        # the engine runs it, and the worker refuses the deferral-authored
+        # source at dispatch, so nothing is accepted (a withdrawn pre-submit
+        # cross-check, recorded in the stage 2 differences).
         fabricated = local._decode(self.plan())
         next(task for task in fabricated["tasks"] if task["name"] == "poll").pop("deferral")
-        self.cli("run", 2, frame=local._encode(fabricated))
-        self.assertFalse(self.db.exists())
+        refused = self.cli("run", 1, frame=local._encode(fabricated))
+        self.assertTrue(all(
+            row["state"] in {"failed", "upstream_failed"} and "value" not in row
+            for row in refused.values()
+        ), refused)
+        self.assertEqual(refused["poll"]["failure_class"], "child_protocol")
+        self.db.unlink()
+        for sidecar in ("-wal", "-shm"):
+            self.db.with_name(self.db.name + sidecar).unlink(missing_ok=True)
         self.author(mutate=lambda text: text.replace('"checkpoint_v1"', 'True'))
         self.assertIn(b'literal "checkpoint_v1"', self.cli("run", 2))
         with self.assertRaisesRegex(ValueError, 'literal "checkpoint_v1"'):

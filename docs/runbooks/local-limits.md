@@ -95,7 +95,7 @@ syscall.
 #### Graph size and execution budgets
 
 A plan (unconfigured SQLite or dedicated PostgreSQL, scalar, bytes
-or managed objects) accepts up to 10,000 tasks by default. Set
+or managed objects) accepts up to 100,000 tasks by default. Set
 `RUSTFLOW_MAX_PLAN_TASKS` to a decimal count from 1 to 100,000 in the
 environment of `flow` (the native runner inherits it) to change the limit.
 100,000 is the hard ceiling of one whole-plan submission transaction. A plan

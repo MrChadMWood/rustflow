@@ -82,15 +82,18 @@ report = run("dag.py", db="sdk.sqlite", workers=1)
 retained = inspect(db="sdk.sqlite")
 ```
 
-Each database holds one run, so use a new path for each new run. The report
-has a `tasks` object keyed by task name. Each task has a `status`
-(`succeeded`, `failed`, `blocked`, `pending` or `held`) and, once accepted, a
+A database can hold many runs: each `flow run` starts a new one. Once it
+holds several, name one with `--run-id NAME` on `inspect`, `resume` and
+`cancel`; `flow runs list --db run.sqlite` lists them. The report names the
+`run` and its `state`, and has a `tasks` object keyed by task name. Each task
+has a `state` (`waiting`, `ready`, `running`, `retry_wait`, `succeeded`,
+`failed`, `upstream_failed`, `cancelled` or `held`) and, once accepted, a
 `value`.
 
-`flow run` exits `0` when every task succeeded, `1` when a task failed or work
-remains, and `2` when the command is refused. If a task raises an exception,
-it fails, its dependents are `blocked` and unrelated tasks still run. A
-failure does not undo anything the task already did.
+`flow run` exits `0` when every task succeeded, `1` when a task did not, and
+`2` when the command is refused. If a task raises an exception, it fails, its
+dependents are `upstream_failed` and unrelated tasks still run. A failure does
+not undo anything the task already did.
 
 ## Pass a Python object between tasks
 
@@ -142,11 +145,12 @@ for example `{"id": "json", "version": 1, "max_bytes": 65536}`, to change it.
 flow inspect --attempts --db run.sqlite
 ```
 
-Each attempt has its task, `epoch` (1 for the first attempt), `status`, and
-the times it became ready, was claimed and ended, in milliseconds since the
-Unix epoch. `report` holds what the worker measured: when the body started
-and finished, CPU time, peak memory and, for a failed attempt,
-`failure_message`.
+The report lists each task with its attempts. Each attempt has its `epoch`
+(1 for the first attempt), `state`, worker, and the times it started and
+ended, in milliseconds since the Unix epoch. `report` holds what the worker
+measured: when the body started and finished, CPU time, peak memory and, for a
+failed attempt, `failure_message`. With several runs in the database, add
+`--run-id NAME`.
 
 A failure message is `Type: message`, at most 1,024 bytes, with no traceback.
 RustFlow replaces things that look like secrets, such as passwords, tokens and

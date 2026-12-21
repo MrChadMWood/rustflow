@@ -9,7 +9,7 @@ usage: flow resume [-h] [--yaml DAG.yaml] (--db PATH | --postgres) [--check]
                    [--artifact-root PATH] [--object-store FILE]
                    [--keyed-child FUNCTION] [--config FILE]
                    [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
-                   [--workers {1,2} | --placement FILE]
+                   [--workers N | --placement FILE]
                    SOURCE
 
 positional arguments:
@@ -35,15 +35,19 @@ options:
   --config FILE         nonsecret UTF-8 JSON snapshot (schema and values;
                         Python SQLite with --artifact-root)
   --max-attempts MAX_ATTEMPTS
-                        stop after this many attempts (without --slots or
-                        --run-id: 1, for unconfigured local object plans with
-                        one worker)
+                        stop after this many attempts and leave the run
+                        resumable (1 for a plan that uses a feature the
+                        execution engine does not run yet: unconfigured local
+                        object plans with one worker)
   --slots N             run a scalar DAG on the execution engine with N
                         concurrent task bodies (0 submits without executing);
                         refused for a plan that uses a feature the execution
                         engine does not run yet
   --run-id RUN          execution-engine run name; many runs share one
-                        deployment (required for resume on the engine)
-  --workers {1,2}
+                        deployment (without it, resume continues the
+                        deployment's one resumable run of this plan)
+  --workers N           concurrent task bodies (1 to 64; 1 or 2 for a plan
+                        that uses a feature the execution engine does not run
+                        yet)
   --placement FILE      UTF-8 JSON task group routes and local worker profiles
 ```

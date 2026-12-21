@@ -22,9 +22,17 @@ or YAML line; `flow run ... --check` prints the report without running. The
 generated ledger `docs/reference/refusals.tsv` lists every feature-combination
 refusal with the migration stage that removes it. Scalar DAGs that use
 no feature still handled by an earlier execution path run on the execution
-engine, so the ledger omits the rows that engine already lifted; those
-rows still guard the earlier paths. Until the engine worker loop is linked,
-engine execution needs `--slots`/`--run`, and `--slots 0` submits only.
+engine (`flow-local plan route --json`; dispatch rules in the native runner
+protocol format), so the ledger omits the rows that engine already lifted;
+those rows still guard the earlier paths (`--all` lists them). Plain
+`flow run` and `flow resume` execute on the engine: one database or schema
+holds any number of runs, `--workers`/`--slots` take 1 to 64 concurrent
+bodies (`--slots 0` submits only), and `--max-attempts N` stops after N
+attempts. An engine run is rerun with `flow rerun --parent RUN` and restored
+with `flow restore`; the earlier-path commands refuse an engine SQLite file,
+and the earlier `recovery-*` verbs an engine-only PostgreSQL database
+(`ENGINE_ROUTE_UNAVAILABLE`); plans that use a feature still handled by an
+earlier path keep that path and its fixed-run, fresh-store rules.
 [Shared deployments](../runbooks/shared-deployments.md) (stage 4) put one
 engine deployment in one PostgreSQL schema reached over a Unix socket or
 verified TLS: `flow deploy init|status|submit|inspect` operate it and

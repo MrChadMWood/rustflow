@@ -71,8 +71,18 @@ class CancellationCLI(unittest.TestCase):
             build_request.assert_not_called()
             native.assert_not_called()
 
+    def test_engine_not_found_reply_keeps_status_one(self):
+        # The execution engine answers an unknown task with its reply, exit 1.
+        with (
+            patch.object(local, "_cancel_request", create=True),
+            patch.object(local, "_native", return_value=CompletedProcess([], 1)),
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            self.assertEqual(_local_cli.main(["cancel", "exact_task", "--postgres"]), 1)
+        self.assertEqual(stderr.getvalue(), "")
+
     def test_native_refusal_or_unacknowledged_exit_is_status_two(self):
-        for status in (2, 1, -9):
+        for status in (2, -9):
             with (
                 self.subTest(status=status),
                 patch.object(local, "_cancel_request", create=True),

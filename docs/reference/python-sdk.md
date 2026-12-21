@@ -323,7 +323,7 @@ resume. This does not require a backend, import the source, or run tasks.
 
 | Name | Summary |
 | --- | --- |
-| [`run`](#run) | Run a trusted UTF-8 source file with a new SQLite path or postgres=True. |
+| [`run`](#run) | Run a trusted UTF-8 source file with a SQLite path or postgres=True. |
 | [`inspect`](#inspect) | Read a stored report without executing tasks or loading source. |
 | [`resume`](#resume) | Continue a submitted DAG using exactly the original complete source. |
 | [`submit`](#submit) | Submit a scalar DAG to the execution engine without executing it. |
@@ -357,8 +357,14 @@ def run(
 )
 ```
 
-Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
+Run a trusted UTF-8 source file with a SQLite path or postgres=True.
 
+A scalar plan runs on the execution engine: the SQLite file or
+PostgreSQL schema holds many runs, `workers` (or `slots`) is 1 to
+64 concurrent task bodies, retries settle inside the run, and the
+result is the engine run report. The rest of this description covers
+plans that use a feature the execution engine does not run yet (an
+artifact root, object store, placement, deferral and others).
 PostgreSQL requires a dedicated fresh local database configured in the
 native engine's process environment. Select exactly one backend.
 For an unconfigured built-in JSON first run, `expected_incarnation`

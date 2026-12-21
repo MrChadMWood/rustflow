@@ -1,21 +1,17 @@
-"""R32-P01: two installed workers claim one task concurrently.
+"""R32-P01: two installed engine workers claim one task concurrently.
 
-One installed ``flow`` process runs two local workers, each with its own
-database connections. A first run leaves one task waiting for an explicit
-retry. The second attempt becomes claimable to both workers at the same time,
-while this runner withholds the store's write authority:
+A first run (stopped after one attempt) leaves one task waiting for its
+retry. Two `flow resume` processes, each one execution-engine worker with its
+own database connection, select the same run and wait for the retry:
 
-* PostgreSQL: a separate session holds the invocation row lock. The runner
-  observes both worker claim statements waiting on it in ``pg_blocking_pids``
-  before releasing it.
+* PostgreSQL: the engine claims with ``FOR UPDATE ... SKIP LOCKED``, so the
+  losing session skips the row the winner holds.
 * SQLite: a separate connection holds the writer lock (``BEGIN IMMEDIATE``)
-  from before the retry becomes eligible until both idle workers have polled
-  the eligible task. A third task's live dispatch from a killed earlier engine
-  keeps both workers polling. SQLite does not expose busy waiters, so this
-  side cannot observe the losing claim directly; the native fixture does.
+  from before the retry becomes eligible until both workers have polled the
+  eligible task, so both claims contend for the same write.
 
 Exactly one second attempt is admitted and executes the body once. The other
-worker continues without an error, and the run reports the accepted value.
+worker exits without an error, and both report the accepted value.
 """
 
 import argparse
@@ -88,6 +84,50 @@ def effects(cwd, attempts):
     )
 
 
+def race(flow, source, storage, cwd, env, read_attempts, read_workers, *, hold_writer=None):
+    """Two engine worker processes contend for one retry of one run."""
+    first = command(
+        "initial classified failure",
+        [flow, "run", source, *storage, "--workers", "1", "--max-attempts", "1"],
+        cwd, env, code=1,
+    )
+    deadline = eligible_at(first, {"contended": ("retry_waiting", NO_VALUE)})
+    effects(cwd, 1)
+    require(now_ms() < deadline - 2000, "first run consumed the pre-eligibility window")
+    workers_before = read_workers()
+    resume = [flow, "resume", source, *storage, "--workers", "1"]
+    # Both processes select the one run and wait in-process for the retry.
+    runners = [
+        subprocess.Popen(resume, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE)
+        for _ in range(2)
+    ]
+    try:
+        until = monotonic() + 15
+        while read_workers() != workers_before + 2:
+            require(all(r.poll() is None for r in runners), "a resume exited before registering")
+            require(monotonic() < until, "two resumes did not register their workers")
+            sleep(0.01)
+        if hold_writer is not None:
+            hold_writer(deadline, runners)
+        outputs = [runner.communicate(timeout=60) for runner in runners]
+    finally:
+        for runner in runners:
+            if runner.poll() is None:
+                runner.kill()
+                runner.wait()
+    for runner, (stdout, stderr) in zip(runners, outputs):
+        require(runner.returncode == 0, f"a contending worker failed: {stderr!r}")
+        check_report(stdout.decode(), {"contended": ("succeeded", 42)})
+    effects(cwd, 2)
+    attempts = read_attempts()
+    require(
+        [tuple(row[:2]) for row in attempts] == [(1, "failed"), (2, "succeeded")],
+        f"expected one classified failure and exactly one second attempt: {attempts}",
+    )
+    return attempts
+
+
 def check_postgres(root, wheel, image):
     docker = shutil.which("docker")
     require(docker is not None, "Docker with a cached PostgreSQL 16 image is required")
@@ -105,124 +145,16 @@ def check_postgres(root, wheel, image):
         cwd.mkdir()
         source = cwd / "dag.py"
         source.write_text(DAG % (DELAY_MS, ""), encoding="utf-8")
-        storage = ["--postgres", "--workers", "2"]
-        first = journey.command(
-            "initial classified failure",
-            [journey.flow, "run", source, *storage],
-            cwd=cwd,
-            env=env,
-            code=1,
+        # The engine claims with FOR UPDATE ... SKIP LOCKED: a contending
+        # session skips the row the winner locked instead of waiting on it.
+        attempts = race(
+            journey.flow, source, ["--postgres"], cwd, env,
+            lambda: [tuple(row) for row in json.loads(journey.sql(db, """
+                SELECT coalesce(json_agg(json_build_array(epoch, state, worker_incarnation)
+                                         ORDER BY epoch), '[]')
+                FROM flow_native_v2.attempt WHERE task = 'contended'"""))],
+            lambda: int(journey.sql(db, "SELECT count(*) FROM flow_native_v2.worker")),
         )
-        deadline = eligible_at(first, {"contended": ("retry_waiting", NO_VALUE)})
-        effects(cwd, 1)
-        workers_before = int(journey.sql(db, "SELECT count(*) FROM flow_native_v1.worker"))
-
-        # Hold the contended invocation row in a separate session. Release it
-        # only once two other sessions wait behind a lock (at most 30 s).
-        script = """\
-BEGIN;
-SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
-  FROM flow_native_v1.invocation WHERE task = 'contended' FOR UPDATE;
-DO $$
-DECLARE waiting int; started timestamptz := clock_timestamp();
-BEGIN
-  LOOP
-    PERFORM pg_stat_clear_snapshot();
-    SELECT count(*) INTO waiting FROM pg_stat_activity
-      WHERE datname = current_database() AND pid <> pg_backend_pid()
-        AND cardinality(pg_blocking_pids(pid)) > 0;
-    EXIT WHEN waiting >= 2;
-    IF clock_timestamp() - started > interval '30 seconds' THEN
-      RAISE EXCEPTION 'two claimants did not contend';
-    END IF;
-    PERFORM pg_sleep(0.005);
-  END LOOP;
-END $$;
-SELECT json_agg(json_build_object('pid', pid, 'application', application_name,
-                                  'blocked_by', pg_blocking_pids(pid), 'query', query))
-  FROM pg_stat_activity
-  WHERE datname = current_database() AND pid <> pg_backend_pid()
-    AND cardinality(pg_blocking_pids(pid)) > 0;
-SELECT pg_backend_pid();
-COMMIT;
-"""
-        holder = subprocess.Popen(
-            [
-                *journey.docker, "exec", "-i", "--env", f"PGAPPNAME={HOLDER}", journey.name,
-                "psql", "-h", "/run/rustflow", "-U", "postgres", "-d", db,
-                "-XAtq", "-v", "ON_ERROR_STOP=1",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=journey.env,
-        )
-        try:
-            holder.stdin.write(script)
-            holder.stdin.close()
-            until = monotonic() + 15
-            # The row lock is held once the session reaches the wait loop.
-            while journey.sql(
-                db,
-                "SELECT count(*) FROM pg_stat_activity "
-                f"WHERE application_name = '{HOLDER}' AND query LIKE 'DO $$%'",
-            ).strip() != "1":
-                require(holder.poll() is None, "lock holder exited early")
-                require(monotonic() < until, "lock holder did not take the row lock")
-                sleep(0.05)
-            sleep(max(0, deadline - now_ms() + 100) / 1000)
-            require(now_ms() > deadline, "retry is not yet eligible")
-            resumed = journey.command(
-                "two-worker contended resume",
-                [journey.flow, "resume", source, *storage],
-                cwd=cwd,
-                env=env,
-                timeout=60,
-            )
-            out, err = holder.communicate(timeout=30)
-        finally:
-            if holder.poll() is None:
-                holder.kill()
-                holder.wait()
-        require(holder.returncode == 0, f"lock holder failed: {err}")
-        lines = out.strip().splitlines()
-        require(len(lines) == 3, f"unexpected lock holder output: {out!r}")
-        locked_at, waiters, holder_pid = lines
-        require(int(locked_at) < deadline, "row lock was not held before eligibility")
-        waiters = json.loads(waiters)
-        claimants = {
-            row["pid"]
-            for row in waiters
-            if row["blocked_by"]
-            and "FOR UPDATE" in row["query"]
-            and "flow_native_v1.invocation" in row["query"]
-        }
-        require(
-            len(waiters) == 2
-            and len(claimants) == 2
-            and int(holder_pid) not in claimants
-            and any(int(holder_pid) in row["blocked_by"] for row in waiters),
-            f"expected two distinct worker sessions waiting to lock the invocation: {waiters}",
-        )
-        print(f"PostgreSQL contending sessions: {json.dumps(waiters, sort_keys=True)}", flush=True)
-
-        tasks = check_report(resumed, {"contended": ("succeeded", 42)})
-        effects(cwd, 2)
-        attempts = json.loads(journey.sql(db, """
-            SELECT json_agg(json_build_array(epoch, state, worker) ORDER BY epoch)
-            FROM flow_native_v1.attempt WHERE task = 'contended'"""))
-        require(
-            [row[:2] for row in attempts] == [[1, "retry_scheduled"], [2, "complete"]],
-            f"expected one classified failure and exactly one second attempt: {attempts}",
-        )
-        workers_after = int(journey.sql(db, "SELECT count(*) FROM flow_native_v1.worker"))
-        require(workers_after == workers_before + 2, "resume did not register two workers")
-        if "worker" in tasks["contended"]:
-            require(
-                tasks["contended"]["worker"] == attempts[1][2],
-                "report names a worker other than the admitted one",
-            )
         print(f"PostgreSQL attempts: {json.dumps(attempts)}", flush=True)
 
 
@@ -266,105 +198,36 @@ def check_sqlite(root, wheel):
     cwd = root / "work"
     cwd.mkdir()
     source = cwd / "dag.py"
-    source.write_text(DAG % (DELAY_MS, PIN), encoding="utf-8")
+    source.write_text(DAG % (DELAY_MS, ""), encoding="utf-8")
     db = cwd / "run.sqlite"
-    storage = ["--db", db, "--workers", "2"]
-    with subprocess.Popen(
-        [flow, "run", source, *storage],
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ) as cli:
-        try:
-            until = monotonic() + 20
-            while not (
-                (cwd / "pin.effect").is_file()
-                and db.is_file()
-                and read(db, "SELECT count(*) FROM attempt "
-                         "WHERE task = 'contended' AND state = 'retry_failed'") == [(1,)]
-            ):
-                require(cli.poll() is None, "first run exited before the retry and pin")
-                require(monotonic() < until, "first run did not reach the retry and pin")
-                sleep(0.02)
-            kill_engine(cli, flow)
-        finally:
-            (cwd / "release").touch()
-            if cli.poll() is None:
-                cli.kill()
-            cli.wait(timeout=35)
-    effects(cwd, 1)
-    ((deadline,),) = read(
-        db, "SELECT eligible_at_ms FROM preview_retry_failure WHERE task = 'contended'"
-    )
-    require(now_ms() < deadline - 2000, "first run consumed the pre-eligibility window")
-    ((workers_before,),) = read(db, "SELECT count(*) FROM worker")
+    held = {}
 
-    with subprocess.Popen(
-        [flow, "resume", source, *storage],
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as cli:
-        try:
-            until = monotonic() + 15
-            while read(db, "SELECT count(*) FROM worker") != [(workers_before + 2,)]:
-                require(cli.poll() is None, "resume exited before registering two workers")
-                require(monotonic() < until, "resume did not register two workers")
-                sleep(0.01)
-            # Take the writer lock shortly before eligibility; keep it well
-            # under the 5 s busy timeout of every waiting writer.
-            sleep(max(0, deadline - now_ms() - 300) / 1000)
-            with closing(sqlite3.connect(db, isolation_level=None, timeout=5)) as lock:
-                lock.execute("BEGIN IMMEDIATE")
-                locked_at = now_ms()
-                require(locked_at < deadline, "writer lock was not held before eligibility")
-                require(cli.poll() is None, "resume exited before the retry became eligible")
-                sleep(max(0, deadline - now_ms() + 1000) / 1000)
-                # Both 20 ms pollers saw the eligible task; neither could claim.
-                require(
-                    read(db, "SELECT count(*) FROM attempt WHERE task = 'contended'")
-                    == [(1,)],
-                    "a claim committed while the writer lock was held",
-                )
-                require(cli.poll() is None, "a worker failed while the claim was withheld")
-                lock.execute("ROLLBACK")
-            stdout, stderr = cli.communicate(timeout=60)
-        finally:
-            (cwd / "release").touch()
-            if cli.poll() is None:
-                cli.kill()
-                cli.wait()
-    # The pin's original lease expires and settles into its default hold.
-    require(
-        cli.returncode == 1,
-        f"expected an incomplete run with the pin held: {cli.returncode} {stderr!r}",
+    def hold_writer(deadline, runners):
+        # Take the writer lock shortly before eligibility; keep it well under
+        # the 5 s busy timeout of every waiting writer.
+        sleep(max(0, deadline - now_ms() - 300) / 1000)
+        with closing(sqlite3.connect(db, isolation_level=None, timeout=5)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            held["at"] = now_ms()
+            require(held["at"] < deadline, "writer lock was not held before eligibility")
+            sleep(max(0, deadline - now_ms() + 1000) / 1000)
+            require(
+                read(db, "SELECT count(*) FROM attempt WHERE task = 'contended'") == [(1,)],
+                "a claim committed while the writer lock was held",
+            )
+            require(all(r.poll() is None for r in runners),
+                    "a worker failed while the claim was withheld")
+            lock.execute("ROLLBACK")
+
+    attempts = race(
+        flow, source, ["--db", db], cwd, env,
+        lambda: read(db, "SELECT epoch, state, worker_incarnation FROM attempt "
+                         "WHERE task = 'contended' ORDER BY epoch"),
+        lambda: read(db, "SELECT count(*) FROM worker")[0][0],
+        hold_writer=hold_writer,
     )
-    tasks = check_report(
-        stdout.decode(), {"contended": ("succeeded", 42), "pin": ("held", NO_VALUE)}
-    )
-    effects(cwd, 2)
-    require(
-        (cwd / "pin.effect").read_text(encoding="utf-8") == "once\n", "pin executed again"
-    )
-    attempts = read(
-        db, "SELECT epoch, state, worker FROM attempt WHERE task = 'contended' ORDER BY epoch"
-    )
-    require(
-        [row[:2] for row in attempts] == [(1, "retry_failed"), (2, "accepted")],
-        f"expected one classified failure and exactly one second attempt: {attempts}",
-    )
-    resumed_workers = {
-        row[0]
-        for row in read(db, "SELECT incarnation FROM worker")
-    } - {row[2] for row in read(db, "SELECT 0, 0, worker FROM attempt WHERE task = 'pin'")}
-    require(attempts[1][2] in resumed_workers, "second attempt was not claimed by resume")
-    if "worker" in tasks["contended"]:
-        require(tasks["contended"]["worker"] == attempts[1][2], "report names another worker")
     print(
-        f"SQLite writer lock held from {locked_at} ms; retry eligible at {deadline} ms; "
-        f"attempts {json.dumps(attempts)}",
+        f"SQLite writer lock held from {held['at']} ms; attempts {json.dumps(attempts)}",
         flush=True,
     )
 

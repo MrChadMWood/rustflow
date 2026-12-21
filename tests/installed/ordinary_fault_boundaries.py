@@ -22,6 +22,12 @@ Lanes (select exactly one, optionally with ``--postgres``):
   held (or its exact commit is found), never silently repeated.
 
 Process-level fault injection only, on one Linux host.
+
+Plain plans run on the execution engine (stage 2): a dispatched task's
+cancellation is acknowledged ``held_for_recovery``, a claim is a 15 s lease
+(``attempt.lease_until_ms``) and receipts are ``acceptance`` rows. The
+retry-safe paused-worker case declares ``loss_policy`` and so keeps its old
+route (``legacy_facets``) and its old tables until stage 5.
 """
 
 import argparse
@@ -111,7 +117,13 @@ def z_independent(flag):
     return 42
 '''
 
-LEASE_MS = 35_000
+# Engine lease (DESIGN.md 4.4); the old route's claim was 35 s.
+ENGINE_LEASE_MS = 15_000
+OLD_LEASE_MS = 35_000
+LEASE_MS = OLD_LEASE_MS  # the larger bound, for budgets that must cover both
+# Dispatched-task outcomes of the engine, named as the old acknowledgement did.
+DISPOSITION = {"held_for_recovery": "held"}
+ACCEPTED_ATTEMPT = ("accepted", "complete", "succeeded")
 
 
 def now_ms():
@@ -196,16 +208,23 @@ class Sqlite:
         def facts():
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
                 conn.execute("BEGIN")
+                engine = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'acceptance'"
+                ).fetchone() is not None
+                # Engine: the lease bound and the successful acceptances; old
+                # route (facet plans): the claim deadline and its receipts.
+                queries = (
+                    ("SELECT task, epoch, state, lease_until_ms FROM attempt ORDER BY task, epoch",
+                     "SELECT task, epoch, commit_id FROM acceptance WHERE status = 'succeeded'")
+                    if engine else
+                    ("SELECT task, epoch, state, deadline FROM attempt ORDER BY task, epoch",
+                     "SELECT task, epoch, commit_id FROM accepted")
+                )
                 attempts = {}
-                for task, epoch, state, deadline in conn.execute(
-                    "SELECT task, epoch, state, deadline FROM attempt ORDER BY task, epoch"
-                ):
+                for task, epoch, state, deadline in conn.execute(queries[0]):
                     attempts.setdefault(task, []).append((epoch, state, deadline))
                 receipts = {
-                    task: (epoch, commit)
-                    for task, epoch, commit in conn.execute(
-                        "SELECT task, epoch, commit_id FROM accepted"
-                    )
+                    task: (epoch, commit) for task, epoch, commit in conn.execute(queries[1])
                 }
                 return attempts, receipts
 
@@ -256,6 +275,21 @@ class Postgres:
         pg.sql("postgres", f"CREATE DATABASE {db}")
 
         def facts():
+            engine = pg.sql(db, "SELECT to_regnamespace('flow_native_v2') IS NOT NULL").strip() == "t"
+            if engine:
+                raw = json.loads(pg.sql(db, """
+                    SELECT json_build_object(
+                        'attempts', (SELECT coalesce(jsonb_agg(jsonb_build_array(
+                            task, epoch, state, lease_until_ms) ORDER BY task, epoch), '[]')
+                            FROM flow_native_v2.attempt),
+                        'receipts', (SELECT coalesce(jsonb_agg(jsonb_build_array(
+                            task, epoch, commit_id)), '[]')
+                            FROM flow_native_v2.acceptance WHERE status = 'succeeded'))
+                """))
+                attempts = {}
+                for task, epoch, state, deadline in raw["attempts"]:
+                    attempts.setdefault(task, []).append((epoch, state, deadline))
+                return attempts, {task: (epoch, commit) for task, epoch, commit in raw["receipts"]}
             raw = json.loads(pg.sql(db, """
                 SELECT json_build_object(
                     'attempts', (SELECT coalesce(jsonb_agg(jsonb_build_array(
@@ -362,11 +396,12 @@ def race_once(backend, index, offset):
     leak_free("racing run", run_out, run_err, sentinels=store.sentinels)
     ack = json.loads(ack)
     require(
-        ack.keys() == {"version", "task", "disposition"} and ack["version"] == 1
-        and ack["task"] == "target",
+        ack.keys() == {"version", "route", "run", "found", "task", "outcome"}
+        and ack["version"] == 1 and ack["route"] == "engine" and ack["found"] is True
+        and ack["task"] == "target" and isinstance(ack["run"], str),
         f"invalid acknowledgement {ack}",
     )
-    winner = ack["disposition"]
+    winner = DISPOSITION.get(ack["outcome"], ack["outcome"])
     # A dispatched task can never be acknowledged as cancelled before dispatch.
     require(winner in ("held", "already_accepted"), f"dispatched task acknowledged {winner}")
     inspect = [flow, "inspect", *store.storage]
@@ -394,7 +429,7 @@ def race_once(backend, index, offset):
         require("target" not in receipts, "late result accepted after cancellation won")
         require(not (cwd / "child.effect").exists(), "dependent ran after cancellation won")
         require(
-            attempts["target"][0][1] not in ("accepted", "complete"),
+            attempts["target"][0][1] not in ACCEPTED_ATTEMPT,
             "cancelled attempt recorded as accepted",
         )
     reported = check_report(store.invoke("inspect race", inspect, code=(0, 1)), expected)
@@ -472,13 +507,16 @@ def run_outcome(tasks):
 def check_run_ack(text):
     ack = json.loads(text)
     require(
-        isinstance(ack, dict) and ack.keys() == {"version", "scope", "outcome", "tasks"}
-        and ack["version"] == 1 and ack["scope"] == "run"
+        isinstance(ack, dict)
+        and ack.keys() == {"version", "route", "run", "found", "outcome", "tasks"}
+        and ack["version"] == 1 and ack["route"] == "engine" and ack["found"] is True
+        and isinstance(ack["run"], str)
         and isinstance(ack["tasks"], dict) and set(ack["tasks"]) == set(RUN_TASKS),
         f"invalid run acknowledgement {ack}",
     )
-    require(ack["outcome"] == run_outcome(ack["tasks"]), f"untruthful run outcome {ack}")
-    return ack
+    tasks = {name: DISPOSITION.get(outcome, outcome) for name, outcome in ack["tasks"].items()}
+    require(ack["outcome"] == run_outcome(tasks), f"untruthful run outcome {ack}")
+    return {**ack, "tasks": tasks}
 
 
 def run_race_once(backend, index, offset):
@@ -549,11 +587,16 @@ def run_race_once(backend, index, offset):
             require(outcome == "held", f"{name}: unexpected run disposition {outcome}")
             require(name not in receipts, f"{name}: late result accepted after cancellation won")
             require(attempts.get(name), f"{name}: held without a dispatch")
-            require(all(row[1] not in ("accepted", "complete") for row in attempts[name]),
+            require(all(row[1] not in ACCEPTED_ATTEMPT for row in attempts[name]),
                     f"{name}: held attempt recorded as accepted")
     if tasks["target"] == "held":
         require(tasks["child"] == "cancelled_before_dispatch", "dependent of a held task started")
-    expected = {name: (RUN_STATUS[outcome], NO_VALUE) for name, outcome in tasks.items()}
+    # The engine report carries each accepted task's value.
+    values = {"a_done": 1, "target": 11, "child": 12, "z_tail": 2}
+    expected = {
+        name: (RUN_STATUS[outcome], values[name] if outcome == "already_accepted" else NO_VALUE)
+        for name, outcome in tasks.items()
+    }
     if ack["outcome"] == "already_completed":
         require(run.returncode == 0, f"completed run exited {run.returncode}: {run_err}")
     else:
@@ -561,24 +604,24 @@ def run_race_once(backend, index, offset):
         require(run.returncode in (1, 2), f"cancelled run exited {run.returncode}")
     if run_out.strip():
         report = json.loads(run_out)
-        require("cancellation" not in report or report["cancellation"]["outcome"] != "cancelled",
+        require(report["route"] == "engine" and report["state"] != "cancelled",
                 "run report claimed a completed cancellation")
         for name, row in report["tasks"].items():
-            require(not (tasks[name] != "cancelled_before_dispatch" and row["status"] == "cancelled"),
+            require(not (tasks[name] != "cancelled_before_dispatch" and row["state"] == "cancelled"),
                     f"run report labelled dispatched {name} cancelled")
 
     inspect = [flow, "inspect", *store.storage]
 
     def inspected():
-        report = json.loads(store.invoke("inspect run cancellation", inspect, code=(0, 1)))
-        require(report.keys() == {"version", "tasks", "cancellation"}, f"inspect shape {report}")
-        require(
-            report["cancellation"] == {key: ack[key] for key in ("scope", "outcome", "tasks")},
-            "inspection disagrees with the acknowledged run intent",
-        )
-        statuses = {name: row["status"] for name, row in report["tasks"].items()}
-        require(statuses == {name: value[0] for name, value in expected.items()},
-                f"inspected statuses {statuses} disagree with {tasks}")
+        stdout = store.invoke("inspect run cancellation", inspect, code=(0, 1))
+        report = json.loads(stdout)
+        # The engine report carries the durable run intent and each task's
+        # state; a completed cancellation is the run state `cancelled`.
+        require(report.get("run") == ack["run"] and report["cancel_requested"] is True,
+                "inspection disagrees with the acknowledged run intent")
+        require(report["state"] != "cancelled" or ack["outcome"] == "cancelled",
+                f"inspected run state {report['state']} disagrees with {ack['outcome']}")
+        check_report(stdout, expected)
         return report
 
     reported = inspected()
@@ -592,9 +635,11 @@ def run_race_once(backend, index, offset):
         "print(json.dumps(cancel_run(*sys.argv[1:2], postgres=sys.argv[1:] == [])))",
         *(store.storage[1:] if store.storage[0] == "--db" else []),
     ]))
-    require(sdk == ack, "SDK run cancellation disagrees with the CLI acknowledgement")
+    require(check_run_ack(json.dumps(sdk)) == ack,
+            "SDK run cancellation disagrees with the CLI acknowledgement")
     single = json.loads(store.invoke("per-task cancel after run", [flow, "cancel", "target", *store.storage]))
-    require(single["disposition"] == tasks["target"], "per-task and run-wide winners differ")
+    require(DISPOSITION.get(single["outcome"], single["outcome"]) == tasks["target"],
+            "per-task and run-wide winners differ")
     require(inspected() == reported and store.snapshot() == retained,
             "repeated cancellation or inspection changed state")
     return tasks["target"], ack["outcome"]
@@ -646,7 +691,9 @@ def paused_worker(backend, *, retry_safe):
             "unexpected native state before the pause",
         )
         deadline = first[0][2]
-        require(paused_at < deadline <= paused_at + LEASE_MS, "no live claim at pause")
+        # The retry-safe plan keeps its old route and its 35 s claim.
+        lease = OLD_LEASE_MS if retry_safe else ENGINE_LEASE_MS
+        require(paused_at < deadline <= paused_at + lease, "no live claim at pause")
         # The claim expires while its owner is stopped; no renewal can happen.
         wait_until(lambda: now_ms() > deadline + 500, "claim expiry while paused", 45)
         require(store.facts()[0]["producer"] == first, "a stopped owner renewed its claim")
@@ -718,7 +765,7 @@ def paused_worker(backend, *, retry_safe):
     print(
         f"paused-worker {backend.name} retry_safe={retry_safe} stale_exit={original.returncode} "
         f"stale_diagnostic={err.strip().splitlines()[-1:]!r} "
-        f"final={json.dumps({k: v['status'] for k, v in final.items()})}",
+        f"final={json.dumps({k: v.get('status', v.get('state')) for k, v in final.items()})}",
         flush=True,
     )
 
@@ -768,7 +815,7 @@ def backend_loss(backend, mode):
         wait_until((cwd / "producer.effect").exists, "producer body entry", 30, run)
         before = store.facts()
         require(
-            before[1].keys() == {"a_seed"} and before[0]["producer"][0][:2] == (1, "active"),
+            before[1].keys() == {"a_seed"} and before[0]["producer"][0][:2] == (1, "running"),
             "unexpected state before backend loss",
         )
         if mode == "crash":
@@ -799,7 +846,8 @@ def backend_loss(backend, mode):
     leak_free("runner during backend loss", out, err, sentinels=store.sentinels)
     require(run.returncode not in (0,), "runner reported success without its backend")
     require(not out.strip(), f"runner published a report without its backend: {out}")
-    require(stopped_after < LEASE_MS / 1000 + 30, "runner did not stop within its bounded budget")
+    require(stopped_after < ENGINE_LEASE_MS / 1000 + 30,
+            "runner did not stop within its bounded budget")
     require(not (cwd / "consumer.effect").exists(), "dependent started without verified acceptance")
     require(not (cwd / "z_independent.effect").exists(), "new work admitted without the backend")
     if not released_early:

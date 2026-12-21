@@ -123,12 +123,28 @@ print(json.dumps([cancel(task, **backend), inspect(**backend)]))
 """
 
 
+# The execution engine's cancel outcome for each old disposition.
+OUTCOMES = {"held": "held_for_recovery"}
+
+
 def check_ack(stdout, name, disposition):
     ack = json.loads(stdout)
+    if isinstance(ack, dict) and "route" not in ack:
+        # Facet plans that stay on their old route (legacy_facets) keep its
+        # exact acknowledgement.
+        require(
+            ack == {"version": 1, "task": name, "disposition": disposition}
+            and type(ack["version"]) is int,
+            f"{name}: expected {disposition} acknowledgement: {ack}",
+        )
+        return
     require(
-        ack == {"version": 1, "task": name, "disposition": disposition}
-        and type(ack["version"]) is int,
-        f"{name}: expected {disposition} acknowledgement",
+        isinstance(ack, dict)
+        and {key: ack.get(key) for key in ("version", "route", "task", "found", "outcome")}
+        == {"version": 1, "route": "engine", "task": name, "found": True,
+            "outcome": OUTCOMES.get(disposition, disposition)}
+        and type(ack["version"]) is int and isinstance(ack.get("run"), str),
+        f"{name}: expected {disposition} acknowledgement: {ack}",
     )
 
 
@@ -181,7 +197,8 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
     with ThreadPoolExecutor(max_workers=1) as executor:
         # The original runner reports a native error when its late publication is
         # refused, even though its child finished and the hold report is usable.
-        live = executor.submit(invoke, "overlapping run", run, cwd, code=2)
+        # The held task leaves the run blocked: a completed report, exit 1.
+        live = executor.submit(invoke, "overlapping run", run, cwd, code=1)
         try:
             wait_for(
                 "both task bodies entered",
@@ -198,10 +215,13 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
             )
             cancel("pre_dispatch", "cancelled_before_dispatch")
             cancel("in_flight", "held")
+            # The cancelled task's dependent fails at once; the held task's
+            # dependent waits while the run is still active.
             during = {
                 **expected,
                 "prerequisite": ("pending", NO_VALUE),
                 "independent": ("pending", NO_VALUE),
+                "in_flight_child": ("pending", NO_VALUE),
             }
             check_report(
                 invoke("inspect while bodies gated", inspect, operator), during
@@ -210,7 +230,7 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
 
             def independent_accepted():
                 stdout = invoke("inspect independent progress", inspect, operator)
-                if json.loads(stdout)["tasks"]["independent"]["status"] == "succeeded":
+                if json.loads(stdout)["tasks"]["independent"]["state"] == "succeeded":
                     check_report(stdout, expected)
                     return True
                 return False
@@ -237,13 +257,16 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
     )
     check_ack(json.dumps(ack), "independent", "already_accepted")
     require(check_report(json.dumps(reopened), expected) == ran, "SDK report changed")
-    unknown = invoke(
+    unknown = json.loads(invoke(
         "reject unknown task prefix",
         [flow, "cancel", "pre_dispatch_chil", *storage],
         operator,
-        code=2,
+        code=1,
+    ))
+    require(
+        unknown.get("found") is False and unknown.get("outcome") == "not_found",
+        "unknown task received an acknowledgement",
     )
-    require(not unknown.strip(), "unknown task received an acknowledgement")
     require(
         check_report(invoke("inspect after runner exit", inspect, operator), expected)
         == ran,
@@ -263,7 +286,9 @@ def check_retry(cwd, operator, flow, storage, invoke, snapshot, env, sentinels):
     expected = dict.fromkeys(("scheduled", "lost_reply"), ("held", NO_VALUE))
     started_at = now_ms()
     first = json.loads(
-        invoke("schedule retries", [flow, "run", source, *storage], cwd, code=1)
+        # Stop after the two first attempts: both retries stay scheduled.
+        invoke("schedule retries", [flow, "run", source, *storage, "--max-attempts", "2"],
+               cwd, code=1)
     )
     deadlines = [first["tasks"][name].pop("eligible_at_ms", None) for name in expected]
     require(

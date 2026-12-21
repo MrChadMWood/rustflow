@@ -65,6 +65,26 @@ pub struct ExecOptions {
     /// means every value must fit inline and no external input is dispatched
     /// to this worker.
     pub artifacts: flow_artifacts::Stores,
+    /// Called once, from a guard thread, when the worker's coordinator has
+    /// been inside one step for a whole lease while it held a lease that
+    /// ended [`STALL_GRACE`] ago. Each body has stopped at its own lease end
+    /// by then. A store call that never returns (an unresponsive backend)
+    /// cannot be interrupted, so this is how an embedder ends the process;
+    /// if the hook returns, the worker goes on waiting for the store.
+    pub on_stall: Option<StallHook>,
+}
+
+/// How long after a held lease ended a stalled coordinator is reported.
+pub const STALL_GRACE: Duration = Duration::from_secs(5);
+
+/// See [`ExecOptions::on_stall`].
+#[derive(Clone)]
+pub struct StallHook(pub Arc<dyn Fn() + Send + Sync>);
+
+impl fmt::Debug for StallHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StallHook")
+    }
 }
 
 impl Default for ExecOptions {
@@ -84,6 +104,7 @@ impl Default for ExecOptions {
             incarnation: None,
             drain: None,
             artifacts: flow_artifacts::Stores::default(),
+            on_stall: None,
         }
     }
 }
