@@ -15,9 +15,10 @@ example because:
 - you [cancelled](cancel.md) the task while it was running;
 - its [deadline](retry.md#set-a-deadline-on-a-task) passed while it ran.
 
-A held task's code may still be running, or may have finished. In the
-reproduction behind this guide, the task's process kept running after the
-runner was killed and wrote its output file; the task was held all the same.
+A held task's code may still be running, or may have finished. When the
+runner is killed, the task's own process can keep running and finish its
+work; the task stays held all the same, because RustFlow never accepted a
+result.
 
 ## Find held tasks
 
