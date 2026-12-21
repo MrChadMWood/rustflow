@@ -233,8 +233,9 @@ GETs and refuses inconsistent edges or a crossed generation.
 The same wheels also verify original PostgreSQL archive
 acknowledgements and stopped catalog evidence; the 3.14 lane includes exact
 configured input ancestry. This option needs mapped Linux user namespaces,
-Chromium provisioned for Playwright and the cached `postgres:16.4` fixture
-image. Local H/I/J verifies the supported same-host subsets; it does not qualify
+Chromium provisioned for Playwright, the cached `postgres:16.4` fixture
+image, and the web app's locked npm packages in the npm cache (preflight runs
+`npm ci --offline` in `web/app`; run `npm ci` there once with network to fill it). Local H/I/J verifies the supported same-host subsets; it does not qualify
 independently provisioned workers or the full A–K release.
 
 Add `--installed-supplements` to that same exact-cut command to run the following
@@ -329,7 +330,8 @@ top-level harness totals. Format and Clippy use their exit statuses.
 
 1. Preflight checks each interpreter and, with `--local-hij-browser`, launches
    and closes headless Chromium through that Playwright interpreter, so a
-   missing browser build fails in seconds. Then format, workspace Clippy and
+   missing browser build fails in seconds, and installs the web app's locked
+   npm packages offline (its browser checks inject `axe-core`). Then format, workspace Clippy and
    the feature/Clippy checks run first.
    All of them run, and any failure ends the gate in minutes, before a long phase
    starts.

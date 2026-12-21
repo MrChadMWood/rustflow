@@ -2188,6 +2188,15 @@ def preflight(args, env):
         # Launch the browser the H/I/J checks use, so a missing Playwright
         # browser build fails here in seconds rather than hours later.
         subprocess.run([args.local_hij_browser, "-I", "-c", BROWSER_PROBE], env=env, check=True)
+        # The web app's browser checks inject axe-core from web/app/node_modules,
+        # which a clean cut does not carry. Install the locked packages from the
+        # npm cache (no network, no install scripts); node_modules is ignored.
+        subprocess.run(
+            ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
+            cwd=ROOT / "web/app", env=env, check=True,
+        )
+        require((ROOT / "web/app/node_modules/axe-core/axe.min.js").is_file(),
+                "npm ci did not provide axe-core for the web app browser checks")
         subprocess.run([*MAPPED_ROLES, "true"], env=env, check=True)
     return interpreters
 
