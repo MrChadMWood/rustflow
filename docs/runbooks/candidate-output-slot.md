@@ -8,7 +8,7 @@
 # Native-owned candidate output slot — RF-A17 transfer prerequisite
 
 The accepted transfer-only cut `b3e98bdd` predates the later
-[construction-members contract](../decisions/RF-SDK-FIRST-002/CONSTRUCTION_MEMBERS.md).
+construction-members contract (retained in `docs/history/pre-r3.2-reference.zip`).
 Its recorded store refusals retain that source scope. Use source-bound successor
 evidence for the commit representation and capacity; transfer success alone
 remains distinct from full-scale qualification.

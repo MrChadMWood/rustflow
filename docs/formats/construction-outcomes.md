@@ -14,7 +14,8 @@ scheduler or a worker-written authority lane.
 
 ## Current storage representation
 
-Required [construction-members:1](../decisions/RF-SDK-FIRST-002/CONSTRUCTION_MEMBERS.md)
+Required construction-members:1 (original record retained in
+`docs/history/pre-r3.2-reference.zip`)
 retains the full logical construction row and immutable member records. The
 construction fact, metadata projection and intent receipt carry exact format1
 Definition/SourceMap references and the existing implementation fingerprint ID,
