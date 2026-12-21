@@ -1,9 +1,15 @@
 /* Identifiers in reference tables stay on one line. Prose cells keep whole
-   words and a readable minimum width, so a long identifier in the first
-   column makes the table scroll sideways instead of squeezing the message
-   into mid-word breaks. A word longer than its cell may still break. */
+   words and a readable minimum width, so a long identifier does not squeeze
+   the message into mid-word breaks; a table that is still too wide scrolls
+   sideways. */
 .md-typeset td code {
   white-space: nowrap;
+}
+
+/* Diagnostic codes are long; the generator marks a break point after each
+   underscore, so the code column can wrap there instead of widening. */
+.md-typeset td code[id] {
+  white-space: normal;
 }
 
 .md-typeset td {
@@ -11,5 +17,12 @@
 }
 
 .md-typeset td:not(:first-child) {
-  min-width: 12em;
+  min-width: 10em;
+}
+
+/* Keep "RustFlow Alpha Preview" whole in the header on narrow phones. */
+@media screen and (max-width: 25em) {
+  .md-header__title {
+    font-size: 0.75rem;
+  }
 }

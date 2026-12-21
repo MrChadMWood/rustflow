@@ -844,7 +844,7 @@ def diagnostics_reference(root):
         hint = inline_markdown(hint).strip()
         rows[phase].append(
             # The code is its own anchor: diagnostics.md#PLAN_TOO_LARGE.
-            f'| <code id="{name}">{name}</code> | '
+            f'| <code id="{name}">{name.replace('_', '_<wbr>')}</code> | '
             f"{inline_markdown(message).strip()} | "
             f"{hint[0].upper() + hint[1:] if hint else ''} | {status} |\n"
         )
