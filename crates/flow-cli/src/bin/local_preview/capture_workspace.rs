@@ -125,7 +125,7 @@ pub(in crate::runner) fn execute(
                 input,
             )
         }
-        (Some("ordinary-poll"), [plan, snapshot, declaration_mode @ ..]) => {
+        (Some("task-poll"), [plan, snapshot, declaration_mode @ ..]) => {
             let declaration = match declaration_mode {
                 [mode] if mode == "sealed-json-declaration" => Some(
                     ordinary::Declaration::SealedJson(read_declaration_bytes(input)?),
@@ -142,8 +142,8 @@ pub(in crate::runner) fn execute(
                 declaration,
             )
         }
-        (Some("ordinary-receipt"), [plan]) => ordinary::inspect(&reader, plan.as_ref(), uid),
-        (Some("ordinary-receipt"), [plan, commit, materialization]) => ordinary::inspect_landing(
+        (Some("task-receipt"), [plan]) => ordinary::inspect(&reader, plan.as_ref(), uid),
+        (Some("task-receipt"), [plan, commit, materialization]) => ordinary::inspect_landing(
             &reader,
             plan.as_ref(),
             commit,

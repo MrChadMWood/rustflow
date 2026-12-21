@@ -43,7 +43,7 @@ def publish(work, wheel):
     revision, attempt, _, _ = accepted["consume"]
     run = "local-preview-v1"
     trace = json.loads(command("read capture ancestry", [
-        flow, "catalog", "ordinary-upstream", target, "consume", attempt,
+        flow, "catalog", "upstream", target, "consume", attempt,
     ], work, env))["ancestry"]
     assert trace["root"] == dict(run=run, revision=revision, task="consume")
     assert trace["edges"] == EDGES
@@ -71,7 +71,7 @@ def publish(work, wheel):
     def export(db=target, *, run=run, revision=revision, task="consume", attempt=attempt, code=0):
         return command("publish exact capture ancestry", [
             flow, "catalog", "export-sqlite", db, destination, run,
-            "--ordinary-ancestry", revision, task, attempt,
+            "--ancestry", revision, task, attempt,
         ], work, env, code=code)
 
     result = json.loads(export())

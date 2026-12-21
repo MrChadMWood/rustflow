@@ -981,23 +981,10 @@ PROSE_TERMS = re.compile(
 WORK_ITEM_IDS = re.compile(
     r"(?<![\w/.-])(?:(?:R32|LF)-[A-Z0-9][A-Z0-9-]*|M[0-6](?:-[\w-]+)?)(?![\w])"
 )
-# Command and option names built from "ordinary", such as `ordinary-poll`.
+# Hyphenated names built from "ordinary", such as a command or option name.
 HYPHENATED_TERMS = re.compile(
     r"(?<![\w/.])(?:--)?ordinary-[\w-]*[\w]|(?<![/.])\b[\w-]+-ordinary\b"
 )
-# Names that keep "ordinary" until the user decides whether the CLI names
-# change (decision 4 of the documentation study renamed the docs and help
-# text; renaming these commands and options is a separate, pending decision).
-PENDING_CLI_NAME_DECISION = (
-    "CLI name kept until the user decides whether to rename the "
-    "`ordinary-*` commands and options (pending decision)"
-)
-ALLOWED_IDENTIFIERS = {
-    "ordinary-poll": PENDING_CLI_NAME_DECISION,
-    "ordinary-receipt": PENDING_CLI_NAME_DECISION,
-    "ordinary-upstream": PENDING_CLI_NAME_DECISION,
-    "--ordinary-ancestry": PENDING_CLI_NAME_DECISION,
-}
 # Terms that are internal on user pages but are the subject of the
 # contributor build-and-test page: (name, pattern, pages allowed to use it).
 CONTRIBUTOR_TESTING = ("development/build-and-test.md",)
@@ -1031,11 +1018,7 @@ def line_problems(line, *, page=None):
     """The internal terms in one line of published text or one message."""
     found = [match[0] for match in PROSE_TERMS.finditer(line)]
     found += [match[0] for match in WORK_ITEM_IDS.finditer(line)]
-    found += [
-        match[0]
-        for match in HYPHENATED_TERMS.finditer(line)
-        if match[0] not in ALLOWED_IDENTIFIERS
-    ]
+    found += [match[0] for match in HYPHENATED_TERMS.finditer(line)]
     if page is not None:
         found += [
             match[0]

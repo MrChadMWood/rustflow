@@ -26,7 +26,7 @@ const INACTIVE_ATTESTED_CAPTURE: &str = "--inactive-attested-capture";
 
 fn has_ordinary_ancestry(args: &[OsString]) -> bool {
     args.iter().any(|arg| {
-        arg == "--ordinary-ancestry"
+        arg == "--ancestry"
             || arg == INACTIVE_LINKED
             || arg == INACTIVE_PLACED_NAMED
             || arg == RETAINED_UPSTREAM
@@ -378,7 +378,7 @@ fn export_sqlite(
         let [flag, revision, task, attempt, inactive @ ..] = rest else {
             return Err(Error("INVALID_ARGUMENTS"));
         };
-        if flag != "--ordinary-ancestry" {
+        if flag != "--ancestry" {
             return Err(Error("INVALID_ARGUMENTS"));
         }
         let [run, revision, task, attempt] = [run, revision, task, attempt]

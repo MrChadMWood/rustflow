@@ -85,7 +85,7 @@ def journey(flow, work):
     source.rename(work / "source.offline")
 
     def ancestry(db, task="report", attempt=current["report"][1], **kwargs):
-        return invoke("catalog", "ordinary-upstream", db, task, attempt, **kwargs)
+        return invoke("catalog", "upstream", db, task, attempt, **kwargs)
 
     def assert_proof(reply, attached):
         assert reply["scope"] == "ORDINARY_ACCEPTED_TASK_DATA"

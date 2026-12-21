@@ -11,9 +11,9 @@ detail in a stock SQLite catalog lists it as
 `local-preview-v1` when exporting that catalog.
 
 ```sh
-flow catalog ordinary-upstream "$DB" "$TASK" "$ATTEMPT"
+flow catalog upstream "$DB" "$TASK" "$ATTEMPT"
 # Dedicated PostgreSQL preview, using the usual Unix-socket RUSTFLOW_POSTGRES_DSN:
-flow catalog ordinary-upstream --postgres "$TASK" "$ATTEMPT"
+flow catalog upstream --postgres "$TASK" "$ATTEMPT"
 ```
 
 The command reads the existing database in one read-only snapshot, without
@@ -77,9 +77,9 @@ and any `flow resume-linked` have accepted the downstream result you want to
 inspect, obtain the exact target revision, task and accepted attempt:
 
 ```sh
-flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
+flow catalog upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
 flow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
-  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
+  --ancestry "$REVISION" "$TASK" "$ATTEMPT"
 ```
 
 Use the original active SQLite target database and an existing dedicated
@@ -113,7 +113,7 @@ byte count. For the downstream accepted attempt, add:
 
 ```sh
 flow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
-  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT" \
+  --ancestry "$REVISION" "$TASK" "$ATTEMPT" \
   --retained-upstream "$INPUT_PARAMETER" "$ROOT_PIN"
 ```
 
@@ -136,13 +136,13 @@ task receipts.
 ### Publish one exact SQLite named-output consumer's ancestry
 
 From the original stock SQLite named pair or fanout, use
-`flow catalog ordinary-upstream` to obtain the selected consumer's
+`flow catalog upstream` to obtain the selected consumer's
 `ancestry.root.revision`, `ancestry.root.task` and `ancestry.nodes[0].attempt`.
 Pass all three pins with the exact run:
 
 ```sh
 flow catalog export-sqlite "$DB" "$SNAPSHOT" local-preview-v1 \
-  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
+  --ancestry "$REVISION" "$TASK" "$ATTEMPT"
 ```
 
 Use an existing dedicated static directory. The exporter checks the accepted
@@ -155,7 +155,7 @@ This selector covers the stock named-output pair and fanout on the original
 active SQLite deployment, and the exact stock JSON named-consumer
 [selected rerun](rerun-details.md#recover-one-failed-named-slot-consumer). For the rerun,
 use the **target** database and the **target** revision, task and accepted
-attempt from `ordinary-upstream`. The retained link authenticates the original
+attempt from `upstream`. The retained link authenticates the original
 producer and the original `input_read` failure with the parent offline.
 
 After export exits, serve only the static tree. With the database, CAS,

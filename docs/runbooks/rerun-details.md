@@ -148,7 +148,7 @@ For an unconfigured SQLite linked rerun with sealed input evidence, including
 a Python body repair, select the exact accepted target task and attempt:
 
 ```sh
-flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
+flow catalog upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
 ```
 
 For an unconfigured built-in JSON linked target on dedicated PostgreSQL,
@@ -156,7 +156,7 @@ including a Python body repair, point the usual Unix-socket
 `RUSTFLOW_POSTGRES_DSN` at the target:
 
 ```sh
-flow catalog ordinary-upstream --postgres "$TASK" "$ATTEMPT"
+flow catalog upstream --postgres "$TASK" "$ATTEMPT"
 ```
 
 PostgreSQL requires the active target incarnation and its sealed input map
@@ -263,7 +263,7 @@ revision; resuming with a different policy is refused.
 
 Linked object targets still have no `all_done` join or `deadline_at_ms` cutoff,
 because the linked manifest pins neither. Exact DATA ancestry
-(`catalog ordinary-upstream`) and passive recovery validation of a linked
+(`catalog upstream`) and passive recovery validation of a linked
 target cover first-attempt histories only and refuse a retried attempt.
 
 ### Reuse trusted pickle on local SQLite

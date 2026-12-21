@@ -462,7 +462,7 @@ def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, in
             case.cas.rename(offline_cas)
             try:
                 assert json.loads(target_cli("inspect", "--postgres")) == sdk("inspect", target) == report
-                ancestry = json.loads(target_cli("catalog", "ordinary-upstream", "--postgres",
+                ancestry = json.loads(target_cli("catalog", "upstream", "--postgres",
                                                 task, attempt))["ancestry"]
                 assert ancestry["edges"] == [{
                     "consumer": task, "input": "label", "upstream": "producer",
@@ -561,7 +561,7 @@ def check_fanout(case, *, yaml, bad_slot=None, corrupt=False, inspect_linked=Non
         ("left", "a_left", "label", "consumer"),
         ("right", "consumer", "value", "a_left"),
     ):
-        prefix = ["catalog", "ordinary-upstream", "--postgres", task]
+        prefix = ["catalog", "upstream", "--postgres", task]
         attempt = rows[task][8]
         assert not case.cli("crossed consumer attempt", *prefix, rows[sibling][8], code=2,
                             error="ORDINARY_ANCESTRY_UNAVAILABLE")

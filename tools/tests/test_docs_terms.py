@@ -49,11 +49,6 @@ class UserMessages(unittest.TestCase):
                     "stale allowlist entry",
                 )
 
-    def test_allowed_cli_names_say_why(self):
-        for name, reason in public_docs.ALLOWED_IDENTIFIERS.items():
-            with self.subTest(name=name):
-                self.assertIn("pending decision", reason)
-
     def test_rust_messages_skip_comments_panics_and_lint_reasons(self):
         source = """
 // an ordinary comment
@@ -110,8 +105,8 @@ class TermMatching(unittest.TestCase):
 
     def test_identifiers_are_not_matched(self):
         for line in (
-            "flow capture ordinary-poll --plan FILE",
-            "  --ordinary-ancestry REVISION TASK ATTEMPT",
+            "flow capture task-poll --plan FILE",
+            "  --ancestry REVISION TASK ATTEMPT",
             "[notes](internal/ordinary-notes.md)",
             "python3 tools/ordinary_placement_measurement.py",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",

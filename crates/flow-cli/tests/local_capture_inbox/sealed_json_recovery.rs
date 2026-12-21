@@ -114,7 +114,7 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
         });
         private(&plan, &serde_json::to_vec(&details).unwrap());
         let report = capture(
-            "ordinary-poll",
+            "task-poll",
             &[&plan, &snapshot, &"sealed-json-declaration"],
             Some(DECLARATION),
             0,

@@ -616,7 +616,7 @@ Use the same slot repair command below for configured named JSON, with the
 Linked rerun and named-only rekey remain for unconfigured runs.
 
 `inspect` needs only PostgreSQL and reports the retained references and codecs.
-Use `flow catalog ordinary-upstream --postgres CONSUMER ATTEMPT` for the
+Use `flow catalog upstream --postgres CONSUMER ATTEMPT` for the
 successful consumer's supplied argument, exact slot and original producer
 receipt. Each successful consumer can be inspected separately with the source
 and CAS offline.
@@ -757,9 +757,9 @@ same-host artifact directory. Use the returned deployment identity in the
 
 ```sh
 flow capture init ./orders-capture --postgres
-flow capture ordinary-poll ./orders-capture --postgres --plan poll.json \
+flow capture task-poll ./orders-capture --postgres --plan poll.json \
   --snapshot sealed-orders.json
-flow capture ordinary-receipt ./orders-capture --postgres --plan poll.json
+flow capture task-receipt ./orders-capture --postgres --plan poll.json
 ```
 
 The owner pins the exact sealed snapshot, source predecessor revision and
@@ -778,7 +778,7 @@ is neither an S3 object nor evidence of a shared versioned object. The
 separate native S3 capture path still verifies the explicit version ID,
 storage identity, byte count, and digest before acceptance.
 
-After an uncertain response, use `ordinary-receipt` with the original plan.
+After an uncertain response, use `task-receipt` with the original plan.
 It reads retained PostgreSQL evidence without the snapshot, declaration,
 or CAS. A held occurrence cannot be replaced by changing its source or
 definition. This route does not enable shared workers, PostgreSQL
@@ -889,7 +889,7 @@ revision and cursor. `pending` returns, at the fixed accepted `--cut`, the
 exact nonempty landings whose materializations this target has not confirmed,
 in source order and with their schemas and reader pins (the same page format
 as on SQLite). Neither reads the inbox or landing bytes, nor grants delivery.
-Use `ordinary-receipt --landing-schema --commit ... --materialization ...` to
+Use `task-receipt --landing-schema --commit ... --materialization ...` to
 verify one retained landing's bytes.
 
 Source and target progress are separate. If a load fails, for example
@@ -1188,7 +1188,7 @@ flow capture scheduled-register capture --plan window.json
 flow capture scheduled-wake capture --plan window.json --observed-utc "$unix_seconds"
 flow capture scheduled-poll capture --plan window.json --evaluation "$evaluation" \
   --snapshot sealed-orders.json
-flow capture ordinary-receipt capture --postgres --plan window.json
+flow capture task-receipt capture --postgres --plan window.json
 ```
 
 Pass the wake's `evaluation` to the handoff. Registration binds the plan;
@@ -1205,7 +1205,7 @@ claims nothing and reads no snapshot. It prints no report and exits with the
 CONFLICT status 7 and `HANDOFF_ALREADY_CLAIMED`, naming the retained status.
 This also applies when two hosts hand off the same request at once and one
 loses the claim. If the winner is already accepted, the loser instead returns
-the winner's original receipt. Use `ordinary-receipt` to read the status
+the winner's original receipt. Use `task-receipt` to read the status
 without a handoff, and repeat the handoff to obtain the receipt once it settles.
 
 Manual and scheduled submission compete for one durable owner at each

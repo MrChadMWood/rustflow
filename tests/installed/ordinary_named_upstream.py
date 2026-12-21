@@ -70,7 +70,7 @@ def check(root, flow, env, *, yaml, mixed=False):
     consumer, producer = rows
     require(all(row[4:7] == consumer[4:7] for row in rows) and consumer[6] == incarnation,
             "fixture did not retain same-deployment receipts")
-    read = ["catalog", "ordinary-upstream"]
+    read = ["catalog", "upstream"]
     expected = {
         "scope": "ORDINARY_ACCEPTED_TASK_DATA",
         "ancestry": {

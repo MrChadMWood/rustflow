@@ -45,7 +45,7 @@ def journey(root, wheel, env):
 
     def poll(capture, name, deployment, columns, rows, **interval):
         plan, snapshot = operands(name, deployment, columns, rows, **interval)
-        receipt = capture.invoke("ordinary-poll", "--plan", plan, "--snapshot", snapshot)
+        receipt = capture.invoke("task-poll", "--plan", plan, "--snapshot", snapshot)
         snapshot.unlink()
         return plan, receipt
 
@@ -53,7 +53,7 @@ def journey(root, wheel, env):
         if materialization is None:
             [materialization] = receipt["materializations"]
         return capture.invoke(
-            "ordinary-receipt", "--plan", plan, "--landing-schema",
+            "task-receipt", "--plan", plan, "--landing-schema",
             "--commit", receipt["commit"], "--materialization", materialization, code=code,
         )
 
@@ -115,7 +115,7 @@ def journey(root, wheel, env):
     inspect(v2, plan_v2, dict(receipt_v2, commit=correction["commit"]), code=2)
     inspect(v2, correction_plan, dict(correction, materializations=receipt_v2["materializations"]), code=2)
     inspect(v2, empty_plan, empty, materialization=receipt_v2["materializations"][0], code=2)
-    v1.invoke("ordinary-receipt", "--plan", plan_v1, "--landing-schema",
+    v1.invoke("task-receipt", "--plan", plan_v1, "--landing-schema",
               "--commit", receipt_v1["commit"], code=2)
     require(state(v1) == before_v1 and state(v2) == before_v2, "landing reads mutated SQLite or CAS")
 
@@ -136,7 +136,7 @@ def journey(root, wheel, env):
     cas = v1.workspace / "cas"
     offline = root / "offline-cas"
     cas.rename(offline)
-    require(v1.invoke("ordinary-receipt", "--plan", plan_v1) == receipt_v1,
+    require(v1.invoke("task-receipt", "--plan", plan_v1) == receipt_v1,
             "plain receipt depended on the source or CAS")
     inspect(v1, plan_v1, receipt_v1, code=2)
     require(not cas.exists(), "landing read recreated the CAS")
@@ -155,7 +155,7 @@ def journey(root, wheel, env):
     blob.write_bytes(corrupted)
     blob.chmod(0o400)
     inspect(v1, plan_v1, receipt_v1, code=2)
-    require(v1.invoke("ordinary-receipt", "--plan", plan_v1) == receipt_v1
+    require(v1.invoke("task-receipt", "--plan", plan_v1) == receipt_v1
             and blob.read_bytes() == corrupted and v1.snapshot() == before_v1[0],
             "refusing unreadable or corrupt bytes changed evidence")
 

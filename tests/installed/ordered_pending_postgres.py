@@ -68,7 +68,7 @@ class Workspace:
             "after": revision, "through": seq, "snapshot_sha256": digest(raw),
             "schema": digest(canonical(["fixture-order-columns-v1", COLUMNS])), "coverage": coverage,
         }))
-        receipt = self.run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", snapshot)
+        receipt = self.run("task-poll", "--postgres", "--plan", plan, "--snapshot", snapshot)
         require(receipt["status"] == "accepted" and receipt["revision"] == seq,
                 "owner capture was not accepted at the next revision")
         require(len(receipt["materializations"]) == (coverage == "batch"), "wrong landing count")
@@ -178,7 +178,7 @@ def empty_predicate(root, pg):
     require(len(task.rows()) == 2 and not data.rows(), "destination effects do not match the predicates")
     require(ws.native("SELECT count(*) FROM flow_native_v1.consumed_input") == "2",
             "consumption was recorded outside the task-success target")
-    require(ws.run("ordinary-receipt", "--postgres", "--plan", monday) == mon,
+    require(ws.run("task-receipt", "--postgres", "--plan", monday) == mon,
             "the empty poll receipt changed")
 
 
@@ -215,7 +215,7 @@ def load_failure(root, pg):
             "target progress was confused with source progress")
     require(inbox.pending(first, 1, schema) == [pin(b1)], "a fixed cut changed after the failed load")
     for plan, receipt in ((first, b1), (second, b2)):
-        landing = ws.run("ordinary-receipt", "--postgres", "--plan", plan, "--landing-schema",
+        landing = ws.run("task-receipt", "--postgres", "--plan", plan, "--landing-schema",
                          "--commit", receipt["commit"], "--materialization", receipt["materializations"][0])
         require(landing["status"] == "accepted", "retained landing bytes did not verify")
 

@@ -6,7 +6,7 @@ Pass an accepted landing to a DAG and assess how recent a capture is. Install th
 ## Supply an accepted landing to a DAG
 
 On SQLite, identify a nonempty stock orders landing by its original owner plan
-and exact materialization ID from `ordinary-receipt`. In the consumer Python
+and exact materialization ID from `task-receipt`. In the consumer Python
 DAG, declare a JSON input producer as a root, then name it in the downstream
 task's `inputs`. The root is a placeholder: linked execution supplies
 the accepted landing, and never submits or runs that root.

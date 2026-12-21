@@ -67,7 +67,7 @@ def journey(root, wheel, pg, *, reconcile=False, mixed=False):
             "after": revision, "through": seq, "snapshot_sha256": digest(raw),
             "schema": digest(canonical(["fixture-order-columns-v1", columns])), "coverage": coverage,
         }))
-        receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", snapshot)
+        receipt = run("task-poll", "--postgres", "--plan", plan, "--snapshot", snapshot)
         require(receipt["status"] == "accepted", "owner capture was not accepted")
         snapshot.unlink()
         return plan, receipt
@@ -209,7 +209,7 @@ def journey(root, wheel, pg, *, reconcile=False, mixed=False):
             and run("ordered-status", *third_pins) == recovered
             and run("ordered-deliver", *third_pins, *inbox_option) == recovered,
             "source-free readback changed the receipt or reauthorized a hold")
-    require(run("ordinary-receipt", "--postgres", "--plan", empty) == original_empty,
+    require(run("task-receipt", "--postgres", "--plan", empty) == original_empty,
             "the explicit empty capture receipt changed")
     destination = offline_destination / destination.name
     require(delivered() == rows, "readback repeated the destination effect")

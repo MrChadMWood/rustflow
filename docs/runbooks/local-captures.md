@@ -77,8 +77,8 @@ issuing the plan. The installed stock `extract-orders` task must observe that
 coverage and schema; a regular task return is not capture authority.
 
 ```sh
-flow capture ordinary-poll ./orders-capture --plan poll.json --snapshot sealed-orders.json
-flow capture ordinary-receipt ./orders-capture --plan poll.json
+flow capture task-poll ./orders-capture --plan poll.json --snapshot sealed-orders.json
+flow capture task-receipt ./orders-capture --plan poll.json
 ```
 
 The snapshot must be an owner-private regular file. The native claim binds
@@ -88,7 +88,7 @@ receipt plus the landing reference or explicit empty evidence. Select the
 accepted inputs at a fixed cut using `capture pending`; a later empty poll
 does not clear backlog or confirm consumption.
 
-Keep the original plan for stopped inspection. `ordinary-receipt` reads
+Keep the original plan for stopped inspection. `task-receipt` reads
 native evidence without the snapshot or CAS. An exact repeat of an accepted
 poll returns the same receipt. A held or unsettled attempt has no repeat
 authority; absence of an acknowledgement does not establish rollback.
@@ -118,9 +118,9 @@ owner-pinned snapshot and records capture. Calling `orders_snapshot()` from
 a `flow run` body cannot publish capture evidence.
 
 ```sh
-flow capture ordinary-poll ./orders-capture --plan poll.json \
+flow capture task-poll ./orders-capture --plan poll.json \
   --snapshot sealed-orders.json --declaration extract.py
-flow capture ordinary-receipt ./orders-capture --plan poll.json
+flow capture task-receipt ./orders-capture --plan poll.json
 ```
 
 The task keeps the same native identity at that source predecessor as the
@@ -136,16 +136,16 @@ Python extraction functions and graph declarations are outside this route.
 
 On local SQLite or dedicated socket-only PostgreSQL with a private local CAS,
 take the accepted `commit` and sole materialization ID from the plain
-`ordinary-receipt` response. Supply both with the original owner-issued
+`task-receipt` response. Supply both with the original owner-issued
 stock orders plan:
 
 ```sh
-flow capture ordinary-receipt ./orders-capture --plan poll.json \
+flow capture task-receipt ./orders-capture --plan poll.json \
   --landing-schema --commit "$COMMIT" --materialization "$MATERIALIZATION"
 ```
 
 For PostgreSQL, add `--postgres` and use the same private socket connection
-settings and capture directory as for `ordinary-poll`.
+settings and capture directory as for `task-poll`.
 
 The original receipt fields are unchanged. The added `landing` object
 contains the exact materialization, its verified `artifact` reference,
@@ -165,7 +165,7 @@ bytes must be available and intact. The command refuses empty polls,
 crossed pins, and records from other capture routes. It does not change
 database records, repair artifacts, or persist a landing-schema observation.
 SQLite may still use WAL coordination sidecars for the read. Plain
-`ordinary-receipt` without `--landing-schema` remains metadata-only and
+`task-receipt` without `--landing-schema` remains metadata-only and
 does not need CAS access.
 
 Focused checks against an exact local preview wheel, with the wheel's Python
@@ -189,7 +189,7 @@ def capture_rows():
     return sealed_json_rows()
 ```
 
-Use the existing `capture ordinary-poll` and `capture ordinary-receipt`
+Use the existing `capture task-poll` and `capture task-receipt`
 commands with a private version-3 plan:
 
 ```json
@@ -238,7 +238,7 @@ an empty array. Empty records coverage and declared schema, not observed
 row types or a landing. Missing, inaccessible, malformed or mismatched
 inputs never count as empty. A failed claimed read leaves a hold.
 
-Keep the original plan. `ordinary-receipt` reopens the exact accepted
+Keep the original plan. `task-receipt` reopens the exact accepted
 receipt without the declaration, snapshot or CAS. An exact repeat returns
 the same receipt; an unresolved or crossed plan grants no repeat. The
 native window pin commits to the plan and file policy. `capture pending`

@@ -76,7 +76,7 @@ def journey(root, wheel, pg):
             "after": sequence - 1, "through": sequence, "snapshot_sha256": digest(snapshot),
             "schema": digest(canonical(["fixture-order-columns-v1", columns])), "coverage": coverage,
         }))
-        receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", path)
+        receipt = run("task-poll", "--postgres", "--plan", plan, "--snapshot", path)
         path.unlink()
         require(receipt["status"] == "accepted", "stock capture did not accept")
         return plan, receipt

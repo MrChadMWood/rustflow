@@ -75,7 +75,7 @@ def journey(root, wheel, pg):
             "after": revision, "through": seq, "snapshot_sha256": digest(raw),
             "schema": digest(canonical(["fixture-order-columns-v1", COLUMNS])), "coverage": "batch",
         }))
-        receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", snapshot)
+        receipt = run("task-poll", "--postgres", "--plan", plan, "--snapshot", snapshot)
         require(receipt["status"] == "accepted" and len(receipt["materializations"]) == 1,
                 "owner capture was not accepted")
         snapshot.unlink()

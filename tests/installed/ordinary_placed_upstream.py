@@ -188,7 +188,7 @@ def check_ancestry(journey, *, postgres, retry=False):
                 for path in (db, db.with_name(db.name + "-wal")) if path.exists()}
 
     before = snapshot()
-    read = ("catalog", "ordinary-upstream")
+    read = ("catalog", "upstream")
     read_target = ["--postgres"] if postgres else [db]
     graph = call(*read, *read_target, "totals", attempt, env=read_env)
     root = graph["ancestry"]

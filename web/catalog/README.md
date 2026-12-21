@@ -1071,7 +1071,7 @@ cargo test --offline --locked -p flow-store-postgres --lib \
 ### Export exact SQLite capture-linked ancestry (Linux)
 
 Follow the [capture-linked runbook](../../docs/runbooks/local-ancestry.md#publish-exact-ancestry-from-a-sqlite-capture-linked-dag)
-to select one accepted downstream attempt using `--ordinary-ancestry`.
+to select one accepted downstream attempt using `--ancestry`.
 The sealed `ordinary_ancestry` detail uses `target` edges for accepted task
 results in the selected graph and `retained-parent` edges for its capture
 alias. `parent.capture` identifies the original source cut and exact landing
@@ -1098,7 +1098,7 @@ The browser reads that root and its run index and detail only when followed.
 For one settled, unconfigured ordinary SQLite DAG, pass the exact original
 deployment incarnation and graph revision. A plain run export shows the
 incarnation under `native.incarnation` and the exact accepted attempt IDs.
-Use `flow catalog ordinary-upstream "$DB" "$TASK" "$ATTEMPT"` for the
+Use `flow catalog upstream "$DB" "$TASK" "$ATTEMPT"` for the
 revision (`ancestry.root.revision`).
 
 ```sh
@@ -1147,10 +1147,10 @@ with the target of an exact stock JSON named-consumer selected rerun:
 
 ```sh
 flow catalog export-sqlite "$DB" "$HTTP_ROOT/catalog" local-preview-v1 \
-  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
+  --ancestry "$REVISION" "$TASK" "$ATTEMPT"
 ```
 
-Use the [exact pins from `ordinary-upstream`](../../docs/runbooks/local-ancestry.md#publish-one-exact-sqlite-named-output-consumers-ancestry).
+Use the [exact pins from `upstream`](../../docs/runbooks/local-ancestry.md#publish-one-exact-sqlite-named-output-consumers-ancestry).
 The accepted run and named ancestry proof share a read-only SQLite snapshot.
 The v1 run detail seals `ordinary_ancestry`, with `upstream_slot` on the one
 named edge from the exact producer to the selected consumer. A linked view
@@ -1350,7 +1350,7 @@ ancestry projection proves required-success control edges and refuses
 tolerant joins.
 
 The v1 run-detail page optionally carries `ordinary_ancestry`, using the
-same `{deployment, root, nodes, edges}` projection as `ordinary-upstream`
+same `{deployment, root, nodes, edges}` projection as `upstream`
 on this route. For the active target of an exact stock named JSON consumer
 rerun, pin the target's revision, incarnation and accepted attempt and omit
 `receipt_origin_incarnation`. In addition to the configured ancestry grants
@@ -1376,7 +1376,7 @@ pins the current copy in `deployment_incarnation` and additionally pins
 copy, grant the reviewed reader `SELECT ON ALL TABLES IN SCHEMA flow_native_v1`
 so it can verify closed recovery history, including the absence of incompatible
 route evidence. Use `CONNECT` and schema `USAGE` as usual; no writer privileges
-or owner credentials. `ordinary-upstream --postgres-profile PROFILE TASK ATTEMPT`
+or owner credentials. `upstream --postgres-profile PROFILE TASK ATTEMPT`
 accepts the same passive profile and exact attempt. Publication and direct reads
 work with the original database, authoring files and CAS offline.
 

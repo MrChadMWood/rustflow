@@ -1881,7 +1881,7 @@ def check_passive_placed_pickle_copy(case, report, blob, policy, package):
         case.cas.rename(hidden_cas)
         try:
             snapshot = db_snapshot(case.db, ignore_empty_wal=True)
-            selector = [case.flow, "catalog", "ordinary-upstream", case.db, "consumer"]
+            selector = [case.flow, "catalog", "upstream", case.db, "consumer"]
             graph = case.invoke("source-, package- and CAS-free supplied inputs",
                                 [*selector, attempts["consumer"]])
             require(graph.get("scope") == "ORDINARY_ACCEPTED_TASK_DATA" and graph["ancestry"] == {

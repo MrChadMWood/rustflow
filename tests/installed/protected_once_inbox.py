@@ -143,7 +143,7 @@ def journey(root, flow, env):
             "declaration_sha256": digest(DECLARATION), "snapshot": str(snapshot),
             "snapshot_sha256": digest(batch), "snapshot_bytes": len(batch),
         }))
-        report = capture.invoke("ordinary-poll", "--plan", plan, "--snapshot", snapshot,
+        report = capture.invoke("task-poll", "--plan", plan, "--snapshot", snapshot,
                                 "--declaration", declaration)
         require(report["status"] == "accepted" and len(report["materializations"]) == 1,
                 f"{name}: capture did not accept one landing")

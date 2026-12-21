@@ -274,7 +274,7 @@ def build_parser():
     )
     catalog_commands = catalog.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     ordinary_upstream = catalog_commands.add_parser(
-        "ordinary-upstream", help="read supplied DATA ancestry for one accepted task attempt",
+        "upstream", help="read supplied DATA ancestry for one accepted task attempt",
         allow_abbrev=False,
     )
     ancestry_backend = ordinary_upstream.add_mutually_exclusive_group()
@@ -309,7 +309,7 @@ def build_parser():
         help="select the exact accepted SQLite scalar-chain asset and its supplied DATA inputs",
     )
     export_sqlite.add_argument(
-        "--ordinary-ancestry", action="append", nargs=3, metavar=("REVISION", "TASK", "ATTEMPT"),
+        "--ancestry", action="append", nargs=3, metavar=("REVISION", "TASK", "ATTEMPT"),
         help="select exact supplied DATA ancestry for one accepted SQLite named-output consumer",
     )
     export_sqlite.add_argument(
@@ -319,15 +319,15 @@ def build_parser():
     inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
     inactive_ancestry.add_argument(
         "--retained-upstream", action="append", nargs=2, metavar=("INPUT", "ROOT_PIN"),
-        help="with --ordinary-ancestry, pin a retained publication for this exact supplied input",
+        help="with --ancestry, pin a retained publication for this exact supplied input",
     )
     inactive_ancestry.add_argument(
         "--inactive-linked-incarnation", action="append", metavar="INCARNATION",
-        help="with --ordinary-ancestry, pin the inactive named-rerun target's original incarnation",
+        help="with --ancestry, pin the inactive named-rerun target's original incarnation",
     )
     inactive_ancestry.add_argument(
         "--inactive-placed-named-incarnation", action="append", metavar="INCARNATION",
-        help="with --ordinary-ancestry, pin the inactive configured named graph's original incarnation",
+        help="with --ancestry, pin the inactive configured named graph's original incarnation",
     )
     inactive_ancestry.add_argument(
         "--inactive-attested-capture", action="append", nargs=4,
@@ -416,8 +416,8 @@ def build_parser():
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
         ("poll", "observe and accept an exact sealed orders snapshot window"),
-        ("ordinary-poll", "run an owner-issued poll as a task"),
-        ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
+        ("task-poll", "run an owner-issued poll as a task"),
+        ("task-receipt", "inspect the exact owner-issued poll without reading its source"),
         ("scheduled-register", "register one owner-issued capture occurrence"),
         ("scheduled-wake", "accept one explicit wake for the registered occurrence"),
         ("scheduled-poll", "hand off or resolve one exact retained capture occurrence"),
@@ -440,7 +440,7 @@ def build_parser():
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
-        if verb in ("init", "ordinary-poll", "ordinary-receipt", "checkpoint", "pending"):
+        if verb in ("init", "task-poll", "task-receipt", "checkpoint", "pending"):
             operation.add_argument("--postgres", action="store_true", help="dedicated local PostgreSQL Unix socket")
         if verb in ("checkpoint", "pending"):
             operation.add_argument("--plan", metavar="FILE",
@@ -453,14 +453,14 @@ def build_parser():
             operation.add_argument("--db", required=True, help="fresh SQLite target")
             operation.add_argument("--artifact-root", required=True, help="private target artifact directory")
             operation.add_argument("--max-attempts", type=int, choices=(1,))
-        elif verb in ("ordinary-poll", "ordinary-receipt") or verb.startswith("scheduled-"):
+        elif verb in ("task-poll", "task-receipt") or verb.startswith("scheduled-"):
             operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
-            if verb == "ordinary-receipt":
+            if verb == "task-receipt":
                 operation.add_argument("--landing-schema", action="store_true",
                                        help="verify retained bytes and observe the exact stock orders landing schema")
                 operation.add_argument("--commit", help="exact accepted commit from the receipt")
                 operation.add_argument("--materialization", help="exact landing materialization from the receipt")
-            if verb in ("ordinary-poll", "scheduled-poll"):
+            if verb in ("task-poll", "scheduled-poll"):
                 operation.add_argument("--snapshot", metavar="FILE", required=True)
                 operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by the owner plan")
             if verb == "scheduled-wake":
@@ -1369,7 +1369,7 @@ def main(argv=None):
     ordinary_upstream, export_sqlite, export_workspace, export_workspace_postgres, export_engine = (
         _subparser(parser, "catalog", name)
         for name in (
-            "ordinary-upstream", "export-sqlite", "export-workspace",
+            "upstream", "export-sqlite", "export-workspace",
             "export-workspace-postgres", "export-engine",
         )
     )
@@ -1947,7 +1947,7 @@ def main(argv=None):
             ], None
         elif options.command == "catalog" and options.operation == "check-postgres":
             request = ["__catalog_check_postgres", os.path.abspath(options.profile)], None
-        elif options.command == "catalog" and options.operation == "ordinary-upstream":
+        elif options.command == "catalog" and options.operation == "upstream":
             if sum((options.postgres, options.postgres_profile is not None, options.db is not None)) != 1:
                 ordinary_upstream.error("select an existing SQLite DB, --postgres or --postgres-profile")
             if options.postgres_profile is not None:
@@ -1964,7 +1964,7 @@ def main(argv=None):
             # The native argument stream uses section markers. A literal after
             # argparse's '--' must not turn into a section the caller did not select.
             if any(asset in ("--archive", "--invocations", "--observation", "--transform-metadata",
-                             "--supplied-inputs", "--ordinary-ancestry", "--receipt-lineage",
+                             "--supplied-inputs", "--ancestry", "--receipt-lineage",
                              "--retained-upstream", "--inactive-linked-incarnation",
                              "--inactive-placed-named-incarnation", "--inactive-attested-capture",
                              "--attested-capture-pins")
@@ -1976,7 +1976,7 @@ def main(argv=None):
             ]
             if options.receipt_lineage is not None:
                 if (len(options.receipt_lineage) != 1 or options.assets or options.observation
-                        or options.invocations or options.ordinary_ancestry or options.supplied_inputs
+                        or options.invocations or options.ancestry or options.supplied_inputs
                         or options.retained_upstream or options.inactive_linked_incarnation
                         or options.inactive_placed_named_incarnation or options.inactive_attested_capture
                         or options.attested_capture_pins):
@@ -1987,7 +1987,7 @@ def main(argv=None):
                 if (options.inactive_attested_capture is None or len(options.inactive_attested_capture) != 1
                         or options.attested_capture_pins is None or len(options.attested_capture_pins) != 1
                         or options.assets or options.observation or options.invocations
-                        or options.ordinary_ancestry or options.supplied_inputs):
+                        or options.ancestry or options.supplied_inputs):
                     export_sqlite.error("--inactive-attested-capture and --attested-capture-pins require one exact selection without other selectors")
                 [(namespace, incarnation, archive, batch)] = options.inactive_attested_capture
                 [pins] = options.attested_capture_pins
@@ -2012,22 +2012,22 @@ def main(argv=None):
                     export_sqlite.error("--transform-metadata requires one policy and one --observation selection")
                 [policy] = options.transform_metadata
                 args.extend(("--transform-metadata", os.path.abspath(policy)))
-            if options.ordinary_ancestry is not None:
-                if (len(options.ordinary_ancestry) != 1 or options.assets or options.observation
+            if options.ancestry is not None:
+                if (len(options.ancestry) != 1 or options.assets or options.observation
                         or options.invocations or options.supplied_inputs):
-                    export_sqlite.error("--ordinary-ancestry requires one exact selection without other selectors")
-                [pins] = options.ordinary_ancestry
-                args.extend(("--ordinary-ancestry", *pins))
+                    export_sqlite.error("--ancestry requires one exact selection without other selectors")
+                [pins] = options.ancestry
+                args.extend(("--ancestry", *pins))
             if options.retained_upstream is not None:
-                if options.ordinary_ancestry is None or len(options.retained_upstream) != 1:
-                    export_sqlite.error("--retained-upstream requires one --ordinary-ancestry selection")
+                if options.ancestry is None or len(options.retained_upstream) != 1:
+                    export_sqlite.error("--retained-upstream requires one --ancestry selection")
                 [(parameter, pin)] = options.retained_upstream
                 args.extend(("--retained-upstream", parameter, os.path.abspath(pin)))
             for flag, pins in (("--inactive-linked-incarnation", options.inactive_linked_incarnation),
                                ("--inactive-placed-named-incarnation", options.inactive_placed_named_incarnation)):
                 if pins is not None:
-                    if options.ordinary_ancestry is None or len(pins) != 1:
-                        export_sqlite.error(f"{flag} requires one --ordinary-ancestry selection")
+                    if options.ancestry is None or len(pins) != 1:
+                        export_sqlite.error(f"{flag} requires one --ancestry selection")
                     [incarnation] = pins
                     args.extend((flag, incarnation))
             if options.supplied_inputs is not None:
@@ -2068,9 +2068,9 @@ def main(argv=None):
                     os.path.abspath(options.db), os.path.abspath(options.artifact_root),
                     os.path.abspath(sys.executable), "1" if options.max_attempts else "0",
                 ))
-            elif options.operation in ("ordinary-poll", "ordinary-receipt") or options.operation.startswith("scheduled-"):
+            elif options.operation in ("task-poll", "task-receipt") or options.operation.startswith("scheduled-"):
                 args.append(os.path.abspath(options.plan))
-                if options.operation == "ordinary-receipt":
+                if options.operation == "task-receipt":
                     if options.landing_schema:
                         if not options.commit or not options.materialization:
                             raise ValueError("--landing-schema requires --commit and --materialization")
@@ -2081,7 +2081,7 @@ def main(argv=None):
                     args.append(str(options.observed_utc))
                 if options.operation == "scheduled-poll":
                     args.append(options.evaluation)
-                if options.operation in ("ordinary-poll", "scheduled-poll"):
+                if options.operation in ("task-poll", "scheduled-poll"):
                     args.append(os.path.abspath(options.snapshot))
                     if options.declaration is not None:
                         from .capture import _read_declaration

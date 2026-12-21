@@ -63,7 +63,7 @@ def journey(root, wheel, env):
             "coverage": coverage, "snapshot_sha256": digest(raw),
             "declaration_sha256": digest(DECLARATION),
         }))
-        report = capture.invoke("ordinary-poll", "--plan", plan, "--snapshot", snapshot,
+        report = capture.invoke("task-poll", "--plan", plan, "--snapshot", snapshot,
                                 "--declaration", declaration)
         snapshot.unlink()
         return plan, report

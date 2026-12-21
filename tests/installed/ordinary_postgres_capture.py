@@ -57,11 +57,11 @@ def journey(root, wheel, pg):
         args = ["--plan", plan, "--snapshot", snapshot]
         if path is not None:
             args.extend(("--declaration", path))
-        return invoke("ordinary-poll", *args, code=code)
+        return invoke("task-poll", *args, code=code)
 
     def landing(plan, commit, materialization, *, code=0):
         return invoke(
-            "ordinary-receipt", "--plan", plan, "--landing-schema",
+            "task-receipt", "--plan", plan, "--landing-schema",
             "--commit", commit, "--materialization", materialization, code=code,
         )
 
@@ -118,7 +118,7 @@ def journey(root, wheel, pg):
         "held", 3, 3, 4, "batch", pinned_declaration=declaration, crossed=True,
     )
     poll(held_plan, held_source, declaration, code=2)
-    held = invoke("ordinary-receipt", "--plan", held_plan)
+    held = invoke("task-receipt", "--plan", held_plan)
     require(held["status"] == "held", f"source substitution did not hold its attempt: {held}")
     durable = retained()
     for field, value, path in (
@@ -166,7 +166,7 @@ def journey(root, wheel, pg):
     backup = root / "offline-blob"
     blob.rename(backup)
     landing(first_plan, first["commit"], materialization, code=2)
-    require(not blob.exists() and invoke("ordinary-receipt", "--plan", first_plan) == first,
+    require(not blob.exists() and invoke("task-receipt", "--plan", first_plan) == first,
             "a missing blob was repaired or changed the metadata receipt")
     backup.rename(blob)
     require(landing(first_plan, first["commit"], materialization) == observed,
@@ -179,9 +179,9 @@ def journey(root, wheel, pg):
     for plan, snapshot, report in ((first_plan, first_snapshot, first),
                                    (empty_plan, empty_snapshot, empty),
                                    (later_plan, later_snapshot, later)):
-        require(invoke("ordinary-receipt", "--plan", plan) == report, "reopen changed the receipt")
+        require(invoke("task-receipt", "--plan", plan) == report, "reopen changed the receipt")
         require(poll(plan, snapshot) == report, "exact retry changed the original receipt")
-    require(invoke("ordinary-receipt", "--plan", held_plan) == held, "readback changed the hold")
+    require(invoke("task-receipt", "--plan", held_plan) == held, "readback changed the hold")
     require(retained() == durable, "source-free reads wrote to PostgreSQL")
 
 

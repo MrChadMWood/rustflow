@@ -445,9 +445,9 @@ fn ordinary_capture_command(
         Some(OPERATOR),
     );
     let operation = if snapshot.is_some() {
-        "ordinary-poll"
+        "task-poll"
     } else {
-        "ordinary-receipt"
+        "task-receipt"
     };
     command
         .args(["-I", "-B"])

@@ -365,7 +365,7 @@ def check_replacement(case):
     check_retry_discovery(case.flow, case.cwd, case.env, ["--db", case.db], settled, 5)
     require(case.report("inspect") == final and case.native() == settled,
             "source-free inspection changed settled evidence")
-    read = [case.flow, "catalog", "ordinary-upstream", case.db]
+    read = [case.flow, "catalog", "upstream", case.db]
     accepted = {task: (commit, digest) for task, _, commit, digest, _ in settled["accepted"]}
     [consumer] = [attempt for task, _, _, attempt, _, _ in settled["attempts"] if task == "consumer"]
     ancestry = json.loads(command(

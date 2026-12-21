@@ -9,7 +9,7 @@ usage: flow catalog [-h] COMMAND ...
 
 positional arguments:
   COMMAND
-    ordinary-upstream   read supplied DATA ancestry for one accepted task
+    upstream            read supplied DATA ancestry for one accepted task
                         attempt
     export-sqlite       publish a retained SQLite run with optional selected
                         evidence
@@ -34,14 +34,13 @@ options:
   -h, --help            show this help message and exit
 ```
 
-## flow catalog ordinary-upstream
+## flow catalog upstream
 
 Read supplied DATA ancestry for one accepted task attempt.
 
 ```text
-usage: flow catalog ordinary-upstream [-h] [--postgres |
-                                      --postgres-profile PROFILE]
-                                      [DB] TASK ATTEMPT
+usage: flow catalog upstream [-h] [--postgres | --postgres-profile PROFILE]
+                             [DB] TASK ATTEMPT
 
 positional arguments:
   DB                    existing private SQLite database
@@ -83,21 +82,21 @@ options:
   --supplied-inputs ASSET MATERIALIZATION_ID COMMIT
                         select the exact accepted SQLite scalar-chain asset
                         and its supplied DATA inputs
-  --ordinary-ancestry REVISION TASK ATTEMPT
+  --ancestry REVISION TASK ATTEMPT
                         select exact supplied DATA ancestry for one accepted
                         SQLite named-output consumer
   --receipt-lineage INCARNATION REVISION
                         select supplied DATA lineage and impact for one
                         settled SQLite revision
   --retained-upstream INPUT ROOT_PIN
-                        with --ordinary-ancestry, pin a retained publication
-                        for this exact supplied input
+                        with --ancestry, pin a retained publication for this
+                        exact supplied input
   --inactive-linked-incarnation INCARNATION
-                        with --ordinary-ancestry, pin the inactive named-rerun
-                        target's original incarnation
+                        with --ancestry, pin the inactive named-rerun target's
+                        original incarnation
   --inactive-placed-named-incarnation INCARNATION
-                        with --ordinary-ancestry, pin the inactive configured
-                        named graph's original incarnation
+                        with --ancestry, pin the inactive configured named
+                        graph's original incarnation
   --inactive-attested-capture NAMESPACE INCARNATION ARCHIVE_DIR BATCH_ID
                         select one original ACKed attested capture from an
                         explicitly inactive SQLite deployment

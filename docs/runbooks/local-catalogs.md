@@ -139,7 +139,7 @@ does not authorize retry or resolution.
 Use the same SELECT-only PostgreSQL catalog profile. Set `run` to
 `local-preview-v1`, set `assets` to `[]`, and omit `invocations`,
 `supplied_inputs` and `archive`. From the exact successful attempt returned
-by `flow catalog ordinary-upstream`, pin its root and attempt:
+by `flow catalog upstream`, pin its root and attempt:
 
 ```json
 "ordinary_ancestry": {
@@ -219,7 +219,7 @@ additional SELECT grants described in `web/catalog/README.md`.
 Use the same private profile to print the exact ancestry or publish it:
 
 ```sh
-flow catalog ordinary-upstream --postgres-profile /private/catalog-copy.json TASK ATTEMPT
+flow catalog upstream --postgres-profile /private/catalog-copy.json TASK ATTEMPT
 flow catalog export-postgres /private/catalog-copy.json /srv/rustflow/catalog
 ```
 

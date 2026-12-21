@@ -158,7 +158,7 @@ pub(super) fn execute(
                 return issued.report(receipt, records);
             }
             // The request's one attempt is already unsettled or held: a
-            // definite owner, never a second capture. `ordinary-receipt`
+            // definite owner, never a second capture. `task-receipt`
             // reads it without a handoff.
             if state.is_unissued() {
                 return Err(Error::CompletionUnknown);

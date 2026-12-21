@@ -22,7 +22,7 @@ def capture_rows():
 
 
 def orders_snapshot():
-    """Select the stock orders reader in ``flow capture ordinary-poll``.
+    """Select the stock orders reader in ``flow capture task-poll``.
 
     Source access and completion are issued by a separate private owner plan.
     Calling this marker as a plain Python function grants no authority.

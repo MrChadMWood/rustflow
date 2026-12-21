@@ -69,7 +69,7 @@ def journey(root, wheel, env):
         args = ["--plan", plan, "--snapshot", snapshot]
         if path is not None:
             args.extend(("--declaration", path))
-        return capture.invoke("ordinary-poll", *args, code=code)
+        return capture.invoke("task-poll", *args, code=code)
 
     _, first_plan, first_snapshot = operands(0, "batch")
     unissued = capture.snapshot()
@@ -85,7 +85,7 @@ def journey(root, wheel, env):
     # Lose the first command's acknowledgement. Only the read of the original
     # accepted operation in the restarted installation may resolve it.
     process = subprocess.run([
-        flow, "capture", "ordinary-poll", capture.workspace, "--plan", first_plan,
+        flow, "capture", "task-poll", capture.workspace, "--plan", first_plan,
         "--snapshot", first_snapshot, "--declaration", declaration,
     ], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, check=False)
     require(process.returncode == 0, f"ordinary capture did not accept: {process.stderr!r}")
@@ -100,7 +100,7 @@ def journey(root, wheel, env):
     restarted, _ = install(restart, wheel, env)
     capture.flow = restarted
     settled = capture.snapshot()
-    first = capture.invoke("ordinary-receipt", "--plan", first_plan)
+    first = capture.invoke("task-receipt", "--plan", first_plan)
     fence = first["receipt"]["completion"]["fence"]
     require(first["status"] == "accepted" and first["revision"] == 1 and fence["epoch"] == 1,
             f"missing original receipt: {first}")
@@ -121,12 +121,12 @@ def journey(root, wheel, env):
     require(empty["revision"] == 2 and empty["materializations"] == [], "wrong empty acceptance")
     require(capture.pending(2, checkpoint_pin)["batches"] == previous["batches"],
             "the empty Python capture dropped prior backlog")
-    require(capture.invoke("ordinary-receipt", "--plan", first_plan) == first,
+    require(capture.invoke("task-receipt", "--plan", first_plan) == first,
             "the newer cut changed the original receipt")
 
     plan, third_plan, third_snapshot = operands(2, "empty", contents=b"substituted")
     poll(third_plan, third_snapshot, declaration, code=2)
-    require(capture.invoke("ordinary-receipt", "--plan", third_plan)["status"] == "held",
+    require(capture.invoke("task-receipt", "--plan", third_plan)["status"] == "held",
             "a failed claimed source read did not retain the hold")
     held = capture.snapshot()
     poll(third_plan, third_snapshot, declaration, code=2)

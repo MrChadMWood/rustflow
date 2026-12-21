@@ -148,7 +148,7 @@ def accepted_attempt(db, task, *, succeeded=True):
 
 
 def check_ancestry(invoke, flow, target, parent_facts, a_attempt, *, tasks, inputs, retained_control):
-    selector = [flow, "catalog", "ordinary-upstream", target, tasks[-1]]
+    selector = [flow, "catalog", "upstream", target, tasks[-1]]
     target_attempts = {task: accepted_attempt(target, task) for task in tasks[1:]}
     reply = invoke("offline linked DATA ancestry", [*selector, target_attempts[tasks[-1]]])
     assert_ancestry(reply, parent_facts, a_attempt, facts(target), target_attempts,
@@ -627,7 +627,7 @@ def postgres_journey(pg, flow, python, *, yaml=False, repair=False):
             and pg.snapshot(target) == settled, "inspection changed receipts or required source/CAS")
     offline_imports = imports.read_bytes()
     target_attempts = attempts(target)
-    selector = [flow, "catalog", "ordinary-upstream", "--postgres", "c"]
+    selector = [flow, "catalog", "upstream", "--postgres", "c"]
     ancestry = [*selector, target_attempts["c"]]
     reply = invoke("offline linked PostgreSQL DATA ancestry", ancestry, target)
     assert_ancestry(reply, parent_facts, a_attempt, target_facts, target_attempts,
@@ -819,7 +819,7 @@ def repaired_selection(root, flow, python, env):
                    tasks=("A", "B", "C"), inputs=("a", "b"), retained_control=[])
 
     def refuse_ancestry(db, task, attempt):
-        result = subprocess.run([flow, "catalog", "ordinary-upstream", db, task, attempt],
+        result = subprocess.run([flow, "catalog", "upstream", db, task, attempt],
                                 cwd=root, env=env, capture_output=True, timeout=120)
         require(result.returncode == 2 and not result.stdout
                 and b"ORDINARY_ANCESTRY_UNAVAILABLE" in result.stderr,
@@ -1054,7 +1054,7 @@ class _SqliteLane:
         return ["--from-db", parent, *(["--db", target] if target else [])]
 
     def catalog(self, db, task, attempt):
-        return ["catalog", "ordinary-upstream", db, task, attempt]
+        return ["catalog", "upstream", db, task, attempt]
 
     def started(self, db):
         return db.exists()
@@ -1135,7 +1135,7 @@ class _PostgresLane(_SqliteLane):
         return ["--postgres", *(["--target-database", target] if target else [])]
 
     def catalog(self, db, task, attempt):
-        return ["catalog", "ordinary-upstream", "--postgres", task, attempt]
+        return ["catalog", "upstream", "--postgres", task, attempt]
 
     def started(self, db):
         return self.pg.sql(db, "SELECT to_regclass('flow_native_v1.attempt') IS NOT NULL").strip() == "t"

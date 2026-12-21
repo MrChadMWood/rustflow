@@ -61,7 +61,7 @@ def journey(root, flow, env, *, append_inbox=False):
     def poll(plan, snapshot, *, declare=True, code=0):
         args = ("--declaration", declaration) if declare else ()
         return capture.invoke(
-            "ordinary-poll", "--plan", plan, "--snapshot", snapshot, *args, code=code
+            "task-poll", "--plan", plan, "--snapshot", snapshot, *args, code=code
         )
 
     # These are positions in the owner's export feed, independent of the
@@ -152,7 +152,7 @@ def journey(root, flow, env, *, append_inbox=False):
     crossed_plan = json.loads(correction_plan.read_bytes())
     crossed_plan["window"] = digest(canonical(["inventory-business-day", later_day]))
     crossed = private_file(root / "crossed.plan.json", canonical(crossed_plan))
-    capture.invoke("ordinary-receipt", "--plan", crossed, code=2)
+    capture.invoke("task-receipt", "--plan", crossed, code=2)
 
     if append_inbox:
         correction_pin = batch_pin(correction, inbox.reader)
@@ -206,7 +206,7 @@ def journey(root, flow, env, *, append_inbox=False):
     )
     for (plan, snapshot), report in zip(inputs, reports, strict=True):
         require(
-            capture.invoke("ordinary-receipt", "--plan", plan) == report,
+            capture.invoke("task-receipt", "--plan", plan) == report,
             "receipt was rewritten",
         )
         require(poll(plan, snapshot, declare=False) == report, "poll replay changed its receipt")

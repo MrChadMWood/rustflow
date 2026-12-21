@@ -62,7 +62,7 @@ def publish(root, wheel):
         coverage="batch", snapshot_sha256=digest(snapshot), declaration_sha256=digest(DECLARATION),
     )))
     declaration = private_file(root / "capture.py", DECLARATION)
-    landed = producer.invoke("ordinary-poll", "--plan", plan, "--snapshot", source, "--declaration", declaration)
+    landed = producer.invoke("task-poll", "--plan", plan, "--snapshot", source, "--declaration", declaration)
     [landing] = landed["materializations"]
     graph = private_file(root / "graph.py", GRAPH)
     private_file(root / "independent-input", b"90")
@@ -87,7 +87,7 @@ def publish(root, wheel):
     def export(task, *link, code=0):
         revision, attempt, _, _ = receipt(task)
         return cli("catalog", "export-sqlite", db, destination, RUN,
-                   "--ordinary-ancestry", revision, task, attempt, *link, code=code)
+                   "--ancestry", revision, task, attempt, *link, code=code)
 
     def retained(label):
         raw = (destination / HEAD).read_bytes()

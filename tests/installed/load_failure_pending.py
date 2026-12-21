@@ -51,7 +51,7 @@ def journey(root, flow, env):
 
     first_plan, first_snapshot, first_bytes = issue("first", 0, "2026-11-01", 2)
     first = capture.invoke(
-        "ordinary-poll", "--plan", first_plan, "--snapshot", first_snapshot,
+        "task-poll", "--plan", first_plan, "--snapshot", first_snapshot,
         "--declaration", declaration,
     )
     require(first["status"] == "accepted" and first["revision"] == 1, "first batch was not accepted")
@@ -85,7 +85,7 @@ def journey(root, flow, env):
     # Source progress is independent of the failed load.
     second_plan, second_snapshot, second_bytes = issue("second", 1, "2026-11-02", 7)
     second = capture.invoke(
-        "ordinary-poll", "--plan", second_plan, "--snapshot", second_snapshot,
+        "task-poll", "--plan", second_plan, "--snapshot", second_snapshot,
         "--declaration", declaration,
     )
     require(second["status"] == "accepted" and second["revision"] == 2,
@@ -127,7 +127,7 @@ def journey(root, flow, env):
     capture.checkpoint(2, positions[1])
     capture.fetch(1, first["commit"], first["materializations"][0], expected_bytes=first_bytes)
     for plan, report in ((first_plan, first), (second_plan, second)):
-        require(capture.invoke("ordinary-receipt", "--plan", plan) == report,
+        require(capture.invoke("task-receipt", "--plan", plan) == report,
                 "the original capture receipt changed")
     with closing(sqlite3.connect(f"{(capture.workspace / 'native.sqlite').as_uri()}?mode=ro",
                                  uri=True)) as native:

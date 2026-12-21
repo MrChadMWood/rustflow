@@ -93,7 +93,7 @@ def journey(flow, work, *, managed_json):
                 for p in (db, db.with_name(db.name + "-wal")) if p.exists()}
 
     before = database_bytes()
-    read = ("catalog", "ordinary-upstream")
+    read = ("catalog", "upstream")
     graph = call(*read, db, "totals", attempt)
     ancestry, nodes = check_graph(graph, attempt)
     # Independently compare the reported pins to genuine accepted attempts.
@@ -247,7 +247,7 @@ def postgres_journey(pg, work, lane):
     if artifacts:
         cas.rename(work / "cas-offline")
 
-    read = ("catalog", "ordinary-upstream", "--postgres")
+    read = ("catalog", "upstream", "--postgres")
     before = pg.snapshot(db)
     graph = call(*read, "totals", attempt, reader=True)
     check_receipts(*check_graph(graph, attempt), rows)
@@ -300,7 +300,7 @@ if __name__ == "__main__":
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     args = parser.parse_args()
     artifact = args.artifact.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="ordinary-upstream-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="upstream-") as scratch:
         root = Path(scratch)
         if args.postgres:
             pg = Journey(root, Path(shutil.which("docker") or "docker").resolve(strict=True))

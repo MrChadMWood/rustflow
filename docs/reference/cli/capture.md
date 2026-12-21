@@ -13,8 +13,8 @@ positional arguments:
     record              accept a completed batch or explicit empty poll
     poll                observe and accept an exact sealed orders snapshot
                         window
-    ordinary-poll       run an owner-issued poll as a task
-    ordinary-receipt    inspect the exact owner-issued poll without reading
+    task-poll           run an owner-issued poll as a task
+    task-receipt        inspect the exact owner-issued poll without reading
                         its source
     scheduled-register  register one owner-issued capture occurrence
     scheduled-wake      accept one explicit wake for the registered occurrence
@@ -124,14 +124,14 @@ options:
   --policy-sha256 SHA256
 ```
 
-## flow capture ordinary-poll
+## flow capture task-poll
 
 Run an owner-issued poll as a task.
 
 ```text
-usage: flow capture ordinary-poll [-h] [--postgres] --plan FILE
-                                  --snapshot FILE [--declaration PYTHON]
-                                  DIRECTORY
+usage: flow capture task-poll [-h] [--postgres] --plan FILE --snapshot FILE
+                              [--declaration PYTHON]
+                              DIRECTORY
 
 positional arguments:
   DIRECTORY             local capture workspace
@@ -144,15 +144,15 @@ options:
   --declaration PYTHON  Python task pinned by the owner plan
 ```
 
-## flow capture ordinary-receipt
+## flow capture task-receipt
 
 Inspect the exact owner-issued poll without reading its source.
 
 ```text
-usage: flow capture ordinary-receipt [-h] [--postgres] --plan FILE
-                                     [--landing-schema] [--commit COMMIT]
-                                     [--materialization MATERIALIZATION]
-                                     DIRECTORY
+usage: flow capture task-receipt [-h] [--postgres] --plan FILE
+                                 [--landing-schema] [--commit COMMIT]
+                                 [--materialization MATERIALIZATION]
+                                 DIRECTORY
 
 positional arguments:
   DIRECTORY             local capture workspace

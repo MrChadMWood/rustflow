@@ -232,7 +232,7 @@ def loss_journey(pg, *, opted_in, yaml, ready_sweep):
     }
     if opted_in:
         assert not call(
-            "catalog", "ordinary-upstream", "--postgres", "a_seed",
+            "catalog", "upstream", "--postgres", "a_seed",
             receipts["a_seed"]["attempt"], code=2,
         )
         refuse_restore(pg, db, after["authority"])

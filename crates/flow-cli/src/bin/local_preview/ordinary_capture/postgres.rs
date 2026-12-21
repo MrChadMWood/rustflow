@@ -41,11 +41,11 @@ pub(in crate::runner) fn execute(
         return read_source(operation, args, &endpoint, uid);
     }
     let (plan_path, snapshot, declaration, landing_pins) = match (operation, args) {
-        ("ordinary-receipt", [plan]) => (plan.as_ref(), None, None, None),
-        ("ordinary-receipt", [plan, commit, materialization]) => {
+        ("task-receipt", [plan]) => (plan.as_ref(), None, None, None),
+        ("task-receipt", [plan, commit, materialization]) => {
             (plan.as_ref(), None, None, Some((commit, materialization)))
         }
-        ("ordinary-poll", [plan, snapshot, mode @ ..]) => (
+        ("task-poll", [plan, snapshot, mode @ ..]) => (
             plan.as_ref(),
             Some(Path::new(snapshot)),
             super::super::read_declaration(mode, input)?,

@@ -252,7 +252,7 @@ def check_linked_recovery(root, flow, python, authoring, db, cas, producer, back
                 "SDK lost linked named provenance")
         attempt = child[1].removeprefix("local:")
         trace = invoke("trace exact linked named slot offline",
-                       [flow, "catalog", "ordinary-upstream", target, "a_left", attempt])["ancestry"]
+                       [flow, "catalog", "upstream", target, "a_left", attempt])["ancestry"]
         require(trace["edges"] == [{"consumer": "a_left", "input": "label", "upstream": "producer",
                                     "upstream_scope": "retained-parent", "upstream_slot": "left"}]
                  and [row["commit"] for row in trace["nodes"]] == [child[1]]
@@ -450,7 +450,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
             "inspection needed source or lost the fanout report")
     for slot, task, parameter in (("left", "a_left", "label"), ("right", "consumer", "value")):
         attempt = links[slot]["consumer"]["fence"]["attempt"]
-        args = [flow, "catalog", "ordinary-upstream", db, task, attempt]
+        args = [flow, "catalog", "upstream", db, task, attempt]
         if slot == "left" and mode != "ok":
             invoke("failed branch has no success ancestry", args, code=2)
             continue

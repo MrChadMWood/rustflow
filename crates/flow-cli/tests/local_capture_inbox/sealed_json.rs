@@ -187,13 +187,13 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
     let put_plan = |path: &Path, value: &Value| private(path, &serde_json::to_vec(value).unwrap());
     let poll = |path: &Path, input: &Path, declare, code| {
         capture(
-            "ordinary-poll",
+            "task-poll",
             &[("--plan", path), ("--snapshot", input)],
             declare,
             code,
         )
     };
-    let receipt = |path: &Path, code| capture("ordinary-receipt", &[("--plan", path)], false, code);
+    let receipt = |path: &Path, code| capture("task-receipt", &[("--plan", path)], false, code);
     let configure = |path: &Path, details: &Value, day: i64| {
         let mut scheduled_plan = details.clone();
         scheduled_plan["scheduled_day"] = json!(day);
@@ -304,7 +304,7 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
         scheduled_command(&passed, evaluation, true)
     } else {
         capture_command(
-            "ordinary-poll",
+            "task-poll",
             &[("--plan", &passed), ("--snapshot", &snapshot)],
             true,
         )
@@ -542,7 +542,7 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
             put_plan(&manual, &competing);
             private(&snapshot, rows);
             let (manual_cmd, manual_input) = capture_command(
-                "ordinary-poll",
+                "task-poll",
                 &[("--plan", &manual), ("--snapshot", &snapshot)],
                 true,
             );

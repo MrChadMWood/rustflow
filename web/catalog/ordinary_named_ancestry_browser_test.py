@@ -79,7 +79,7 @@ def check(root, flow, env, *, yaml, fanout, mixed):
         assert exact["commit"] == commit and upstream["commit"] == producer[1]
         attempt = exact["fence"]["attempt"]
         trace = json.loads(command("read exact ordinary ancestry",
-                                   [flow, "catalog", "ordinary-upstream", db, task, attempt],
+                                   [flow, "catalog", "upstream", db, task, attempt],
                                    private, env))["ancestry"]
         assert trace["edges"] == [{"consumer": task, "input": parameter, "upstream": "producer",
                                    "upstream_slot": slot}]
@@ -93,7 +93,7 @@ def check(root, flow, env, *, yaml, fanout, mixed):
         destination = document_root / "catalog"
         destination.mkdir(parents=True)
         args = [flow, "catalog", "export-sqlite", db, destination]
-        pins = ["--ordinary-ancestry", trace["root"]["revision"], task, attempt]
+        pins = ["--ancestry", trace["root"]["revision"], task, attempt]
         result = json.loads(command("publish exact named ancestry", [*args, RUN, *pins], private, env))
         head = (destination / HEAD).read_bytes()
         cut = json.loads(head)
@@ -230,7 +230,7 @@ def publish_postgres(case, uid, damaged, *, task, parameter, slot):
                         code=0 if error is None else 2, error=error)
 
     before = {db: journey.snapshot(db) for db in (case.pg, *damaged)}
-    trace = json.loads(case.cli("exact named ancestry", "catalog", "ordinary-upstream", "--postgres",
+    trace = json.loads(case.cli("exact named ancestry", "catalog", "upstream", "--postgres",
                                 task, consumer["attempt"]))["ancestry"]
     assert trace == expected
     cut, pages = published_cut(destination, trace, json.loads(export(profile)))
@@ -252,11 +252,11 @@ def publish_postgres(case, uid, damaged, *, task, parameter, slot):
     for db in damaged:
         refuse(dict(profile, database=db))
         assert not journey.command(
-            "damaged retained ancestry", [journey.flow, "catalog", "ordinary-upstream", "--postgres",
+            "damaged retained ancestry", [journey.flow, "catalog", "upstream", "--postgres",
                                           task, consumer["attempt"]],
             env=journey.flow_env(db), code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE",
         )
-    assert not case.cli("crossed named ancestry", "catalog", "ordinary-upstream", "--postgres",
+    assert not case.cli("crossed named ancestry", "catalog", "upstream", "--postgres",
                         task, producer["attempt"], code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE")
     refuse(dict(profile, ordinary_ancestry=expected["root"]), "INVALID_CATALOG_POSTGRES_PROFILE")
     refuse(dict(profile, invocations=[expected["root"]]))
@@ -344,14 +344,14 @@ def check_placed_sqlite(root, flow, python, env, *, yaml, inactive=False, cancel
         task = trace["root"]["task"]
         if not inactive:
             assert json.loads(command("configured named ancestry",
-                                      [flow, "catalog", "ordinary-upstream", db, task, target["attempt"]],
+                                      [flow, "catalog", "upstream", db, task, target["attempt"]],
                                       private, env))["ancestry"] == trace
         mode = ["--inactive-placed-named-incarnation", incarnation] if inactive else []
 
         def export(source, attempt, *, code=0, selected_revision=revision, selected_task=task, tail=mode):
             return command("publish configured named ancestry",
                            [flow, "catalog", "export-sqlite", source, destination, RUN,
-                            "--ordinary-ancestry", selected_revision, selected_task, attempt, *tail],
+                            "--ancestry", selected_revision, selected_task, attempt, *tail],
                            private, env, code=code)
 
         cut, pages = placed_cut(destination, trace, json.loads(export(db, target["attempt"])), "sqlite", receipts)
@@ -471,7 +471,7 @@ def publish_placed_postgres(pg, cwd, database, uid, *, original=None, cancelled=
                                        [row.split("|") for row in rows], inactive=inactive, cancelled=cancelled)
     target, producer = trace["nodes"]
     if not inactive:
-        raw = pg.command("configured named ancestry", [pg.flow, "catalog", "ordinary-upstream", "--postgres",
+        raw = pg.command("configured named ancestry", [pg.flow, "catalog", "upstream", "--postgres",
                          "a_left", target["attempt"]], cwd=cwd, env=pg.flow_env(database))
         assert json.loads(raw)["ancestry"] == trace
     damage = {
@@ -586,7 +586,7 @@ def check_linked(root, flow, python, env, *, yaml, inactive):
         anchor = trace["root"]
         assert parent["revision"] != anchor["revision"]
         node, = trace["nodes"]
-        pins = [RUN, "--ordinary-ancestry", anchor["revision"], anchor["task"], node["attempt"]]
+        pins = [RUN, "--ancestry", anchor["revision"], anchor["task"], node["attempt"]]
         mode = ()
         if inactive:
             assert all(not (private / name).exists() for name in ("run.sqlite", "linked.sqlite", "cas"))
@@ -874,12 +874,12 @@ def publish_passive(case, target, uid, damaged, trace):
         return journey.command(operation, [journey.flow, "catalog", operation, *args],
                                cwd=case.cwd, code=0 if error is None else 2, error=error)
 
-    assert json.loads(read("ordinary-upstream", profile))["ancestry"] == trace
+    assert json.loads(read("upstream", profile))["ancestry"] == trace
     cut, pages = published_cut(destination, trace, json.loads(read("export-postgres", profile)))
     sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
 
     def refuse(selection, error=UNAVAILABLE, *, selected_attempt=attempt):
-        for operation in ("ordinary-upstream", "export-postgres"):
+        for operation in ("upstream", "export-postgres"):
             assert not read(operation, selection, error=error, selected_attempt=selected_attempt)
         assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
 

@@ -110,7 +110,7 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
                         WHERE a.trigger_key = '{registration['trigger']}' AND a.ordinal = 1
                     """) == "1", "the handoff did not use one canonical trigger root")
         else:
-            receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", path)
+            receipt = run("task-poll", "--postgres", "--plan", plan, "--snapshot", path)
             path.unlink()
         require(receipt["status"] == "accepted", "stock capture did not accept")
         return plan, receipt
@@ -499,7 +499,7 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     pg.sql("postgres", f"ALTER DATABASE {DATABASE} SET default_transaction_read_only = on")
     require(run("ordered-status", *same_pins) == reconciled
             and run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
-            and run("ordinary-receipt", "--postgres", "--plan", same) == same_capture,
+            and run("task-receipt", "--postgres", "--plan", same) == same_capture,
             "exact replay did not recover the original no-op with all operands offline")
     if publish:
         publish(deployment, (merge, same_capture, reconciled), (audit, same_capture, audit_result),
