@@ -94,6 +94,23 @@ if sys.argv[1:] == ["-I", "-m", "flow_sdk._local_repair"]:
     assert set(frame) == {"version", "original", "tasks"} and frame["version"] == 1
     sys.stdout.write("OK")
     sys.exit(0)
+if sys.argv[1:] == ["-I", "-m", "flow_sdk._engine_worker"]:
+    # The engine names the plan's code instead of sending its source: a
+    # one-file bundle the worker wrote into its private cache. Present the
+    # bundled source to the protocol fixtures below as the scalar request.
+    import io, os.path
+    engine = json.load(sys.stdin)
+    assert set(engine) == {"version", "code", "task", "inputs", "retry"}, engine
+    assert type(engine["retry"]) is bool
+    code = engine["code"]
+    assert set(code) == {"kind", "path", "module"} and code["kind"] == "bundle"
+    assert code["module"] == "flow_plan" and os.path.isabs(code["path"])
+    with open(os.path.join(code["path"], "flow_plan.py"), encoding="utf-8") as file:
+        source = file.read()
+    request = {"version": engine["version"], "source": source,
+               "task": engine["task"], "inputs": engine["inputs"]}
+    sys.stdin = io.StringIO(json.dumps(request))
+    sys.argv[1:] = ["-I", "-m", "flow_sdk._local_worker"]
 "#;
         fs::write(&file, format!("#!/usr/bin/python3 -I\n{preflight}{body}")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();

@@ -2101,6 +2101,22 @@ pub static RULES: &[Rule] = &[
         },
     },
     Rule {
+        code: "ENGINE_MODULE_ON_OLD_ROUTE",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Stage(9),
+        message: "module-level code other than standard-library imports and functions, and installed modules, run only on the execution engine",
+        hint: "keep only imports of the standard library and function definitions at module scope, or run the plan on the execution engine (pass `--slots` or `--run-id`, and remove the features it does not run yet)",
+        check: |i| {
+            let named = i.plan.code.as_ref();
+            at(
+                !i.read.engine
+                    && named.is_some_and(|code| code.open_scope || code.installed.is_some()),
+                "/code",
+            )
+        },
+    },
+    Rule {
         code: "ENGINE_RUN_REQUIRED",
         phase: Phase::Request,
         kind: Kind::Usage,

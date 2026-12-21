@@ -242,9 +242,12 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
     assert_eq!(j.after[1], EdgeSpec::control("b"));
     assert_ne!(a.definition, b.definition);
     assert_eq!(lowered.request.run.as_deref(), Some("nightly"));
+    // A hand-written frame names no module: the source is a one-file bundle
+    // of the default module.
     let code: Value = serde_json::from_str(&lowered.code).unwrap();
-    assert_eq!(code["kind"], "python-source/1");
-    assert_eq!(code["source"], SOURCE);
+    assert_eq!(code["kind"], "python-bundle/1");
+    assert_eq!(code["module"], DEFAULT_MODULE);
+    assert_eq!(code["files"]["flow_plan.py"], SOURCE);
 
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     let submitted = engine.submit(&lowered.plan, &lowered.request).unwrap();
@@ -883,4 +886,89 @@ fn run_state_is_cancelled_only_when_a_task_was_cancelled() {
         "cancelling"
     );
     assert_eq!(run_state(&counts(&["succeeded"]), false), "succeeded");
+}
+
+/// The code reference a plan lowers to, and what the task definitions commit to.
+#[test]
+fn lowering_names_the_module_and_definitions_commit_to_the_code() {
+    let named = |code: &str| {
+        let raw = frame(&[r#"{"name":"a","inputs":{}}"#]);
+        parse(&format!("{},\"code\":{code}}}", &raw[..raw.len() - 1]))
+    };
+    let bundle = lower(&named(r#"{"module":"orders"}"#), None).unwrap();
+    let code = CodeRef::parse(&bundle.code).unwrap();
+    assert_eq!(code, CodeRef::single_file("orders", SOURCE));
+    // Module-level code is a property of the source, not of the reference.
+    let open = lower(&named(r#"{"module":"orders","open_scope":true}"#), None).unwrap();
+    assert_eq!(open.plan.revision(), bundle.plan.revision());
+    // Another module name or another source is another definition.
+    let other = lower(&named(r#"{"module":"billing"}"#), None).unwrap();
+    assert_ne!(
+        other.plan.tasks[0].definition,
+        bundle.plan.tasks[0].definition
+    );
+    let mut edited = named(r#"{"module":"orders"}"#);
+    edited.source.push_str("LIMIT = 1\n");
+    assert_ne!(
+        lower(&edited, None).unwrap().plan.tasks[0].definition,
+        bundle.plan.tasks[0].definition
+    );
+    // An installed module commits to its source digest and distribution.
+    let digest = "ab".repeat(32);
+    let installed = |distribution: &str| {
+        lower(
+            &named(&format!(
+                r#"{{"module":"pkg.flows","installed":{{"sha256":"{digest}"{distribution}}}}}"#
+            )),
+            None,
+        )
+        .unwrap()
+    };
+    let bare = installed("");
+    assert_eq!(
+        CodeRef::parse(&bare.code).unwrap(),
+        CodeRef::Installed {
+            module: "pkg.flows".into(),
+            sha256: digest.clone(),
+            distribution: None,
+        }
+    );
+    // The installed plan carries no source.
+    assert!(!bare.code.contains("def a"));
+    let versioned = installed(r#","distribution":{"name":"pkg","version":"1.2"}"#);
+    assert_ne!(
+        versioned.plan.tasks[0].definition,
+        bare.plan.tasks[0].definition
+    );
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&bundle.plan, &bundle.request).unwrap();
+    engine.submit(&bare.plan, &bare.request).unwrap();
+}
+
+/// Only the engine imports a module: old routes refuse module-level code
+/// and installed modules, which they cannot run.
+#[test]
+fn module_level_code_and_installed_modules_are_refused_on_old_routes() {
+    let with = |code: &str| {
+        let raw = frame(&[r#"{"name":"a","inputs":{}}"#]);
+        format!("{},\"code\":{code}}}", &raw[..raw.len() - 1])
+    };
+    let plain = with(r#"{"module":"orders"}"#);
+    assert!(routed(&plain, true).is_ok());
+    assert!(routed(&plain, false).is_ok());
+    for refused in [
+        with(r#"{"module":"orders","open_scope":true}"#),
+        with(&format!(
+            r#"{{"module":"orders","installed":{{"sha256":"{}"}}}}"#,
+            "0".repeat(64)
+        )),
+    ] {
+        assert!(routed(&refused, true).is_ok());
+        assert_eq!(
+            routed(&refused, false).err().unwrap(),
+            ["ENGINE_MODULE_ON_OLD_ROUTE"]
+        );
+    }
+    // An unknown field of the naming is malformed on every route.
+    assert!(Plan::parse(with(r#"{"module":"orders","path":"x"}"#).as_bytes()).is_err());
 }

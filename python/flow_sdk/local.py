@@ -1390,15 +1390,62 @@ def _parse_source(source):
     return tree, code
 
 
+def _task_decorator(node):
+    return isinstance(node, ast.Name) and node.id == "task" or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "task"
+    )
+
+
+def _bound_names(node):
+    """Module names one statement binds, as far as the plan needs them."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return [alias.asname or alias.name.split(".")[0] for alias in node.names]
+    targets = []
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+        targets = [node.target]
+    return [
+        name.id for target in targets for name in ast.walk(target) if isinstance(name, ast.Name)
+    ]
+
+
+def _open_statement(node, open_scope_out):
+    """Accept a module-level statement outside the plain grammar (engine plans)."""
+    if open_scope_out is None:
+        raise _declaration_error(
+            node,
+            "only imports, a docstring and synchronous function definitions are supported at module scope",
+        )
+    if isinstance(node, ast.ImportFrom) and node.level:
+        raise _declaration_error(node, "relative imports are unsupported")
+    for inner in ast.walk(node):
+        if any(map(_task_decorator, getattr(inner, "decorator_list", ()))):
+            raise _declaration_error(
+                inner, "declare tasks as synchronous functions at module scope"
+            )
+    if "task" in _bound_names(node):
+        raise _declaration_error(node, "task is reserved for the local decorator")
+    open_scope_out.append(node.lineno)
+
+
 def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
     allow_semantic_yield=False, declared_tasks=None, budgets_out=None, eligibility_out=None,
+    open_scope_out=None,
 ):
     """Validate the entire module and DAG without running any source code.
 
     A module-level literal ``budgets`` dict is appended to ``budgets_out``.
     With ``eligibility_out`` (a dict), ``@task(requires=..., groups=...)``
     is accepted and collected there by task name instead of entering the plan.
+    With ``open_scope_out`` (a list), any other module-level statement is
+    accepted too (constants, classes, other imports, helpers with other
+    decorators) and its line is appended there: only the execution engine
+    imports such a module. Tasks stay literal ``@task`` functions at module
+    scope, and no other statement may rebind a task's name.
     """
     tree, code = _parse_source(source)
     task_limit = _plan_task_limit()
@@ -1417,6 +1464,7 @@ def _plan(
     declared_assets = set()
     has_asset_declaration = False
     plain_asset_declaration = False
+    opened = []  # Names bound by statements outside the plain grammar.
     for index, node in enumerate(tree.body):
         if (
             index == 0
@@ -1426,7 +1474,16 @@ def _plan(
             if isinstance(node.value.value, str):
                 continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = _imports(node)
+            try:
+                names = _imports(node)
+            except ValueError:
+                if open_scope_out is None or (
+                    isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
+                ):
+                    raise
+                _open_statement(node, open_scope_out)
+                opened.extend(_bound_names(node))
+                continue
             sdk_import = isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
             if "task" in names and not sdk_import:
                 raise _declaration_error(
@@ -1447,6 +1504,14 @@ def _plan(
             if budgets_out is not None:
                 budgets_out.append(declared_budgets)
             names = ["budgets"]
+        elif (
+            open_scope_out is not None and isinstance(node, ast.FunctionDef)
+            and node.decorator_list and not any(map(_task_decorator, node.decorator_list))
+        ):
+            # A helper with its own decorators.
+            _open_statement(node, open_scope_out)
+            opened.append(node.name)
+            continue
         elif isinstance(node, ast.FunctionDef):
             functions.append(node)
             if node.name == "task":
@@ -1553,10 +1618,9 @@ def _plan(
                         f"{_PLAN_TASK_CEILING}) or split the plan",
                     )
         else:
-            raise _declaration_error(
-                node,
-                "only imports, a docstring and synchronous function definitions are supported at module scope",
-            )
+            _open_statement(node, open_scope_out)
+            opened.extend(_bound_names(node))
+            continue
         for name in names:
             if not _identifier(name) or name in bindings:
                 raise _declaration_error(node, "invalid or duplicate module binding")
@@ -1564,6 +1628,9 @@ def _plan(
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
+    for name in opened:
+        if name in tasks or name in factories:
+            raise ValueError(f"module-level code rebinds the task or resource name {name}")
     _validate_resources(factories)
     if any(options.get("resources") for options in tasks.values()) and (
         has_asset_declaration or any(
@@ -2578,36 +2645,72 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
+# The module name of a plan whose file name is not one (`flow_plan` in the
+# native lowering too).
+_DEFAULT_MODULE = "flow_plan"
+
+
+def _code_module(path):
+    """The module name the execution engine imports a plan file under: its
+    file name without ``.py`` when that is a usable module name."""
+    stem = os.path.basename(os.fspath(path))
+    stem = stem[:-3] if stem.endswith(".py") else stem
+    if (
+        _identifier(stem) and not keyword.iskeyword(stem) and stem != "__main__"
+        and stem not in sys.stdlib_module_names and stem not in ("flow_sdk", "rustflow")
+    ):
+        return stem
+    return _DEFAULT_MODULE
+
+
 def _execution_plan(
     source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False,
     allow_semantic_yield=False, config=None, locations_out=None, eligibility=False,
+    code=False,
 ):
     """The plan document. With ``eligibility``, task requirements
-    and groups are accepted and sent as a top-level ``eligibility`` map."""
+    and groups are accepted and sent as a top-level ``eligibility`` map.
+
+    With ``code`` (commands the execution engine can take: run, resume,
+    rerun and deployment submission), the plan names its module for the
+    engine's workers, and a Python plan may have any module-level code: the
+    engine imports the module. The other routes refuse a plan that uses that
+    (``ENGINE_MODULE_ON_OLD_ROUTE``). A configured plan is lowered source
+    and keeps the plain grammar."""
     if yaml is not None:
         if eligibility:
             raise ValueError("requires and groups are not supported with --yaml")
-        return _yaml_execution_plan(
+        plan = _yaml_execution_plan(
             source, yaml, allow_deferral=allow_deferral, locations_out=locations_out,
         )
+        if code:
+            plan["code"] = {"module": _code_module(source)}
+        return plan
+    path = source
     source = _read_source(source)
     if config is not None:
         # Host authoring only; isolated workers/verifiers load just the lowered plan.
         from .local_config import _lower
 
         source = _lower(config, source)
+        code = False
     budgets = []
     declared = {} if eligibility else None
+    opened = [] if code else None
     _, tasks = _plan(
         source, subset_parameter=subset_parameter, allow_assets=allow_assets,
         allow_deferral=allow_deferral, allow_semantic_yield=allow_semantic_yield,
-        budgets_out=budgets, eligibility_out=declared,
+        budgets_out=budgets, eligibility_out=declared, open_scope_out=opened,
     )
     plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
     if budgets:
         plan["budgets"] = budgets[0]
     if declared:
         plan["eligibility"] = declared
+    if code:
+        plan["code"] = {"module": _code_module(path)}
+        if opened:
+            plan["code"]["open_scope"] = True
     return plan
 
 
@@ -2925,6 +3028,7 @@ def _execution_request(
     yaml_locations = {} if yaml is not None else None
     plan = _execution_plan(
         source, yaml=yaml, config=config, allow_deferral=True, locations_out=yaml_locations,
+        code=True,
     )
     if keyed_child is not None:
         from ._local_keyed import declaration
@@ -3660,7 +3764,8 @@ def explain(source, *, placement, task=None, worker=None, yaml=None):
     if worker is not None and not _native_key(worker):
         raise ValueError("worker must be a valid placement slot")
     _check_placement(placement, "explain")
-    plan = _execution_plan(source, yaml=yaml, allow_assets=False)
+    # The run frame, so explain describes exactly the plan run would send.
+    plan = _execution_plan(source, yaml=yaml, allow_assets=False, code=True)
     _reject_objects(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
     _reject_once(plan["tasks"])

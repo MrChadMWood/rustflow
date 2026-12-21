@@ -326,6 +326,17 @@ report without source or CAS access.
   bindings, or aliasing those SDK imports. Imports execute in the worker, not
   the planner. The planner does not test that a standard library import is
   available.
+- On the execution engine (`run`, `resume` and `rerun` with `--slots` or
+  `--run-id`, and deployment submission), module scope may also hold other
+  code: constants, classes, helpers with other decorators, wildcard imports
+  and imports of installed packages. The planner still reads the file without
+  running it, so tasks stay module-level `@task` functions with literal
+  arguments, and module-level code cannot rebind `task` or a task name.
+  The plan names the file's module (its file name, or `flow_plan` when the
+  name is not a usable module name), and each attempt imports that module in
+  a fresh interpreter. Its top level runs in every attempt. The other routes
+  refuse such a plan with `ENGINE_MODULE_ON_OLD_ROUTE`. Relative imports stay
+  refused: the plan is a single file.
 - Use `@task` or `@task(...)` on module-level functions, after the `task`
   import. The only supported keyword arguments are `inputs`, `after`, and
   `retry`, with no unpacking. `inputs` is a literal dictionary of parameter

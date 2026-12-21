@@ -22,7 +22,7 @@ loop (one coordinator thread, owns the engine handle):
 | `src/exec/worker.rs` | The loop: completion, renewal, control work, claim, dispatch, exit conditions |
 | `src/exec/program.rs` | `Program`/`Programs`, `Attempt`, `Outcome`, `Stop` |
 | `src/exec/child.rs` | The one child launch: process group, one request frame, one reply frame |
-| `src/exec/python.rs` | `PythonSource`: the existing `flow_sdk._local_worker` version 1 scalar exchange, and `flow_sdk._engine_checkpoint_worker` for a plan with a checkpoint task |
+| `src/exec/python.rs` | `CodeRef` (a plan's code reference: source bundle or installed module), `PythonPrograms` and its per-process bundle cache, and the `flow_sdk._engine_worker` exchange |
 
 ## Public API
 
@@ -118,23 +118,44 @@ pub trait Program: Send + Sync {
 
   A plan whose program cannot be loaded fails its attempts with class
   `program_unavailable` and `body_started = No`; it is never silently skipped.
-- `exec::python::PythonPrograms { python }` is the shipped implementation. It expects
-  `code` to be `{"kind":"python-source/1","source":"<module text>"}` and runs each attempt
-  as `<python> -I -m flow_sdk._local_worker` with the existing version 1 request
-  `{"version":1,"source":...,"task":<task key>,"inputs":{<parameter>:<value>}}` and reply
-  (`succeeded` + `value`, `failed`, `retryable`), plus the optional report line. The task
-  key is the function name. Nothing new was added to the Python side.
+- `exec::python::PythonPrograms::new(python)` is the shipped implementation. `code` is a
+  code reference (`CodeRef`), never the plan source to re-read:
+  - `{"kind":"python-bundle/1","module":M,"digest":D,"files":{path:text}}`: a
+    content-addressed source bundle. `D` is `bundle_digest(files)`; a reference whose
+    files do not match it does not parse. A single-file plan is the one-file bundle
+    `<M>.py`.
+  - `{"kind":"python-installed/1","module":M,"sha256":H,"distribution":{"name","version"}?}`:
+    a module importable in the worker's environment whose source file had sha256 `H`
+    at submission. The distribution is optional metadata.
+
+  `CodeRef::identity()` (the bundle digest, or a digest of the installed reference) is
+  what a lowering commits to in each task's definition digest, so other code is another
+  definition and another plan revision. `PythonPrograms` writes each bundle once per
+  worker process into a private cache directory (`$TMPDIR/rustflow-code-<pid>-...`, mode
+  0700, keyed by digest, removed when the programs are dropped); nothing is shared
+  between workers or hosts. Each attempt still runs in a fresh interpreter,
+  `<python> -I -m flow_sdk._engine_worker`, with the request
+  `{"version":1,"code":<ref>,"task":<task key>,"inputs":{...},"retry":bool}` where the
+  child's `ref` is `{"kind":"bundle","path":DIR,"module":M}` or
+  `{"kind":"installed","module":M,"sha256":H}`. The child puts `DIR` first on
+  `sys.path` and imports `M` with `importlib`, so Python's bytecode cache in `DIR`
+  compiles the module once per worker process and later attempts unmarshal it; the
+  module's top level runs once per attempt. The reply is `succeeded` + `value`,
+  `failed`, `retryable` (or `deferred`, below), plus the report line. An installed
+  module that is missing or whose file no longer has `H` replies `unavailable`, which
+  the worker records as `program_unavailable` with `body_started = No`. The task key is
+  the function name.
 
 ## Values (inline only in this stage)
 
 A task has output slots (`TaskSpec.outputs`). An output value is the bytes the program
 returned for the slot, stored inline under the slot's declared codec contract; the worker
-fills in the contract from the plan and never inspects the bytes. `PythonSource` uses one
+fills in the contract from the plan and never inspects the bytes. `PythonPrograms` uses one
 slot, `return`, whose bytes are the compact JSON of the scalar reply value.
 
 For each edge the body receives an `InputValue`. A data edge whose predecessor succeeded
 carries that predecessor's output bytes for the edge's slot. An **optional** data edge
-whose predecessor did not succeed carries `None`, and `PythonSource` passes Python `None`
+whose predecessor did not succeed carries `None`, and `PythonPrograms` passes Python `None`
 (D6). A required data edge without a value fails the attempt before the body with class
 `input_unavailable` and `body_started = No`; the validator is expected to have refused
 such a plan. Control edges carry no value and are not passed to the function.
@@ -189,10 +210,10 @@ far away.
 
 For Python, a task authored with `deferral="checkpoint_v1"` receives the keyword
 `checkpoint` and may return `flow_sdk.local.defer(delay_ms=, checkpoint=)` from any
-dispatch. `PythonPrograms` runs a plan that has a checkpoint task through
-`flow_sdk._engine_checkpoint_worker`: the request adds `"checkpoint_hex"` on a re-entry
-and the reply may be `{"version":1,"status":"deferred","delay_ms":...,"checkpoint_hex":...}`.
-That child exchanges checkpoints of at most 1 MiB and writes no report line.
+dispatch. For such a task the request adds `"checkpoint":true`, and
+`"checkpoint_hex"` on a re-entry; the reply may be
+`{"version":1,"status":"deferred","delay_ms":...,"checkpoint_hex":...}`. Checkpoints are at
+most 1 MiB.
 
 ## Leases, deadlines, cancellation
 

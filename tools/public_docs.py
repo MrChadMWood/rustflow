@@ -152,7 +152,7 @@ LIMIT_MEANINGS = {
     "placement_profiles": "Worker profiles in one placement policy.",
     "plan_assets": "Declared assets of one plan.",
     "plan_source_bytes": "Bytes of one plan's source file. Every attempt "
-    "loads the whole source.",
+    "imports the plan's module and runs its top level.",
     "plan_tasks_ceiling": "Highest task limit a deployment may configure for one plan.",
     "plan_tasks_default": "Task limit of one plan when the deployment does "
     "not configure one.",

@@ -29,6 +29,7 @@ use flow_model::native_task::{
     Cancellation, InvocationId, MAX_DISCOVERY_PAGE, RunCancellationOutcome, valid_key,
 };
 use flow_model::ordinary_retry::RetryBackoff;
+use flow_runtime::exec::python::CodeRef;
 use flow_store_api::{
     AttemptRow, EdgeKind, InvocationRow, InvocationState, RunRow, Store, StoreError,
 };
@@ -150,8 +151,8 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Face
 pub struct Lowered {
     pub plan: PlanSpec,
     pub request: RunRequest,
-    /// The program description the worker loop runs, also stored as
-    /// `PlanSpec.code`: `{"kind":"python-source/1","source":...}`.
+    /// The code reference the worker loop imports, also stored as
+    /// `PlanSpec.code` (`flow_runtime::exec::python::CodeRef`).
     #[cfg_attr(not(test), allow(dead_code))]
     pub code: String,
 }
@@ -163,7 +164,8 @@ fn digest(domain: &str, value: &Value) -> String {
 /// Lower a plan with no legacy facets. The wire rows already admitted it on
 /// the engine route, so D6 holds here: a tolerant rule's inputs are optional.
 pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
-    let source = blob_digest(plan.source.as_bytes());
+    let code = code_ref(plan);
+    let identity = code.identity();
     let mut tasks = Vec::with_capacity(plan.tasks.len());
     for task in &plan.tasks {
         let trigger_rule = match task.trigger_rule {
@@ -192,8 +194,8 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         tasks.push(TaskSpec {
             task: task.name.clone(),
             definition: digest(
-                "rustflow/python-task/v1",
-                &json!({"source": source, "task": task.name}),
+                "rustflow/python-task/v2",
+                &json!({"code": identity, "module": code.module(), "task": task.name}),
             ),
             inputs: digest(
                 "rustflow/python-inputs/v1",
@@ -227,7 +229,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
-    let code = flow_runtime::exec::python::source_code(&plan.source);
+    let code = code.to_code();
     Ok(Lowered {
         plan: PlanSpec {
             tasks,
@@ -242,6 +244,30 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         },
         code,
     })
+}
+
+/// The module a plan names when the SDK did not name one (a hand-written
+/// plan frame).
+pub const DEFAULT_MODULE: &str = "flow_plan";
+
+/// The plan's code reference: its installed module, or its source as a
+/// one-file bundle of the module the SDK named. A task's definition digest
+/// commits to the reference's identity, so a changed source or module is a
+/// new definition.
+pub fn code_ref(plan: &Plan) -> CodeRef {
+    match &plan.code {
+        Some(wire::CodeName {
+            module,
+            installed: Some(installed),
+            ..
+        }) => CodeRef::Installed {
+            module: module.clone(),
+            sha256: installed.sha256.clone(),
+            distribution: installed.distribution.clone(),
+        },
+        Some(name) => CodeRef::single_file(&name.module, &plan.source),
+        None => CodeRef::single_file(DEFAULT_MODULE, &plan.source),
+    }
 }
 
 /// Where an engine deployment lives.
@@ -412,7 +438,7 @@ pub struct Job<'a> {
 
 /// The boundary to the stage-2 worker loop. An implementation opens its own
 /// engine on `job.target` (`with_engine!`), and calls
-/// `flow_runtime::exec::{execute, resume}` with `PythonPrograms { python }`
+/// `flow_runtime::exec::{execute, resume}` with `PythonPrograms::new(python)`
 /// and `ExecOptions { slots, .. }`. It returns when the run settled or
 /// stopped; this module reads the outcome from the store afterwards.
 pub trait Executor: Sync {
@@ -426,9 +452,7 @@ impl Executor for WorkerLoop {
     fn run(&self, job: &Job<'_>) -> std::result::Result<(), String> {
         use flow_runtime::exec::{ExecOptions, StallHook, python::PythonPrograms};
         use std::sync::Arc;
-        let programs = PythonPrograms {
-            python: job.python.to_owned(),
-        };
+        let programs = PythonPrograms::new(job.python);
         let options = ExecOptions {
             slots: job.slots,
             max_attempts: job.stop_after_attempts.map(u64::from),

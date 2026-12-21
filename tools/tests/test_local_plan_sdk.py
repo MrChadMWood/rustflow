@@ -75,6 +75,10 @@ _DEADLINE_DAG = (
 )
 
 
+# The module run and resume frames name for the execution engine (`dag.py`).
+_CODE = {"module": "dag"}
+
+
 class LocalDeadlineSDK(unittest.TestCase):
     def setUp(self):
         admit_checks(self)
@@ -96,7 +100,7 @@ class LocalDeadlineSDK(unittest.TestCase):
             _, frame = local._run_request(self.source, self.db, 2, command=command)
             self.assertEqual(
                 json.loads(frame),
-                {"version": 1, "source": _DEADLINE_DAG, "tasks": tasks[::-1]},
+                {"version": 1, "source": _DEADLINE_DAG, "tasks": tasks[::-1], "code": _CODE},
             )
 
         message = {"version": 1, "original": _DEADLINE_DAG, "tasks": tasks}
@@ -244,7 +248,7 @@ class LocalPlanSDK(unittest.TestCase):
                     )
                     self.assertEqual(
                         json.loads(frame),
-                        {"version": 1, "source": source, "tasks": _TASKS},
+                        {"version": 1, "source": source, "tasks": _TASKS, "code": _CODE},
                     )
 
     def test_data_only_retry_frame_stays_byte_identical(self):
@@ -262,7 +266,8 @@ class LocalPlanSDK(unittest.TestCase):
                     b'{"version":1,"source":'
                     + json.dumps(source).encode()
                     + b',"tasks":[{"name":"root","inputs":{}},'
-                    b'{"name":"a","inputs":{"x":"root"},"retry":{"delay_ms":250}}]}',
+                    b'{"name":"a","inputs":{"x":"root"},"retry":{"delay_ms":250}}],'
+                    b'"code":{"module":"dag"}}',
                 )
 
     def test_retry_policy_is_canonical_in_plan_and_execution_frames(self):
@@ -291,7 +296,8 @@ class LocalPlanSDK(unittest.TestCase):
                     for command in ("run", "resume"):
                         _, frame = local._run_request(path, "db", 2, command=command)
                         self.assertEqual(
-                            json.loads(frame), {"version": 1, "source": source, "tasks": expected}
+                            json.loads(frame),
+                            {"version": 1, "source": source, "tasks": expected, "code": _CODE},
                         )
                         self.assertIn(local._encode(policy), frame)
                         if len(policy) == 1:
@@ -415,7 +421,7 @@ class LocalPlanSDK(unittest.TestCase):
                     _, frame = local._run_request(path, Path(folder) / "db", 2, command=command)
                     self.assertEqual(
                         json.loads(frame),
-                        {"version": 1, "source": _ALL_DONE, "tasks": _ALL_DONE_TASKS},
+                        {"version": 1, "source": _ALL_DONE, "tasks": _ALL_DONE_TASKS, "code": _CODE},
                     )
 
     def test_all_done_refuses_entire_plan_on_excluded_routes(self):

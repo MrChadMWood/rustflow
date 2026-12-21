@@ -89,7 +89,10 @@ class LocalYamlSDK(unittest.TestCase):
             "from flow_sdk.local import task\r\n"
             "@task(inputs={'value': 'root'}, after=['gate'])\r\ndef join",
         ).replace("def root", "@task\rdef root").replace("def gate", "@task\ndef gate")
-        self.assertEqual(frame, {"version": 1, "source": lowered, "tasks": [_TASKS[i] for i in (1, 2, 0)]})
+        self.assertEqual(frame, {
+            "version": 1, "source": lowered, "tasks": [_TASKS[i] for i in (1, 2, 0)],
+            "code": {"module": "tasks"},
+        })
         for name, inputs, value in (("root", {}, False), ("gate", {}, None), ("join", {"value": False}, True)):
             request = local._encode({"version": 1, "source": lowered, "task": name, "inputs": inputs})
             actual = _local_worker._execute(*_local_worker._request(request))

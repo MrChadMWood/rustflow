@@ -109,7 +109,8 @@ class TypedConfig(unittest.TestCase):
         ])
         expected = (
             b'{"version":1,"source":"from flow_sdk.local import task\\r\\n@task\\r\\n'
-            b'def original():\\r\\n    return False","tasks":[{"name":"original","inputs":{}}]}'
+            b'def original():\\r\\n    return False","tasks":[{"name":"original","inputs":{}}],'
+            b'"code":{"module":"dag"}}'
         )
         self.assertEqual(frame, expected)
         self.assertEqual((args, frame), local._run_request(

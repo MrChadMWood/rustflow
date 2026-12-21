@@ -17,7 +17,7 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `flow limit
 | `placement_groups` | 64 | Task groups in one placement policy. |
 | `placement_profiles` | 32 | Worker profiles in one placement policy. |
 | `plan_assets` | 64 | Declared assets of one plan. |
-| `plan_source_bytes` | 8,388,608 (8 MiB) | Bytes of one plan's source file. Every attempt loads the whole source. |
+| `plan_source_bytes` | 8,388,608 (8 MiB) | Bytes of one plan's source file. Every attempt imports the plan's module and runs its top level. |
 | `plan_tasks_ceiling` | 100,000 | Highest task limit a deployment may configure for one plan. |
 | `plan_tasks_default` | 100,000 | Task limit of one plan when the deployment does not configure one. |
 | `recorded_assets` | 16 | Assets one `record_assets=True` task records. |

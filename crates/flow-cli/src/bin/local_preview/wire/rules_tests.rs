@@ -813,8 +813,8 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // (`large_plans_keep_their_size_refusals` compares those), mapping
     // envelopes (covered by the mapped-window and all-mapping tests) or an
     // invalid configured limit (the configured-limit tests). It reads only
-    // old-route frames, so the rows added with the stage 2 dispatcher are
-    // covered by `engine::tests` instead.
+    // old-route frames, so the rows added with the stage 2 dispatcher and
+    // the stage 3 code references are covered by `engine::tests` instead.
     assert_eq!(
         unexercised,
         [
@@ -824,6 +824,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
             "MONTHLY_WINDOW_WITH_ALL_MAPPING",
             "OPTIONAL_INPUT_UNBOUND",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
+            "ENGINE_MODULE_ON_OLD_ROUTE",
             "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
             "ASSET_PRODUCERS",
         ],
@@ -1336,11 +1337,13 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Rows the stage 2 dispatcher added; no old refusal site precedes them.
+/// Rows the stage 2 dispatcher and the stage 3 code references added; no
+/// old refusal site precedes them.
 const DISPATCHER_ROWS: &[&str] = &[
     "ENGINE_RUN_REQUIRED",
     "OPTIONAL_INPUT_UNBOUND",
     "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
+    "ENGINE_MODULE_ON_OLD_ROUTE",
     "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
 ];
 
