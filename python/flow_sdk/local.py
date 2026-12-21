@@ -1622,8 +1622,11 @@ def _plan(
         elif (
             open_scope_out is not None and isinstance(node, ast.FunctionDef)
             and node.decorator_list and not any(map(_task_decorator, node.decorator_list))
+            and not any(
+                isinstance(item, ast.Name) and item.id == "resource" for item in node.decorator_list
+            )
         ):
-            # A helper with its own decorators.
+            # A helper with its own decorators (a resource factory is not one).
             _open_statement(node, open_scope_out)
             opened.append(node.name)
             continue

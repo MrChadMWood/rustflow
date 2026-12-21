@@ -736,25 +736,15 @@ producers:
             input=self.plan(), capture_output=True, timeout=5, check=False,
         )
         self.assertEqual((wrong.returncode, wrong.stdout), (2, b""))
-        # A handcrafted frame without the deferral facet is an ordinary plan:
-        # the engine runs it as declared. An attempt imports the module and
-        # calls the task without a checkpoint, so the deferral task fails as
-        # a task and nothing of it is accepted; a task the frame declares
-        # as the source does runs (the worker no longer re-reads the plan
-        # per attempt, recorded in the stage 3 differences).
+        # A handcrafted frame whose declarations differ from the source (the
+        # deferral facet dropped) is refused before anything is written: the
+        # engine checks the frame against the source statically, as every
+        # route does (stage 2 gaps), and never runs the module.
         fabricated = local._decode(self.plan())
         next(task for task in fabricated["tasks"] if task["name"] == "poll").pop("deferral")
-        refused = self.cli("run", 1, frame=local._encode(fabricated))
-        self.assertEqual(refused["poll"]["state"], "failed", refused)
-        self.assertEqual(refused["poll"]["failure_class"], "task")
-        self.assertIn("checkpoint", refused["poll"]["failure_message"])
-        self.assertEqual(refused["dependent"]["state"], "upstream_failed")
-        self.assertNotIn("value", refused["poll"])
-        self.assertNotIn("value", refused["dependent"])
-        self.assertEqual(refused["z_independent"]["state"], "succeeded")
-        self.db.unlink()
-        for sidecar in ("-wal", "-shm"):
-            self.db.with_name(self.db.name + sidecar).unlink(missing_ok=True)
+        refused = self.cli("run", 2, frame=local._encode(fabricated))
+        self.assertIn(b"invalid version-1 DAG request", refused)
+        self.assertFalse(self.db.exists())
         self.author(mutate=lambda text: text.replace('"checkpoint_v1"', 'True'))
         self.assertIn(b'literal "checkpoint_v1"', self.cli("run", 2))
         with self.assertRaisesRegex(ValueError, 'literal "checkpoint_v1"'):

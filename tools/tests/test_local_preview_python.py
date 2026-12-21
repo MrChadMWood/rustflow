@@ -254,6 +254,18 @@ class LocalPlanning(unittest.TestCase):
             path.write_text(_VALID, encoding="utf-8")
             _, frame = local._run_request(path, Path(folder) / "db", 1)
             self.assertEqual(json.loads(frame)["code"], {"module": "pipeline"})
+            # A resource factory stays a resource factory, not a helper.
+            factory = Path(folder) / "factory.py"
+            factory.write_text((
+                "from contextlib import nullcontext\n"
+                "from flow_sdk.local import resource, task\n\n\n"
+                "@resource\ndef buffer():\n    return nullcontext([])\n\n\n"
+                '@task(resources={"stream": "buffer"})\ndef use(stream):\n    return len(stream)\n'
+            ), encoding="utf-8")
+            _, frame = local._run_request(factory, Path(folder) / "db", 1)
+            plan = json.loads(frame)
+            self.assertEqual(plan["code"], {"module": "factory"})
+            self.assertEqual(plan["tasks"][0]["resources"], {"stream": "buffer"})
             # A file name that is not a usable module name keeps the default.
             for name in ("my-plan.py", "json.py", "class.py", "flow_sdk.py"):
                 with self.subTest(name=name):

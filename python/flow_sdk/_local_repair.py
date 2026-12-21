@@ -119,10 +119,37 @@ def _module_parts(source, names):
     return chunks, bodies, ast.dump(tree)
 
 
+def _stated_where(entries):
+    """``entries`` with each binding's ``uses_origin`` "yaml" read as "python".
+
+    A lowered YAML source states the manifest's uses in its ``@task(bind=)``,
+    which the plain module grammar reads as stated in Python; the origin is
+    provenance for display, not a declaration that changes what runs.
+    """
+    if type(entries) is not list:
+        return entries
+    result = []
+    for entry in entries:
+        bind = entry.get("bind") if type(entry) is dict else None
+        if type(bind) is dict:
+            entry = dict(entry, bind={
+                parameter: dict(binding, uses_origin="python")
+                if type(binding) is dict and binding.get("uses_origin") == "yaml" else binding
+                for parameter, binding in bind.items()
+            })
+        result.append(entry)
+    return result
+
+
 def _check_declarations(entries, tasks):
     expected = sorted(_task_entries(tasks), key=lambda task: task["name"])
     # Unlike Python equality, JSON comparison distinguishes bool from int.
-    if json.dumps(entries, sort_keys=True) != json.dumps(expected, sort_keys=True):
+    # A YAML manifest lists tasks in its own order.
+    if type(entries) is list and all(type(entry) is dict for entry in entries):
+        entries = sorted(entries, key=lambda task: str(task.get("name")))
+    if json.dumps(_stated_where(entries), sort_keys=True) != json.dumps(
+        _stated_where(expected), sort_keys=True,
+    ):
         raise ValueError("exact source declarations required")
 
 

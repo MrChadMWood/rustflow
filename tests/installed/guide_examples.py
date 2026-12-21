@@ -638,7 +638,9 @@ def resume(root, env):
     require(len(runs) == 2, f"runs: {runs}")
     # The source names the newer run; inspect needs --run-id.
     resumed = report(flow(work, env, "resume", "dag.py", "--db", "run.sqlite").stdout)
-    require(resumed["run"] == runs[0]["run"], f"resume chose {resumed['run']}: {runs}")
+    # `runs list` orders runs by key, not by age.
+    newer = max(runs, key=lambda run: run["created_at_ms"])
+    require(resumed["run"] == newer["run"], f"resume chose {resumed['run']}: {runs}")
     refused = flow(work, env, "inspect", "--db", "run.sqlite", code=2)
     require("--run-id" in refused.stderr, refused.stderr)
     flow(work, env, "run", "dag.py", "--db", "run.sqlite")
