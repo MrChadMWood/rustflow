@@ -33,8 +33,8 @@ only requested_asset and returns up to 2 KiB of bytes. On either backend,
 repeat --asset to select two distinct keys from a sole subsettable producer
 declaring three or four keys. It takes only requested_assets (a sorted list)
 and returns a dict of bytes for exactly those two keys, up to 2 KiB total.
-With --dry-run, show the static impact (all siblings for a producer) without a
-backend or artifact store.
+With --dry-run, show the static impact (every sibling of a non-subsettable
+producer) without a backend or artifact store.
 
 positional arguments:
   SOURCE               trusted UTF-8 Python file

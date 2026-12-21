@@ -70,7 +70,7 @@ def preflight(cwd, flow, env):
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
                 "input refusal changed local state")
 
-    scope = b"--config requires Python SQLite"
+    scope = b"--config requires an unconfigured Python run or resume on SQLite"
     for verb in ("run", "resume"):
         for options, reason in (
             ([*sqlite, *use_config, "--config", "absent.json"], b"specify --config only once"),

@@ -138,7 +138,7 @@ def _configured_execution(options):
         or options.keyed_child is not None
         or getattr(options, "object_store", None) is not None
     ):
-        raise ValueError("--config requires Python SQLite run or resume with --artifact-root")
+        raise ValueError("--config requires an unconfigured Python run or resume on SQLite with --artifact-root")
     config = _read_config(options.config[0])
     operation = local.run if options.command == "run" else local.resume
     try:
@@ -637,7 +637,7 @@ def build_parser():
             "distinct keys from a sole subsettable producer declaring three or four keys. "
             "It takes only requested_assets (a sorted list) and returns a dict of bytes "
             "for exactly those two keys, up to 2 KiB total. With --dry-run, show the "
-            "static impact (all siblings for a producer) without a backend or artifact store."
+            "static impact (every sibling of a non-subsettable producer) without a backend or artifact store."
         ),
         epilog=(
             "Multi-task reports list all non-producer tasks in downstream, including the "
