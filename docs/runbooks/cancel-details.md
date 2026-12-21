@@ -116,11 +116,15 @@ claimed or become ready again. The acknowledgement lists each task's winner:
 | `already_completed` | Every task had already been accepted. |
 | `unresolved` | At least one dispatched task is held. Its body might still be running or might have had effects. |
 
-`flow inspect` adds the same `cancellation` object, with `scope`, `outcome`
-and `tasks`, beside the per-task report. The original `flow run` reports
-only per-task outcomes and exits nonzero unless every task had been accepted.
-A run that has a winning completion or a held dispatch is never reported as
-`cancelled`.
+`flow inspect` reports `"cancel_requested":true` and each task's state; it
+does not repeat the acknowledgement, so read the winners again with a repeated
+`cancel --run`, which changes nothing. The original `flow run` exits
+nonzero unless every task had been accepted. Only the acknowledgement's
+`outcome` distinguishes a completed cancellation (`cancelled`) from one that
+some completions won (`partially_completed`). The run report's `state` is
+`blocked` while a held dispatch keeps the run open; once settled it is
+`cancelled` if the intent cancelled at least one task, and otherwise keeps
+the run's own outcome.
 Repeating `cancel --run`, or cancelling a single task afterwards, returns the
 same winners and changes nothing. A task-level `exclusion_released`
 disposition appears only in run reports. As with single-task cancellation,

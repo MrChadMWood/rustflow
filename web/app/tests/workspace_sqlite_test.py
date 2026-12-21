@@ -56,6 +56,10 @@ def enrich(rows):
 def report(rows, base):
     return rows + base
 """
+# A plain DAG runs on the execution engine, whose store `export-workspace`
+# does not read (`flow catalog export-engine` publishes it). Budgets at their
+# default values keep this stock source on its old route, unchanged otherwise.
+STOCK_DAG = DAG + 'budgets = {"task_ms": 600000, "exchange_ms": 5000, "staging_ms": 30000}\n'
 DAYS = ("civil-day:1730592000", "civil-day:1730764800")
 
 
@@ -82,7 +86,7 @@ def build_sources(flow, work):
     week.mkdir(mode=0o700)
     ordinary_weekly_window.exercise(week, flow, env, publication="candidate")
     sources = {"week": week / "original.sqlite", "held": week / "partial.sqlite"}
-    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", DAG, "run")):
+    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", STOCK_DAG, "run")):
         state = work / name
         state.mkdir(mode=0o700)
         source = state / "tasks.py"

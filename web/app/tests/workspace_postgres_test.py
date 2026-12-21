@@ -35,7 +35,7 @@ from local_preview import require  # noqa: E402
 from postgres_preview import Journey  # noqa: E402
 from preview_matrix import POSTGRES_IMAGE  # noqa: E402
 from read_model import HEAD, Export  # noqa: E402
-from workspace_sqlite_test import DAG, generation_files, visit  # noqa: E402
+from workspace_sqlite_test import DAG, STOCK_DAG, generation_files, visit  # noqa: E402
 
 DATABASES = ("ws_approved", "ws_chain", "ws_stock")
 READER = "stopped_ancestry_reader"
@@ -68,6 +68,10 @@ def produce(pg):
     cas.mkdir(mode=0o700)
     dag = cwd / "dag.py"
     dag.write_text(DAG, encoding="utf-8")
+    # The stock source keeps its old route (see STOCK_DAG); approved runs
+    # take the plain DAG.
+    stock = cwd / "stock.py"
+    stock.write_text(STOCK_DAG, encoding="utf-8")
     chain = cwd / "chain.py"
     chain.write_text(CHAIN, encoding="utf-8")
 
@@ -78,7 +82,7 @@ def produce(pg):
     for db in DATABASES:
         pg.sql("postgres", f"CREATE DATABASE {db}")
     flow("ws_chain", "materialize", chain, "--artifact-root", cas, "--postgres")
-    flow("ws_stock", "run", dag, "--postgres", "--workers", "2")
+    flow("ws_stock", "run", stock, "--postgres", "--workers", "2")
     for name in ("nightly", "adhoc"):
         approval = flow("ws_approved", "runs", "approve", dag, "--run", name, "--postgres")["approval"]
         require(approval["state"] == "approved", f"{name} not approved")

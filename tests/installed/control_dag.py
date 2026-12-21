@@ -117,9 +117,20 @@ PREDECESSORS = {
 
 
 def case(journey, name):
+    """A run directory and its source file in a private source directory.
+
+    The sentinel names the directory, not the file: an execution-engine plan
+    carries its code bundle, whose module name is the file stem by design,
+    but never the local path of the source."""
     cwd = journey.root / name
-    cwd.mkdir()
-    return cwd, cwd / f"{PATH_SENTINEL}.py"
+    (cwd / PATH_SENTINEL).mkdir(parents=True)
+    return cwd, cwd / PATH_SENTINEL / "tasks.py"
+
+
+def untouched_source(cwd, source, *others):
+    """Only the source (in its directory) and `others` are in `cwd`."""
+    return (set(cwd.iterdir()) == {source.parent, *others}
+            and list(source.parent.iterdir()) == [source])
 
 
 def with_import_probe(source):
@@ -177,7 +188,7 @@ def check_plan(journey, site_packages):
                 plan == PLAN and type(plan["version"]) is int,
                 f"{label}: unexpected plan",
             )
-            require(list(cwd.iterdir()) == [source], f"{label}: plan caused an effect")
+            require(untouched_source(cwd, source), f"{label}: plan caused an effect")
 
 
 def check_preflight(journey, postgres):
@@ -203,7 +214,7 @@ def check_preflight(journey, postgres):
                 f"{label} {argv[0]}", [journey.flow, *argv], cwd=cwd, env=env, code=2
             )
             require(
-                list(cwd.iterdir()) == [source], f"{label}: preflight caused an effect"
+                untouched_source(cwd, source), f"{label}: preflight caused an effect"
             )
             require(
                 snapshot() == untouched,

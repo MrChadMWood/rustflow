@@ -94,6 +94,8 @@ fn installed_history_restarts_the_original_bound_batch() {
             .unwrap()
     };
     let source = work.join("history-dag.py");
+    // Default-valued budgets keep the plan on its old route, whose store the
+    // PostgreSQL history outbox and archive read; a plain DAG runs on the engine.
     fs::write(
         &source,
         "from flow_sdk.local import task\n\
@@ -102,7 +104,8 @@ fn installed_history_restarts_the_original_bound_batch() {
          @task\n\
          def second():\n    return None\n\
          @task(after=['first', 'second'])\n\
-         def third():\n    return 42\n",
+         def third():\n    return 42\n\
+         budgets = {\"task_ms\": 600000, \"exchange_ms\": 5000, \"staging_ms\": 30000}\n",
     )
     .unwrap();
     let command = || {

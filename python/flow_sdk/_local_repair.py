@@ -10,8 +10,8 @@ from types import CodeType
 import warnings
 
 from .local import (
+    _FRAME_LIMIT,
     _TASK_LIMIT,
-    _WIRE_LIMIT,
     _check_linked_object_tasks,
     _completed_empty_producer,
     _decode,
@@ -277,7 +277,10 @@ def main():
         # None of the proposed source executes. Never emit source or parser errors.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            _verify(sys.stdin.buffer.read(_WIRE_LIMIT + 1))
+            # A run's declaration check carries the whole plan (source and
+            # every task), so it is bounded by the run frame, not one wire
+            # message; `_decode` refuses anything longer.
+            _verify(sys.stdin.buffer.read(_FRAME_LIMIT + 1))
         reply = ACCEPTED
     except ContractChange:
         reply = CONTRACT_CHANGED

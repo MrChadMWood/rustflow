@@ -334,7 +334,11 @@ report without source or CAS access.
   arguments, and module-level code cannot rebind `task` or a task name.
   The plan names the file's module (its file name, or `flow_plan` when the
   name is not a usable module name), and each attempt imports that module in
-  a fresh interpreter. Its top level runs in every attempt. The other routes
+  a fresh interpreter. Its top level runs in every attempt. The stored plan
+  therefore retains the module's source text and that module name (the file
+  name without its directory), but never the local path or directory of the
+  source, task output, or exception text other than the redacted attempt
+  failure message. The other routes
   refuse such a plan with `MODULE_CODE_UNSUPPORTED_HERE`. Relative imports stay
   refused: the plan is a single file.
 - Use `@task` or `@task(...)` on module-level functions, after the `task`
@@ -368,7 +372,8 @@ Use a trusted directory for the database as well. Task stdout and stderr are
 discarded, including inherited stdout and stderr in subprocesses. Task exception
 details are not returned. An interrupted worker or missing result is not an
 ordinary failure and does not establish that external effects stopped. Do not
-place secrets in source or returned values.
+place secrets in source, its file name or returned values: an execution-engine
+plan stores the source and its module name.
 
 SQLite supports an explicit [same-source selected rerun](../runbooks/rerun-details.md)
 into a fresh database. The native runner checks the complete original plan in

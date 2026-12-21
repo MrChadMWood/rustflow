@@ -18,6 +18,7 @@ from control_dag import (
     install_import_probe,
     native_probe,
     storage_for,
+    untouched_source,
     with_import_probe,
 )
 from failure_retention import (
@@ -570,7 +571,7 @@ def check_preflight(journey, site_packages):
     placement.write_text(json.dumps({"profiles": {"worker": {"capabilities": []}}}))
     artifact_root = cwd / "artifact-root"
     artifact_root.mkdir(mode=0o700)
-    paths = {source, placement, artifact_root}
+    paths = {placement, artifact_root}
 
     def refuse(label, dag, *argv, env=env, error=UNSUPPORTED):
         source.write_text(with_import_probe(dag), encoding="utf-8")
@@ -584,7 +585,7 @@ def check_preflight(journey, site_packages):
         )
         require(not stdout.strip(), f"{label}: refusal unexpectedly returned a report")
         require(
-            set(cwd.iterdir()) == paths,
+            untouched_source(cwd, source, *paths),
             f"{label}: imported source or invoked native runner",
         )
         require(
@@ -673,7 +674,7 @@ def check_yaml_preflight(journey):
     artifact_root = cwd / "artifact-root"
     artifact_root.mkdir(mode=0o700)
     source.write_text(with_import_probe(bare_functions(DAG)), encoding="utf-8")
-    paths = {manifest, source, artifact_root, placement}
+    paths = {manifest, artifact_root, placement}
     source_args = [source, "--yaml", manifest]
 
     def refuse(label, verb, *argv, error, env=env):
@@ -684,7 +685,7 @@ def check_yaml_preflight(journey):
         )
         require(not stdout.strip(), f"{label}: refusal unexpectedly returned a report")
         require(
-            set(cwd.iterdir()) == paths and snapshot() is None and not any(artifact_root.iterdir()),
+            untouched_source(cwd, source, *paths) and snapshot() is None and not any(artifact_root.iterdir()),
             f"{label}: refusal imported source or left run state",
         )
 

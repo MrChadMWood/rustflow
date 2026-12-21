@@ -24,6 +24,8 @@ fn postgres_static_acknowledged_archive() {
     fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).unwrap();
     let mut admin = connect(DB, "postgres");
     let source = work.join("archive-tasks.py");
+    // Default-valued budgets keep the plan on its old route, whose store the
+    // PostgreSQL history outbox and archive read; a plain DAG runs on the engine.
     fs::write(
         &source,
         "from flow_sdk.local import task\n\
@@ -34,7 +36,8 @@ fn postgres_static_acknowledged_archive() {
          @task(after=['first', 'second'])\n\
          def third():\n    return 42\n\
          @task(after=['third'])\n\
-         def fourth():\n    return 43\n",
+         def fourth():\n    return 43\n\
+         budgets = {\"task_ms\": 600000, \"exchange_ms\": 5000, \"staging_ms\": 30000}\n",
     )
     .unwrap();
     let flow = || {

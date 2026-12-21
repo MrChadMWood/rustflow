@@ -154,6 +154,7 @@ impl Adapter<'_> {
             Launch::Direct(self.python),
             "flow_sdk._local_worker",
             &frame,
+            crate::runner::wire::MAX_REQUEST_BYTES,
             vec![],
             || deadline.live(),
             Some(PIPE_LIMIT),

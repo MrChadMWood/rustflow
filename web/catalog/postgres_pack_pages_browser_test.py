@@ -54,9 +54,11 @@ def publish(journey, row_limits):
     root = journey.root
     journey.sql("postgres", f"CREATE DATABASE {DB}")
     source = root / "history_tasks.py"
+    # Default-valued budgets keep the plan on its old route: PostgreSQL
+    # history export and its pack pages read that route's store.
     source.write_text("from flow_sdk.local import task\n" + "".join(
         f"@task\ndef item_{i:02d}():\n    return {i}\n" for i in range(64)
-    ))
+    ) + 'budgets = {"task_ms": 600000, "exchange_ms": 5000, "staging_ms": 30000}\n')
     journey.command("accept 64 ordinary tasks", [journey.flow, "run", "--postgres", source, "--workers", "2"],
                     env=journey.flow_env(DB))
     source.unlink()

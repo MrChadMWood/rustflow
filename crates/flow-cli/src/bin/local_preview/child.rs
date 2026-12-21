@@ -3,7 +3,8 @@
 use super::{
     Error, Result,
     wire::{
-        AttemptReply, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Plan, Request, WireValue, parse_reply,
+        AttemptReply, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, MAX_RUN_BYTES, Plan, Request, WireValue,
+        parse_reply,
     },
 };
 use rustix::{
@@ -566,18 +567,36 @@ fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
     }
 }
 
+/// Base deadline of one static declaration check.
+const STATIC_CHECK_BASE: Duration = Duration::from_secs(5);
+/// Request bytes the static checker is allowed per second beyond the base:
+/// it parses the source and rebuilds every declaration, linearly in the
+/// request (about 1.6 MB/s unloaded), so this leaves an order of magnitude
+/// of headroom for a loaded host while still bounding a stuck checker.
+const STATIC_CHECK_BYTES_PER_SECOND: u64 = 128 * 1024;
+
+/// The deadline of a static check of `bytes` request bytes.
+fn static_check_limit(bytes: usize) -> Duration {
+    STATIC_CHECK_BASE + Duration::from_secs(bytes as u64 / STATIC_CHECK_BYTES_PER_SECOND)
+}
+
 fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
     let frame = serde_json::to_vec(&request).map_err(|_| Error::Contract)?;
     let deadline = Deadline {
-        local: Instant::now() + Duration::from_secs(5),
+        local: Instant::now() + static_check_limit(frame.len()),
         unix_ms: i64::MAX,
     };
-    exchange(
+    // A run's declaration check carries the whole plan (its source and every
+    // task declaration), so it is bounded by the run frame rather than by one
+    // wire message: an engine plan may hold the full task ceiling.
+    exchange_inner(
         Launch::Direct(python),
         "flow_sdk._local_repair",
         &frame,
+        MAX_RUN_BYTES,
         Vec::new(),
         || deadline.live(),
+        None,
         None,
     )
 }
@@ -672,7 +691,16 @@ pub(super) fn exchange(
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
 ) -> Result<Vec<u8>> {
-    let reply = exchange_inner(launch, module, frame, stages, live, pipe_limit, None)?;
+    let reply = exchange_inner(
+        launch,
+        module,
+        frame,
+        MAX_REQUEST_BYTES,
+        stages,
+        live,
+        pipe_limit,
+        None,
+    )?;
     // Only the plain worker module appends its optional report line.
     Ok(if module == WORKER_MODULE {
         super::wire::split_report(reply)
@@ -702,6 +730,7 @@ pub(super) fn admitted_fixture_exchange(
         Launch::Direct(python),
         "flow_sdk._local_worker",
         frame,
+        MAX_REQUEST_BYTES,
         stages,
         || Instant::now() < until && live(),
         Some(PIPE_LIMIT),
@@ -709,16 +738,18 @@ pub(super) fn admitted_fixture_exchange(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exchange_inner(
     launch: Launch<'_>,
     module: &str,
     frame: &[u8],
+    frame_limit: usize,
     stages: Vec<OwnedFd>,
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
     fixture_arg: Option<&str>,
 ) -> Result<Vec<u8>> {
-    if frame.len() > MAX_REQUEST_BYTES || stages.len() > MAX_STAGE_FDS || !live() {
+    if frame.len() > frame_limit || stages.len() > MAX_STAGE_FDS || !live() {
         return Err(Error::Child);
     }
     let write_until = pipe_limit.map(|limit| Instant::now() + limit);
